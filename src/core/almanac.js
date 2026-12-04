@@ -1,0 +1,1120 @@
+import { createRng } from './prng.js';
+
+/**
+ * Deterministic 365-Day Microclimate, Solar Astronomy & Farmer's Almanac Engine.
+ *
+ * Every seeded parcel deterministically derives its own Climate DNA:
+ *  - Asymmetric season lengths emerging organically from a continuous circular temperature wave
+ *  - Real spherical solar declination -> exact sunrise, sunset, golden-hour & daylight length per day
+ *  - Coherent 2-5 day weather fronts via circular 1D fractal noise (no static coin-flip jitter)
+ *  - Multi-day snowpack accumulation & spring thaw memory
+ *  - Seasonal phenology windows (spring cherry blossom peak, autumn foliage turn, frost dates)
+ *  - Annual collector milestones (First Blossom, Solstices, Harvest Peak, First Snowfall)
+ */
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const MONTH_STARTS = [];
+{
+  let acc = 0;
+  for (let m = 0; m < 12; m++) {
+    MONTH_STARTS.push(acc);
+    acc += MONTH_LENGTHS[m];
+  }
+}
+
+export const CLIMATE_PROFILES = {
+  temperate_valley: {
+    id: 'temperate_valley',
+    name: 'Temperate Valley',
+    shortName: 'Temperate',
+    rare: false,
+    latRange: [42, 49],
+    meanTemp: 11.4,
+    tempAmp: 12.6,
+    winterThresh: 3.0,
+    summerThresh: 17.6,
+    moistureBias: 0.0,
+    windBias: 0.0,
+    blossomBoost: 0,
+    autumnBoost: 0,
+  },
+  sunlit_coast: {
+    id: 'sunlit_coast',
+    name: 'Sunlit Coast',
+    shortName: 'Sunlit Coast',
+    rare: false,
+    latRange: [31, 38],
+    meanTemp: 15.6,
+    tempAmp: 10.4,
+    winterThresh: 6.4,
+    summerThresh: 17.4,
+    moistureBias: -0.14,
+    windBias: 0.04,
+    blossomBoost: 0.05,
+    autumnBoost: -0.05,
+  },
+  alpine_highland: {
+    id: 'alpine_highland',
+    name: 'Alpine Highland',
+    shortName: 'Alpine',
+    rare: false,
+    latRange: [52, 60],
+    meanTemp: 5.8,
+    tempAmp: 14.2,
+    winterThresh: 2.8,
+    summerThresh: 14.8,
+    moistureBias: 0.07,
+    windBias: 0.06,
+    blossomBoost: -0.04,
+    autumnBoost: 0.06,
+  },
+  misty_lowlands: {
+    id: 'misty_lowlands',
+    name: 'Misty Lowlands',
+    shortName: 'Misty',
+    rare: false,
+    latRange: [46, 53],
+    meanTemp: 10.6,
+    tempAmp: 9.8,
+    winterThresh: 3.4,
+    summerThresh: 16.0,
+    moistureBias: 0.22,
+    windBias: 0.08,
+    blossomBoost: 0.02,
+    autumnBoost: 0.02,
+  },
+  blossom_hollow: {
+    id: 'blossom_hollow',
+    name: 'Blossom Hollow',
+    shortName: 'Blossom Hollow',
+    rare: true,
+    latRange: [37, 44],
+    meanTemp: 12.5,
+    tempAmp: 10.8,
+    winterThresh: 3.0,
+    summerThresh: 18.8,
+    moistureBias: 0.02,
+    windBias: 0.14,
+    blossomBoost: 0.34,
+    autumnBoost: -0.05,
+  },
+  amber_vale: {
+    id: 'amber_vale',
+    name: 'Amber Vale',
+    shortName: 'Amber Vale',
+    rare: true,
+    latRange: [44, 51],
+    meanTemp: 10.2,
+    tempAmp: 12.4,
+    winterThresh: 1.8,
+    summerThresh: 18.6,
+    moistureBias: -0.06,
+    windBias: 0.14,
+    blossomBoost: -0.05,
+    autumnBoost: 0.34,
+  },
+};
+
+const FARM_CLIMATE_WEIGHTS = {
+  orchard: [
+    ['temperate_valley', 44],
+    ['blossom_hollow', 18],
+    ['amber_vale', 14],
+    ['alpine_highland', 12],
+    ['sunlit_coast', 12],
+  ],
+  vineyard: [
+    ['sunlit_coast', 46],
+    ['amber_vale', 20],
+    ['temperate_valley', 22],
+    ['blossom_hollow', 6],
+    ['misty_lowlands', 6],
+  ],
+  mushroom: [
+    ['misty_lowlands', 44],
+    ['alpine_highland', 24],
+    ['temperate_valley', 18],
+    ['amber_vale', 10],
+    ['blossom_hollow', 4],
+  ],
+  flower: [
+    ['blossom_hollow', 24],
+    ['sunlit_coast', 32],
+    ['temperate_valley', 28],
+    ['misty_lowlands', 12],
+    ['amber_vale', 4],
+  ],
+  dairy: [
+    ['alpine_highland', 34],
+    ['temperate_valley', 34],
+    ['misty_lowlands', 20],
+    ['amber_vale', 8],
+    ['blossom_hollow', 4],
+  ],
+  pumpkin: [
+    ['amber_vale', 28],
+    ['temperate_valley', 36],
+    ['alpine_highland', 18],
+    ['misty_lowlands', 12],
+    ['sunlit_coast', 6],
+  ],
+  vegetable: [
+    ['temperate_valley', 42],
+    ['sunlit_coast', 22],
+    ['misty_lowlands', 18],
+    ['blossom_hollow', 10],
+    ['amber_vale', 8],
+  ],
+};
+
+// Showcase seeds get curated showcase climates so every iconic seed displays a distinct annual ribbon!
+const SHOWCASE_CLIMATES = {
+  'WILLOW-07': 'temperate_valley',
+  'CLOVER-19': 'misty_lowlands',
+  'POPPY-08': 'blossom_hollow',
+  'VERDANT-64': 'sunlit_coast',
+  'MOREL-52': 'misty_lowlands',
+  'DAISY-88': 'alpine_highland',
+  'HARVEST-95': 'amber_vale',
+  'LILY-44': 'blossom_hollow',
+  'CEDAR-14': 'alpine_highland',
+};
+
+export const RARE_EVENTS = {
+  // ---- CLASSIC COZY HOLIDAYS (Fixed Calendar Dates on Every Farm) ----
+  new_years_dawn: {
+    id: 'new_years_dawn',
+    kind: 'holiday',
+    name: "New Year's Dawn",
+    shortName: "New Year's",
+    recommendedHour: 17.5,
+    accent: '#d99b1e',
+    description: 'Golden sky-sparklers, festive confetti & a village bell-ringer ring in the new year.',
+  },
+  sweetheart_day: {
+    id: 'sweetheart_day',
+    kind: 'holiday',
+    name: 'Sweetheart Rose Day',
+    shortName: 'Rose Day',
+    recommendedHour: 15.5,
+    accent: '#d9486d',
+    description: 'Rose petals drift over the cottage heart-wreath as rosy lovebirds flutter nearby.',
+  },
+  maypole_day: {
+    id: 'maypole_day',
+    kind: 'holiday',
+    name: 'Maypole Ribbon Day',
+    shortName: 'Maypole Day',
+    recommendedHour: 14.0,
+    accent: '#e06b98',
+    description: 'A tall painted maypole with fluttering pastel ribbons & a lute bard celebrate May.',
+  },
+  halloween: {
+    id: 'halloween',
+    kind: 'holiday',
+    name: "All Hallows' Eve",
+    shortName: 'Halloween',
+    recommendedHour: 18.25,
+    accent: '#d95b1e',
+    description: 'Glowing jack-o’-lanterns, shy bedsheet ghosts, twilight bats & a broomstick witch!',
+  },
+  harvest_supper: {
+    id: 'harvest_supper',
+    kind: 'holiday',
+    name: 'Harvest Supper',
+    shortName: 'Harvest Supper',
+    recommendedHour: 16.5,
+    accent: '#b85c24',
+    description: 'A cozy doorstep cider feast & steaming lattice pies brought by the village baker.',
+  },
+  christmas: {
+    id: 'christmas',
+    kind: 'holiday',
+    name: 'Yuletide',
+    shortName: 'Yuletide',
+    recommendedHour: 17.75,
+    accent: '#c43131',
+    description: 'Twinkling holiday pine tree, cottage wreath, snowman & a glowing sleigh across the sky!',
+  },
+
+  // ---- ORIGINAL ARTAZEN FOLK HOLIDAYS (Climate-Timed to Each Plot's Own Year) ----
+  kite_day: {
+    id: 'kite_day',
+    kind: 'holiday',
+    name: 'First Thaw Kite Day',
+    shortName: 'Kite Day',
+    recommendedHour: 14.5,
+    accent: '#2c96b8',
+    description: 'Colorful diamond paper kites with fluttering ribbon tails soar over the spring meadow.',
+  },
+  blossom_festival: {
+    id: 'blossom_festival',
+    kind: 'holiday',
+    name: 'Blossom Lantern Festival',
+    shortName: 'Blossom Fest',
+    recommendedHour: 18.75,
+    accent: '#e85d8a',
+    description: 'Floating paper sky-lanterns & a wandering lute bard celebrate peak orchard bloom.',
+  },
+  midsummer_solstice: {
+    id: 'midsummer_solstice',
+    kind: 'holiday',
+    name: 'Midsummer Firefly Gala',
+    shortName: 'Midsummer',
+    recommendedHour: 20.5,
+    accent: '#d6981c',
+    description: 'Golden firefly swarms, warm cottage fairy lights & snowy creek swans mark the solstice.',
+  },
+  rainbow_day: {
+    id: 'rainbow_day',
+    kind: 'holiday',
+    name: 'Sun-Shower Rainbow Day',
+    shortName: 'Rainbow Day',
+    recommendedHour: 15.0,
+    accent: '#4898c8',
+    description: 'A luminous storybook rainbow arches across the creek after a warm summer sun-shower.',
+  },
+  harvest_moon: {
+    id: 'harvest_moon',
+    kind: 'holiday',
+    name: 'Scarecrow & Cider Fair',
+    shortName: 'Scarecrow Fair',
+    recommendedHour: 17.25,
+    accent: '#cc6428',
+    description: 'A straw-hat scarecrow, warm rising autumn embers & the village pie baker visit the farm.',
+  },
+  winter_starlight: {
+    id: 'winter_starlight',
+    kind: 'holiday',
+    name: 'Winter Starlight Eve',
+    shortName: 'Starlight Eve',
+    recommendedHour: 19.5,
+    accent: '#3b73b8',
+    description: 'Shimmering Northern Aurora curtains, glowing cottage lights & doorstep snowman.',
+  },
+
+  // ---- PLOT-UNIQUE TRAVELING VISITORS (3-4 Signature Guests Rolled per Farm Seed!) ----
+  traveling_merchant: {
+    id: 'traveling_merchant',
+    kind: 'guest',
+    name: 'Traveling Peddler & Pony',
+    shortName: 'Peddler & Pony',
+    recommendedHour: 13.5,
+    accent: '#2c8a66',
+    description: 'A feathered-hat peddler and dappled pack pony stroll across the arched bridge.',
+  },
+  stargazer_visit: {
+    id: 'stargazer_visit',
+    kind: 'guest',
+    name: 'Stargazer & Snowy Owl',
+    shortName: 'Stargazer',
+    recommendedHour: 21.25,
+    accent: '#5950a8',
+    description: 'A star-cloaked astronomer, gliding snowy owl & gentle meteor shower grace the night.',
+  },
+  village_postman: {
+    id: 'village_postman',
+    kind: 'guest',
+    name: 'Village Postman',
+    shortName: 'Postman',
+    recommendedHour: 10.5,
+    accent: '#2f6ea6',
+    description: 'The uniformed village postman strides across the bridge with an overflowing mail satchel.',
+  },
+  meadow_painter: {
+    id: 'meadow_painter',
+    kind: 'guest',
+    name: 'Plein-Air Meadow Painter',
+    shortName: 'Painter',
+    recommendedHour: 14.5,
+    accent: '#b86c3a',
+    description: 'A beret-wearing artist sets up a wooden tripod easel overlooking the sparkling creek.',
+  },
+  woodland_herbalist: {
+    id: 'woodland_herbalist',
+    kind: 'guest',
+    name: 'Woodland Herbalist',
+    shortName: 'Herbalist',
+    recommendedHour: 11.0,
+    accent: '#3d7d47',
+    description: 'A moss-cloaked forager strolls the lane carrying a basket of toadstools & herbs.',
+  },
+  hot_air_balloon: {
+    id: 'hot_air_balloon',
+    kind: 'guest',
+    name: 'Vintage Hot-Air Balloon',
+    shortName: 'Air Balloon',
+    recommendedHour: 15.5,
+    accent: '#c94c4c',
+    description: 'A striped patchwork hot-air balloon drifts serenely overhead with a gliding meadow shadow.',
+  },
+
+  // ---- PLOT-UNIQUE RARE WILDLIFE SIGHTINGS (2-3 Signature Creatures Rolled per Farm Seed!) ----
+  white_stag: {
+    id: 'white_stag',
+    kind: 'wildlife',
+    name: 'White Stag & Red Foxes',
+    shortName: 'White Stag',
+    recommendedHour: 14.0,
+    accent: '#547fa6',
+    description: 'A luminous woodland white stag with gilded antlers and playful red foxes visit the glade.',
+  },
+  monarch_migration: {
+    id: 'monarch_migration',
+    kind: 'wildlife',
+    name: 'Monarch Migration',
+    shortName: 'Monarchs',
+    recommendedHour: 14.0,
+    accent: '#e07a1e',
+    description: 'A glittering river of vibrant orange Monarch butterflies sweeps across the sunlit farm.',
+  },
+  river_otters: {
+    id: 'river_otters',
+    kind: 'wildlife',
+    name: 'Playful River Otters',
+    shortName: 'River Otters',
+    recommendedHour: 13.0,
+    accent: '#337d8c',
+    description: 'A trio of playful river otters swim, splash & pop up along the sparkling creek.',
+  },
+  wild_geese: {
+    id: 'wild_geese',
+    kind: 'wildlife',
+    name: 'Migrating Wild Geese',
+    shortName: 'Wild Geese',
+    recommendedHour: 16.5,
+    accent: '#6c7c8c',
+    description: 'A classic V-formation flock of migrating wild geese glides across the golden sky.',
+  },
+};
+
+export const GUEST_EVENT_IDS = [
+  'traveling_merchant',
+  'stargazer_visit',
+  'village_postman',
+  'meadow_painter',
+  'woodland_herbalist',
+  'hot_air_balloon',
+];
+
+export const WILDLIFE_EVENT_IDS = [
+  'white_stag',
+  'monarch_migration',
+  'river_otters',
+  'wild_geese',
+];
+
+// Curated signature visitor/wildlife rosters for showcase seeds so collectors see every rare guest!
+const SHOWCASE_SIGNATURE_ROSTERS = {
+  'WILLOW-07': {
+    guests: ['traveling_merchant', 'meadow_painter', 'hot_air_balloon', 'stargazer_visit'],
+    wildlife: ['white_stag', 'river_otters', 'monarch_migration'],
+  },
+  'CLOVER-19': {
+    guests: ['village_postman', 'woodland_herbalist', 'traveling_merchant'],
+    wildlife: ['river_otters', 'wild_geese'],
+  },
+  'POPPY-08': {
+    guests: ['meadow_painter', 'hot_air_balloon', 'village_postman'],
+    wildlife: ['monarch_migration', 'river_otters'],
+  },
+  'VERDANT-64': {
+    guests: ['hot_air_balloon', 'traveling_merchant', 'meadow_painter'],
+    wildlife: ['monarch_migration', 'wild_geese'],
+  },
+  'MOREL-52': {
+    guests: ['woodland_herbalist', 'stargazer_visit', 'village_postman'],
+    wildlife: ['white_stag', 'river_otters'],
+  },
+  'DAISY-88': {
+    guests: ['stargazer_visit', 'village_postman', 'traveling_merchant'],
+    wildlife: ['white_stag', 'wild_geese'],
+  },
+  'HARVEST-95': {
+    guests: ['woodland_herbalist', 'hot_air_balloon', 'traveling_merchant'],
+    wildlife: ['wild_geese', 'monarch_migration', 'white_stag'],
+  },
+};
+
+const almanacCache = new WeakMap();
+
+/**
+ * Smooth periodic 1D circular value noise (wraps seamlessly Day 365 -> Day 1).
+ * `harmonics` controls how many weather fronts / ridges span the full 365-day ring.
+ */
+function buildCircularNoise(rng, buckets) {
+  const vals = new Float32Array(buckets);
+  for (let i = 0; i < buckets; i++) {
+    vals[i] = rng() * 2 - 1;
+  }
+  return (dayIdx) => {
+    const u = ((dayIdx % 365) + 365) % 365;
+    const pos = (u / 365) * buckets;
+    const i0 = Math.floor(pos) % buckets;
+    const i1 = (i0 + 1) % buckets;
+    const t = pos - Math.floor(pos);
+    // Quintic smoothstep for organic rolling pressure fronts
+    const s = t * t * t * (t * (t * 6 - 15) + 10);
+    return vals[i0] * (1 - s) + vals[i1] * s;
+  };
+}
+
+function buildCircularFbm(rng) {
+  // Multi-scale fronts: 24-day synoptic regime + 9-day pressure wave + 3.5-day passing front
+  const n1 = buildCircularNoise(rng, 16);
+  const n2 = buildCircularNoise(rng, 42);
+  const n3 = buildCircularNoise(rng, 104);
+  return (d) => n1(d) * 0.45 + n2(d) * 0.37 + n3(d) * 0.18;
+}
+
+/**
+ * Exact spherical solar declination and day length for a given latitude (deg) and dayOfYear (1..365).
+ */
+export function computeSolarDay(latitudeDeg, dayOfYear) {
+  const phi = (latitudeDeg * Math.PI) / 180;
+  // Solar declination peaks at +23.44° around Summer Solstice (Day 172) and -23.44° at Winter Solstice (Day 355)
+  const decl = ((23.44 * Math.PI) / 180) * Math.sin((2 * Math.PI * (dayOfYear - 81)) / 365);
+  // Include -0.833° atmospheric refraction + solar disc radius for realistic civil sunrise/sunset
+  const sinAlt = Math.sin((-0.833 * Math.PI) / 180);
+  const cosH0 = (sinAlt - Math.sin(phi) * Math.sin(decl)) / (Math.cos(phi) * Math.cos(decl));
+  const clamped = Math.max(-0.985, Math.min(0.985, cosH0));
+  const halfDayRad = Math.acos(clamped);
+  const daylightHours = (2 * halfDayRad * 12) / Math.PI;
+  const solarNoon = 12.18; // cozy gentle midday offset
+  const sunriseHour = Math.max(2.5, solarNoon - daylightHours * 0.5);
+  const sunsetHour = Math.min(22.2, solarNoon + daylightHours * 0.5);
+
+  // Higher latitudes enjoy noticeably longer, softer golden-hour twilight bands!
+  const latFactor = 0.85 + Math.max(0, (latitudeDeg - 30) / 30) * 0.55;
+  const goldenSpan = 1.05 * latFactor;
+
+  return {
+    daylightHours,
+    sunriseHour,
+    sunsetHour,
+    dawnGoldenStart: Math.max(0.5, sunriseHour - 0.42 * latFactor),
+    dawnGoldenEnd: sunriseHour + goldenSpan,
+    duskGoldenStart: sunsetHour - goldenSpan,
+    duskGoldenEnd: Math.min(23.75, sunsetHour + 0.48 * latFactor),
+  };
+}
+
+/**
+ * Resolves exact lighting mood ('day' | 'golden' | 'moonlit') and poetic time-of-day label
+ * for a given Almanac day record and fractional hour [0..24).
+ */
+export function evaluateLightingAtHour(dayInfo, hour) {
+  const h = ((hour % 24) + 24) % 24;
+  if (h < dayInfo.dawnGoldenStart) {
+    return { lighting: 'moonlit', timeLabel: h < 3.5 ? 'Starlit Night' : 'Pre-Dawn' };
+  }
+  if (h < dayInfo.dawnGoldenEnd) {
+    return { lighting: 'golden', timeLabel: h < dayInfo.sunriseHour ? 'First Light' : 'Golden Dawn' };
+  }
+  if (h < dayInfo.duskGoldenStart) {
+    if (h < 10.8) return { lighting: 'day', timeLabel: 'Morning Sun' };
+    if (h < 14.2) return { lighting: 'day', timeLabel: 'High Noon' };
+    return { lighting: 'day', timeLabel: 'Afternoon' };
+  }
+  if (h < dayInfo.duskGoldenEnd) {
+    return { lighting: 'golden', timeLabel: h < dayInfo.sunsetHour ? 'Golden Hour' : 'Sunset Glow' };
+  }
+  return { lighting: 'moonlit', timeLabel: h < 21.5 ? 'Moonlit Dusk' : 'Moonlit Night' };
+}
+
+export function dayOfYearToMonthDay(dayOfYear) {
+  const clamped = Math.max(1, Math.min(365, Math.round(dayOfYear)));
+  let rem = clamped - 1;
+  for (let m = 0; m < 12; m++) {
+    if (rem < MONTH_LENGTHS[m]) {
+      return { monthIndex: m, monthName: MONTH_NAMES[m], day: rem + 1 };
+    }
+    rem -= MONTH_LENGTHS[m];
+  }
+  return { monthIndex: 11, monthName: 'Dec', day: 31 };
+}
+
+export function formatDayOfYear(dayOfYear) {
+  const { monthName, day } = dayOfYearToMonthDay(dayOfYear);
+  return `${monthName} ${day}`;
+}
+
+export function formatHour12(hour) {
+  const wrapped = ((hour % 24) + 24) % 24;
+  const totalMin = Math.round(wrapped * 60) % (24 * 60);
+  const h24 = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(min).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatDurationHM(hours) {
+  const totalMin = Math.round(hours * 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+export function getTodayDayAndHour(now = new Date()) {
+  const start = new Date(now.getFullYear(), 0, 1);
+  const diffDays = Math.floor((now - start) / 86400000) + 1;
+  const dayOfYear = Math.max(1, Math.min(365, diffDays));
+  const hour = now.getHours() + now.getMinutes() / 60;
+  return { dayOfYear, hour };
+}
+
+function pickWeightedClimate(rng, primaryFarmId) {
+  const table = FARM_CLIMATE_WEIGHTS[primaryFarmId] || FARM_CLIMATE_WEIGHTS.orchard;
+  const total = table.reduce((acc, [, w]) => acc + w, 0);
+  let r = rng() * total;
+  for (const [id, w] of table) {
+    r -= w;
+    if (r <= 0) return id;
+  }
+  return table[0][0];
+}
+
+export const ALLOWED_WEATHERS_BY_SEASON = {
+  spring: ['clear', 'rain', 'blossoms'],
+  summer: ['clear', 'rain'],
+  autumn: ['clear', 'rain', 'blossoms'],
+  winter: ['clear', 'snow'],
+};
+
+export function isWeatherAllowedInSeason(season, weather) {
+  const allowed = ALLOWED_WEATHERS_BY_SEASON[season] || ALLOWED_WEATHERS_BY_SEASON.summer;
+  return allowed.includes(weather);
+}
+
+export function sanitizeWeatherForSeason(season, weather) {
+  if (isWeatherAllowedInSeason(season, weather)) return weather;
+  if (season === 'winter' && weather === 'rain') return 'snow';
+  if (season !== 'winter' && weather === 'snow') return 'clear';
+  return 'clear';
+}
+
+export function evaluateWeatherAtHour(dayInfo, hour) {
+  if (!dayInfo) return 'clear';
+  const hIdx = Math.max(0, Math.min(23, Math.floor(((hour % 24) + 24) % 24)));
+  const raw =
+    dayInfo.hourlyWeather && dayInfo.hourlyWeather.length === 24
+      ? dayInfo.hourlyWeather[hIdx]
+      : dayInfo.weather || 'clear';
+  return sanitizeWeatherForSeason(dayInfo.season, raw);
+}
+
+/**
+ * Generates (and caches) a deterministic 365-day Farmer's Almanac for any parcel.
+ */
+export function generateFarmAlmanac(parcel) {
+  if (!parcel) return null;
+  const cached = almanacCache.get(parcel);
+  if (cached) return cached;
+
+  const rng = createRng(`${parcel.seed}:ALMANAC-V1`);
+  const climateId = SHOWCASE_CLIMATES[parcel.seed] || pickWeightedClimate(rng, parcel.primaryFarmId);
+  const profile = CLIMATE_PROFILES[climateId] || CLIMATE_PROFILES.temperate_valley;
+
+  const latitude = Number(rng.range(profile.latRange[0], profile.latRange[1]).toFixed(1));
+  const thermalLagDays = Math.round(rng.range(24, 34));
+  // Subtle seeded personality shifts so even two Temperate Valleys have slightly distinct season lengths!
+  const meanTemp = profile.meanTemp + rng.range(-0.9, 0.9);
+  const tempAmp = profile.tempAmp + rng.range(-0.8, 0.8);
+  const skewHarmonic = rng.range(-0.85, 0.85) + (profile.autumnBoost - profile.blossomBoost) * 1.4;
+  const harmonicPhase = rng.range(0, Math.PI * 2);
+
+  const moistureNoise = buildCircularFbm(rng);
+  const windNoise = buildCircularFbm(rng);
+  const tempMicroNoise = buildCircularFbm(rng);
+
+  // Peak warmth occurs ~28-32 days after Summer Solstice (Day 172 -> ~Day 202)
+  const peakWarmDay = 172 + thermalLagDays;
+  const coldestDay = (peakWarmDay + 182.5) % 365;
+
+  // Step 1: Smooth annual temperature wave & organic season classification
+  const rawDays = new Array(365);
+  for (let i = 0; i < 365; i++) {
+    const dayOfYear = i + 1;
+    const angle = (2 * Math.PI * (dayOfYear - peakWarmDay)) / 365;
+    // Macro seasonal wave (smooth, zero jitter) drives clean contiguous season boundaries
+    const macroTemp =
+      meanTemp +
+      tempAmp * Math.cos(angle) +
+      skewHarmonic * Math.sin(angle) +
+      0.55 * Math.cos(angle * 2 + harmonicPhase);
+
+    // Subtle daily synoptic weather swing (+/- 2.2°C)
+    const tempC = macroTemp + tempMicroNoise(i) * 2.2;
+
+    // Rate of seasonal warming (> 0 means heading toward summer, < 0 means cooling toward winter)
+    const warmingSlope = -Math.sin(angle);
+
+    // Climate-tuned asymmetric thermal thresholds
+    const springStartT = profile.winterThresh;
+    const summerStartT = profile.summerThresh - profile.blossomBoost * 2.2;
+    const autumnStartT = profile.summerThresh + profile.autumnBoost * 2.4;
+    const winterStartT = profile.winterThresh - profile.autumnBoost * 1.8;
+
+    let season;
+    if (warmingSlope >= 0) {
+      if (macroTemp < springStartT) season = 'winter';
+      else if (macroTemp < summerStartT) season = 'spring';
+      else season = 'summer';
+    } else {
+      if (macroTemp >= autumnStartT) season = 'summer';
+      else if (macroTemp >= winterStartT) season = 'autumn';
+      else season = 'winter';
+    }
+
+    const solar = computeSolarDay(latitude, dayOfYear);
+    const moisture = moistureNoise(i) + profile.moistureBias;
+    const wind = windNoise(i) + profile.windBias;
+
+    rawDays[i] = {
+      index: i,
+      dayOfYear,
+      dateLabel: formatDayOfYear(dayOfYear),
+      ...dayOfYearToMonthDay(dayOfYear),
+      season,
+      macroTemp,
+      tempC: Number(tempC.toFixed(1)),
+      warmingSlope,
+      moisture,
+      wind,
+      ...solar,
+      weather: 'clear',
+      snowCover: 0,
+      blossomActive: false,
+      phaseLabel: '',
+      milestone: null,
+      event: null,
+    };
+  }
+
+  // Step 2: Determine season stretches & phenology progress (0..1 within each season)
+  const seasonIndices = { spring: [], summer: [], autumn: [], winter: [] };
+  for (let i = 0; i < 365; i++) {
+    seasonIndices[rawDays[i].season].push(i);
+  }
+
+  // Order winter contiguously across the Dec -> Jan seam so progress runs 0 (early winter) -> 1 (late thaw)
+  const winterSorted = [...seasonIndices.winter].sort((a, b) => {
+    const wa = a >= 220 ? a - 365 : a;
+    const wb = b >= 220 ? b - 365 : b;
+    return wa - wb;
+  });
+  const orderedBySeason = {
+    spring: seasonIndices.spring,
+    summer: seasonIndices.summer,
+    autumn: seasonIndices.autumn,
+    winter: winterSorted,
+  };
+
+  for (const sName of ['spring', 'summer', 'autumn', 'winter']) {
+    const arr = orderedBySeason[sName];
+    const len = Math.max(1, arr.length);
+    arr.forEach((dayIdx, pos) => {
+      const p = len > 1 ? pos / (len - 1) : 0.5;
+      const d = rawDays[dayIdx];
+      d.seasonProgress = p;
+
+      if (sName === 'spring') {
+        // Cherry blossoms open across the lush heart of Spring (wider on Blossom Hollow!)
+        const bStart = Math.max(0.08, 0.20 - profile.blossomBoost * 0.35);
+        const bEnd = Math.min(0.95, 0.78 + profile.blossomBoost * 0.38);
+        d.blossomActive = p >= bStart && p <= bEnd;
+        if (p < bStart) d.phaseLabel = 'Early Thaw';
+        else if (d.blossomActive) d.phaseLabel = p > 0.36 && p < 0.64 ? 'Peak Blossom' : 'Orchard Bloom';
+        else d.phaseLabel = 'Late Spring';
+      } else if (sName === 'summer') {
+        d.blossomActive = false;
+        if (p < 0.28) d.phaseLabel = 'Early Summer';
+        else if (p < 0.74) d.phaseLabel = 'High Summer';
+        else d.phaseLabel = 'Late Summer';
+      } else if (sName === 'autumn') {
+        d.blossomActive = false;
+        if (p < 0.28) d.phaseLabel = 'Early Autumn';
+        else if (p < 0.74) d.phaseLabel = 'Peak Foliage';
+        else d.phaseLabel = 'Late Frost';
+      } else {
+        d.blossomActive = false;
+        if (p < 0.25) d.phaseLabel = 'Early Winter';
+        else if (p < 0.75) d.phaseLabel = 'Deep Winter';
+        else d.phaseLabel = 'Late Winter';
+      }
+    });
+  }
+
+  // Step 3: Coherent 24-Hour Intraday Weather Fronts (strictly season-valid!) + Circular Snowpack Memory
+  // Extra finer intraday harmonic so showers, petal gusts & snow squalls roll in & clear naturally across a day!
+  const intradayMoistureNoise = buildCircularNoise(rng, 220);
+  const intradayWindNoise = buildCircularNoise(rng, 200);
+
+  const classifyHourWeather = (d, hourIdx) => {
+    const dayFloat = d.index + (hourIdx + 0.5) / 24;
+    // Diurnal afternoon convective shower bump (peaks ~2–5 PM) vs winter evening chill squall bump
+    const afternoonCurve = Math.exp(-Math.pow((hourIdx - 14.8) / 4.3, 2));
+    const eveningChill = d.season === 'winter' ? Math.exp(-Math.pow((hourIdx - 19.5) / 5.5, 2)) : 0;
+
+    const m =
+      moistureNoise(dayFloat) +
+      profile.moistureBias +
+      intradayMoistureNoise(dayFloat) * 0.24 +
+      (d.season === 'winter' ? eveningChill * 0.11 : afternoonCurve * 0.13);
+
+    const w =
+      windNoise(dayFloat) +
+      profile.windBias +
+      intradayWindNoise(dayFloat) * 0.22 +
+      afternoonCurve * 0.15;
+
+    const wetThresh =
+      d.season === 'winter'
+        ? 0.26
+        : d.season === 'spring'
+        ? 0.27
+        : d.season === 'autumn'
+        ? 0.29
+        : 0.36;
+
+    // Strict Seasonal Weather Rules:
+    //  - Winter: Snow or Clear ONLY (never rain, never blossoms!)
+    //  - Spring: Rain, Petals (during blossom window / breezy spring), or Clear (never snow!)
+    //  - Summer: Rain or Clear ONLY (never snow, never petals!)
+    //  - Autumn: Rain, Falling Leaves (mid/late autumn breeze), or Clear (never snow!)
+    if (d.season === 'winter') {
+      return m > wetThresh ? 'snow' : 'clear';
+    }
+    if (m > wetThresh) {
+      return 'rain';
+    }
+    if (d.season === 'spring' && d.blossomActive && w > 0.17 - profile.blossomBoost * 0.26) {
+      return 'blossoms';
+    }
+    if (d.season === 'autumn' && d.seasonProgress >= 0.18 && w > 0.15 - profile.autumnBoost * 0.26) {
+      return 'blossoms';
+    }
+    return 'clear';
+  };
+
+  for (let i = 0; i < 365; i++) {
+    const d = rawDays[i];
+    const hourly = new Array(24);
+    const counts = { clear: 0, rain: 0, blossoms: 0, snow: 0 };
+    for (let h = 0; h < 24; h++) {
+      const hw = classifyHourWeather(d, h);
+      hourly[h] = hw;
+      counts[hw]++;
+    }
+    d.hourlyWeather = hourly;
+
+    // Daily headline weather reflects any meaningful multi-hour weather window (3+ hours)
+    if (counts.snow >= 3) d.weather = 'snow';
+    else if (counts.rain >= 3) d.weather = 'rain';
+    else if (counts.blossoms >= 3) d.weather = 'blossoms';
+    else d.weather = 'clear';
+  }
+
+  // Run 2 circular passes so snowpack builds smoothly through winter storms & lingers on crisp sunny days
+  let snowpack = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < 365; i++) {
+      const d = rawDays[i];
+      const snowHours = d.hourlyWeather.filter((w) => w === 'snow').length;
+      if (snowHours > 0) {
+        snowpack = Math.min(1, snowpack + 0.14 + (snowHours / 24) * 0.34);
+      } else if (d.season === 'winter') {
+        snowpack = Math.max(0.28, snowpack - 0.035);
+      } else if (d.tempC <= 2.5) {
+        snowpack = Math.max(0, snowpack - 0.12);
+      } else {
+        snowpack = Math.max(0, snowpack - 0.26);
+      }
+      if (pass === 1) {
+        d.snowCover = Number(snowpack.toFixed(2));
+        d.snowOnRoofs = d.season === 'winter' || snowpack >= 0.42;
+      }
+    }
+  }
+
+  // Step 4: Almanac Milestones & Rare Events (Seasonal Holidays + Special Guest Visits)
+  const milestones = [];
+  const events = [];
+  const addMilestone = (dayIdx, id, label) => {
+    const idx = ((dayIdx % 365) + 365) % 365;
+    if (!rawDays[idx].milestone) {
+      const entry = { dayOfYear: idx + 1, dateLabel: rawDays[idx].dateLabel, id, label };
+      rawDays[idx].milestone = entry;
+      milestones.push(entry);
+    }
+  };
+
+  const assignEvent = (dayIdx, eventId, { preferClear = false, forceBlossoms = false, hourMode = 'fixed' } = {}) => {
+    const def = RARE_EVENTS[eventId];
+    if (!def) return null;
+    // Nudge only if a date is already taken by another event (fixed classic holidays run first so they never move)
+    let idx = ((dayIdx % 365) + 365) % 365;
+    for (let offset = 0; offset <= 36; offset++) {
+      const candA = ((idx + offset) % 365 + 365) % 365;
+      const candB = ((idx - offset) % 365 + 365) % 365;
+      if (!rawDays[candA].event) {
+        idx = candA;
+        break;
+      }
+      if (!rawDays[candB].event) {
+        idx = candB;
+        break;
+      }
+    }
+    const day = rawDays[idx];
+    if (forceBlossoms && day.season === 'spring') {
+      day.weather = 'blossoms';
+      // Ensure petals swirl magically through the afternoon & evening lantern celebration!
+      for (let h = 11; h <= 22; h++) day.hourlyWeather[h] = 'blossoms';
+    } else if (preferClear) {
+      // Keep the celebration window dry and crisp while still allowing natural morning/late-night weather!
+      for (let h = 0; h < 24; h++) {
+        if (day.hourlyWeather[h] === 'rain') day.hourlyWeather[h] = 'clear';
+      }
+      if (day.weather === 'rain') day.weather = 'clear';
+    }
+
+    // Tune recommended viewing hour to this exact plot's astronomical sunset on this exact date!
+    let recHour = def.recommendedHour;
+    if (hourMode === 'golden_dusk') {
+      recHour = Math.round((day.sunsetHour - 0.35) * 4) / 4;
+    } else if (hourMode === 'twilight') {
+      recHour = Math.round(Math.min(22.5, day.sunsetHour + 0.95) * 4) / 4;
+    } else if (hourMode === 'midday') {
+      recHour = 13.5;
+    }
+
+    const entry = {
+      ...def,
+      recommendedHour: Math.max(0.5, Math.min(23.5, recHour)),
+      dayOfYear: idx + 1,
+      dateLabel: day.dateLabel,
+      season: day.season,
+    };
+    day.event = entry;
+    events.push(entry);
+    return entry;
+  };
+
+  const firstBlossom = rawDays.find((d) => d.blossomActive);
+  if (firstBlossom) addMilestone(firstBlossom.index, 'first_blossom', 'First Blossom');
+  addMilestone(171, 'summer_solstice', 'Summer Solstice'); // Jun 21
+  if (orderedBySeason.autumn.length) {
+    const peakAutIdx = orderedBySeason.autumn[Math.floor(orderedBySeason.autumn.length * 0.52)];
+    addMilestone(peakAutIdx, 'harvest_peak', 'Harvest Peak');
+  }
+  const firstSnow =
+    rawDays.slice(240).find((d) => d.weather === 'snow') ||
+    rawDays.find((d) => d.weather === 'snow');
+  if (firstSnow) addMilestone(firstSnow.index, 'first_snow', 'First Snowfall');
+  addMilestone(354, 'winter_solstice', 'Winter Solstice'); // Dec 21
+
+  // Schedule ALL 6 Classic Holidays + 6 Climate-Timed Folk Holidays on every farm!
+  assignEvent(0, 'new_years_dawn', { hourMode: 'twilight' }); // Jan 1
+  assignEvent(44, 'sweetheart_day', { preferClear: true, hourMode: 'golden_dusk' }); // Feb 14
+  assignEvent(120, 'maypole_day', { preferClear: true, hourMode: 'midday' }); // May 1
+  assignEvent(303, 'halloween', { preferClear: true, hourMode: 'twilight' }); // Oct 31
+  assignEvent(327, 'harvest_supper', { preferClear: true, hourMode: 'golden_dusk' }); // Nov 24
+  assignEvent(358, 'christmas', { hourMode: 'twilight' }); // Dec 25
+
+  // Climate-Timed Folk Holidays
+  const earlySpringIdx = orderedBySeason.spring.length
+    ? orderedBySeason.spring[Math.max(0, Math.floor(orderedBySeason.spring.length * 0.16))]
+    : 82;
+  assignEvent(earlySpringIdx, 'kite_day', { preferClear: true, hourMode: 'midday' });
+
+  const bloomDays = rawDays.filter((d) => d.blossomActive && !d.event);
+  const blossomFestIdx = bloomDays.length
+    ? bloomDays[Math.floor(bloomDays.length * 0.52)].index
+    : orderedBySeason.spring[Math.floor(orderedBySeason.spring.length * 0.55)] ?? 112;
+  assignEvent(blossomFestIdx, 'blossom_festival', { forceBlossoms: true, hourMode: 'golden_dusk' });
+
+  assignEvent(171, 'midsummer_solstice', { preferClear: true, hourMode: 'twilight' }); // Jun 21
+
+  // Sun-Shower Rainbow Day lands on a warm mid-Summer day (preferring a day that actually has afternoon rain!)
+  const summerRainPool = orderedBySeason.summer.filter(
+    (i) => !rawDays[i].event && rawDays[i].hourlyWeather.includes('rain')
+  );
+  const rainbowIdx = summerRainPool.length
+    ? summerRainPool[Math.floor(summerRainPool.length * 0.5)]
+    : orderedBySeason.summer[Math.floor(orderedBySeason.summer.length * 0.58)] ?? 208;
+  assignEvent(rainbowIdx, 'rainbow_day', { preferClear: true, hourMode: 'midday' });
+
+  // Scarecrow & Cider Fair at Peak Autumn Foliage
+  const harvestIdx = orderedBySeason.autumn.length
+    ? orderedBySeason.autumn[Math.floor(orderedBySeason.autumn.length * 0.48)]
+    : 285;
+  assignEvent(harvestIdx, 'harvest_moon', { preferClear: true, hourMode: 'golden_dusk' });
+
+  // Winter Starlight Eve on Winter Solstice (Dec 21)
+  assignEvent(354, 'winter_starlight', { hourMode: 'twilight' });
+
+  // ---- PLOT-UNIQUE SIGNATURE TRAVELING VISITORS & RARE WILDLIFE ----
+  // Each seed rolls its own distinct roster of 3-4 Traveling Guests + 2-3 Rare Wildlife sightings!
+  const pickWeightedUnique = (items, count) => {
+    const pool = items.map(([id, w]) => ({ id, w }));
+    const chosen = [];
+    while (chosen.length < count && pool.length > 0) {
+      const total = pool.reduce((acc, it) => acc + it.w, 0);
+      let r = rng() * total;
+      let pickIdx = 0;
+      for (let k = 0; k < pool.length; k++) {
+        r -= pool[k].w;
+        if (r <= 0) {
+          pickIdx = k;
+          break;
+        }
+      }
+      chosen.push(pool[pickIdx].id);
+      pool.splice(pickIdx, 1);
+    }
+    return chosen;
+  };
+
+  const curatedRoster = SHOWCASE_SIGNATURE_ROSTERS[parcel.seed];
+  let chosenGuests;
+  let chosenWildlife;
+  if (curatedRoster) {
+    chosenGuests = curatedRoster.guests;
+    chosenWildlife = curatedRoster.wildlife;
+  } else {
+    const guestWeights = [
+      ['traveling_merchant', 24],
+      ['village_postman', 22],
+      ['stargazer_visit', profile.id === 'alpine_highland' ? 28 : 16],
+      ['meadow_painter', parcel.primaryFarmId === 'flower' || profile.id === 'blossom_hollow' ? 28 : 18],
+      ['woodland_herbalist', parcel.primaryFarmId === 'mushroom' || profile.id === 'misty_lowlands' ? 30 : 15],
+      ['hot_air_balloon', profile.id === 'sunlit_coast' || profile.id === 'amber_vale' ? 26 : 14],
+    ];
+    const wildlifeWeights = [
+      ['white_stag', profile.id === 'alpine_highland' || profile.id === 'temperate_valley' ? 28 : 16],
+      ['monarch_migration', parcel.primaryFarmId === 'flower' || parcel.primaryFarmId === 'orchard' || profile.id === 'sunlit_coast' ? 30 : 16],
+      ['river_otters', parcel.archetype === 'pond-meadow' || parcel.archetype === 'oxbow-bend' ? 30 : 20],
+      ['wild_geese', profile.id === 'amber_vale' || profile.id === 'misty_lowlands' ? 28 : 18],
+    ];
+    chosenGuests = pickWeightedUnique(guestWeights, rng() < 0.45 ? 4 : 3);
+    chosenWildlife = pickWeightedUnique(wildlifeWeights, rng() < 0.42 ? 3 : 2);
+  }
+
+  const pickFreeDay = (candidates, fallback) => {
+    const free = candidates.filter((i) => !rawDays[i].event);
+    if (free.length) return free[Math.floor(rng() * free.length)];
+    return fallback;
+  };
+
+  for (const guestId of chosenGuests) {
+    if (guestId === 'traveling_merchant') {
+      const pool = [
+        ...orderedBySeason.summer.slice(0, Math.max(10, Math.floor(orderedBySeason.summer.length * 0.5))),
+        ...orderedBySeason.spring.slice(Math.floor(orderedBySeason.spring.length * 0.6)),
+      ];
+      assignEvent(pickFreeDay(pool, 155), 'traveling_merchant', { preferClear: true, hourMode: 'midday' });
+    } else if (guestId === 'village_postman') {
+      const pool = [
+        ...orderedBySeason.spring.slice(Math.floor(orderedBySeason.spring.length * 0.25)),
+        ...orderedBySeason.summer.slice(0, Math.floor(orderedBySeason.summer.length * 0.35)),
+      ];
+      assignEvent(pickFreeDay(pool, 134), 'village_postman', { preferClear: true, hourMode: 'midday' });
+    } else if (guestId === 'meadow_painter') {
+      const pool = [
+        ...orderedBySeason.spring.slice(Math.floor(orderedBySeason.spring.length * 0.4)),
+        ...orderedBySeason.summer.slice(0, Math.floor(orderedBySeason.summer.length * 0.6)),
+      ].filter((i) => rawDays[i].weather === 'clear');
+      assignEvent(pickFreeDay(pool, 162), 'meadow_painter', { preferClear: true, hourMode: 'midday' });
+    } else if (guestId === 'woodland_herbalist') {
+      const pool = [
+        ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.6)),
+        ...orderedBySeason.spring.slice(0, Math.floor(orderedBySeason.spring.length * 0.5)),
+      ];
+      assignEvent(pickFreeDay(pool, 268), 'woodland_herbalist', { preferClear: true, hourMode: 'midday' });
+    } else if (guestId === 'hot_air_balloon') {
+      const pool = [
+        ...orderedBySeason.summer.slice(Math.floor(orderedBySeason.summer.length * 0.35)),
+        ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.4)),
+      ].filter((i) => rawDays[i].weather === 'clear');
+      assignEvent(pickFreeDay(pool, 224), 'hot_air_balloon', { preferClear: true, hourMode: 'midday' });
+    } else if (guestId === 'stargazer_visit') {
+      const pool = [
+        ...orderedBySeason.winter.slice(Math.floor(orderedBySeason.winter.length * 0.35)),
+        ...orderedBySeason.autumn.slice(Math.floor(orderedBySeason.autumn.length * 0.4)),
+      ].filter((i) => rawDays[i].weather === 'clear');
+      assignEvent(pickFreeDay(pool, 26), 'stargazer_visit', { preferClear: true, hourMode: 'twilight' });
+    }
+  }
+
+  for (const wildId of chosenWildlife) {
+    if (wildId === 'white_stag') {
+      const pool = [
+        ...orderedBySeason.winter.slice(0, Math.max(10, Math.floor(orderedBySeason.winter.length * 0.5))),
+        ...orderedBySeason.autumn.slice(Math.floor(orderedBySeason.autumn.length * 0.65)),
+      ];
+      assignEvent(pickFreeDay(pool, 342), 'white_stag', { preferClear: true, hourMode: 'midday' });
+    } else if (wildId === 'monarch_migration') {
+      const pool = [
+        ...orderedBySeason.summer.slice(Math.floor(orderedBySeason.summer.length * 0.65)),
+        ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.38)),
+      ];
+      assignEvent(pickFreeDay(pool, 248), 'monarch_migration', { preferClear: true, hourMode: 'midday' });
+    } else if (wildId === 'river_otters') {
+      const pool = [
+        ...orderedBySeason.spring.slice(Math.floor(orderedBySeason.spring.length * 0.3)),
+        ...orderedBySeason.summer.slice(0, Math.floor(orderedBySeason.summer.length * 0.5)),
+      ];
+      assignEvent(pickFreeDay(pool, 142), 'river_otters', { preferClear: true, hourMode: 'midday' });
+    } else if (wildId === 'wild_geese') {
+      const pool = orderedBySeason.autumn.slice(
+        Math.floor(orderedBySeason.autumn.length * 0.25),
+        Math.floor(orderedBySeason.autumn.length * 0.85)
+      );
+      assignEvent(pickFreeDay(pool, 294), 'wild_geese', { preferClear: true, hourMode: 'golden_dusk' });
+    }
+  }
+
+  milestones.sort((a, b) => a.dayOfYear - b.dayOfYear);
+  events.sort((a, b) => a.dayOfYear - b.dayOfYear);
+
+  let minDaylight = 24;
+  let maxDaylight = 0;
+  for (const d of rawDays) {
+    if (d.daylightHours < minDaylight) minDaylight = d.daylightHours;
+    if (d.daylightHours > maxDaylight) maxDaylight = d.daylightHours;
+  }
+
+  const result = {
+    seed: parcel.seed,
+    climateId: profile.id,
+    climateName: profile.name,
+    climateShort: profile.shortName,
+    isRare: profile.rare,
+    latitude,
+    latitudeLabel: `${Math.round(latitude)}°N`,
+    thermalLagDays,
+    coldestDay: Math.round(coldestDay),
+    peakWarmDay,
+    minDaylight: Number(minDaylight.toFixed(2)),
+    maxDaylight: Number(maxDaylight.toFixed(2)),
+    seasonCounts: {
+      spring: seasonIndices.spring.length,
+      summer: seasonIndices.summer.length,
+      autumn: seasonIndices.autumn.length,
+      winter: seasonIndices.winter.length,
+    },
+    milestones,
+    events,
+    signatureGuests: [...chosenGuests],
+    signatureWildlife: [...chosenWildlife],
+    days: rawDays,
+  };
+
+  almanacCache.set(parcel, result);
+  return result;
+}
+
+export { MONTH_NAMES, MONTH_STARTS, MONTH_LENGTHS };

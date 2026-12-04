@@ -1,0 +1,4656 @@
+/**
+ * Pure-code storybook homestead farmers & beekeepers for the Artazen Farm Atlas.
+ *
+ * Farmers stroll smoothly along real parcel paths and arched bridges, pause at
+ * scenic stops & work stations to water crops, tend hives, or carry harvests,
+ * and hold warm glowing brass lanterns during Moonlit Dusk.
+ */
+
+import { lerp } from '../core/geometry.js';
+
+/**
+ * Evaluates a farmer's live world position, facing direction, walking stride,
+ * and cozy tending state along their deterministic route.
+ */
+export function evaluateFarmerState(farmer, timeSec = 0) {
+  const pts = farmer.waypoints || [];
+  if (pts.length === 0) {
+    const p = farmer.home || [0, 0, 0];
+    return {
+      pos: [p[0], p[1], p[2] || 0],
+      facing: farmer.facing || 1,
+      backView: false,
+      walkCycle: 0,
+      speed: 0,
+      state: 'tending',
+      visible: true,
+      opacity: 1,
+      isBridge: false,
+      dwellProgress: 0.5,
+    };
+  }
+  if (pts.length === 1) {
+    const p = pts[0];
+    return {
+      pos: [p[0], p[1], p[2] || 0],
+      facing: farmer.facing || 1,
+      backView: false,
+      walkCycle: 0,
+      speed: 0,
+      state: 'tending',
+      visible: true,
+      opacity: 1,
+      isBridge: false,
+      dwellProgress: (Math.sin(timeSec * 1.1 + (farmer.phase || 0)) + 1) * 0.5,
+    };
+  }
+
+  // Build ping-pong timeline (forward leg -> dwell at destination -> return leg -> dwell at home)
+  const walkSpeed = farmer.walkSpeed || 1.12; // leisurely storybook stroll (m/s)
+  const dwellHome = farmer.dwellHome ?? 3.4;
+  const dwellDest = farmer.dwellDest ?? 3.8;
+
+  const segLens = [];
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(d);
+    totalDist += d;
+  }
+  const legSec = Math.max(2.0, totalDist / walkSpeed);
+  const cycleSec = dwellHome + legSec + dwellDest + legSec;
+  const phaseSec = ((farmer.phase || 0) * cycleSec) % cycleSec;
+  const t = (((timeSec + phaseSec) % cycleSec) + cycleSec) % cycleSec;
+
+  const sampleAlong = (distTarget, forward) => {
+    let rem = Math.max(0, Math.min(totalDist, distTarget));
+    let idx = 0;
+    while (idx < segLens.length - 1 && rem > segLens[idx]) {
+      rem -= segLens[idx];
+      idx++;
+    }
+    const len = segLens[idx] || 1;
+    const f = Math.max(0, Math.min(1, rem / len));
+    const a = pts[idx];
+    const b = pts[idx + 1];
+    const x = lerp(a[0], b[0], f);
+    const y = lerp(a[1], b[1], f);
+    const z = lerp(a[2] || 0, b[2] || 0, f);
+    const dx = forward ? b[0] - a[0] : a[0] - b[0];
+    const dy = forward ? b[1] - a[1] : a[1] - b[1];
+    const dLen = Math.hypot(dx, dy) || 1;
+    const ux = dx / dLen;
+    const uy = dy / dLen;
+    // Project horizontal & toward-camera motion under our locked 30° camera turn:
+    // +u (screen right) = 0.866*ux - 0.5*uy; +towardCamera = 0.5*ux + 0.866*uy
+    const screenDx = 0.866 * ux - 0.5 * uy;
+    const screenToward = 0.5 * ux + 0.866 * uy;
+    const facing = screenDx >= -0.02 ? 1 : -1;
+    const backView = screenToward < -0.58;
+    const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55));
+    const screenHeading = Math.atan2(screenToward, screenDx);
+    const isBridge = !!(a[3] || b[3] || z > 0.14);
+    return { pos: [x, y, z], facing, backView, profileAmt, screenHeading, isBridge };
+  };
+
+  if (t < dwellHome) {
+    if (farmer.entersHouse) {
+      const fadeSec = Math.min(0.9, dwellHome * 0.22);
+      if (t < fadeSec) {
+        // Stepping gracefully inside through the cottage doorway
+        const f = t / fadeSec;
+        const s = sampleAlong(Math.max(0, (1 - f) * 0.55), false);
+        return {
+          ...s,
+          walkCycle: timeSec * 5.5,
+          strideAmp: 0.75 * (1 - f * 0.5),
+          speed: walkSpeed * 0.6,
+          state: 'entering',
+          visible: true,
+          opacity: 1 - f,
+          dwellProgress: t / dwellHome,
+        };
+      }
+      if (t < dwellHome - fadeSec) {
+        // Cozy indoors inside the cottage!
+        const s = sampleAlong(0, true);
+        return {
+          ...s,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'indoors',
+          visible: false,
+          opacity: 0,
+          dwellProgress: t / dwellHome,
+        };
+      }
+      // Stepping cheerfully back out onto the path!
+      const f = (t - (dwellHome - fadeSec)) / fadeSec;
+      const s = sampleAlong(Math.min(totalDist, f * 0.55), true);
+      return {
+        ...s,
+        walkCycle: timeSec * 5.5,
+        strideAmp: 0.75 * Math.min(1, f * 1.4),
+        speed: walkSpeed * 0.6,
+        state: 'exiting',
+        visible: true,
+        opacity: f,
+        dwellProgress: t / dwellHome,
+      };
+    }
+    const s = sampleAlong(0, true);
+    return {
+      ...s,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'tending',
+      visible: true,
+      opacity: 1,
+      dwellProgress: t / dwellHome,
+    };
+  }
+  if (t < dwellHome + legSec) {
+    const p = (t - dwellHome) / legSec;
+    // Gentle ease-in/out near endpoints so starts & stops feel natural
+    const eased = p < 0.08 ? (p / 0.08) * (p / 0.08) * 0.08 : p > 0.92 ? 1 - ((1 - p) / 0.08) ** 2 * 0.08 : p;
+    const ramp = p < 0.09 ? p / 0.09 : p > 0.91 ? (1 - p) / 0.09 : 1;
+    const strideAmp = Math.sin(Math.max(0, Math.min(1, ramp)) * Math.PI * 0.5);
+    const dist = eased * totalDist;
+    const s = sampleAlong(dist, true);
+    return {
+      ...s,
+      walkCycle: timeSec * 7.2 + (farmer.phase || 0) * 11,
+      strideAmp,
+      speed: walkSpeed,
+      state: 'walking',
+      visible: true,
+      opacity: 1,
+      dwellProgress: 0,
+    };
+  }
+  if (t < dwellHome + legSec + dwellDest) {
+    const s = sampleAlong(totalDist, false);
+    return {
+      ...s,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'tending',
+      visible: true,
+      opacity: 1,
+      dwellProgress: (t - dwellHome - legSec) / dwellDest,
+    };
+  }
+  const p = (t - dwellHome - legSec - dwellDest) / legSec;
+  const eased = p < 0.08 ? (p / 0.08) * (p / 0.08) * 0.08 : p > 0.92 ? 1 - ((1 - p) / 0.08) ** 2 * 0.08 : p;
+  const ramp = p < 0.09 ? p / 0.09 : p > 0.91 ? (1 - p) / 0.09 : 1;
+  const strideAmp = Math.sin(Math.max(0, Math.min(1, ramp)) * Math.PI * 0.5);
+  const dist = (1 - eased) * totalDist;
+  const s = sampleAlong(dist, false);
+  return {
+    ...s,
+    walkCycle: timeSec * 7.2 + (farmer.phase || 0) * 11,
+    strideAmp,
+    speed: walkSpeed,
+    state: 'walking',
+    visible: true,
+    opacity: 1,
+    dwellProgress: 0,
+  };
+}
+
+// Per-parcel live polite-yielding simulation cache (keeps farmers from clipping on bridges & narrow lanes!)
+const farmerSimCache = new WeakMap();
+
+/**
+ * Evaluates all farmers on a parcel together with polite passing & single-file
+ * arched-bridge etiquette: if one farmer is crossing the bridge or approaching
+ * head-on on a narrow lane, the yielding farmer pauses calmly, turns to greet
+ * them, and resumes strolling once the way is clear!
+ */
+export function evaluateParcelFarmers(parcel, timeSec = 0) {
+  const farmers = parcel.farmers || [];
+  if (farmers.length === 0) return [];
+
+  let sim = farmerSimCache.get(parcel);
+  // Reset cleanly on first frame, rewind, or one-shot static export jump
+  if (!sim || sim.localTimes.length !== farmers.length || timeSec < sim.lastTime - 0.05 || timeSec - sim.lastTime > 1.5) {
+    sim = {
+      lastTime: timeSec,
+      localTimes: farmers.map(() => timeSec),
+      yielding: farmers.map(() => false),
+    };
+    farmerSimCache.set(parcel, sim);
+  }
+
+  const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
+  sim.lastTime = timeSec;
+
+  // Evaluate current positions & short lookahead (~1.0s) along each farmer's route
+  const cur = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i]));
+  const ahead = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i] + 1.05));
+
+  const nextYielding = farmers.map(() => false);
+  const greetTarget = farmers.map(() => null);
+
+  for (let i = 0; i < farmers.length; i++) {
+    if (!cur[i].visible || cur[i].state !== 'walking') continue;
+
+    for (let j = 0; j < farmers.length; j++) {
+      if (i === j || !cur[j].visible) continue;
+
+      const dNow = Math.hypot(cur[i].pos[0] - cur[j].pos[0], cur[i].pos[1] - cur[j].pos[1]);
+      const dAhead = Math.hypot(ahead[i].pos[0] - cur[j].pos[0], ahead[i].pos[1] - cur[j].pos[1]);
+
+      // Rule 1: Single-file arched bridge etiquette — wait politely at the bridge landing if someone is crossing!
+      if (cur[j].isBridge && !cur[i].isBridge && ahead[i].isBridge && dNow < 8.5) {
+        nextYielding[i] = true;
+        greetTarget[i] = cur[j].pos;
+        break;
+      }
+
+      // Rule 2: Narrow lane passing — strict antisymmetric priority guarantees zero deadlocks!
+      // Only a farmer NOT on the bridge yields to one on the bridge; otherwise strictly lower index (j < i) has priority.
+      const yieldDist = sim.yielding[i] ? 2.55 : 2.15;
+      const jHasPriority =
+        (cur[j].isBridge && !cur[i].isBridge) ||
+        (cur[j].isBridge === cur[i].isBridge && j < i);
+      if (jHasPriority && dNow < yieldDist && dAhead < dNow - 0.02) {
+        nextYielding[i] = true;
+        greetTarget[i] = cur[j].pos;
+        break;
+      }
+    }
+  }
+
+  // Advance local clocks (pausing smoothly for any yielding farmer!)
+  for (let i = 0; i < farmers.length; i++) {
+    sim.yielding[i] = nextYielding[i];
+    if (!nextYielding[i]) {
+      sim.localTimes[i] += dt;
+    }
+  }
+
+  return farmers.map((f, i) => {
+    const st = evaluateFarmerState(f, sim.localTimes[i]);
+    if (nextYielding[i]) {
+      // Face politely toward the passing farmer!
+      let facing = st.facing;
+      let backView = st.backView;
+      let profileAmt = st.profileAmt ?? 0.45;
+      if (greetTarget[i]) {
+        const dx = greetTarget[i][0] - st.pos[0];
+        const dy = greetTarget[i][1] - st.pos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        facing = screenDx >= 0 ? 1 : -1;
+        backView = screenToward < -0.58;
+        profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55));
+      }
+      return {
+        ...st,
+        facing,
+        backView,
+        profileAmt,
+        strideAmp: 0,
+        walkCycle: 0,
+        speed: 0,
+        state: 'yielding',
+      };
+    }
+    return st;
+  });
+}
+
+const STEWARD_OUTFITS = [
+  // 0: Classic Indigo Overalls + Warm Cream Shirt + Terracotta Ribbon
+  { shirt: '#f4ead2', overalls: '#486a8a', overallsDark: '#314961', ribbon: '#c7593d', scarf: '#d46848', skin: '#f0c49b' },
+  // 1: Forest Sage Overalls + Buttercup Shirt + Burgundy Ribbon
+  { shirt: '#f5df9c', overalls: '#527352', overallsDark: '#385238', ribbon: '#9e4444', scarf: '#c95c4b', skin: '#dca276' },
+  // 2: Warm Russet Apron + Soft Linen Shirt + Slate Ribbon
+  { shirt: '#f2efe6', overalls: '#9e5a3b', overallsDark: '#733e26', ribbon: '#4f6d82', scarf: '#5d8068', skin: '#b57b52' },
+  // 3: Slate Denim Overalls + Coral Check Shirt + Sunflower Ribbon
+  { shirt: '#ecc1a1', overalls: '#56697a', overallsDark: '#3b4a57', ribbon: '#d99e32', scarf: '#d48d36', skin: '#f5cfa8' },
+  // 4: Plum Berry Overalls + Ivory Linen Shirt + Pine Ribbon
+  { shirt: '#faf2e1', overalls: '#78445c', overallsDark: '#522b3d', ribbon: '#4b7a5a', scarf: '#d99b38', skin: '#8f5d3e' },
+  // 5: Ochre Corduroy Overalls + Chambray Shirt + Crimson Ribbon
+  { shirt: '#bcd2e3', overalls: '#a87638', overallsDark: '#7a5222', ribbon: '#ba3f38', scarf: '#486a8a', skin: '#e6b187' },
+];
+
+const BEEKEEPER_OUTFITS = [
+  // 0: Classic Cream Apiary Smock + Slate Ribbon
+  {
+    smock: '#f4eedd',
+    smockShade: '#dcd3bd',
+    gloves: '#9e7045',
+    boots: '#473325',
+    hat: '#e6c57a',
+    hatShade: '#c29b4e',
+    ribbon: '#4d6f8a',
+    veil: 'rgba(232, 240, 244, 0.72)',
+  },
+  // 1: Warm Honey-Sage Linen Smock + Terracotta Ribbon
+  {
+    smock: '#e6ebd9',
+    smockShade: '#c7d1b6',
+    gloves: '#8c5e3a',
+    boots: '#3d2c20',
+    hat: '#deb566',
+    hatShade: '#b58a3d',
+    ribbon: '#c45b41',
+    veil: 'rgba(236, 242, 236, 0.72)',
+  },
+];
+
+const GARDENER_OUTFITS = [
+  // 0: Classic Moss Overalls + Botanical Teal Bandana + Flowing Chestnut Curls + Burgundy Boots
+  {
+    skin: '#e09a63',
+    skinShade: '#c77d48',
+    hairDark: '#3f1c10',
+    hair: '#612f1c',
+    hairHi: '#8a482d',
+    bandana: '#1c7c73',
+    bandanaDark: '#125952',
+    bandanaLeaf: '#e5e9c3',
+    shirt: '#faefd4',
+    shirtShade: '#e3d1ab',
+    overalls: '#87a34b',
+    overallsDark: '#6b8537',
+    cuff: '#ebdab4',
+    patch: '#e3b366',
+    boot: '#963432',
+    bootDark: '#6e2321',
+    can: '#5ea4dc',
+    canHi: '#8ac5f2',
+  },
+  // 1: Indigo Denim Overalls + Berry Botanical Bandana + Honey-Auburn Long Curls + Chestnut Boots
+  {
+    skin: '#edc09a',
+    skinShade: '#d4a077',
+    hairDark: '#542c16',
+    hair: '#874b24',
+    hairHi: '#b36b37',
+    bandana: '#a83c54',
+    bandanaDark: '#7a2538',
+    bandanaLeaf: '#f7e5c8',
+    shirt: '#fff7e8',
+    shirtShade: '#e8d8bd',
+    overalls: '#527394',
+    overallsDark: '#3a5570',
+    cuff: '#e8dec8',
+    patch: '#d9a45b',
+    boot: '#7a4a2b',
+    bootDark: '#57331c',
+    can: '#d97e54',
+    canHi: '#f0a681',
+  },
+  // 2: Forest Sage Overalls + Sunflower-Gold Bandana + Espresso Long Curls + Plum Boots
+  {
+    skin: '#b8784d',
+    skinShade: '#965c37',
+    hairDark: '#1f120d',
+    hair: '#382017',
+    hairHi: '#5c3728',
+    bandana: '#d49a2a',
+    bandanaDark: '#a17016',
+    bandanaLeaf: '#fff3cf',
+    shirt: '#f7ead0',
+    shirtShade: '#dec9a4',
+    overalls: '#5d8259',
+    overallsDark: '#42613f',
+    cuff: '#ede0c2',
+    patch: '#d9a862',
+    boot: '#6e3447',
+    bootDark: '#4d202f',
+    can: '#66a89a',
+    canHi: '#93cfc2',
+  },
+  // 3: Terracotta Overalls + Lavender Bandana + Golden-Blonde Curls + Walnut Boots
+  {
+    skin: '#f5cfa8',
+    skinShade: '#dead82',
+    hairDark: '#8c6224',
+    hair: '#c79642',
+    hairHi: '#e6ba65',
+    bandana: '#7c5fa3',
+    bandanaDark: '#593e7d',
+    bandanaLeaf: '#f5e8ff',
+    shirt: '#fff9eb',
+    shirtShade: '#e8ddca',
+    overalls: '#b86246',
+    overallsDark: '#8a432c',
+    cuff: '#f2e4cc',
+    patch: '#e8c468',
+    boot: '#5c3c26',
+    bootDark: '#3d2616',
+    can: '#7098c9',
+    canHi: '#9bbde6',
+  },
+  // 4: Slate Teal Overalls + Rosehip Bandana + Jet-Black Curls + Ochre Boots
+  {
+    skin: '#94603e',
+    skinShade: '#73472b',
+    hairDark: '#121014',
+    hair: '#242029',
+    hairHi: '#423c4a',
+    bandana: '#d1566a',
+    bandanaDark: '#9e3547',
+    bandanaLeaf: '#ffe6ea',
+    shirt: '#faeed4',
+    shirtShade: '#e0cfa9',
+    overalls: '#43737a',
+    overallsDark: '#2c5257',
+    cuff: '#ebdec0',
+    patch: '#d99e4c',
+    boot: '#9c672b',
+    bootDark: '#6e4518',
+    can: '#e3a642',
+    canHi: '#f5c573',
+  },
+];
+
+/**
+ * Shared held gardening prop renderer matching our cohesive Artazen chibi farmer weight!
+ */
+function drawGardenerProp(ctx, u, lw, ink, outfit, palette, opts) {
+  const { carryLantern, tool, crateKind, walking, timeSec, phase } = opts;
+  if (carryLantern) {
+    // Warm glowing brass dusk lantern
+    ctx.strokeStyle = '#5c4324';
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(0, u * 0.4, u * 1.2, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#ffe58f';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.4, u * 0.8, u * 2.8, u * 3.3, u * 0.6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#8c6230';
+    ctx.fillRect(-u * 1.7, u * 0.4, u * 3.4, u * 0.75);
+    ctx.fillRect(-u * 1.6, u * 3.8, u * 3.2, u * 0.7);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, u * 2.3, u * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (tool === 'flower_bouquet') {
+    // Fresh garden bouquet wrapped in kraft paper
+    ctx.rotate(-0.2);
+    ctx.fillStyle = '#d9b580';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.0, u * 2.6);
+    ctx.lineTo(u * 1.0, u * 2.6);
+    ctx.lineTo(u * 2.1, -u * 0.5);
+    ctx.lineTo(-u * 2.1, -u * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#5d8f44';
+    ctx.beginPath();
+    ctx.ellipse(0, -u * 0.8, u * 2.3, u * 1.05, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    for (const [fx, fy, fc] of [
+      [-u * 1.2, -u * 1.4, '#f26d6b'],
+      [u * 0.0, -u * 2.0, '#f5c542'],
+      [u * 1.3, -u * 1.3, '#a27fd9'],
+    ]) {
+      ctx.fillStyle = fc;
+      ctx.beginPath();
+      ctx.arc(fx, fy, u * 1.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (tool === 'harvest_basket') {
+    // Woven wicker harvest basket brimming with farm-matched produce
+    ctx.fillStyle = '#c99754';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.2, u * 0.5);
+    ctx.lineTo(u * 2.2, u * 0.5);
+    ctx.lineTo(u * 1.6, u * 3.5);
+    ctx.lineTo(-u * 1.6, u * 3.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    const cargoColor =
+      crateKind === 'pumpkins'
+        ? '#e87e2e'
+        : crateKind === 'mushrooms'
+        ? '#d14334'
+        : crateKind === 'grapes'
+        ? '#6a4182'
+        : crateKind === 'flowers'
+        ? '#e85d7a'
+        : '#d64538';
+    ctx.fillStyle = cargoColor;
+    for (const [cx, cy] of [[-u * 1.0, u * 0.2], [u * 0.1, -u * 0.2], [u * 1.1, u * 0.2]]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, u * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (tool === 'milk_pail') {
+    ctx.fillStyle = '#cfd9de';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.7, u * 0.4);
+    ctx.lineTo(u * 1.7, u * 0.4);
+    ctx.lineTo(u * 1.35, u * 3.8);
+    ctx.lineTo(-u * 1.35, u * 3.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff9eb';
+    ctx.beginPath();
+    ctx.ellipse(0, u * 0.5, u * 1.5, u * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Cheerful sky-blue watering can tipping gently with droplets when pausing!
+    const tilt = !walking ? 0.34 + Math.sin(timeSec * 3.2 + phase) * 0.08 : 0;
+    ctx.rotate(tilt);
+    ctx.fillStyle = outfit.can;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.8, u * 0.4, u * 3.4, u * 3.0, u * 0.65);
+    ctx.fill();
+    ctx.stroke();
+    // Subtle sunlit highlight band
+    ctx.fillStyle = outfit.canHi;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.25, u * 0.85, u * 0.85, u * 2.0, u * 0.35);
+    ctx.fill();
+    // Spout
+    ctx.fillStyle = outfit.can;
+    ctx.lineWidth = Math.min(lw * 0.68, u * 0.58);
+    ctx.beginPath();
+    ctx.moveTo(u * 1.4, u * 2.5);
+    ctx.lineTo(u * 4.0, u * 0.6);
+    ctx.lineTo(u * 3.45, -u * 0.1);
+    ctx.lineTo(u * 1.15, u * 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (!walking) {
+      ctx.save();
+      const baseAlpha = ctx.globalAlpha;
+      ctx.fillStyle = palette.rippleBright || '#a8e4ff';
+      for (let d = 0; d < 3; d++) {
+        const cyc = (timeSec * 2.6 + d * 0.33) % 1;
+        ctx.globalAlpha = baseAlpha * Math.sin(cyc * Math.PI) * 0.88;
+        ctx.beginPath();
+        ctx.arc(u * (4.2 + cyc * 2.4), u * (0.9 + cyc * 3.6), u * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+}
+
+/**
+ * Draws the Meadow Gardener (`farmer_gardener`) in our exact unified Artazen
+ * chibi storybook style (matching Homestead Farmer & Apiary Beekeeper proportions,
+ * bold graphic ink weight & charming simplicity) while preserving all of her
+ * signature personality: flowing scalloped curls, botanical teal bandana & bow,
+ * moss-green overalls with daisy pin & tan patch, burgundy boots, and 4 angles!
+ */
+function drawGardenerGirl(ctx, sx, sy, scale, palette, opts) {
+  const {
+    facing = 1,
+    backView = false,
+    variant = 0,
+    tool = 'watering_can',
+    crateKind = 'flowers',
+    walkCycle = 0,
+    state = 'walking',
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    forceLantern = false,
+    opacity = 1,
+  } = opts;
+
+  const ink = palette.ink;
+  const u = scale * 0.056 * (0.90 + 0.10 * opacity); // exact same 1.48m scale as Homestead Farmer & Beekeeper!
+  const walking = state === 'walking' || state === 'entering' || state === 'exiting';
+  const yielding = state === 'yielding';
+  const stride = walking ? Math.sin(walkCycle) : 0;
+  const bob = walking
+    ? Math.abs(Math.cos(walkCycle)) * u * 1.15
+    : Math.sin(timeSec * 2.2 + phase * 7) * u * 0.35;
+  const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.4 + phase * 5) * 0.07 + 0.06 : 0;
+  const hairSway = walking
+    ? Math.sin(walkCycle - 0.5) * 0.085
+    : Math.sin(timeSec * 1.9 + phase * 5) * 0.032;
+  const carryLantern = night || forceLantern;
+  const blinkCycle = ((timeSec + phase * 11.7) % 4.1 + 4.1) % 4.1;
+  const blinking = blinkCycle < 0.14;
+
+  const lw = Math.max(1.05, u * 0.95); // exact same cohesive ink weight as Homestead Farmer & Beekeeper!
+  const outfit = GARDENER_OUTFITS[Math.abs(variant) % GARDENER_OUTFITS.length];
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.translate(sx, sy);
+
+  // Soft warm dusk lantern pool on the path ground beneath her
+  if (carryLantern) {
+    const glowR = u * 18;
+    const grd = ctx.createRadialGradient(facing * u * 3.5, -u * 1, 1, facing * u * 3.5, -u * 1, glowR);
+    grd.addColorStop(0, 'rgba(255, 224, 138, 0.34)');
+    grd.addColorStop(0.55, 'rgba(255, 198, 96, 0.14)');
+    grd.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.ellipse(facing * u * 3.5, -u * 0.5, glowR, glowR * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground contact shadow (matches other farmers!)
+  ctx.fillStyle = palette.shadow;
+  ctx.beginPath();
+  ctx.ellipse(u * 0.8, u * 0.7, u * 5.8, u * 2.7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ---- 1. Chunky Burgundy Stepping Boots ----
+  const bootBackX = -u * 1.9 - stride * u * 2.3;
+  const bootBackY = -u * 1.1 - Math.max(0, -stride) * u * 1.1;
+  const bootFrontX = u * 1.7 + stride * u * 2.3;
+  const bootFrontY = -u * 0.9 - Math.max(0, stride) * u * 1.1;
+
+  for (const [bx, by, shade] of [
+    [bootBackX, bootBackY, outfit.bootDark],
+    [bootFrontX, bootFrontY, outfit.boot],
+  ]) {
+    ctx.fillStyle = shade;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(bx + u * 0.4, by, u * 2.1, u * 1.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ---- 2. Torso, Cream Shirt & Moss-Green Overalls ----
+  ctx.save();
+  ctx.translate(0, -u * 3.2 - bob);
+  ctx.rotate(tendLean);
+
+  const headY = -u * 13.6;
+
+  // Flowing scalloped curly chestnut hair BEHIND torso in Front-3/4 view!
+  if (!backView) {
+    ctx.save();
+    ctx.translate(-u * 1.6, headY + u * 1.0);
+    ctx.rotate(hairSway);
+    ctx.fillStyle = outfit.hair;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.2, -u * 3.8);
+    ctx.bezierCurveTo(-u * 5.2, -u * 2.6, -u * 6.0, u * 0.6, -u * 4.6, u * 2.6);
+    ctx.bezierCurveTo(-u * 6.0, u * 4.4, -u * 5.2, u * 7.6, -u * 2.6, u * 8.4);
+    ctx.bezierCurveTo(-u * 0.8, u * 9.5, u * 1.8, u * 8.6, u * 2.4, u * 6.4);
+    ctx.bezierCurveTo(u * 3.6, u * 4.6, u * 3.4, u * 0.8, u * 1.8, -u * 3.0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Single clean auburn curl highlight arc
+    ctx.strokeStyle = outfit.hairHi;
+    ctx.lineWidth = Math.max(0.85, lw * 0.72);
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.4, u * 0.8);
+    ctx.quadraticCurveTo(-u * 4.4, u * 3.4, -u * 2.6, u * 5.4);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Far/Back arms: in backView draw BOTH arms cleanly tucked beside her shoulders BEFORE the back hair curtain!
+  const farArmSwing = backView
+    ? walking
+      ? stride * 0.30
+      : Math.sin(timeSec * 2.8 + phase * 4) * 0.14
+    : yielding
+    ? -2.1 + Math.sin(timeSec * 6.5) * 0.25
+    : walking
+    ? -stride * 0.35
+    : -0.15;
+
+  if (backView) {
+    // Left (non-tool) arm tucked naturally beside her left shoulder/hip, peeking cleanly from behind her curls
+    const leftSwing = yielding
+      ? -2.1 + Math.sin(timeSec * 6.5) * 0.25
+      : walking
+      ? -stride * 0.30
+      : 0.12;
+    ctx.save();
+    ctx.translate(-u * 3.8, -u * 6.6);
+    ctx.rotate(leftSwing);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = u * 2.4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-u * 1.5, u * 3.4);
+    ctx.stroke();
+    ctx.strokeStyle = outfit.shirt;
+    ctx.lineWidth = u * 1.3;
+    ctx.stroke();
+    ctx.fillStyle = outfit.skin;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(-u * 1.65, u * 3.6, u * 1.05, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Right (tool) arm reaching cleanly out beside her right hip so her watering can/bouquet clears her hair!
+    ctx.save();
+    ctx.translate(u * 3.9, -u * 6.6);
+    ctx.rotate(farArmSwing);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = u * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(u * 2.1, u * 3.4);
+    ctx.stroke();
+    ctx.strokeStyle = outfit.shirtShade;
+    ctx.lineWidth = u * 1.35;
+    ctx.stroke();
+    ctx.fillStyle = outfit.skinShade;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(u * 2.3, u * 3.6, u * 1.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.translate(u * 2.6, u * 4.2);
+    drawGardenerProp(ctx, u, lw, ink, outfit, palette, {
+      carryLantern,
+      tool,
+      crateKind,
+      walking,
+      timeSec,
+      phase,
+    });
+    ctx.restore();
+  } else {
+    ctx.save();
+    ctx.translate(-u * 3.2, -u * 6.5);
+    ctx.rotate(farArmSwing);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = u * 2.4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-u * 1.6, u * 4.0);
+    ctx.stroke();
+    ctx.strokeStyle = outfit.shirt;
+    ctx.lineWidth = u * 1.3;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Main rounded chibi body silhouette (matches Homestead Farmer & Beekeeper!)
+  ctx.fillStyle = outfit.shirt;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-u * 4.5, -u * 9.8, u * 9.0, u * 9.2, u * 3.4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Moss-green gardening overalls (clipped cleanly into rounded body!)
+  ctx.fillStyle = outfit.overalls;
+  ctx.beginPath();
+  ctx.roundRect(-u * 4.3, -u * 6.4, u * 8.6, u * 5.7, [u * 1.0, u * 1.0, u * 2.8, u * 2.8]);
+  ctx.fill();
+
+  if (backView) {
+    // Classic crisscrossed X-back overall straps!
+    ctx.strokeStyle = outfit.overallsDark;
+    ctx.lineWidth = u * 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.4, -u * 9.3);
+    ctx.lineTo(u * 2.0, -u * 6.1);
+    ctx.moveTo(u * 2.4, -u * 9.3);
+    ctx.lineTo(-u * 2.0, -u * 6.1);
+    ctx.stroke();
+  } else {
+    // Front bib panel + sturdy shoulder straps
+    ctx.fillRect(-u * 2.6, -u * 8.4, u * 5.2, u * 2.6);
+    ctx.fillStyle = outfit.overallsDark;
+    ctx.fillRect(-u * 2.8, -u * 9.5, u * 1.15, u * 2.2);
+    ctx.fillRect(u * 1.65, -u * 9.5, u * 1.15, u * 2.2);
+    // Warm tan overall knee/hem patch
+    ctx.fillStyle = outfit.patch;
+    ctx.beginPath();
+    ctx.roundRect(u * 1.1, -u * 3.5, u * 2.2, u * 1.8, u * 0.4);
+    ctx.fill();
+    // Gleaming brass overall buttons
+    ctx.fillStyle = '#f0cc68';
+    ctx.beginPath();
+    ctx.arc(-u * 2.1, -u * 7.5, u * 0.55, 0, Math.PI * 2);
+    ctx.arc(u * 2.1, -u * 7.5, u * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    // Signature tiny white-and-gold daisy pin on the bib!
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, -u * 6.6, u * 0.88, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f2c84b';
+    ctx.beginPath();
+    ctx.arc(0, -u * 6.6, u * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Rolled cream cuff band along lower overall hem + crisp unified outer body outline!
+  ctx.fillStyle = outfit.cuff;
+  ctx.beginPath();
+  ctx.roundRect(-u * 3.5, -u * 1.65, u * 7.0, u * 1.0, u * 0.45);
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.roundRect(-u * 4.4, -u * 9.8, u * 8.8, u * 9.2, u * 3.4);
+  ctx.stroke();
+
+  // ---- 3. Round Storybook Head, Botanical Bandana & Cascading Curly Hair ----
+  ctx.fillStyle = outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(0, headY, u * 4.0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (backView) {
+    // Full cascading curly chestnut hair covering back of head & shoulders!
+    ctx.save();
+    ctx.translate(0, headY + u * 0.6);
+    ctx.rotate(hairSway);
+    ctx.fillStyle = outfit.hair;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.8, -u * 2.4);
+    ctx.bezierCurveTo(-u * 5.6, -u * 0.2, -u * 5.6, u * 3.2, -u * 4.2, u * 5.2);
+    ctx.bezierCurveTo(-u * 5.0, u * 7.4, -u * 2.6, u * 9.4, 0, u * 8.8);
+    ctx.bezierCurveTo(u * 2.6, u * 9.4, u * 5.0, u * 7.4, u * 4.2, u * 5.2);
+    ctx.bezierCurveTo(u * 5.6, u * 3.2, u * 5.6, -u * 0.2, u * 3.8, -u * 2.4);
+    ctx.bezierCurveTo(u * 2.4, -u * 4.8, -u * 2.4, -u * 4.8, -u * 3.8, -u * 2.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Two gentle glossy auburn curl waves
+    ctx.strokeStyle = outfit.hairHi;
+    ctx.lineWidth = Math.max(0.85, lw * 0.72);
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.4, u * 0.8);
+    ctx.quadraticCurveTo(-u * 3.2, u * 3.6, -u * 1.4, u * 5.6);
+    ctx.moveTo(u * 1.8, u * 1.0);
+    ctx.quadraticCurveTo(u * 2.6, u * 3.8, u * 1.0, u * 5.8);
+    ctx.stroke();
+    ctx.restore();
+
+    // Signature botanical teal bandana crown + prominent tied back bow!
+    ctx.fillStyle = outfit.bandana;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 0.6, u * 4.15, Math.PI * 1.04, -Math.PI * 0.04);
+    ctx.quadraticCurveTo(0, headY - u * 0.2, -u * 4.1, headY - u * 1.0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Cream botanical accent curve across bandana crown
+    ctx.strokeStyle = outfit.bandanaLeaf;
+    ctx.lineWidth = Math.max(0.9, u * 0.65);
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 0.8, u * 2.95, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+    // Perky tied bandana bow & tails at back of crown
+    ctx.save();
+    ctx.translate(-u * 0.6, headY - u * 1.0);
+    ctx.rotate(hairSway * 1.1);
+    ctx.fillStyle = outfit.bandana;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    // Fluttering ribbon tails
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.4, u * 0.3);
+    ctx.lineTo(-u * 2.6, u * 3.4);
+    ctx.lineTo(-u * 0.8, u * 3.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(u * 0.4, u * 0.3);
+    ctx.lineTo(u * 2.2, u * 3.4);
+    ctx.lineTo(u * 0.6, u * 3.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Twin bow loops + knot
+    ctx.beginPath();
+    ctx.ellipse(-u * 1.5, 0, u * 1.45, u * 0.85, -0.25, 0, Math.PI * 2);
+    ctx.ellipse(u * 1.5, 0, u * 1.45, u * 0.85, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = outfit.bandanaDark;
+    ctx.beginPath();
+    ctx.arc(0, 0, u * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    // Expressive simple storybook face (matches Homestead Farmer dot-eyes + blush + gentle blink!)
+    if (blinking) {
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.85;
+      ctx.beginPath();
+      ctx.arc(u * 1.2, headY + u * 0.1, u * 0.65, 0.15, Math.PI - 0.15);
+      ctx.moveTo(u * 2.4, headY + u * 0.1);
+      ctx.arc(u * 3.0, headY + u * 0.1, u * 0.6, 0.15, Math.PI - 0.15);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(u * 1.2, headY + u * 0.1, u * 0.62, 0, Math.PI * 2);
+      ctx.arc(u * 3.0, headY + u * 0.1, u * 0.58, 0, Math.PI * 2);
+      ctx.fill();
+      // Tiny white sparkle dot inside each eye
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(u * 1.38, headY - u * 0.1, u * 0.22, 0, Math.PI * 2);
+      ctx.arc(u * 3.16, headY - u * 0.1, u * 0.20, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Rosy coral cheek blush & sweet little smile
+    ctx.fillStyle = 'rgba(224, 118, 108, 0.52)';
+    ctx.beginPath();
+    ctx.ellipse(u * 0.5, headY + u * 1.25, u * 0.9, u * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#6e321e';
+    ctx.lineWidth = lw * 0.42;
+    ctx.beginPath();
+    ctx.arc(u * 2.05, headY + u * 1.18, u * 0.78, 0.22, Math.PI * 0.78);
+    ctx.stroke();
+
+    // Soft curved chestnut front bangs framing her forehead
+    ctx.fillStyle = outfit.hair;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 0.35, u * 4.1, Math.PI * 0.92, Math.PI * 1.92);
+    ctx.quadraticCurveTo(u * 1.4, headY - u * 1.35, -u * 2.2, headY - u * 0.85);
+    ctx.quadraticCurveTo(-u * 3.8, headY + u * 0.4, -u * 3.9, headY + u * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Perky tied bandana knot & fluttering ribbon tails at back-left of her head!
+    ctx.save();
+    ctx.translate(-u * 3.5, headY - u * 2.1);
+    ctx.rotate(hairSway * 1.15);
+    ctx.fillStyle = outfit.bandanaDark;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.ellipse(-u * 1.4, -u * 0.5, u * 1.5, u * 0.8, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = outfit.bandana;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-u * 2.2, u * 0.6, -u * 3.1, u * 2.2);
+    ctx.quadraticCurveTo(-u * 1.4, u * 2.2, -u * 0.2, u * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Signature botanical teal bandana cap across crown with crisp cream vine stripe!
+    ctx.fillStyle = outfit.bandana;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 0.8, u * 4.15, Math.PI * 1.08, Math.PI * 1.94);
+    ctx.quadraticCurveTo(u * 0.4, headY - u * 2.8, -u * 3.95, headY - u * 1.65);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = outfit.bandanaLeaf;
+    ctx.lineWidth = Math.max(0.9, u * 0.65);
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 1.0, u * 3.05, Math.PI * 1.2, Math.PI * 1.82);
+    ctx.stroke();
+  }
+
+  // ---- 4. Near/Front Arm + Held Gardening Tool (backView arms already tucked naturally behind her hair!) ----
+  if (!backView) {
+    const armSwing = walking ? stride * 0.34 : Math.sin(timeSec * 2.8 + phase * 4) * 0.18;
+    ctx.save();
+    ctx.translate(u * 3.0, -u * 6.6);
+    ctx.rotate(armSwing);
+
+    // Rounded cream sleeve (matches Homestead Farmer & Beekeeper!)
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = u * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(u * 2.4, u * 3.6);
+    ctx.stroke();
+    ctx.strokeStyle = outfit.shirt;
+    ctx.lineWidth = u * 1.35;
+    ctx.stroke();
+    // Warm round hand
+    ctx.fillStyle = outfit.skin;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(u * 2.6, u * 3.8, u * 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Held gardening prop right in hand!
+    ctx.translate(u * 2.8, u * 4.4);
+    drawGardenerProp(ctx, u, lw, ink, outfit, palette, {
+      carryLantern,
+      tool,
+      crateKind,
+      walking,
+      timeSec,
+      phase,
+    });
+    ctx.restore();
+  }
+
+  ctx.restore(); // end torso
+  ctx.restore(); // end gardener girl
+}
+
+const HAND_OUTFITS = [
+  // 0: Barn Crimson Plaid Flannel + Indigo Denim + Walnut Wool Cap
+  {
+    shirt: '#c44638',
+    shirtCheck: '#8c2820',
+    overalls: '#3d5a78',
+    overallsDark: '#293e54',
+    cap: '#6b4d35',
+    capDark: '#4a3322',
+    hair: '#4a2e1d',
+    skin: '#ebb88d',
+    boot: '#47301e',
+    bootDark: '#301f13',
+  },
+  // 1: Orchard Ochre Flannel + Olive Canvas + Slate Cap
+  {
+    shirt: '#d99834',
+    shirtCheck: '#9e6519',
+    overalls: '#5a6e47',
+    overallsDark: '#3f4f31',
+    cap: '#48596b',
+    capDark: '#313d4a',
+    hair: '#2b1b12',
+    skin: '#c4865a',
+    boot: '#523422',
+    bootDark: '#382216',
+  },
+  // 2: Timber Slate Flannel + Russet Overalls + Pine Wool Cap
+  {
+    shirt: '#4d708c',
+    shirtCheck: '#314c63',
+    overalls: '#8c5438',
+    overallsDark: '#633822',
+    cap: '#3d634a',
+    capDark: '#284532',
+    hair: '#784624',
+    skin: '#f2c8a2',
+    boot: '#3d281c',
+    bootDark: '#291a12',
+  },
+  // 3: Forest Green Plaid + Walnut Canvas + Crimson Cap
+  {
+    shirt: '#467854',
+    shirtCheck: '#2c5237',
+    overalls: '#75563b',
+    overallsDark: '#523a25',
+    cap: '#8f3b38',
+    capDark: '#632422',
+    hair: '#1e1612',
+    skin: '#966240',
+    boot: '#3b271a',
+    bootDark: '#26180f',
+  },
+  // 4: Cream & Berry Check + Charcoal Denim + Mustard Cap
+  {
+    shirt: '#e8d8bd',
+    shirtCheck: '#a8475a',
+    overalls: '#434c57',
+    overallsDark: '#2c333b',
+    cap: '#c48d33',
+    capDark: '#8f621b',
+    hair: '#9c6830',
+    skin: '#f0c49b',
+    boot: '#4f3524',
+    bootDark: '#362216',
+  },
+];
+
+const SHEPHERD_OUTFITS = [
+  // 0: Heather Oatmeal Poncho + Sage Scarf + Chestnut Ranger Hat
+  {
+    tunic: '#f2ead8',
+    poncho: '#c9bba0',
+    ponchoTrim: '#78694e',
+    scarf: '#5d8a68',
+    hat: '#6b4d38',
+    hatBand: '#d49a35',
+    flower: '#f2c94c',
+    hair: '#5c3822',
+    skin: '#e8b68c',
+    boot: '#543825',
+    bootDark: '#382417',
+  },
+  // 1: Berry Forager Poncho + Cream Scarf + Slate Ranger Hat
+  {
+    tunic: '#f7efd9',
+    poncho: '#8c435a',
+    ponchoTrim: '#5c2638',
+    scarf: '#ebdbb7',
+    hat: '#46525e',
+    hatBand: '#c95c4b',
+    flower: '#f7a1b8',
+    hair: '#2b1b14',
+    skin: '#bd8057',
+    boot: '#472c21',
+    bootDark: '#301d15',
+  },
+  // 2: Autumn Rust Poncho + Pine Scarf + Moss Ranger Hat
+  {
+    tunic: '#f5ead0',
+    poncho: '#ba6338',
+    ponchoTrim: '#803d1d',
+    scarf: '#3b6b56',
+    hat: '#4d5c3b',
+    hatBand: '#e6b84c',
+    flower: '#fff5d6',
+    hair: '#874f26',
+    skin: '#f2caa4',
+    boot: '#4f3520',
+    bootDark: '#362314',
+  },
+  // 3: Midnight Indigo Cloak + Gold Scarf + Walnut Ranger Hat
+  {
+    tunic: '#ebe4d3',
+    poncho: '#3d5575',
+    ponchoTrim: '#263852',
+    scarf: '#deaa3c',
+    hat: '#5c422c',
+    hatBand: '#d96b4e',
+    flower: '#a8d5f5',
+    hair: '#1f1614',
+    skin: '#8c593c',
+    boot: '#3d281c',
+    bootDark: '#261810',
+  },
+  // 4: Meadow Sage Poncho + Coral Scarf + Straw Ranger Hat
+  {
+    tunic: '#faf2de',
+    poncho: '#6f9468',
+    ponchoTrim: '#486942',
+    scarf: '#d96c59',
+    hat: '#c9a66b',
+    hatBand: '#4b6e56',
+    flower: '#f78fa7',
+    hair: '#b37a3b',
+    skin: '#f5cfa8',
+    boot: '#61422a',
+    bootDark: '#422c1b',
+  },
+];
+
+/**
+ * Draws the Barn & Orchard Hand (`farmer_hand`) in rugged flannel, denim overalls,
+ * flat wool work cap, and carrying a wooden pitchfork, harvest crate, or dusk lantern!
+ */
+function drawFarmHand(ctx, sx, sy, scale, palette, opts) {
+  const {
+    facing = 1,
+    backView = false,
+    variant = 0,
+    tool = 'pitchfork',
+    crateKind = 'apples',
+    walkCycle = 0,
+    state = 'walking',
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    forceLantern = false,
+    opacity = 1,
+  } = opts;
+
+  const ink = palette.ink;
+  const u = scale * 0.056 * (0.90 + 0.10 * opacity);
+  const walking = state === 'walking' || state === 'entering' || state === 'exiting';
+  const yielding = state === 'yielding';
+  const stride = walking ? Math.sin(walkCycle) : 0;
+  const bob = walking ? Math.abs(Math.cos(walkCycle)) * u * 1.15 : Math.sin(timeSec * 2.1 + phase * 7) * u * 0.32;
+  const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.2 + phase * 5) * 0.06 + 0.05 : 0;
+  const carryLantern = night || forceLantern;
+  const lw = Math.max(1.05, u * 0.95);
+  const outfit = HAND_OUTFITS[Math.abs(variant) % HAND_OUTFITS.length];
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.translate(sx, sy);
+
+  if (carryLantern) {
+    const glowR = u * 18;
+    const grd = ctx.createRadialGradient(facing * u * 3.5, -u * 1, 1, facing * u * 3.5, -u * 1, glowR);
+    grd.addColorStop(0, 'rgba(255, 224, 138, 0.34)');
+    grd.addColorStop(0.55, 'rgba(255, 198, 96, 0.14)');
+    grd.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.ellipse(facing * u * 3.5, -u * 0.5, glowR, glowR * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground contact shadow
+  ctx.fillStyle = palette.shadow;
+  ctx.beginPath();
+  ctx.ellipse(u * 0.8, u * 0.7, u * 5.9, u * 2.7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ---- 1. Rugged Work Boots ----
+  const bootBackX = -u * 2.0 - stride * u * 2.3;
+  const bootBackY = -u * 1.1 - Math.max(0, -stride) * u * 1.1;
+  const bootFrontX = u * 1.8 + stride * u * 2.3;
+  const bootFrontY = -u * 0.9 - Math.max(0, stride) * u * 1.1;
+  for (const [bx, by, shade] of [[bootBackX, bootBackY, outfit.bootDark], [bootFrontX, bootFrontY, outfit.boot]]) {
+    ctx.fillStyle = shade;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(bx + u * 0.4, by, u * 2.2, u * 1.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ---- 2. Torso, Plaid Flannel & Work Overalls ----
+  ctx.save();
+  ctx.translate(0, -u * 3.2 - bob);
+  ctx.rotate(tendLean);
+
+  // Back arm
+  const backArmSwing = yielding ? -2.1 + Math.sin(timeSec * 6.5) * 0.25 : walking ? -stride * 0.35 : -0.12;
+  ctx.save();
+  ctx.translate(-u * 3.3, -u * 6.5);
+  ctx.rotate(backArmSwing);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.5;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-u * 1.6, u * 3.8);
+  ctx.stroke();
+  ctx.strokeStyle = outfit.shirt;
+  ctx.lineWidth = u * 1.4;
+  ctx.stroke();
+  ctx.restore();
+
+  // Flannel shirt base + subtle plaid check lines
+  ctx.fillStyle = outfit.shirt;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-u * 3.9, -u * 8.6, u * 7.8, u * 6.8, u * 2.1);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = outfit.shirtCheck;
+  ctx.lineWidth = Math.max(0.7, u * 0.55);
+  ctx.beginPath();
+  ctx.moveTo(-u * 3.4, -u * 6.4);
+  ctx.lineTo(u * 3.4, -u * 6.4);
+  ctx.moveTo(-u * 1.4, -u * 8.1);
+  ctx.lineTo(-u * 1.4, -u * 4.5);
+  ctx.moveTo(u * 1.6, -u * 8.1);
+  ctx.lineTo(u * 1.6, -u * 4.5);
+  ctx.stroke();
+
+  // Denim / canvas overalls bib & trouser cuff
+  ctx.fillStyle = outfit.overalls;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-u * 3.7, -u * 5.0, u * 7.4, u * 5.8, u * 1.4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Overall straps & brass buttons
+  ctx.strokeStyle = outfit.overallsDark;
+  ctx.lineWidth = u * 1.15;
+  ctx.beginPath();
+  ctx.moveTo(-u * 2.2, -u * 4.9);
+  ctx.lineTo(-u * 2.2, -u * 8.1);
+  ctx.moveTo(u * 2.2, -u * 4.9);
+  ctx.lineTo(u * 2.2, -u * 8.1);
+  ctx.stroke();
+  if (!backView) {
+    ctx.fillStyle = '#e6bd53';
+    for (const bx of [-u * 2.1, u * 2.1]) {
+      ctx.beginPath();
+      ctx.arc(bx, -u * 4.8, u * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // ---- 3. Head, Hair & Flat Wool Cap ----
+  const headY = -u * 13.6;
+  ctx.fillStyle = outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(0, headY, u * 3.9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (backView) {
+    // Full back hair cap
+    ctx.fillStyle = outfit.hair;
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 0.2, u * 3.95, Math.PI * 0.85, Math.PI * 2.15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Sideburn & warm friendly face
+    ctx.fillStyle = outfit.hair;
+    ctx.beginPath();
+    ctx.arc(-u * 2.4, headY - u * 0.8, u * 1.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(u * 0.9, headY - u * 0.1, u * 0.52, 0, Math.PI * 2);
+    ctx.arc(u * 2.5, headY - u * 0.1, u * 0.52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(222, 114, 102, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(u * 0.4, headY + u * 1.1, u * 0.78, u * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.75, lw * 0.7);
+    ctx.beginPath();
+    ctx.arc(u * 1.7, headY + u * 0.95, u * 0.85, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+  }
+
+  // Cozy flat wool farmer cap with front visor brim!
+  ctx.fillStyle = outfit.capDark;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.ellipse(backView ? 0 : u * 1.4, headY - u * 2.4, u * 4.8, u * 1.5, backView ? 0 : -0.06, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = outfit.cap;
+  ctx.beginPath();
+  ctx.ellipse(-u * 0.2, headY - u * 3.1, u * 4.3, u * 2.1, -0.05, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // ---- 4. Front Arm & Barn Hand Tool (Pitchfork, Harvest Crate, or Dusk Lantern!) ----
+  const frontArmSwing = walking ? stride * 0.34 : Math.sin(timeSec * 2.8 + phase * 3) * 0.14;
+  ctx.save();
+  ctx.translate(u * 2.9, -u * 6.4);
+  ctx.rotate(frontArmSwing);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.5;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(u * 2.4, u * 3.6);
+  ctx.stroke();
+  ctx.strokeStyle = outfit.shirt;
+  ctx.lineWidth = u * 1.4;
+  ctx.stroke();
+  ctx.fillStyle = outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.arc(u * 2.6, u * 3.8, u * 1.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.translate(u * 2.8, u * 4.2);
+  if (carryLantern) {
+    ctx.strokeStyle = '#5c4324';
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(0, u * 0.4, u * 1.2, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#ffe58f';
+    ctx.strokeStyle = ink;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.4, u * 0.8, u * 2.8, u * 3.3, u * 0.6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#8c6230';
+    ctx.fillRect(-u * 1.7, u * 0.4, u * 3.4, u * 0.75);
+    ctx.fillRect(-u * 1.6, u * 3.8, u * 3.2, u * 0.7);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, u * 2.3, u * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (tool === 'pitchfork') {
+    // Classic wooden barn pitchfork with 3 steel tines held slightly outward clear of his face!
+    ctx.rotate(0.18);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(1.8, u * 1.5);
+    ctx.beginPath();
+    ctx.moveTo(0, u * 4.6);
+    ctx.lineTo(0, -u * 8.5);
+    ctx.stroke();
+    ctx.strokeStyle = '#a87643';
+    ctx.lineWidth = Math.max(0.95, u * 0.85);
+    ctx.stroke();
+    // 3 forged iron fork tines
+    ctx.strokeStyle = '#6f7c85';
+    ctx.lineWidth = Math.max(1.1, u * 0.78);
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.8, -u * 11.8);
+    ctx.lineTo(-u * 1.6, -u * 8.5);
+    ctx.lineTo(u * 1.6, -u * 8.5);
+    ctx.lineTo(u * 1.8, -u * 11.8);
+    ctx.moveTo(0, -u * 8.5);
+    ctx.lineTo(0, -u * 12.2);
+    ctx.stroke();
+  } else {
+    // Slatted cedar harvest crate brimming with farm produce!
+    ctx.fillStyle = '#b57b42';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 2.4, -u * 0.4, u * 4.8, u * 3.6, u * 0.5);
+    ctx.fill();
+    ctx.stroke();
+    const cargoColor =
+      crateKind === 'pumpkins' ? '#e87e2e' : crateKind === 'grapes' ? '#6a4182' : crateKind === 'flowers' ? '#e85d7a' : '#d64538';
+    ctx.fillStyle = cargoColor;
+    for (const [cx, cy] of [[-u * 1.1, -u * 0.7], [u * 0.1, -u * 1.0], [u * 1.2, -u * 0.6]]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, u * 0.92, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Draws the Meadow Shepherd & Forager (`farmer_shepherd`) in a cozy woven wool poncho,
+ * knotted fluttering scarf, wide-brimmed felt ranger hat with wildflower sprig, and
+ * carved wooden shepherd's crook or foraging basket!
+ */
+function drawMeadowShepherd(ctx, sx, sy, scale, palette, opts) {
+  const {
+    facing = 1,
+    backView = false,
+    variant = 0,
+    tool = 'shepherd_crook',
+    walkCycle = 0,
+    state = 'walking',
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    forceLantern = false,
+    opacity = 1,
+  } = opts;
+
+  const ink = palette.ink;
+  const u = scale * 0.056 * (0.90 + 0.10 * opacity);
+  const walking = state === 'walking' || state === 'entering' || state === 'exiting';
+  const yielding = state === 'yielding';
+  const stride = walking ? Math.sin(walkCycle) : 0;
+  const bob = walking ? Math.abs(Math.cos(walkCycle)) * u * 1.1 : Math.sin(timeSec * 2.0 + phase * 7) * u * 0.3;
+  const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.0 + phase * 5) * 0.05 + 0.04 : 0;
+  const scarfFlutter = Math.sin(timeSec * (walking ? 5.2 : 2.3) + phase * 7) * u * 0.85;
+  const carryLantern = night || forceLantern;
+  const lw = Math.max(1.05, u * 0.95);
+  const outfit = SHEPHERD_OUTFITS[Math.abs(variant) % SHEPHERD_OUTFITS.length];
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.translate(sx, sy);
+
+  if (carryLantern) {
+    const glowR = u * 18;
+    const grd = ctx.createRadialGradient(facing * u * 3.5, -u * 1, 1, facing * u * 3.5, -u * 1, glowR);
+    grd.addColorStop(0, 'rgba(255, 224, 138, 0.34)');
+    grd.addColorStop(0.55, 'rgba(255, 198, 96, 0.14)');
+    grd.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.ellipse(facing * u * 3.5, -u * 0.5, glowR, glowR * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground contact shadow
+  ctx.fillStyle = palette.shadow;
+  ctx.beginPath();
+  ctx.ellipse(u * 0.8, u * 0.7, u * 5.9, u * 2.7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ---- 1. Field Boots ----
+  const bootBackX = -u * 1.9 - stride * u * 2.2;
+  const bootBackY = -u * 1.1 - Math.max(0, -stride) * u * 1.05;
+  const bootFrontX = u * 1.7 + stride * u * 2.2;
+  const bootFrontY = -u * 0.9 - Math.max(0, stride) * u * 1.05;
+  for (const [bx, by, shade] of [[bootBackX, bootBackY, outfit.bootDark], [bootFrontX, bootFrontY, outfit.boot]]) {
+    ctx.fillStyle = shade;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(bx + u * 0.4, by, u * 2.1, u * 1.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ---- 2. Tunic, Woven Wool Poncho & Fluttering Scarf ----
+  ctx.save();
+  ctx.translate(0, -u * 3.2 - bob);
+  ctx.rotate(tendLean);
+
+  // Fluttering scarf tail behind shoulder
+  ctx.fillStyle = outfit.scarf;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.moveTo(-u * 1.6, -u * 8.4);
+  ctx.quadraticCurveTo(-u * 4.8, -u * 6.8 + scarfFlutter * 0.5, -u * 5.8, -u * 4.0 + scarfFlutter);
+  ctx.lineTo(-u * 4.0, -u * 3.4 + scarfFlutter);
+  ctx.quadraticCurveTo(-u * 3.0, -u * 5.6, -u * 0.8, -u * 7.4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Back arm
+  const backArmSwing = yielding ? -2.1 + Math.sin(timeSec * 6.5) * 0.25 : walking ? -stride * 0.30 : -0.10;
+  ctx.save();
+  ctx.translate(-u * 3.2, -u * 6.5);
+  ctx.rotate(backArmSwing);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.3;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-u * 1.5, u * 3.6);
+  ctx.stroke();
+  ctx.strokeStyle = outfit.tunic;
+  ctx.lineWidth = u * 1.25;
+  ctx.stroke();
+  ctx.restore();
+
+  // Linen lower tunic skirt
+  ctx.fillStyle = outfit.tunic;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-u * 3.5, -u * 4.4, u * 7.0, u * 5.0, u * 1.3);
+  ctx.fill();
+  ctx.stroke();
+
+  // Draped woven wool poncho / capelet
+  ctx.fillStyle = outfit.poncho;
+  ctx.beginPath();
+  ctx.moveTo(-u * 3.0, -u * 8.8);
+  ctx.lineTo(u * 3.0, -u * 8.8);
+  ctx.lineTo(u * 4.8, -u * 2.2);
+  ctx.quadraticCurveTo(0, -u * 0.8, -u * 4.8, -u * 2.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Woven accent stripe near poncho hem
+  ctx.strokeStyle = outfit.ponchoTrim;
+  ctx.lineWidth = Math.max(0.9, u * 0.85);
+  ctx.beginPath();
+  ctx.moveTo(-u * 4.2, -u * 3.2);
+  ctx.quadraticCurveTo(0, -u * 2.0, u * 4.2, -u * 3.2);
+  ctx.stroke();
+
+  // Cozy knotted scarf collar
+  ctx.fillStyle = outfit.scarf;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.roundRect(-u * 3.2, -u * 9.5, u * 6.4, u * 1.8, u * 0.8);
+  ctx.fill();
+  ctx.stroke();
+
+  // ---- 3. Head & Wide-Brimmed Ranger Hat with Wildflower Sprig ----
+  const headY = -u * 13.6;
+  ctx.fillStyle = outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(0, headY, u * 3.85, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (backView) {
+    ctx.fillStyle = outfit.hair;
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 0.2, u * 3.9, Math.PI * 0.82, Math.PI * 2.18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = outfit.hair;
+    ctx.beginPath();
+    ctx.arc(-u * 2.5, headY - u * 0.5, u * 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(u * 0.9, headY - u * 0.1, u * 0.5, 0, Math.PI * 2);
+    ctx.arc(u * 2.5, headY - u * 0.1, u * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(222, 114, 102, 0.40)';
+    ctx.beginPath();
+    ctx.ellipse(u * 0.4, headY + u * 1.1, u * 0.78, u * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.75, lw * 0.7);
+    ctx.beginPath();
+    ctx.arc(u * 1.7, headY + u * 0.95, u * 0.85, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+  }
+
+  // Wide-brimmed felt meadow hat
+  ctx.fillStyle = outfit.hat;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.ellipse(0, headY - u * 2.3, u * 6.5, u * 2.0, -0.04, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, headY - u * 2.6, u * 3.5, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Hat band + cheerful wildflower tucked in brim!
+  ctx.strokeStyle = outfit.hatBand;
+  ctx.lineWidth = Math.max(1.0, u * 0.9);
+  ctx.beginPath();
+  ctx.moveTo(-u * 3.2, headY - u * 2.8);
+  ctx.lineTo(u * 3.2, headY - u * 2.8);
+  ctx.stroke();
+  ctx.fillStyle = outfit.flower;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(0.65, lw * 0.65);
+  ctx.beginPath();
+  ctx.arc(u * 2.6, headY - u * 3.4, u * 1.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // ---- 4. Front Arm & Carved Shepherd's Crook / Foraging Basket / Dusk Lantern ----
+  const frontArmSwing = walking ? stride * 0.30 : Math.sin(timeSec * 2.5 + phase * 3) * 0.12;
+  ctx.save();
+  ctx.translate(u * 2.9, -u * 6.2);
+  ctx.rotate(frontArmSwing);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.4;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(u * 2.3, u * 3.5);
+  ctx.stroke();
+  ctx.strokeStyle = outfit.tunic;
+  ctx.lineWidth = u * 1.3;
+  ctx.stroke();
+  ctx.fillStyle = outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.arc(u * 2.5, u * 3.7, u * 1.12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.translate(u * 2.7, u * 4.0);
+  if (carryLantern) {
+    ctx.strokeStyle = '#5c4324';
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(0, u * 0.4, u * 1.2, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#ffe58f';
+    ctx.strokeStyle = ink;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.4, u * 0.8, u * 2.8, u * 3.3, u * 0.6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#8c6230';
+    ctx.fillRect(-u * 1.7, u * 0.4, u * 3.4, u * 0.75);
+    ctx.fillRect(-u * 1.6, u * 3.8, u * 3.2, u * 0.7);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, u * 2.3, u * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (tool === 'forage_basket') {
+    // Cozy wicker herb & berry foraging basket!
+    ctx.fillStyle = '#c99754';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.1, u * 0.4);
+    ctx.lineTo(u * 2.1, u * 0.4);
+    ctx.lineTo(u * 1.5, u * 3.4);
+    ctx.lineTo(-u * 1.5, u * 3.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Fresh herbs & wild berries peeking over rim
+    ctx.fillStyle = '#4e8a4a';
+    ctx.beginPath();
+    ctx.arc(-u * 0.8, u * 0.1, u * 0.9, 0, Math.PI * 2);
+    ctx.arc(u * 0.9, u * 0.1, u * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#c94162';
+    ctx.beginPath();
+    ctx.arc(0, -u * 0.25, u * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Classic tall carved wooden shepherd's crook with curved hook!
+    ctx.rotate(-0.14);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(1.9, u * 1.55);
+    ctx.beginPath();
+    ctx.moveTo(0, u * 5.2);
+    ctx.lineTo(0, -u * 9.8);
+    ctx.arc(u * 1.9, -u * 9.8, u * 1.9, Math.PI, 0.2, false);
+    ctx.stroke();
+    ctx.strokeStyle = '#9e6b3b';
+    ctx.lineWidth = Math.max(1.0, u * 0.88);
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Official 12-farmer roster faithfully adapted from Artazen (`artazen-site`).
+ * Every farmer carries their exact name, hair & headgear silhouette, color palette,
+ * outfit structure, farm specialty affinities, and signature held prop.
+ */
+export const ARTAZEN_FARMERS = [
+  {
+    id: 'farmer_flora_green',
+    name: 'Flora Green',
+    shortName: 'Flora',
+    specialty: 'Herb & Orchard',
+    farms: ['orchard', 'mushroom', 'flower', 'vineyard'],
+    defaultTool: 'herb_basket',
+    toolLabel: 'Herb & Flower Basket',
+    skin: '#c8844c',
+    skinShade: '#ab6935',
+    cheek: 'rgba(222, 112, 92, 0.34)',
+    hair: '#5c2614',
+    hairLight: '#823b20',
+    hairStyle: 'curly_bandana',
+    hatColor: '#2f7a7a',
+    hatAccent: '#63b4ac',
+    outfitStyle: 'overalls',
+    shirt: '#efe4cc',
+    shirtShade: '#d9cbb0',
+    main: '#465d43',
+    mainDark: '#334631',
+    pants: '#465d43',
+    boot: '#7a4d2a',
+    bootDark: '#57351b',
+    daisyClasp: true,
+  },
+  {
+    id: 'farmer_milo_meadows',
+    name: 'Milo Meadows',
+    shortName: 'Milo',
+    specialty: 'Goat & Chicken',
+    farms: ['dairy', 'pumpkin', 'orchard'],
+    defaultTool: 'baby_lamb',
+    toolLabel: 'Fluffy Baby Lamb',
+    skin: '#d99b66',
+    skinShade: '#bc7d4a',
+    cheek: 'rgba(226, 118, 96, 0.32)',
+    hair: '#703d1f',
+    hairLight: '#96562e',
+    hairStyle: 'newsboy_curls',
+    hatColor: '#dfd2ae',
+    hatAccent: '#bfa97e',
+    outfitStyle: 'overalls',
+    shirt: '#cb8e30',
+    shirtShade: '#a6701d',
+    main: '#523726',
+    mainDark: '#3c271a',
+    pants: '#523726',
+    boot: '#764b2b',
+    bootDark: '#54341c',
+    strapClip: '#496a42',
+  },
+  {
+    id: 'farmer_corro_creamer',
+    name: 'Corro Creamer',
+    shortName: 'Corro',
+    specialty: 'Goat & Dairy',
+    farms: ['dairy', 'vegetable', 'orchard'],
+    defaultTool: 'milk_pail',
+    toolLabel: 'Steel Milk Churn',
+    skin: '#ba743e',
+    skinShade: '#9b5c2b',
+    cheek: 'rgba(206, 102, 78, 0.28)',
+    hair: '#261913',
+    hairLight: '#452e22',
+    hairStyle: 'flatcap_curls',
+    hatColor: '#daa13e',
+    hatAccent: '#b47d22',
+    glasses: '#c89b44',
+    outfitStyle: 'apron_vest',
+    shirt: '#4b667c',
+    shirtShade: '#384f62',
+    vest: '#994722',
+    main: '#495a39',
+    mainDark: '#364429',
+    pants: '#34495a',
+    boot: '#7a4d2a',
+    bootDark: '#56351c',
+  },
+  {
+    id: 'farmer_sunny_vale',
+    name: 'Sunny Vale',
+    shortName: 'Sunny',
+    specialty: 'Flower & Honey',
+    farms: ['flower', 'honey', 'orchard'],
+    defaultTool: 'sunflower_bouquet',
+    toolLabel: 'Sunflower Bouquet',
+    skin: '#ca823e',
+    skinShade: '#ac6829',
+    cheek: 'rgba(224, 116, 86, 0.3)',
+    hair: '#221c18',
+    hairLight: '#e8e4da',
+    hairStyle: 'sunhat_veil_curls',
+    hatColor: '#e0be68',
+    hatAccent: '#efe1c2',
+    outfitStyle: 'apron_clean',
+    shirt: '#5480a2',
+    shirtShade: '#3f6786',
+    main: '#bc7f2d',
+    mainDark: '#99641d',
+    pants: '#4e5b41',
+    boot: '#6f4628',
+    bootDark: '#4f301a',
+  },
+  {
+    id: 'farmer_rowan_appleby',
+    name: 'Rowan Appleby',
+    shortName: 'Rowan',
+    specialty: 'Orchard & Vegetable',
+    farms: ['orchard', 'vegetable', 'vineyard', 'pumpkin'],
+    defaultTool: 'apple_crate',
+    toolLabel: 'Apple & Pear Crate',
+    skin: '#ce8b4f',
+    skinShade: '#b07038',
+    cheek: 'rgba(218, 112, 86, 0.25)',
+    hair: '#2c1b12',
+    hairLight: '#4e3222',
+    hairStyle: 'curly_undercut',
+    outfitStyle: 'chore_jacket',
+    shirt: '#ede3cc',
+    shirtShade: '#d5c7ab',
+    main: '#3c533a',
+    mainDark: '#2b3e2a',
+    accent: '#c9a04e',
+    pants: '#2f4865',
+    boot: '#6c4427',
+    bootDark: '#4c2e19',
+  },
+  {
+    id: 'farmer_sage_bell',
+    name: 'Sage Bell',
+    shortName: 'Sage',
+    specialty: 'Herb & Flower',
+    farms: ['flower', 'mushroom', 'vineyard', 'vegetable'],
+    defaultTool: 'lavender_bundle',
+    toolLabel: 'Lavender & Sage Sheaf',
+    skin: '#9d5e31',
+    skinShade: '#7e4923',
+    cheek: 'rgba(196, 102, 84, 0.28)',
+    hair: '#3e3c38',
+    hairLight: '#c4c2bc',
+    hairStyle: 'salt_pepper_locs',
+    hatAccent: '#8d66b8',
+    glasses: '#d4ab54',
+    outfitStyle: 'apron_vest',
+    shirt: '#ecdcb8',
+    shirtShade: '#d5c29a',
+    vest: '#2f5652',
+    main: '#9d7c97',
+    mainDark: '#7c5f77',
+    pants: '#3d4b3b',
+    boot: '#6a4226',
+    bootDark: '#4a2d18',
+  },
+  {
+    id: 'farmer_tess_maker',
+    name: 'Tess Maker',
+    shortName: 'Tess',
+    specialty: 'Craft & Market',
+    farms: ['orchard', 'vineyard', 'pumpkin', 'dairy'],
+    defaultTool: 'birdhouse_mallet',
+    toolLabel: 'Birdhouse & Mallet',
+    skin: '#e0a36c',
+    skinShade: '#c38651',
+    cheek: 'rgba(226, 120, 96, 0.26)',
+    hair: '#1e1c1c',
+    hairLight: '#f2f0ea',
+    hairStyle: 'pixie_white_streak',
+    outfitStyle: 'carpenter_jacket_apron',
+    shirt: '#9e3524',
+    shirtShade: '#7d2618',
+    jacket: '#2d5c62',
+    main: '#c6a074',
+    mainDark: '#a58056',
+    pants: '#533d2b',
+    boot: '#754929',
+    bootDark: '#52321a',
+  },
+  {
+    id: 'farmer_clover_reed',
+    name: 'Clover Reed',
+    shortName: 'Clover',
+    specialty: 'Flower & Orchard',
+    farms: ['flower', 'orchard', 'vegetable'],
+    defaultTool: 'watering_can',
+    toolLabel: 'Galvanized Watering Can',
+    skin: '#e4ab77',
+    skinShade: '#c98e5a',
+    cheek: 'rgba(232, 122, 102, 0.34)',
+    hair: '#7d401e',
+    hairLight: '#a65c2e',
+    hairStyle: 'high_bun_ribbon',
+    hatColor: '#8eb4b2',
+    hatAccent: '#fff6da',
+    outfitStyle: 'buttoned_vest',
+    shirt: '#c4d5df',
+    shirtShade: '#a4b8c6',
+    main: '#576d39',
+    mainDark: '#425529',
+    pants: '#45503b',
+    boot: '#764927',
+    bootDark: '#543219',
+  },
+  {
+    id: 'farmer_bea_honeywell',
+    name: 'Bea Honeywell',
+    shortName: 'Bea',
+    specialty: 'Honey & Craft',
+    farms: ['honey', 'flower', 'orchard', 'vineyard'],
+    defaultTool: 'honey_jar',
+    toolLabel: 'Golden Honey Jar',
+    skin: '#d5914e',
+    skinShade: '#b87636',
+    cheek: 'rgba(224, 118, 88, 0.28)',
+    hair: '#dedcd6',
+    hairLight: '#f4f3ef',
+    hairStyle: 'silver_bob_sunhat',
+    hatColor: '#e2b23d',
+    hatAccent: '#eee2c2',
+    outfitStyle: 'apron_clean',
+    shirt: '#265160',
+    shirtShade: '#1c3e4a',
+    main: '#c78825',
+    mainDark: '#a26b17',
+    pants: '#244b59',
+    boot: '#754a29',
+    bootDark: '#53331b',
+  },
+  {
+    id: 'farmer_june_berry',
+    name: 'June Berry',
+    shortName: 'June',
+    specialty: 'Orchard & Market',
+    farms: ['orchard', 'pumpkin', 'flower', 'vineyard'],
+    defaultTool: 'berry_basket',
+    toolLabel: 'Strawberry & Blueberry Basket',
+    skin: '#e09e68',
+    skinShade: '#c4824d',
+    cheek: 'rgba(234, 118, 110, 0.36)',
+    hair: '#e68989',
+    hairLight: '#f5b2b2',
+    hairStyle: 'long_pink_cap',
+    hatColor: '#48647c',
+    hatAccent: '#344c61',
+    outfitStyle: 'apron_clean',
+    shirt: '#405e3f',
+    shirtShade: '#304930',
+    main: '#c58f49',
+    mainDark: '#a47232',
+    pants: '#354d56',
+    boot: '#754a29',
+    bootDark: '#53331b',
+    satchel: '#6f4224',
+  },
+  {
+    id: 'farmer_poppy_lane',
+    name: 'Poppy Lane',
+    shortName: 'Poppy',
+    specialty: 'Vegetable & Chicken',
+    farms: ['vegetable', 'pumpkin', 'dairy', 'flower'],
+    defaultTool: 'egg_veg_basket',
+    toolLabel: 'Eggs & Garden Harvest Basket',
+    skin: '#e19d64',
+    skinShade: '#c4804a',
+    cheek: 'rgba(234, 116, 94, 0.38)',
+    hair: '#b8481c',
+    hairLight: '#dc6832',
+    hairStyle: 'twin_braids',
+    outfitStyle: 'overalls',
+    shirt: '#f0e5ce',
+    shirtShade: '#d8cab0',
+    neckerchief: '#ae3422',
+    main: '#5d7e8e',
+    mainDark: '#476372',
+    pants: '#5d7e8e',
+    boot: '#794d2a',
+    bootDark: '#56351b',
+  },
+  {
+    id: 'farmer_wren_fields',
+    name: 'Wren Fields',
+    shortName: 'Wren',
+    specialty: 'Any Farm · All-Rounder',
+    farms: ['orchard', 'vegetable', 'flower', 'vineyard', 'mushroom', 'dairy', 'pumpkin', 'honey'],
+    defaultTool: 'shoulder_shovel',
+    toolLabel: 'Garden Shovel',
+    skin: '#c57f46',
+    skinShade: '#a76531',
+    cheek: 'rgba(218, 110, 86, 0.3)',
+    hair: '#372116',
+    hairLight: '#5a3826',
+    hairStyle: 'long_curls_cap',
+    hatColor: '#407574',
+    hatAccent: '#2e5958',
+    outfitStyle: 'patchwork_jacket',
+    shirt: '#eae0c8',
+    shirtShade: '#d2c4a8',
+    main: '#2e578c',
+    mainDark: '#3f5c45',
+    accent: '#916e49',
+    pants: '#495841',
+    boot: '#724727',
+    bootDark: '#503018',
+    satchel: '#7c5130',
+  },
+];
+
+export const ARTAZEN_FARMER_BY_ID = Object.fromEntries(
+  ARTAZEN_FARMERS.map((f) => [f.id, f])
+);
+
+/**
+ * Draws a shaped, directional storybook farm boot (Front rounded toe + laces,
+ * Side profile L-boot with heel & instep, Back heel counter + sole peek when stepping).
+ */
+function drawArtazenBoot(ctx, bx, by, u, lw, ink, fill, darkFill, opts = {}) {
+  const {
+    backView = false,
+    sideBlend = 0,
+    sideSign = 1,
+    liftFrac = 0,
+    stepDir = 0, // >0 front foot stepping forward, <0 back foot pushing off
+    shinAngle = 0, // leg angle from vertical so ankle connects smoothly to trouser
+    tallBoots = false,
+    depthShade = 0,
+  } = opts;
+
+  const topY = tallBoots ? -u * 2.48 : -u * 1.42;
+  const soleY = u * 1.12;
+
+  ctx.save();
+  ctx.translate(bx, by);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const traceAndFinish = (buildPath, drawDetails) => {
+    buildPath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    if (depthShade > 0) {
+      ctx.fillStyle = `rgba(30, 18, 10, ${depthShade.toFixed(2)})`;
+      ctx.fillRect(-u * 4, topY - u, u * 8, u * 6);
+    }
+    drawDetails();
+    if (tallBoots) {
+      ctx.fillStyle = 'rgba(255, 245, 224, 0.16)';
+      ctx.fillRect(-u * 3.5, topY, u * 7, u * 0.64);
+      ctx.strokeStyle = 'rgba(34, 19, 11, 0.40)';
+      ctx.lineWidth = Math.max(0.75, lw * 0.65);
+      ctx.beginPath();
+      ctx.moveTo(-u * 3, topY + u * 0.64);
+      ctx.lineTo(u * 3, topY + u * 0.64);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    buildPath();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.stroke();
+  };
+
+  if (sideBlend >= 0.45) {
+    // ---- SIDE PROFILE BOOT (storybook rounded-toe work boot with heel, curved instep & grounded sole) ----
+    const toeX = u * (1.88 + 0.64 * sideBlend);
+    const heelX = -u * 1.32;
+    // Subtle natural walk pitch: front foot lifts toe slightly, trailing foot pushes off
+    const pitch = stepDir > 0.1 ? -0.10 * liftFrac : stepDir < -0.1 ? 0.08 * liftFrac : 0;
+    const totalRot = pitch + Math.max(-0.22, Math.min(0.22, shinAngle * 0.32));
+    if (Math.abs(totalRot) > 0.005) ctx.rotate(totalRot);
+
+    const buildSidePath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.06, topY);
+      ctx.quadraticCurveTo(-u * 1.26, -u * 0.15, heelX, u * 0.62);
+      ctx.quadraticCurveTo(heelX, soleY, -u * 0.90, soleY);
+      // Grounded heel -> subtle arch curve -> gently curved forefoot sole
+      ctx.lineTo(-u * 0.24, soleY);
+      ctx.quadraticCurveTo(0, soleY - u * 0.12, u * 0.34, soleY);
+      ctx.lineTo(toeX - u * 0.64, soleY);
+      // Friendly plump rounded storybook leather toe dome
+      ctx.bezierCurveTo(
+        toeX + u * 0.04, soleY,
+        toeX + u * 0.12, u * 0.14,
+        toeX - u * 0.46, -u * 0.22
+      );
+      // Smooth curved instep rising cleanly into ankle
+      ctx.quadraticCurveTo(u * 0.92, -u * 0.44, u * 0.88, topY);
+      ctx.quadraticCurveTo(0, topY - u * 0.18, -u * 1.06, topY);
+      ctx.closePath();
+    };
+
+    traceAndFinish(buildSidePath, () => {
+      // Grounded dark outsole + distinct sturdy heel block
+      ctx.fillStyle = darkFill;
+      ctx.fillRect(-u * 2, soleY - u * 0.38, u * 5.6, u * 0.80);
+      ctx.fillStyle = 'rgba(22, 12, 7, 0.46)';
+      ctx.fillRect(-u * 2, soleY - u * 0.36, u * 5.6, u * 0.78);
+      ctx.fillRect(-u * 2, soleY - u * 0.54, u * 1.86, u * 0.94);
+
+      // Subtle toe-cap stitch arc + warm leather highlight
+      ctx.strokeStyle = 'rgba(34, 19, 11, 0.26)';
+      ctx.lineWidth = Math.max(0.7, lw * 0.56);
+      ctx.beginPath();
+      ctx.moveTo(toeX - u * 1.06, soleY - u * 0.34);
+      ctx.quadraticCurveTo(toeX - u * 0.86, u * 0.12, toeX - u * 0.46, -u * 0.22);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 245, 224, 0.30)';
+      ctx.lineWidth = Math.max(0.8, lw * 0.65);
+      ctx.beginPath();
+      ctx.arc(toeX - u * 0.74, u * 0.34, u * 0.46, -Math.PI * 0.74, -Math.PI * 0.16);
+      ctx.stroke();
+    });
+  } else if (backView) {
+    // ---- BACK VIEW BOOT (plump rounded heel counter, back seam & dark oval sole peek when stepping) ----
+    ctx.rotate(sideSign * (0.04 + 0.04 * liftFrac));
+    const topHalf = u * 1.02;
+    const heelHalf = u * 1.38;
+
+    const buildBackPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-topHalf, topY);
+      ctx.bezierCurveTo(-u * 1.24, -u * 0.16, -heelHalf, u * 0.36, -u * 1.18, u * 0.86);
+      ctx.quadraticCurveTo(-u * 0.96, soleY + u * 0.06, 0, soleY + u * 0.06);
+      ctx.quadraticCurveTo(u * 0.96, soleY + u * 0.06, u * 1.18, u * 0.86);
+      ctx.bezierCurveTo(heelHalf, u * 0.36, u * 1.24, -u * 0.16, topHalf, topY);
+      ctx.quadraticCurveTo(0, topY - u * 0.16, -topHalf, topY);
+      ctx.closePath();
+    };
+
+    traceAndFinish(buildBackPath, () => {
+      // Visible dark heel base; lifts smoothly to reveal rounded oval boot sole mid-stride!
+      const soleTop = soleY - u * (0.44 + liftFrac * 0.68);
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.ellipse(0, soleTop + u * 0.54, heelHalf * 1.04, u * (0.56 + liftFrac * 0.46), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(22, 12, 7, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(0, soleTop + u * 0.56, heelHalf * 1.02, u * (0.54 + liftFrac * 0.44), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle vertical back heel seam + soft curved heel counter highlight
+      ctx.strokeStyle = 'rgba(34, 19, 11, 0.34)';
+      ctx.lineWidth = Math.max(0.7, lw * 0.56);
+      ctx.beginPath();
+      ctx.moveTo(0, topY + u * 0.18);
+      ctx.lineTo(0, soleTop + u * 0.02);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 245, 224, 0.18)';
+      ctx.lineWidth = Math.max(0.65, lw * 0.5);
+      ctx.beginPath();
+      ctx.arc(0, u * 0.20, u * 0.82, -Math.PI * 0.78, -Math.PI * 0.22);
+      ctx.stroke();
+    });
+  } else {
+    // ---- FRONT VIEW BOOT (soft natural outward stance, plump rounded toe box, curved sole & laces) ----
+    ctx.rotate(sideSign * (0.10 + 0.04 * liftFrac));
+    const leftW = sideSign < 0 ? u * 1.68 : u * 1.44;
+    const rightW = sideSign > 0 ? u * 1.68 : u * 1.44;
+    const topHalf = u * 1.02;
+
+    const buildFrontPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-topHalf, topY);
+      ctx.bezierCurveTo(-u * 1.20, -u * 0.22, -leftW, u * 0.16, -leftW * 0.90, u * 0.80);
+      ctx.quadraticCurveTo(-leftW * 0.72, soleY + u * 0.08, 0, soleY + u * 0.08);
+      ctx.quadraticCurveTo(rightW * 0.72, soleY + u * 0.08, rightW * 0.90, u * 0.80);
+      ctx.bezierCurveTo(rightW, u * 0.16, u * 1.20, -u * 0.22, topHalf, topY);
+      ctx.quadraticCurveTo(0, topY - u * 0.18, -topHalf, topY);
+      ctx.closePath();
+    };
+
+    traceAndFinish(buildFrontPath, () => {
+      // Grounded dark outsole curving gently beneath the toe box
+      ctx.fillStyle = darkFill;
+      ctx.beginPath();
+      ctx.ellipse(0, soleY + u * 0.16, u * 1.95, u * 0.54, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(22, 12, 7, 0.44)';
+      ctx.beginPath();
+      ctx.ellipse(0, soleY + u * 0.18, u * 1.92, u * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Plump rounded toe-box highlight across the front dome
+      ctx.strokeStyle = 'rgba(255, 245, 224, 0.30)';
+      ctx.lineWidth = Math.max(0.8, lw * 0.65);
+      ctx.beginPath();
+      ctx.arc(sideSign * u * 0.08, u * 0.48, u * 0.76, -Math.PI * 0.76, -Math.PI * 0.24);
+      ctx.stroke();
+
+      // Two tidy tiny boot-lace bars across the front instep
+      ctx.strokeStyle = 'rgba(34, 19, 11, 0.34)';
+      ctx.lineWidth = Math.max(0.7, lw * 0.56);
+      for (const ly of [-u * 0.62, -u * 0.24]) {
+        ctx.beginPath();
+        ctx.moveTo(-u * 0.42, ly);
+        ctx.lineTo(u * 0.42, ly);
+        ctx.stroke();
+      }
+    });
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws any of the 12 official Artazen Farmers (`ARTAZEN_FARMERS`) in our unified
+ * storybook 40°/30° orthographic style, preserving every character's iconic hair,
+ * headgear, outfit silhouette, and signature held prop (plus glowing Dusk Lantern at night).
+ */
+function drawArtazenFarmer(ctx, sx, sy, scale, palette, spec, opts) {
+  const {
+    facing = 1,
+    backView = false,
+    profileAmt = 0.5,
+    strideAmp = 1,
+    tool = spec.defaultTool,
+    walkCycle = 0,
+    state = 'walking',
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    forceLantern = false,
+    opacity = 1,
+  } = opts;
+
+  const ink = palette.ink;
+  const u = scale * 0.056 * (0.9 + 0.1 * opacity);
+  const walking = state === 'walking' || state === 'entering' || state === 'exiting';
+  const yielding = state === 'yielding';
+  const amp = walking ? Math.max(0, Math.min(1, strideAmp)) : 0;
+  const prof = Math.max(0, Math.min(1, profileAmt));
+  const stride = walking ? Math.sin(walkCycle) * amp : 0;
+  const bob = walking
+    ? Math.abs(Math.cos(walkCycle)) * u * 1.0 * amp
+    : Math.sin(timeSec * 2.1 + phase * 7) * u * 0.32;
+  const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.1 + phase * 5) * 0.055 + 0.04 : 0;
+  const carryLantern = night || forceLantern;
+  const lw = Math.max(1.0, Math.min(3.2, u * 0.56));
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.translate(sx, sy);
+
+  // Soft warm dusk lantern pool on the path ground beneath the farmer
+  if (carryLantern) {
+    const glowR = u * 18;
+    const grd = ctx.createRadialGradient(facing * u * 3.5, -u * 1, 1, facing * u * 3.5, -u * 1, glowR);
+    grd.addColorStop(0, 'rgba(255, 224, 138, 0.34)');
+    grd.addColorStop(0.55, 'rgba(255, 198, 96, 0.14)');
+    grd.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.ellipse(facing * u * 3.5, -u * 0.5, glowR, glowR * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground contact shadow
+  ctx.fillStyle = palette.shadow;
+  ctx.beginPath();
+  ctx.ellipse(u * 0.5 * prof, u * 0.7, u * (5.2 + 0.6 * prof), u * 2.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ---- 1. Boots & Lower Legs (directional shaped boots + angle-accurate stride!) ----
+  const sideBlend = Math.max(0, Math.min(1, (prof - 0.38) / 0.44));
+  const hipHalf = u * (1.78 - 0.52 * prof);
+  const stepX = stride * u * (0.32 + 1.72 * prof);
+  const stepY = stride * u * (1 - prof) * 0.58;
+  const liftFracA = Math.max(0, -stride);
+  const liftFracB = Math.max(0, stride);
+  const liftA = liftFracA * u * (0.92 + 0.22 * prof);
+  const liftB = liftFracB * u * (0.92 + 0.22 * prof);
+
+  const bootA = {
+    hipX: -hipHalf,
+    bx: -hipHalf - stepX,
+    by: -u * 1.0 - stepY - liftA,
+    depth: -stepY - (backView ? 0.1 : 0.2),
+    sideSign: -1,
+    liftFrac: liftFracA,
+    bFill: sideBlend >= 0.45 ? spec.bootDark : spec.boot,
+    depthShade: sideBlend >= 0.45 ? 0 : Math.max(0, -stepY / (u * 0.9)) * 0.18,
+  };
+  const bootB = {
+    hipX: hipHalf,
+    bx: hipHalf + stepX,
+    by: -u * 0.92 + stepY - liftB,
+    depth: stepY + (backView ? -0.1 : 0.2),
+    sideSign: 1,
+    liftFrac: liftFracB,
+    bFill: spec.boot,
+    depthShade: sideBlend >= 0.45 ? 0 : Math.max(0, stepY / (u * 0.9)) * 0.18,
+  };
+  const orderedBoots = bootA.depth <= bootB.depth ? [bootA, bootB] : [bootB, bootA];
+  const tallBoots = spec.id === 'farmer_clover_reed';
+
+  for (const { hipX, bx, by, bFill, sideSign, liftFrac, depthShade } of orderedBoots) {
+    const legTopX = hipX * 0.78;
+    const legTopY = -u * 4.4 - bob;
+    const legBotY = by - (tallBoots ? u * 2.15 : u * 1.50);
+    const shinAngle = Math.atan2(legTopX - bx, legBotY - legTopY);
+    const stepDir = bx - hipX;
+
+    if (tallBoots) {
+      // Tall boots sit cleanly OVER slim trouser legs
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = u * 2.72;
+      ctx.beginPath();
+      ctx.moveTo(legTopX, legTopY);
+      ctx.lineTo(bx, legBotY);
+      ctx.stroke();
+      ctx.strokeStyle = spec.pants;
+      ctx.lineWidth = u * 1.72;
+      ctx.stroke();
+
+      drawArtazenBoot(ctx, bx, by, u, lw, ink, bFill, spec.bootDark, {
+        backView,
+        sideBlend,
+        sideSign,
+        liftFrac,
+        stepDir,
+        shinAngle,
+        tallBoots: true,
+        depthShade,
+      });
+    } else {
+      // Standard farm boots tuck neatly UNDER a crisp trouser cuff!
+      drawArtazenBoot(ctx, bx, by, u, lw, ink, bFill, spec.bootDark, {
+        backView,
+        sideBlend,
+        sideSign,
+        liftFrac,
+        stepDir,
+        shinAngle,
+        tallBoots: false,
+        depthShade,
+      });
+
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = u * 2.72;
+      ctx.beginPath();
+      ctx.moveTo(legTopX, legTopY);
+      ctx.lineTo(bx, legBotY);
+      ctx.stroke();
+      ctx.strokeStyle = spec.pants;
+      ctx.lineWidth = u * 1.72;
+      ctx.stroke();
+    }
+  }
+
+  // ---- 2. Torso & Outfit ----
+  ctx.save();
+  ctx.translate(0, -u * 3.2 - bob);
+  ctx.rotate(tendLean);
+
+  // Back hair layer (long hair flowing behind the shoulders in front/side views;
+  // in backView the full back hair renders cleanly on top of the head & upper back!)
+  if (
+    !backView &&
+    (spec.hairStyle === 'salt_pepper_locs' ||
+      spec.hairStyle === 'long_pink_cap' ||
+      spec.hairStyle === 'long_curls_cap' ||
+      spec.hairStyle === 'curly_bandana' ||
+      spec.hairStyle === 'twin_braids')
+  ) {
+    ctx.fillStyle = spec.hair;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.95;
+    if (spec.hairStyle === 'curly_bandana') {
+      // Flora's cohesive scalloped curly auburn hair (balanced framing in front, bouncy ponytail puff in side!)
+      const buildFloraBackHair = () => {
+        ctx.beginPath();
+        if (sideBlend >= 0.45) {
+          // Sculpted bouncy curly ponytail cloud cascading behind bandana knot (zero internal crossing seams!)
+          ctx.moveTo(-u * 1.8, -u * 12.9);
+          ctx.bezierCurveTo(-u * 4.4, -u * 14.0, -u * 6.9, -u * 12.6, -u * 6.8, -u * 10.6);
+          ctx.bezierCurveTo(-u * 7.5, -u * 9.3, -u * 6.8, -u * 7.5, -u * 5.2, -u * 7.2);
+          ctx.bezierCurveTo(-u * 4.2, -u * 6.3, -u * 2.4, -u * 6.8, -u * 1.8, -u * 8.2);
+          ctx.closePath();
+        } else {
+          // Balanced soft curly shoulder-framing cloud behind neck in front view
+          ctx.moveTo(-u * 3.4, -u * 12.6);
+          ctx.bezierCurveTo(-u * 4.8, -u * 11.4, -u * 4.8, -u * 9.0, -u * 3.6, -u * 7.8);
+          ctx.quadraticCurveTo(-u * 2.2, -u * 7.2, 0, -u * 7.6);
+          ctx.quadraticCurveTo(u * 2.2, -u * 7.2, u * 3.6, -u * 7.8);
+          ctx.bezierCurveTo(u * 4.8, -u * 9.0, u * 4.8, -u * 11.4, u * 3.4, -u * 12.6);
+          ctx.closePath();
+        }
+      };
+      buildFloraBackHair();
+      ctx.fillStyle = spec.hair;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      // Subtle lower curl shadow + warm auburn curl-shine arcs inside silhouette
+      ctx.fillStyle = 'rgba(36, 12, 5, 0.20)';
+      ctx.fillRect(-u * 8, -u * 8.8, u * 16, u * 3);
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.72;
+      if (sideBlend >= 0.45) {
+        ctx.beginPath();
+        ctx.arc(-u * 4.8, -u * 11.1, u * 1.35, Math.PI * 0.9, Math.PI * 1.65);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(-u * 5.3, -u * 8.9, u * 1.10, Math.PI * 0.75, Math.PI * 1.45);
+        ctx.stroke();
+      } else {
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(side * u * 3.4, -u * 9.5, u * 0.95, side > 0 ? -0.4 : Math.PI - 0.5, side > 0 ? 0.8 : Math.PI + 0.6);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      buildFloraBackHair();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.95;
+      ctx.stroke();
+    } else if (spec.hairStyle === 'long_pink_cap') {
+      // June's lush wavy strawberry-pink hair cascading down back
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.2, -u * 13.4);
+      ctx.quadraticCurveTo(-u * 6.4, -u * 9.8, -u * 5.2, -u * 5.2);
+      ctx.quadraticCurveTo(-u * 2.6, -u * 4.2, u * 1.2, -u * 6.0);
+      ctx.quadraticCurveTo(u * 4.4, -u * 9.2, u * 3.2, -u * 13.0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(-u * 4.2, -u * 10.6);
+      ctx.quadraticCurveTo(-u * 4.9, -u * 8.2, -u * 3.8, -u * 6.2);
+      ctx.stroke();
+    } else if (spec.hairStyle === 'salt_pepper_locs') {
+      // Sage's cascading salt-and-pepper locs
+      ctx.beginPath();
+      ctx.roundRect(-u * 5.0, -u * 13.6, u * 9.4, u * 8.4, u * 3.2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.75;
+      for (const lx of [-3.6, -1.8, 0.4, 2.2]) {
+        ctx.beginPath();
+        ctx.moveTo(u * lx, -u * 12.6);
+        ctx.lineTo(u * (lx - 0.5), -u * 6.0);
+        ctx.stroke();
+      }
+    } else if (spec.hairStyle === 'long_curls_cap') {
+      // Wren's dark wavy curls flowing below her cap
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.8, -u * 13.0);
+      ctx.quadraticCurveTo(-u * 5.8, -u * 9.8, -u * 4.6, -u * 6.2);
+      ctx.quadraticCurveTo(-u * 1.5, -u * 5.4, u * 2.6, -u * 6.6);
+      ctx.quadraticCurveTo(u * 4.4, -u * 9.6, u * 3.2, -u * 12.6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (spec.hairStyle === 'twin_braids') {
+      // Poppy's twin copper braids trailing neatly behind her head & shoulders in front/side views!
+      for (const [bx, tilt] of [[-3.15, 0.14], [3.05, -0.14]]) {
+        ctx.save();
+        ctx.translate(u * bx, -u * 11.4);
+        ctx.rotate(tilt);
+        ctx.fillStyle = spec.hair;
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw * 0.9;
+        ctx.beginPath();
+        ctx.roundRect(-u * 0.82, -u * 0.45, u * 1.64, u * 5.3, u * 0.76);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = spec.hairLight;
+        ctx.lineWidth = lw * 0.65;
+        ctx.beginPath();
+        ctx.moveTo(-u * 0.48, u * 0.85);
+        ctx.lineTo(u * 0.48, u * 1.35);
+        ctx.moveTo(-u * 0.48, u * 2.15);
+        ctx.lineTo(u * 0.48, u * 2.65);
+        ctx.moveTo(-u * 0.48, u * 3.45);
+        ctx.lineTo(u * 0.48, u * 3.95);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Wren's iconic garden shovel slung behind her shoulder!
+  if (tool === 'shoulder_shovel' && !carryLantern) {
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = u * 1.7;
+    ctx.beginPath();
+    ctx.moveTo(-u * 7.2, -u * 11.4);
+    ctx.lineTo(u * 6.8, -u * 6.2);
+    ctx.stroke();
+    ctx.strokeStyle = '#8b5e36';
+    ctx.lineWidth = u * 0.95;
+    ctx.stroke();
+    // Steel spade blade over back shoulder
+    ctx.fillStyle = '#7c8286';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(-u * 6.0, -u * 10.9);
+    ctx.lineTo(-u * 9.2, -u * 13.2);
+    ctx.quadraticCurveTo(-u * 10.4, -u * 11.6, -u * 8.4, -u * 9.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Back arm (smoothly foreshortened in front/back views)
+  const armSwingScale = 0.48 + 0.52 * prof;
+  const backArmSwing = yielding
+    ? -2.1 + Math.sin(timeSec * 6.5) * 0.25
+    : walking
+    ? -stride * 0.38 * armSwingScale
+    : -0.14;
+  ctx.save();
+  ctx.translate(-u * 3.2, -u * 6.6);
+  ctx.rotate(backArmSwing);
+  const backSleeve =
+    spec.outfitStyle === 'chore_jacket' || spec.outfitStyle === 'patchwork_jacket'
+      ? spec.main
+      : spec.outfitStyle === 'carpenter_jacket_apron'
+      ? spec.jacket
+      : spec.shirt;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.35;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-u * 1.45, u * 3.35);
+  ctx.stroke();
+  ctx.strokeStyle = backSleeve;
+  ctx.lineWidth = u * 1.38;
+  ctx.stroke();
+  // Warm skin hand at back sleeve cuff
+  ctx.fillStyle = spec.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.76;
+  ctx.beginPath();
+  ctx.arc(-u * 1.55, u * 3.65, u * 0.84, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Base shirt torso
+  ctx.fillStyle = spec.shirt;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-u * 3.7, -u * 8.5, u * 7.4, u * 6.8, u * 2.0);
+  ctx.fill();
+  ctx.stroke();
+
+  // Outfit-specific outer garments
+  if (spec.outfitStyle === 'overalls') {
+    // Unified one-piece overalls silhouette (Flora Green, Milo Meadows, Poppy Lane)
+    if (!backView) {
+      // Inked shoulder straps rising cleanly from bib to collar
+      for (const sxOff of [-1, 1]) {
+        const xTop = sxOff * u * 1.92;
+        const xBot = sxOff * u * 1.76;
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = u * 1.62;
+        ctx.beginPath();
+        ctx.moveTo(xTop, -u * 8.38);
+        ctx.lineTo(xBot, -u * 7.25);
+        ctx.stroke();
+        ctx.strokeStyle = spec.main;
+        ctx.lineWidth = u * 0.88;
+        ctx.stroke();
+      }
+
+      // Single continuous bib + lower overalls path (zero dark waist box seam!)
+      const buildOverallsPath = () => {
+        ctx.beginPath();
+        ctx.moveTo(-u * 2.42, -u * 7.75);
+        ctx.lineTo(u * 2.42, -u * 7.75);
+        ctx.quadraticCurveTo(u * 2.52, -u * 6.25, u * 2.60, -u * 5.55);
+        ctx.quadraticCurveTo(u * 3.68, -u * 5.45, u * 3.68, -u * 4.55);
+        ctx.lineTo(u * 3.68, -u * 2.05);
+        ctx.quadraticCurveTo(u * 3.68, -u * 1.05, u * 2.60, -u * 1.05);
+        ctx.lineTo(-u * 2.60, -u * 1.05);
+        ctx.quadraticCurveTo(-u * 3.68, -u * 1.05, -u * 3.68, -u * 2.05);
+        ctx.lineTo(-u * 3.68, -u * 4.55);
+        ctx.quadraticCurveTo(-u * 3.68, -u * 5.45, -u * 2.60, -u * 5.55);
+        ctx.quadraticCurveTo(-u * 2.52, -u * 6.25, -u * 2.42, -u * 7.75);
+        ctx.closePath();
+      };
+      buildOverallsPath();
+      ctx.fillStyle = spec.main;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      // Subtle bottom/side depth shading
+      ctx.fillStyle = 'rgba(18, 26, 18, 0.14)';
+      ctx.fillRect(-u * 4, -u * 2.2, u * 8, u * 1.6);
+      // Clean bib chest pocket + subtle waist seam stitch
+      ctx.fillStyle = spec.mainDark;
+      ctx.strokeStyle = 'rgba(255, 248, 226, 0.18)';
+      ctx.lineWidth = Math.max(0.6, lw * 0.45);
+      ctx.beginPath();
+      ctx.roundRect(-u * 1.28, -u * 6.62, u * 2.56, u * 1.62, u * 0.42);
+      ctx.fill();
+      ctx.stroke();
+      // Subtle curved hip-pocket accents
+      ctx.strokeStyle = spec.mainDark;
+      ctx.lineWidth = Math.max(0.75, lw * 0.55);
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(side * u * 3.45, -u * 4.75, u * 1.25, side > 0 ? Math.PI * 0.55 : -0.15, side > 0 ? Math.PI * 1.05 : Math.PI * 0.45);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      buildOverallsPath();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.stroke();
+
+      // Strap hardware / Flora's signature miniature daisy clasp
+      if (spec.daisyClasp) {
+        // Right strap brass button
+        ctx.fillStyle = '#e8c468';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw * 0.52;
+        ctx.beginPath();
+        ctx.arc(u * 1.76, -u * 7.22, u * 0.44, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // Left strap cute 5-petal cream daisy clasp with golden center!
+        const dx = -u * 1.76;
+        const dy = -u * 7.22;
+        ctx.fillStyle = '#fff8de';
+        for (let p = 0; p < 5; p++) {
+          const ang = (p / 5) * Math.PI * 2 - Math.PI * 0.5;
+          ctx.beginPath();
+          ctx.arc(dx + Math.cos(ang) * u * 0.34, dy + Math.sin(ang) * u * 0.34, u * 0.25, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#e8ae32';
+        ctx.beginPath();
+        ctx.arc(dx, dy, u * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = spec.strapClip || '#d8b256';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw * 0.52;
+        for (const bxOff of [-1.76, 1.76]) {
+          ctx.beginPath();
+          ctx.arc(u * bxOff, -u * 7.22, u * 0.44, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    } else {
+      // Back view: crisp criss-cross X-straps over cream shirt + lower overalls with back pockets!
+      for (const [x1, x2] of [[-1.85, 1.65], [1.85, -1.65]]) {
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = u * 1.55;
+        ctx.beginPath();
+        ctx.moveTo(u * x1, -u * 8.32);
+        ctx.lineTo(u * x2, -u * 5.25);
+        ctx.stroke();
+        ctx.strokeStyle = spec.main;
+        ctx.lineWidth = u * 0.84;
+        ctx.stroke();
+      }
+      ctx.fillStyle = spec.main;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(-u * 3.65, -u * 5.55, u * 7.3, u * 4.5, u * 1.1);
+      ctx.fill();
+      ctx.stroke();
+      // Tidy twin back pockets
+      ctx.fillStyle = spec.mainDark;
+      for (const px of [-2.35, 0.75]) {
+        ctx.beginPath();
+        ctx.roundRect(u * px, -u * 4.55, u * 1.6, u * 1.55, u * 0.35);
+        ctx.fill();
+      }
+    }
+    // Poppy Lane's signature crimson neckerchief!
+    if (spec.neckerchief) {
+      ctx.fillStyle = spec.neckerchief;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.78;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.7, -u * 8.5);
+      ctx.lineTo(u * 1.7, -u * 8.5);
+      ctx.lineTo(u * 0.2, -u * 6.9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (spec.outfitStyle === 'apron_vest') {
+    // Vest over shirt + full front bib apron (Corro Creamer & Sage Bell)
+    ctx.fillStyle = spec.vest;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.9;
+    ctx.beginPath();
+    ctx.roundRect(-u * 3.7, -u * 8.5, u * 7.4, u * 5.2, u * 1.6);
+    ctx.fill();
+    ctx.stroke();
+    // Full front apron
+    if (!backView) {
+      ctx.fillStyle = spec.main;
+      ctx.beginPath();
+      ctx.roundRect(-u * 2.8, -u * 7.6, u * 5.6, u * 7.1, u * 1.0);
+      ctx.fill();
+      ctx.stroke();
+      // Apron pocket & waist tie
+      ctx.strokeStyle = spec.mainDark;
+      ctx.lineWidth = lw * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(-u * 2.8, -u * 4.5);
+      ctx.lineTo(u * 2.8, -u * 4.5);
+      ctx.stroke();
+      ctx.strokeRect(-u * 1.5, -u * 3.6, u * 3.0, u * 1.8);
+    }
+  } else if (spec.outfitStyle === 'apron_clean') {
+    // Clean bib apron over colored shirt (Sunny Vale, Bea Honeywell, June Berry)
+    if (!backView) {
+      ctx.fillStyle = spec.main;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.9;
+      ctx.beginPath();
+      ctx.roundRect(-u * 2.85, -u * 7.8, u * 5.7, u * 7.2, u * 1.0);
+      ctx.fill();
+      ctx.stroke();
+      // Bib straps
+      ctx.strokeStyle = spec.mainDark;
+      ctx.lineWidth = u * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.8, -u * 8.4);
+      ctx.lineTo(-u * 1.8, -u * 7.2);
+      ctx.moveTo(u * 1.8, -u * 8.4);
+      ctx.lineTo(u * 1.8, -u * 7.2);
+      ctx.stroke();
+      // Apron pocket
+      ctx.strokeStyle = spec.mainDark;
+      ctx.lineWidth = lw * 0.7;
+      ctx.strokeRect(-u * 1.8, -u * 3.6, u * 3.6, u * 1.9);
+    }
+    if (spec.satchel) {
+      ctx.fillStyle = spec.satchel;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.75;
+      ctx.beginPath();
+      ctx.roundRect(-u * 4.2, -u * 4.2, u * 2.1, u * 2.4, u * 0.55);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (spec.outfitStyle === 'chore_jacket') {
+    // Rowan Appleby's olive chore jacket w/ cream open shirt V & golden wheat trim!
+    ctx.fillStyle = spec.main;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.roundRect(-u * 3.9, -u * 8.6, u * 7.8, u * 6.7, u * 1.8);
+    ctx.fill();
+    ctx.stroke();
+    if (!backView) {
+      ctx.fillStyle = spec.shirt;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.4, -u * 8.5);
+      ctx.lineTo(u * 1.4, -u * 8.5);
+      ctx.lineTo(u * 0.8, -u * 2.2);
+      ctx.lineTo(-u * 0.8, -u * 2.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Gold wheat embroidery strokes on lapels
+      ctx.strokeStyle = spec.accent;
+      ctx.lineWidth = lw * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(-u * 2.1, -u * 7.4);
+      ctx.lineTo(-u * 1.7, -u * 5.2);
+      ctx.moveTo(u * 2.1, -u * 7.4);
+      ctx.lineTo(u * 1.7, -u * 5.2);
+      ctx.stroke();
+    }
+  } else if (spec.outfitStyle === 'carpenter_jacket_apron') {
+    // Tess Maker's teal work jacket + crimson collar + tan carpenter apron!
+    ctx.fillStyle = spec.jacket;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.roundRect(-u * 3.85, -u * 8.5, u * 7.7, u * 6.0, u * 1.7);
+    ctx.fill();
+    ctx.stroke();
+    if (!backView) {
+      // Crimson shirt collar V
+      ctx.fillStyle = spec.shirt;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.5, -u * 8.5);
+      ctx.lineTo(u * 1.5, -u * 8.5);
+      ctx.lineTo(0, -u * 6.6);
+      ctx.closePath();
+      ctx.fill();
+      // Tan carpenter apron
+      ctx.fillStyle = spec.main;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.88;
+      ctx.beginPath();
+      ctx.roundRect(-u * 2.5, -u * 7.0, u * 5.0, u * 6.7, u * 0.8);
+      ctx.fill();
+      ctx.stroke();
+      // Waist tie & paint smudges
+      ctx.fillStyle = 'rgba(72, 118, 108, 0.45)';
+      ctx.beginPath();
+      ctx.arc(-u * 0.8, -u * 2.2, u * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (spec.outfitStyle === 'buttoned_vest') {
+    // Clover Reed's fitted moss-olive buttoned vest + leather belt
+    ctx.fillStyle = spec.main;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.92;
+    ctx.beginPath();
+    ctx.roundRect(-u * 3.1, -u * 8.3, u * 6.2, u * 5.3, u * 1.3);
+    ctx.fill();
+    ctx.stroke();
+    if (!backView) {
+      // Ice-blue collar V
+      ctx.fillStyle = spec.shirt;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.4, -u * 8.4);
+      ctx.lineTo(u * 1.4, -u * 8.4);
+      ctx.lineTo(0, -u * 6.6);
+      ctx.closePath();
+      ctx.fill();
+      // Leather belt & brass buckle
+      ctx.fillStyle = '#6c4223';
+      ctx.fillRect(-u * 3.1, -u * 3.5, u * 6.2, u * 1.0);
+      ctx.fillStyle = '#dfb85c';
+      ctx.fillRect(-u * 0.55, -u * 3.55, u * 1.1, u * 1.1);
+    }
+  } else if (spec.outfitStyle === 'patchwork_jacket') {
+    // Wren Fields' iconic cobalt + forest + tan patchwork chore jacket!
+    ctx.fillStyle = spec.main;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.roundRect(-u * 3.9, -u * 8.5, u * 7.8, u * 6.5, u * 1.7);
+    ctx.fill();
+    ctx.stroke();
+    // Forest-green shoulder yoke & tan patch pocket
+    ctx.fillStyle = spec.mainDark;
+    ctx.fillRect(-u * 3.7, -u * 8.3, u * 3.0, u * 2.6);
+    ctx.fillStyle = spec.accent;
+    ctx.fillRect(-u * 3.5, -u * 5.2, u * 2.1, u * 2.3);
+    ctx.fillRect(u * 1.4, -u * 7.8, u * 2.1, u * 2.2);
+    if (!backView) {
+      ctx.fillStyle = spec.shirt;
+      ctx.fillRect(-u * 0.95, -u * 8.4, u * 1.9, u * 6.0);
+    }
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.roundRect(-u * 3.9, -u * 8.5, u * 7.8, u * 6.5, u * 1.7);
+    ctx.stroke();
+    if (spec.satchel) {
+      ctx.fillStyle = spec.satchel;
+      ctx.beginPath();
+      ctx.roundRect(-u * 4.3, -u * 3.8, u * 1.9, u * 2.2, u * 0.45);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // ---- 3. Head, Face, Iconic Hair & Headgear ----
+  ctx.save();
+  ctx.translate(0, -u * 11.4);
+
+  // Subtle angle-aware facial shift: centered & charming in front 3/4, turned forward in side profile
+  const faceTurn = 0.25 + 0.75 * prof;
+  const fx = u * 0.72 * faceTurn;
+
+  // Clean unified sunhat helper: ONE continuous crown + sweeping brim contour with subtle hatband (zero stacked ovals!)
+  const drawUnifiedSunhat = (isBack) => {
+    const brimLift = isBack ? -u * 1.55 : -u * 1.45;
+    const crownTop = -u * 5.05;
+    const brimW = u * 5.65;
+    const traceSunhat = () => {
+      ctx.beginPath();
+      ctx.moveTo(-brimW, brimLift);
+      // Left brim sweeping seamlessly up into rounded crown dome
+      ctx.bezierCurveTo(-u * 4.5, brimLift - u * 0.95, -u * 3.45, -u * 2.45, -u * 3.05, -u * 3.35);
+      ctx.bezierCurveTo(-u * 2.55, crownTop, u * 2.55, crownTop, u * 3.05, -u * 3.35);
+      // Right crown sweeping seamlessly out to right brim tip
+      ctx.bezierCurveTo(u * 3.45, -u * 2.45, u * 4.5, brimLift - u * 0.95, brimW, brimLift);
+      // Sweeping curved lower brim sitting flush across top of forehead (zero bald gap!)
+      ctx.quadraticCurveTo(0, isBack ? -u * 0.72 : -u * 0.85, -brimW, brimLift);
+      ctx.closePath();
+    };
+    ctx.save();
+    ctx.fillStyle = spec.hatColor;
+    traceSunhat();
+    ctx.fill();
+    // Soft brim underside shade + subtle woven hatband tucked inside the single silhouette
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = 'rgba(72, 46, 20, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(0, brimLift + u * 0.65, brimW * 0.92, u * 1.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = spec.hatAccent;
+    ctx.lineWidth = Math.max(1.0, u * 0.78);
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.25, -u * 2.62);
+    ctx.quadraticCurveTo(0, -u * 2.15, u * 3.25, -u * 2.62);
+    ctx.stroke();
+    ctx.restore();
+    // Crisp single outer outline matching the exact storybook ink weight
+    traceSunhat();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.96;
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // Clean unified cap helper: ONE continuous crown + forward visor silhouette (zero colliding double-ovals!)
+  const drawUnifiedCap = ({ slouch = true, isBack = false }) => {
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.96;
+    if (isBack) {
+      // Snug rounded cap back sitting flush over back hair
+      const capH = slouch ? -u * 4.7 : -u * 4.55;
+      ctx.fillStyle = spec.hatColor;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.55, -u * 1.45);
+      ctx.bezierCurveTo(-u * 3.85, capH, u * 3.85, capH, u * 3.55, -u * 1.45);
+      ctx.quadraticCurveTo(0, -u * 1.05, -u * 3.55, -u * 1.45);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      if (!slouch) {
+        // Subtle cap adjustment strap on field cap back
+        ctx.fillStyle = spec.hatAccent;
+        ctx.beginPath();
+        ctx.roundRect(-u * 1.25, -u * 1.75, u * 2.5, u * 0.62, u * 0.28);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+    // Unified front/3-4 cap silhouette: rounded dome flowing smoothly into curved visor bill
+    const visorOut = u * (3.85 + 1.15 * prof);
+    const crownTop = slouch ? -u * 4.75 : -u * 4.65;
+    const crownLeft = slouch ? -u * 3.75 : -u * 3.45;
+    const traceCap = () => {
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.35, -u * 1.35);
+      ctx.bezierCurveTo(crownLeft, -u * 3.2, -u * 2.2, crownTop, u * 0.35, crownTop);
+      ctx.bezierCurveTo(u * 2.55, crownTop, u * 3.35, -u * 3.25, u * 3.35, -u * 2.25);
+      // Smooth curve into visor bill tip
+      ctx.quadraticCurveTo(visorOut + u * 0.45, -u * 2.0, visorOut, -u * 1.22);
+      // Clean curved brow edge sitting flush over hairline (zero forehead gap!)
+      ctx.quadraticCurveTo(u * 0.35, -u * 1.0, -u * 3.35, -u * 1.35);
+      ctx.closePath();
+    };
+    ctx.fillStyle = spec.hatColor;
+    traceCap();
+    ctx.fill();
+
+    // Clip to single outer cap silhouette for visor shade & crisp single seam curve
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = spec.hatAccent;
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.2, -u * 1.55);
+    ctx.quadraticCurveTo(u * 2.45, -u * 2.45, visorOut + u * 0.6, -u * 1.4);
+    ctx.lineTo(visorOut + u * 0.4, -u * 0.5);
+    ctx.lineTo(-u * 0.6, -u * 0.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.15, -u * 1.55);
+    ctx.quadraticCurveTo(u * 2.15, -u * 2.25, u * 3.45, -u * 1.95);
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp single outer outline matching the exact storybook ink weight
+    traceCap();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.96;
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // Back sun-veil behind head for wide sun hats (Sunny Vale & Bea Honeywell)
+  if (spec.hairStyle === 'sunhat_veil_curls' || spec.hairStyle === 'silver_bob_sunhat') {
+    if (!backView) {
+      // Cream neck sun-veil draping naturally behind head in front/side views
+      ctx.fillStyle = spec.hatAccent;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.35, -u * 1.35);
+      ctx.quadraticCurveTo(-u * 4.5, u * 0.9, -u * 4.25, u * 2.55);
+      ctx.quadraticCurveTo(-u * 1.2, u * 3.15, u * 1.65, u * 2.35);
+      ctx.lineTo(u * 3.25, -u * 1.15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Head oval
+  ctx.fillStyle = spec.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(0, 0, u * 3.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm facial expression when facing forward/side (smoothly centered by viewing angle!)
+  if (!backView) {
+    ctx.fillStyle = spec.cheek;
+    ctx.beginPath();
+    ctx.ellipse(fx + u * 1.12, u * 0.82, u * 0.74, u * 0.46, 0, 0, Math.PI * 2);
+    ctx.ellipse(fx - u * 1.22, u * 0.82, u * 0.66, u * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Bright eyes
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(fx + u * 0.82, -u * 0.05, u * 0.43, 0, Math.PI * 2);
+    ctx.arc(fx - u * 0.82, -u * 0.05, u * 0.41, 0, Math.PI * 2);
+    ctx.fill();
+    // Tiny eye glint
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(fx + u * 0.94, -u * 0.18, u * 0.15, 0, Math.PI * 2);
+    ctx.arc(fx - u * 0.70, -u * 0.18, u * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    // Round brass spectacles (Corro Creamer & Sage Bell)
+    if (spec.glasses) {
+      ctx.strokeStyle = spec.glasses;
+      ctx.lineWidth = Math.max(0.75, u * 0.45);
+      ctx.beginPath();
+      ctx.arc(fx + u * 0.82, -u * 0.05, u * 0.90, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(fx - u * 0.82, -u * 0.05, u * 0.86, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Gentle warm smile
+    ctx.strokeStyle = '#6c3826';
+    ctx.lineWidth = Math.max(0.7, u * 0.45);
+    ctx.beginPath();
+    ctx.arc(fx + u * 0.08, u * 0.95, u * 0.70, 0.18, Math.PI - 0.25);
+    ctx.stroke();
+  }
+
+  // Hair & Headgear Foreground (all 12 iconic styles — unified clean silhouettes, zero gaps!)
+  ctx.fillStyle = spec.hair;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.92;
+
+  if (backView) {
+    // Tidy full-coverage back-of-head hair & headgear for all 12 official Artazen Farmers!
+    if (spec.hairStyle === 'curly_bandana') {
+      // Flora Green (Back): ONE unified longer scalloped curly auburn cloud + smooth teal bandana & draped cloth ties!
+      const buildBackCurls = () => {
+        ctx.beginPath();
+        ctx.moveTo(-u * 3.45, -u * 0.55);
+        ctx.bezierCurveTo(-u * 4.45, u * 0.85, -u * 4.65, u * 2.85, -u * 3.75, u * 4.10);
+        ctx.quadraticCurveTo(-u * 3.25, u * 5.05, -u * 1.95, u * 4.85);
+        ctx.quadraticCurveTo(-u * 0.95, u * 5.55, 0, u * 5.25);
+        ctx.quadraticCurveTo(u * 0.95, u * 5.55, u * 1.95, u * 4.85);
+        ctx.quadraticCurveTo(u * 3.25, u * 5.05, u * 3.75, u * 4.10);
+        ctx.bezierCurveTo(u * 4.65, u * 2.85, u * 4.45, u * 0.85, u * 3.45, -u * 0.55);
+        ctx.arc(0, -u * 0.55, u * 3.45, 0, Math.PI, true);
+        ctx.closePath();
+      };
+      buildBackCurls();
+      ctx.fillStyle = spec.hair;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      // Subtle lower curl depth + two tiers of warm auburn curl-shine arcs inside silhouette
+      ctx.fillStyle = 'rgba(36, 12, 5, 0.20)';
+      ctx.fillRect(-u * 5.5, u * 3.35, u * 11, u * 2.6);
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.72;
+      for (const [cx, cy, r] of [
+        [-2.2, 1.55, 1.05],
+        [0, 1.95, 1.15],
+        [2.2, 1.55, 1.05],
+        [-1.8, 3.45, 1.08],
+        [0, 3.85, 1.15],
+        [1.8, 3.45, 1.08],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(u * cx, u * cy, u * r, Math.PI * 0.15, Math.PI * 0.85);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      buildBackCurls();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.92;
+      ctx.stroke();
+
+      // Smooth teal headscarf wrap hugging crown
+      const buildBackBandana = () => {
+        ctx.beginPath();
+        ctx.arc(0, -u * 0.45, u * 3.52, Math.PI * 1.03, -Math.PI * 0.03);
+        ctx.quadraticCurveTo(0, u * 0.35, -u * 3.50, -u * 0.75);
+        ctx.closePath();
+      };
+      buildBackBandana();
+      ctx.fillStyle = spec.hatColor;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      ctx.fillStyle = 'rgba(15, 50, 52, 0.24)';
+      ctx.fillRect(-u * 4, -u * 0.95, u * 8, u * 1.6);
+      ctx.fillStyle = spec.hatAccent;
+      for (const [px, py, pr] of [[-1.4, -2.35, 0.36], [0.2, -2.85, 0.32], [1.55, -2.15, 0.34]]) {
+        ctx.beginPath();
+        ctx.arc(u * px, u * py, u * pr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      buildBackBandana();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.9;
+      ctx.stroke();
+
+      // Soft curved cloth ribbon tails draping gracefully from centered knot (zero sharp triangles!)
+      ctx.fillStyle = spec.hatColor;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.82;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(side * u * 0.22, -u * 0.30);
+        ctx.quadraticCurveTo(side * u * 1.65, u * 0.55, side * u * 2.05, u * 1.85);
+        ctx.quadraticCurveTo(side * u * 1.45, u * 2.25, side * u * 0.82, u * 1.72);
+        ctx.quadraticCurveTo(side * u * 0.55, u * 0.72, side * u * 0.05, -u * 0.05);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      // Centered cloth tie knot
+      ctx.fillStyle = spec.hatColor;
+      ctx.beginPath();
+      ctx.ellipse(0, -u * 0.30, u * 0.78, u * 0.58, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = spec.hatAccent;
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.32, u * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (spec.hairStyle === 'newsboy_curls' || spec.hairStyle === 'flatcap_curls') {
+      // Milo Meadows & Corro Creamer: full curly nape & back-of-head + unified cap back
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.15, u * 3.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.arc(-u * 1.0, u * 0.8, u * 1.1, 0.2, Math.PI * 0.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(u * 1.1, u * 0.6, u * 1.0, 0.2, Math.PI * 0.9);
+      ctx.stroke();
+      drawUnifiedCap({ slouch: true, isBack: true });
+    } else if (spec.hairStyle === 'sunhat_veil_curls') {
+      // Sunny Vale: full dark curls w/ silver sparkles + cream neck veil + unified straw sunhat
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.25, u * 3.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = spec.hairLight;
+      for (const [hx, hy] of [[-1.5, -0.6], [0.2, -1.1], [1.6, -0.4], [-0.6, 0.9], [1.0, 1.1]]) {
+        ctx.beginPath();
+        ctx.arc(u * hx, u * hy, u * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Cream sun-veil draping neatly over back of neck
+      ctx.fillStyle = spec.hatAccent;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.15, -u * 1.35);
+      ctx.lineTo(-u * 3.7, u * 2.55);
+      ctx.quadraticCurveTo(0, u * 3.4, u * 3.7, u * 2.55);
+      ctx.lineTo(u * 3.15, -u * 1.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      drawUnifiedSunhat(true);
+    } else if (spec.hairStyle === 'curly_undercut') {
+      // Rowan Appleby: clean tapered back undercut + full dark curly top
+      ctx.fillStyle = '#4a3020';
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.1, u * 3.2, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.fill();
+      ctx.fillStyle = spec.hair;
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.5, u * 3.35, Math.PI * 0.85, Math.PI * 2.15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      for (const [cx, cy, r] of [[-1.9, -2.1, 1.3], [0, -2.75, 1.5], [1.9, -2.1, 1.3]]) {
+        ctx.beginPath();
+        ctx.arc(u * cx, u * cy, u * r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (spec.hairStyle === 'salt_pepper_locs') {
+      // Sage Bell: full cascading salt-and-pepper locs covering back of head & shoulders
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.4, -u * 1.4);
+      ctx.quadraticCurveTo(-u * 4.4, u * 2.2, -u * 3.6, u * 6.0);
+      ctx.quadraticCurveTo(0, u * 7.0, u * 3.6, u * 6.0);
+      ctx.quadraticCurveTo(u * 4.4, u * 2.2, u * 3.4, -u * 1.4);
+      ctx.arc(0, -u * 1.0, u * 3.4, 0, Math.PI, true);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.85;
+      for (const lx of [-2.2, -0.7, 0.8, 2.2]) {
+        ctx.beginPath();
+        ctx.moveTo(u * lx, -u * 2.8);
+        ctx.lineTo(u * lx, u * 5.2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = spec.hatAccent;
+      ctx.beginPath();
+      ctx.arc(u * 2.7, -u * 0.2, u * 0.68, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (spec.hairStyle === 'pixie_white_streak') {
+      // Tess Maker: full dark wavy pixie-crop back + crisp silver-white side streak
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.2, u * 3.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = u * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(u * 0.4, -u * 3.1);
+      ctx.quadraticCurveTo(u * 2.3, -u * 1.6, u * 2.1, u * 1.6);
+      ctx.stroke();
+    } else if (spec.hairStyle === 'high_bun_ribbon') {
+      // Clover Reed: neat chestnut updo covering full back of head + high bun, bow & daisy
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.1, u * 3.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // High messy top bun
+      ctx.beginPath();
+      ctx.arc(0, -u * 4.1, u * 2.05, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Pale blue ribbon wrap + fluttering bow tails at back
+      ctx.strokeStyle = spec.hatColor;
+      ctx.lineWidth = u * 0.9;
+      ctx.beginPath();
+      ctx.arc(0, -u * 3.1, u * 1.9, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.stroke();
+      ctx.fillStyle = spec.hatColor;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.72;
+      ctx.beginPath();
+      ctx.moveTo(-u * 0.3, -u * 2.6);
+      ctx.lineTo(-u * 2.1, -u * 0.8);
+      ctx.lineTo(-u * 0.8, -u * 0.6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(u * 0.3, -u * 2.6);
+      ctx.lineTo(u * 2.1, -u * 0.8);
+      ctx.lineTo(u * 0.8, -u * 0.6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = spec.hatAccent;
+      ctx.beginPath();
+      ctx.arc(0, -u * 2.7, u * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (spec.hairStyle === 'silver_bob_sunhat') {
+      // Bea Honeywell: sleek full silver-white bob + cream sun-veil + unified golden sunhat!
+      ctx.fillStyle = spec.hair;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.4, -u * 1.5);
+      ctx.quadraticCurveTo(-u * 3.9, u * 1.8, -u * 2.5, u * 3.1);
+      ctx.quadraticCurveTo(0, u * 3.7, u * 2.5, u * 3.1);
+      ctx.quadraticCurveTo(u * 3.9, u * 1.8, u * 3.4, -u * 1.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Soft hair sheen curve
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-u * 2.1, u * 0.4);
+      ctx.quadraticCurveTo(0, u * 1.1, u * 2.1, u * 0.4);
+      ctx.stroke();
+      // Cream beekeeper neck veil flap neatly behind hat brim
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.85;
+      ctx.fillStyle = spec.hatAccent;
+      ctx.beginPath();
+      ctx.moveTo(-u * 2.7, -u * 1.35);
+      ctx.lineTo(-u * 3.15, u * 1.75);
+      ctx.quadraticCurveTo(0, u * 2.35, u * 3.15, u * 1.75);
+      ctx.lineTo(u * 2.7, -u * 1.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      drawUnifiedSunhat(true);
+    } else if (spec.hairStyle === 'long_pink_cap') {
+      // June Berry: lush full wavy strawberry-pink hair flowing cleanly from under her unified denim cap!
+      ctx.fillStyle = spec.hair;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.5, -u * 1.6);
+      ctx.quadraticCurveTo(-u * 4.8, u * 2.4, -u * 3.6, u * 6.4);
+      ctx.quadraticCurveTo(0, u * 7.6, u * 3.6, u * 6.4);
+      ctx.quadraticCurveTo(u * 4.8, u * 2.4, u * 3.5, -u * 1.6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Soft pink wave highlights
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.8, u * 0.4);
+      ctx.quadraticCurveTo(-u * 2.4, u * 3.0, -u * 1.3, u * 5.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(u * 1.6, u * 0.6);
+      ctx.quadraticCurveTo(u * 2.2, u * 3.2, u * 1.1, u * 5.3);
+      ctx.stroke();
+      drawUnifiedCap({ slouch: true, isBack: true });
+    } else if (spec.hairStyle === 'twin_braids') {
+      // Poppy Lane: full copper-ginger back-of-head hair + twin braids starting high at ear level!
+      ctx.fillStyle = spec.hair;
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.15, u * 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Center part line
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.72;
+      ctx.beginPath();
+      ctx.moveTo(0, -u * 3.1);
+      ctx.lineTo(0, u * 2.4);
+      ctx.stroke();
+      // Twin copper braids starting high up at temple/ear level and draping down neatly!
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.9;
+      for (const bx of [-2.45, 2.45]) {
+        ctx.fillStyle = spec.hair;
+        ctx.beginPath();
+        ctx.roundRect(u * (bx - 0.78), -u * 0.45, u * 1.56, u * 5.0, u * 0.72);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = spec.hairLight;
+        ctx.lineWidth = lw * 0.65;
+        ctx.beginPath();
+        ctx.moveTo(u * (bx - 0.48), u * 0.7);
+        ctx.lineTo(u * (bx + 0.48), u * 1.2);
+        ctx.moveTo(u * (bx - 0.48), u * 2.0);
+        ctx.lineTo(u * (bx + 0.48), u * 2.5);
+        ctx.moveTo(u * (bx - 0.48), u * 3.3);
+        ctx.lineTo(u * (bx + 0.48), u * 3.8);
+        ctx.stroke();
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw * 0.9;
+      }
+    } else if (spec.hairStyle === 'long_curls_cap') {
+      // Wren Fields: full dark wavy curls covering back of head & shoulders + unified teal field cap!
+      ctx.fillStyle = spec.hair;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.4, -u * 1.5);
+      ctx.quadraticCurveTo(-u * 4.6, u * 2.2, -u * 3.5, u * 5.8);
+      ctx.quadraticCurveTo(0, u * 6.8, u * 3.5, u * 5.8);
+      ctx.quadraticCurveTo(u * 4.6, u * 2.2, u * 3.4, -u * 1.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = spec.hairLight;
+      ctx.lineWidth = lw * 0.78;
+      ctx.beginPath();
+      ctx.moveTo(-u * 1.7, u * 0.5);
+      ctx.quadraticCurveTo(-u * 2.2, u * 2.8, -u * 1.2, u * 4.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(u * 1.6, u * 0.6);
+      ctx.quadraticCurveTo(u * 2.1, u * 2.9, u * 1.1, u * 4.8);
+      ctx.stroke();
+      drawUnifiedCap({ slouch: false, isBack: true });
+    }
+  } else if (spec.hairStyle === 'curly_bandana') {
+    // Flora Green (Front & Side): cohesive soft framing curls + smooth teal patterned headscarf & draped cloth tie!
+    ctx.fillStyle = spec.hair;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.9;
+    ctx.beginPath();
+    if (sideBlend >= 0.45) {
+      // Side profile: lush framing curl down back cheek + gentle forehead wave
+      ctx.moveTo(-u * 3.35, u * 1.35);
+      ctx.quadraticCurveTo(-u * 4.15, -u * 0.55, -u * 3.25, -u * 2.35);
+      ctx.quadraticCurveTo(-u * 1.45, -u * 3.95, u * 0.95, -u * 3.55);
+      ctx.quadraticCurveTo(u * 3.35, -u * 2.95, u * 3.25, -u * 1.05);
+      ctx.quadraticCurveTo(u * 1.45, -u * 1.78, -u * 1.15, -u * 1.25);
+      ctx.quadraticCurveTo(-u * 2.45, -u * 0.25, -u * 2.40, u * 1.55);
+      ctx.closePath();
+    } else {
+      // Front view: balanced center-parted wavy auburn hair framing both temples gently!
+      ctx.moveTo(-u * 3.25, u * 1.10);
+      ctx.quadraticCurveTo(-u * 3.85, -u * 0.65, -u * 3.20, -u * 2.35);
+      ctx.quadraticCurveTo(0, -u * 4.15, u * 3.20, -u * 2.35);
+      ctx.quadraticCurveTo(u * 3.85, -u * 0.65, u * 3.25, u * 1.10);
+      ctx.quadraticCurveTo(u * 2.55, u * 0.45, u * 2.55, -u * 1.05);
+      ctx.quadraticCurveTo(u * 1.15, -u * 1.55, 0, -u * 1.92);
+      ctx.quadraticCurveTo(-u * 1.15, -u * 1.55, -u * 2.55, -u * 1.05);
+      ctx.quadraticCurveTo(-u * 2.55, u * 0.45, -u * 3.25, u * 1.10);
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    // Soft draped cloth tie behind head in side profile (no sharp pointy fin!)
+    if (sideBlend >= 0.45) {
+      ctx.fillStyle = spec.hatColor;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.84;
+      ctx.beginPath();
+      ctx.moveTo(-u * 3.05, -u * 1.30);
+      ctx.quadraticCurveTo(-u * 4.45, -u * 1.55, -u * 4.95, -u * 0.35);
+      ctx.quadraticCurveTo(-u * 4.35, u * 0.05, -u * 3.55, -u * 0.48);
+      ctx.quadraticCurveTo(-u * 3.25, -u * 0.85, -u * 2.95, -u * 1.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Unified rounded teal headscarf dome matching the back view's lush silhouette!
+    const buildFrontBandana = () => {
+      ctx.beginPath();
+      ctx.arc(0, -u * 0.48, u * 3.50, Math.PI * 1.06, -Math.PI * 0.06);
+      ctx.quadraticCurveTo(0, -u * 2.24, -u * 3.44, -u * 1.14);
+      ctx.closePath();
+    };
+    buildFrontBandana();
+    ctx.fillStyle = spec.hatColor;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    // Subtle lower headband fold shadow + soft top crown highlight
+    ctx.fillStyle = 'rgba(15, 50, 52, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(0, -u * 1.32, u * 3.85, u * 0.92, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(0, -u * 3.45, u * 2.15, u * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Crisp botanical dot accents neatly clipped inside headscarf
+    ctx.fillStyle = spec.hatAccent;
+    for (const [dx, dy, dr] of [[-1.50, -2.38, 0.35], [0, -2.92, 0.37], [1.50, -2.38, 0.35]]) {
+      ctx.beginPath();
+      ctx.arc(u * dx, u * dy, u * dr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    buildFrontBandana();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.92;
+    ctx.stroke();
+
+    // Small rounded bandana knot on back edge in side profile
+    if (sideBlend >= 0.45) {
+      ctx.fillStyle = spec.hatColor;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.8;
+      ctx.beginPath();
+      ctx.arc(-u * 3.20, -u * 1.18, u * 0.58, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (spec.hairStyle === 'newsboy_curls' || spec.hairStyle === 'flatcap_curls') {
+    // Milo Meadows & Corro Creamer: soft curls peeking cleanly from under ONE unified flat/newsboy cap!
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.35, -u * 1.4);
+    ctx.quadraticCurveTo(-u * 3.95, u * 0.15, -u * 2.85, u * 1.15);
+    ctx.quadraticCurveTo(-u * 2.1, u * 0.35, -u * 2.25, -u * 1.05);
+    ctx.quadraticCurveTo(0, -u * 1.6, u * 2.75, -u * 1.15);
+    ctx.lineTo(u * 3.05, -u * 1.65);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    drawUnifiedCap({ slouch: true, isBack: false });
+  } else if (spec.hairStyle === 'sunhat_veil_curls') {
+    // Sunny Vale: cozy tight dark curls with silver sparkles tucked flush beneath ONE unified straw sunhat!
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.3, -u * 1.35);
+    ctx.quadraticCurveTo(-u * 3.6, u * 0.15, -u * 2.7, u * 0.95);
+    ctx.quadraticCurveTo(-u * 2.1, -u * 0.35, -u * 1.9, -u * 1.15);
+    ctx.quadraticCurveTo(0, -u * 1.55, u * 2.25, -u * 1.05);
+    ctx.quadraticCurveTo(u * 2.65, -u * 0.25, u * 2.95, u * 0.55);
+    ctx.quadraticCurveTo(u * 3.45, -u * 0.35, u * 3.25, -u * 1.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Silver curl highlights
+    ctx.fillStyle = spec.hairLight;
+    for (const [hx, hy] of [[-2.75, -0.45], [-0.95, -1.35], [1.25, -1.28], [2.75, -0.55]]) {
+      ctx.beginPath();
+      ctx.arc(u * hx, u * hy, u * 0.30, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    drawUnifiedSunhat(false);
+  } else if (spec.hairStyle === 'curly_undercut') {
+    // Rowan Appleby: cohesive styled dark curly crown (bareheaded!)
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.2, -u * 0.6);
+    ctx.quadraticCurveTo(-u * 3.9, -u * 2.6, -u * 2.1, -u * 3.6);
+    ctx.quadraticCurveTo(-u * 0.2, -u * 4.5, u * 1.6, -u * 3.8);
+    ctx.quadraticCurveTo(u * 3.7, -u * 3.1, u * 3.3, -u * 1.0);
+    ctx.quadraticCurveTo(u * 1.6, -u * 1.9, -u * 0.4, -u * 1.5);
+    ctx.quadraticCurveTo(-u * 2.1, -u * 1.2, -u * 2.8, -u * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Gentle curl texture highlights inside single silhouette
+    ctx.strokeStyle = spec.hairLight;
+    ctx.lineWidth = lw * 0.65;
+    ctx.beginPath();
+    ctx.arc(-u * 0.9, -u * 2.6, u * 0.85, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(u * 1.2, -u * 2.4, u * 0.8, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+  } else if (spec.hairStyle === 'salt_pepper_locs') {
+    // Sage Bell: layered salt-and-pepper locs crown + lavender flower behind ear
+    ctx.beginPath();
+    ctx.arc(-u * 0.2, -u * 1.1, u * 3.3, Math.PI * 0.92, Math.PI * 2.08);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = spec.hairLight;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.0, -u * 3.3);
+    ctx.quadraticCurveTo(0, -u * 4.0, u * 2.0, -u * 2.6);
+    ctx.moveTo(-u * 2.8, -u * 1.6);
+    ctx.lineTo(-u * 3.3, u * 1.6);
+    ctx.stroke();
+    // Lavender tuck behind ear
+    ctx.fillStyle = spec.hatAccent;
+    ctx.beginPath();
+    ctx.arc(-u * 2.9, -u * 0.3, u * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-u * 3.3, -u * 1.0, u * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (spec.hairStyle === 'pixie_white_streak') {
+    // Tess Maker: asymmetrical dark wavy pixie crop with bright white front streak!
+    ctx.beginPath();
+    ctx.arc(-u * 0.2, -u * 1.2, u * 3.35, Math.PI * 0.88, Math.PI * 2.14);
+    ctx.quadraticCurveTo(u * 3.6, u * 0.2, u * 2.5, u * 1.6);
+    ctx.quadraticCurveTo(u * 1.8, -u * 0.8, -u * 2.6, -u * 0.9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Iconic silver-white streak sweeping down the side
+    ctx.strokeStyle = spec.hairLight;
+    ctx.lineWidth = u * 0.95;
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.8, -u * 3.3);
+    ctx.quadraticCurveTo(u * 1.8, -u * 3.0, u * 2.6, u * 0.4);
+    ctx.stroke();
+  } else if (spec.hairStyle === 'high_bun_ribbon') {
+    // Clover Reed: warm chestnut hair + high messy top bun + pale blue ribbon & daisy!
+    ctx.beginPath();
+    ctx.arc(0, -u * 0.8, u * 3.25, Math.PI * 0.92, Math.PI * 2.1);
+    ctx.fill();
+    ctx.stroke();
+    // High bun
+    ctx.beginPath();
+    ctx.arc(-u * 0.8, -u * 4.2, u * 2.05, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Pale sage-blue ribbon & tiny daisy
+    ctx.strokeStyle = spec.hatColor;
+    ctx.lineWidth = u * 0.85;
+    ctx.beginPath();
+    ctx.arc(-u * 0.8, -u * 3.3, u * 1.9, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.stroke();
+    ctx.fillStyle = spec.hatColor;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.4, -u * 3.2);
+    ctx.lineTo(-u * 4.2, -u * 2.4);
+    ctx.lineTo(-u * 3.5, -u * 1.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = spec.hatAccent;
+    ctx.beginPath();
+    ctx.arc(-u * 2.3, -u * 3.1, u * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (spec.hairStyle === 'silver_bob_sunhat') {
+    // Bea Honeywell: sleek chin-length silver-white bob tucking right under ONE unified golden sunhat (zero bald forehead gap!)
+    ctx.fillStyle = spec.hair;
+    // Left silver bob sweep (curves cleanly along cheek, clear of eye!)
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.25, -u * 1.55);
+    ctx.quadraticCurveTo(-u * 3.85, u * 1.45, -u * 2.15, u * 2.65);
+    ctx.quadraticCurveTo(-u * 1.65, u * 1.55, -u * 2.05, -u * 0.35);
+    ctx.quadraticCurveTo(-u * 1.4, -u * 1.25, u * 0.5, -u * 1.45);
+    ctx.lineTo(-u * 3.25, -u * 1.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Right silver bob lock framing far cheek
+    ctx.beginPath();
+    ctx.moveTo(u * 2.35, -u * 1.45);
+    ctx.quadraticCurveTo(u * 3.55, u * 0.55, u * 2.45, u * 2.35);
+    ctx.quadraticCurveTo(u * 2.25, u * 0.95, u * 1.95, -u * 0.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Unified single-silhouette golden beekeeper sunhat!
+    drawUnifiedSunhat(false);
+  } else if (spec.hairStyle === 'long_pink_cap') {
+    // June Berry: smooth tapered strawberry-pink framing locks (ZERO earmuff circles!) + ONE unified denim baker-boy cap!
+    ctx.fillStyle = spec.hair;
+    // Left wavy framing lock tucking neatly from under cap down outer cheek
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.15, -u * 1.55);
+    ctx.quadraticCurveTo(-u * 3.95, u * 0.85, -u * 2.75, u * 2.85);
+    ctx.quadraticCurveTo(-u * 1.95, u * 1.35, -u * 2.25, -u * 0.45);
+    ctx.quadraticCurveTo(-u * 1.65, -u * 1.15, -u * 0.85, -u * 1.35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Right subtle framing lock on far cheek (completely clear of both eyes!)
+    ctx.beginPath();
+    ctx.moveTo(u * 2.35, -u * 1.45);
+    ctx.quadraticCurveTo(u * 3.45, u * 0.35, u * 2.65, u * 2.15);
+    ctx.quadraticCurveTo(u * 2.35, u * 0.85, u * 2.05, -u * 0.65);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Unified single-silhouette denim baker-boy cap!
+    drawUnifiedCap({ slouch: true, isBack: false });
+  } else if (spec.hairStyle === 'twin_braids') {
+    // Poppy Lane: raised copper-ginger hairline with soft center-parted swoop (eyes bright & clear, braids behind shoulders!)
+    ctx.fillStyle = spec.hair;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.92;
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.25, -u * 0.75);
+    ctx.bezierCurveTo(-u * 3.55, -u * 4.15, u * 3.55, -u * 4.15, u * 3.25, -u * 0.75);
+    // Gentle center-parted curtain hairline lifted neatly above both eyes!
+    ctx.quadraticCurveTo(u * 1.75, -u * 1.15, fx * 0.35, -u * 1.95);
+    ctx.quadraticCurveTo(-u * 1.75, -u * 1.15, -u * 3.25, -u * 0.75);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Subtle warm copper sheen on hair crown
+    ctx.strokeStyle = spec.hairLight;
+    ctx.lineWidth = lw * 0.65;
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.6, -u * 2.55);
+    ctx.quadraticCurveTo(0, -u * 3.05, u * 1.6, -u * 2.55);
+    ctx.stroke();
+  } else if (spec.hairStyle === 'long_curls_cap') {
+    // Wren Fields: smooth dark wavy side locks framing outer cheeks + ONE unified teal field cap!
+    ctx.fillStyle = spec.hair;
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.15, -u * 1.55);
+    ctx.quadraticCurveTo(-u * 3.9, u * 0.8, -u * 2.7, u * 2.75);
+    ctx.quadraticCurveTo(-u * 2.0, u * 1.25, -u * 2.25, -u * 0.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(u * 2.35, -u * 1.45);
+    ctx.quadraticCurveTo(u * 3.35, u * 0.4, u * 2.55, u * 2.1);
+    ctx.quadraticCurveTo(u * 2.25, u * 0.8, u * 2.0, -u * 0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Unified single-silhouette teal field cap!
+    drawUnifiedCap({ slouch: false, isBack: false });
+  }
+
+  ctx.restore(); // end head
+
+  // ---- 4. Front Arm & Signature Held Prop (or Warm Dusk Lantern at Night!) ----
+  const frontArmSwing = walking ? stride * 0.3 * armSwingScale : -0.06;
+  ctx.save();
+  ctx.translate(u * 2.7, -u * 6.4);
+  ctx.rotate(frontArmSwing);
+
+  const frontSleeve =
+    spec.outfitStyle === 'chore_jacket' || spec.outfitStyle === 'patchwork_jacket'
+      ? spec.main
+      : spec.outfitStyle === 'carpenter_jacket_apron'
+      ? spec.jacket
+      : spec.shirt;
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.35;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(u * 1.3, u * 3.1);
+  ctx.stroke();
+  ctx.strokeStyle = frontSleeve;
+  ctx.lineWidth = u * 1.38;
+  ctx.stroke();
+  // Hand
+  ctx.fillStyle = spec.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.78;
+  ctx.beginPath();
+  ctx.arc(u * 1.35, u * 3.3, u * 0.88, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Held prop / Dusk lantern
+  ctx.translate(u * 1.4, u * 3.2);
+  if (carryLantern) {
+    // Glowing brass storm lantern
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.82;
+    ctx.beginPath();
+    ctx.arc(0, u * 0.4, u * 1.05, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#ffe58c';
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.15, u * 0.45, u * 2.3, u * 3.0, u * 0.55);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#6c4d2e';
+    ctx.fillRect(-u * 1.35, u * 0.25, u * 2.7, u * 0.65);
+    ctx.fillRect(-u * 1.35, u * 3.2, u * 2.7, u * 0.65);
+  } else if (tool === 'baby_lamb') {
+    // Milo Meadows cradling an adorable fluffy white baby lamb!
+    ctx.save();
+    ctx.translate(-u * 1.8, -u * 0.9);
+    ctx.fillStyle = '#f8f4e8';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    // Fluffy lamb body
+    ctx.beginPath();
+    ctx.ellipse(0, u * 0.4, u * 2.6, u * 1.75, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Cute lamb head & floppy ears
+    ctx.beginPath();
+    ctx.arc(u * 1.9, -u * 1.15, u * 1.32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f1d6cb';
+    ctx.beginPath();
+    ctx.ellipse(u * 0.7, -u * 1.4, u * 0.95, u * 0.42, -0.45, 0, Math.PI * 2);
+    ctx.ellipse(u * 3.0, -u * 1.4, u * 0.88, u * 0.4, 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Tiny dark eye & nose
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(u * 2.25, -u * 1.25, u * 0.26, 0, Math.PI * 2);
+    ctx.arc(u * 2.85, -u * 0.75, u * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else if (tool === 'sunflower_bouquet') {
+    // Sunny Vale's radiant bouquet of 3 golden sunflowers!
+    ctx.save();
+    ctx.translate(-u * 0.3, -u * 0.8);
+    ctx.strokeStyle = '#3f6e33';
+    ctx.lineWidth = lw * 0.95;
+    ctx.beginPath();
+    ctx.moveTo(0, u * 1.8);
+    ctx.lineTo(-u * 0.8, -u * 1.4);
+    ctx.moveTo(0, u * 1.8);
+    ctx.lineTo(u * 0.9, -u * 1.8);
+    ctx.moveTo(0, u * 1.8);
+    ctx.lineTo(u * 1.8, -u * 0.3);
+    ctx.stroke();
+    for (const [fx, fy, fr] of [
+      [-0.8, -1.5, 1.35],
+      [0.95, -2.0, 1.45],
+      [1.85, -0.4, 1.25],
+    ]) {
+      ctx.fillStyle = '#f5be2c';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.arc(u * fx, u * fy, u * fr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#5c3318';
+      ctx.beginPath();
+      ctx.arc(u * fx, u * fy, u * fr * 0.46, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (tool === 'honey_jar') {
+    // Bea Honeywell's glowing glass jar of golden honey + wooden dipper!
+    ctx.save();
+    ctx.translate(-u * 0.6, -u * 0.3);
+    // Dipper handle sticking out top
+    ctx.strokeStyle = '#7c4c26';
+    ctx.lineWidth = lw * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(u * 0.4, -u * 0.2);
+    ctx.lineTo(u * 1.5, -u * 2.1);
+    ctx.stroke();
+    // Amber honey jar
+    ctx.fillStyle = '#e89d22';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.35, -u * 0.6, u * 2.7, u * 2.8, u * 0.8);
+    ctx.fill();
+    ctx.stroke();
+    // Glass shine & rim
+    ctx.fillStyle = '#ffe58c';
+    ctx.beginPath();
+    ctx.roundRect(-u * 0.9, -u * 0.1, u * 0.65, u * 1.7, u * 0.3);
+    ctx.fill();
+    ctx.fillStyle = '#d9dfe2';
+    ctx.fillRect(-u * 1.15, -u * 0.95, u * 2.3, u * 0.5);
+    ctx.strokeRect(-u * 1.15, -u * 0.95, u * 2.3, u * 0.5);
+    ctx.restore();
+  } else if (tool === 'milk_pail') {
+    // Corro Creamer's galvanized steel milk churn
+    ctx.fillStyle = '#bfc8cc';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.5, u * 0.5, u * 3.0, u * 3.3, u * 0.55);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = '#6f7c82';
+    ctx.beginPath();
+    ctx.arc(0, u * 0.5, u * 1.25, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#e7edf0';
+    ctx.fillRect(-u * 0.9, u * 1.0, u * 0.6, u * 2.3);
+  } else if (tool === 'lavender_bundle') {
+    // Sage Bell's purple lavender & sage herb sheaf
+    ctx.save();
+    ctx.translate(-u * 0.4, -u * 0.6);
+    ctx.rotate(0.45);
+    ctx.fillStyle = '#537b4b';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.78;
+    ctx.beginPath();
+    ctx.ellipse(0, u * 0.5, u * 1.1, u * 2.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    for (const [lx, ly] of [[-0.6, -1.8], [0.1, -2.3], [0.75, -1.6], [-0.2, -1.1]]) {
+      ctx.fillStyle = '#8b5ec4';
+      ctx.beginPath();
+      ctx.ellipse(u * lx, u * ly, u * 0.55, u * 0.95, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (tool === 'birdhouse_mallet') {
+    // Tess Maker's handmade wooden birdhouse!
+    ctx.save();
+    ctx.translate(-u * 0.2, -u * 0.6);
+    ctx.fillStyle = '#9c6c3e';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.5, -u * 0.3, u * 3.0, u * 2.6, u * 0.35);
+    ctx.fill();
+    ctx.stroke();
+    // Pitched cedar roof
+    ctx.fillStyle = '#734a26';
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.0, -u * 0.1);
+    ctx.lineTo(0, -u * 1.75);
+    ctx.lineTo(u * 2.0, -u * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Round bird entrance hole
+    ctx.fillStyle = '#2d1c12';
+    ctx.beginPath();
+    ctx.arc(0, u * 0.75, u * 0.52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else if (tool === 'apple_crate') {
+    // Rowan Appleby's wooden crate overflowing with red apples & golden pears!
+    ctx.save();
+    ctx.translate(-u * 1.1, -u * 0.4);
+    ctx.fillStyle = '#9a6b3d';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 2.2, -u * 0.2, u * 4.4, u * 2.6, u * 0.4);
+    ctx.fill();
+    ctx.stroke();
+    for (const [fx, fy, fc] of [
+      [-1.3, -0.5, '#d63e2e'],
+      [-0.2, -0.8, '#e3b53c'],
+      [0.9, -0.5, '#d63e2e'],
+      [1.5, -0.2, '#e3b53c'],
+    ]) {
+      ctx.fillStyle = fc;
+      ctx.beginPath();
+      ctx.arc(u * fx, u * fy, u * 0.78, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (tool === 'herb_basket' || tool === 'berry_basket' || tool === 'egg_veg_basket') {
+    // Sculpted wicker harvest baskets with arched handle, outlined herbs/produce & woven rim!
+    ctx.save();
+    ctx.translate(-u * 0.85, -u * 0.05);
+
+    // Arched wicker handle rising behind contents
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = u * 0.72;
+    ctx.beginPath();
+    ctx.arc(0, u * 0.05, u * 1.92, Math.PI * 1.04, -Math.PI * 0.04);
+    ctx.stroke();
+    ctx.strokeStyle = '#c28c50';
+    ctx.lineWidth = u * 0.34;
+    ctx.stroke();
+
+    // Outlined harvest contents tucked neatly INSIDE the basket top!
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.65;
+    if (tool === 'herb_basket') {
+      // Fresh sage/rosemary herb sprigs, lavender & cheerful chamomile daisies
+      for (const [lx, ly, rx, ry, rot, col] of [
+        [-1.35, -0.45, 0.88, 0.56, -0.45, '#4b7a42'],
+        [0.05, -0.82, 0.92, 0.58, -0.1, '#5e914b'],
+        [1.25, -0.52, 0.85, 0.55, 0.42, '#4f8044'],
+        [1.45, -0.22, 0.62, 0.72, 0.3, '#8b62bc'],
+      ]) {
+        ctx.save();
+        ctx.translate(u * lx, u * ly);
+        ctx.rotate(rot);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, u * rx, u * ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Crisp chamomile daisies & warm marigold blossom
+      for (const [fx, fy, fr, petalCol, centerCol] of [
+        [-0.78, -0.46, 0.66, '#fffdf2', '#eab334'],
+        [0.48, -0.42, 0.62, '#fffdf2', '#eab334'],
+        [1.22, -0.12, 0.52, '#ef8b68', '#f7d368'],
+      ]) {
+        ctx.fillStyle = petalCol;
+        ctx.beginPath();
+        ctx.arc(u * fx, u * fy, u * fr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = centerCol;
+        ctx.beginPath();
+        ctx.arc(u * fx, u * fy, u * fr * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (tool === 'berry_basket') {
+      // Ruby strawberries & plump blueberries with crisp outlines
+      for (const [bx, by, bc] of [
+        [-1.2, -0.38, '#d63232'],
+        [-0.3, -0.62, '#e2463a'],
+        [0.55, -0.48, '#3b589c'],
+        [1.3, -0.28, '#4666b0'],
+      ]) {
+        ctx.fillStyle = bc;
+        ctx.beginPath();
+        ctx.arc(u * bx, u * by, u * 0.66, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else {
+      // Poppy's brown eggs, leafy greens & bright orange carrot
+      for (const [bx, by, bc] of [
+        [-1.1, -0.35, '#c88c52'],
+        [-0.28, -0.48, '#d69d64'],
+        [0.52, -0.65, '#487f3c'],
+        [1.28, -0.36, '#ee7824'],
+      ]) {
+        ctx.fillStyle = bc;
+        ctx.beginPath();
+        ctx.arc(u * bx, u * by, u * 0.68, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Sculpted curved wicker basket body with clipped weave texture & bottom shadow
+    const buildBasketBody = () => {
+      ctx.beginPath();
+      ctx.moveTo(-u * 2.32, 0);
+      ctx.lineTo(u * 2.32, 0);
+      ctx.quadraticCurveTo(u * 2.16, u * 1.45, u * 1.55, u * 2.12);
+      ctx.quadraticCurveTo(0, u * 2.35, -u * 1.55, u * 2.12);
+      ctx.quadraticCurveTo(-u * 2.16, u * 1.45, -u * 2.32, 0);
+      ctx.closePath();
+    };
+    buildBasketBody();
+    ctx.fillStyle = '#bd8448';
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = 'rgba(72, 42, 16, 0.24)';
+    ctx.fillRect(-u * 3, u * 1.45, u * 6, u * 1.2);
+    // Subtle woven wicker bands
+    ctx.strokeStyle = 'rgba(92, 54, 22, 0.34)';
+    ctx.lineWidth = Math.max(0.6, lw * 0.45);
+    for (const wy of [0.72, 1.38]) {
+      ctx.beginPath();
+      ctx.moveTo(-u * 2.5, u * wy);
+      ctx.quadraticCurveTo(0, u * (wy + 0.22), u * 2.5, u * wy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    buildBasketBody();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.82;
+    ctx.stroke();
+
+    // Plump woven wicker rim lip across top edge
+    ctx.fillStyle = '#cf995c';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.78;
+    ctx.beginPath();
+    ctx.roundRect(-u * 2.48, -u * 0.24, u * 4.96, u * 0.60, u * 0.30);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  } else if (tool === 'watering_can') {
+    // Clover Reed's galvanized steel watering can
+    const tilt = !walking ? 0.3 + Math.sin(timeSec * 3.1 + phase) * 0.08 : 0;
+    ctx.rotate(tilt);
+    ctx.fillStyle = '#8ca0a8';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.7, u * 0.3, u * 3.3, u * 2.9, u * 0.55);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(u * 1.4, u * 2.3);
+    ctx.lineTo(u * 3.7, u * 0.5);
+    ctx.lineTo(u * 3.3, u * 0.05);
+    ctx.lineTo(u * 1.2, u * 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore(); // end front arm + prop
+
+  ctx.restore(); // end torso
+  ctx.restore(); // end farmer
+}
+
+/**
+ * Draws any official Artazen Farmer (`ARTAZEN_FARMERS`) or legacy farmer role
+ * scaled cleanly in world meters.
+ */
+export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
+  if ((opts.opacity ?? 1) <= 0.01) return;
+  const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
+  if (artazenSpec) {
+    drawArtazenFarmer(ctx, sx, sy, scale, palette, artazenSpec, opts);
+    return;
+  }
+  if (opts.assetId === 'farmer_gardener') {
+    drawGardenerGirl(ctx, sx, sy, scale, palette, opts);
+    return;
+  }
+  if (opts.assetId === 'farmer_hand') {
+    drawFarmHand(ctx, sx, sy, scale, palette, opts);
+    return;
+  }
+  if (opts.assetId === 'farmer_shepherd') {
+    drawMeadowShepherd(ctx, sx, sy, scale, palette, opts);
+    return;
+  }
+  const {
+    assetId = 'farmer_steward',
+    facing = 1,
+    variant = 0,
+    tool = 'watering_can',
+    crateKind = 'apples',
+    walkCycle = 0,
+    state = 'walking',
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    forceLantern = false,
+    opacity = 1,
+  } = opts;
+
+  if (opacity <= 0.01) return;
+
+  const isBeekeeper = assetId === 'farmer_beekeeper';
+  const ink = palette.ink;
+  const u = scale * 0.056 * (0.90 + 0.10 * opacity); // ~1.48m tall figure; eases gently as they step through doorway
+  const walking = state === 'walking' || state === 'entering' || state === 'exiting';
+  const yielding = state === 'yielding';
+  const stride = walking ? Math.sin(walkCycle) : 0;
+  const bob = walking ? Math.abs(Math.cos(walkCycle)) * u * 1.15 : Math.sin(timeSec * 2.2 + phase * 7) * u * 0.35;
+  const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.4 + phase * 5) * 0.07 + 0.06 : 0;
+  const carryLantern = night || forceLantern;
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.translate(sx, sy);
+
+  // Soft warm dusk lantern pool on the path ground beneath the farmer!
+  if (carryLantern) {
+    const glowR = u * 18;
+    const grd = ctx.createRadialGradient(facing * u * 3.5, -u * 1, 1, facing * u * 3.5, -u * 1, glowR);
+    grd.addColorStop(0, 'rgba(255, 224, 138, 0.34)');
+    grd.addColorStop(0.55, 'rgba(255, 198, 96, 0.14)');
+    grd.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.ellipse(facing * u * 3.5, -u * 0.5, glowR, glowR * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground contact shadow
+  ctx.fillStyle = palette.shadow;
+  ctx.beginPath();
+  ctx.ellipse(u * 0.8, u * 0.7, u * 5.8, u * 2.7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const lw = Math.max(1.05, u * 0.95);
+  const outfit = STEWARD_OUTFITS[Math.abs(variant) % STEWARD_OUTFITS.length];
+  const beeOutfit = BEEKEEPER_OUTFITS[Math.abs(variant) % BEEKEEPER_OUTFITS.length];
+
+  // ---- 1. Stepping Boots ----
+  const bootBackX = -u * 1.9 - stride * u * 2.3;
+  const bootBackY = -u * 1.1 - Math.max(0, -stride) * u * 1.1;
+  const bootFrontX = u * 1.7 + stride * u * 2.3;
+  const bootFrontY = -u * 0.9 - Math.max(0, stride) * u * 1.1;
+
+  for (const [bx, by, shade] of [
+    [bootBackX, bootBackY, '#3a291d'],
+    [bootFrontX, bootFrontY, '#4f3827'],
+  ]) {
+    ctx.fillStyle = shade;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(bx + u * 0.4, by, u * 2.1, u * 1.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ---- 2. Torso & Overalls / Beekeeper Smock (gentle bounce & tending lean) ----
+  ctx.save();
+  ctx.translate(0, -u * 3.2 - bob);
+  ctx.rotate(tendLean);
+
+  // Back arm (gives a cheerful little wave when politely yielding for a friend to pass!)
+  const backArmSwing = yielding
+    ? -2.1 + Math.sin(timeSec * 6.5) * 0.25
+    : walking
+    ? -stride * 0.35
+    : -0.15;
+  ctx.save();
+  ctx.translate(-u * 3.2, -u * 6.5);
+  ctx.rotate(backArmSwing);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.4;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-u * 1.6, u * 4.0);
+  ctx.stroke();
+  ctx.strokeStyle = isBeekeeper ? beeOutfit.smockShade : outfit.shirt;
+  ctx.lineWidth = u * 1.3;
+  ctx.stroke();
+  ctx.restore();
+
+  // Main rounded body silhouette
+  ctx.fillStyle = isBeekeeper ? beeOutfit.smock : outfit.shirt;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-u * 4.5, -u * 9.8, u * 9.0, u * 9.2, u * 3.4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (isBeekeeper) {
+    // Cozy beekeeping smock sash, chest pocket & shaded hem
+    ctx.fillStyle = beeOutfit.smockShade;
+    ctx.beginPath();
+    ctx.roundRect(-u * 4.2, -u * 3.4, u * 8.4, u * 2.6, u * 1.2);
+    ctx.fill();
+    ctx.strokeStyle = '#9c8e73';
+    ctx.lineWidth = lw * 0.75;
+    ctx.beginPath();
+    ctx.moveTo(-u * 4.1, -u * 3.4);
+    ctx.lineTo(u * 4.1, -u * 3.4);
+    ctx.stroke();
+    // Little brass buckle
+    ctx.fillStyle = '#d9a94c';
+    ctx.fillRect(-u * 0.8, -u * 4.0, u * 1.6, u * 1.2);
+  } else {
+    // Bib overalls + sturdy shoulder straps + brass buttons!
+    ctx.fillStyle = outfit.overalls;
+    ctx.beginPath();
+    ctx.roundRect(-u * 4.3, -u * 6.4, u * 8.6, u * 5.7, [u * 1.0, u * 1.0, u * 2.8, u * 2.8]);
+    ctx.fill();
+    // Bib chest panel
+    ctx.fillRect(-u * 2.6, -u * 8.4, u * 5.2, u * 2.6);
+    // Straps
+    ctx.fillStyle = outfit.overallsDark;
+    ctx.fillRect(-u * 2.8, -u * 9.5, u * 1.15, u * 2.2);
+    ctx.fillRect(u * 1.65, -u * 9.5, u * 1.15, u * 2.2);
+    // Tiny gleaming brass overall buttons
+    ctx.fillStyle = '#f0cc68';
+    ctx.beginPath();
+    ctx.arc(-u * 2.1, -u * 7.5, u * 0.55, 0, Math.PI * 2);
+    ctx.arc(u * 2.1, -u * 7.5, u * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    // Crisp overalls outline
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 4.4, -u * 9.8, u * 8.8, u * 9.2, u * 3.4);
+    ctx.stroke();
+    // Cozy neckerchief triangle at collar
+    ctx.fillStyle = outfit.scarf;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.1, -u * 9.7);
+    ctx.lineTo(u * 2.1, -u * 9.7);
+    ctx.lineTo(u * 0.3, -u * 7.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ---- 3. Head & Storybook Hat / Beekeeper Veil ----
+  const headY = -u * 13.6;
+  ctx.fillStyle = isBeekeeper ? '#f0c49b' : outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(0, headY, u * 4.0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (isBeekeeper) {
+    // Translucent mesh beekeeping veil draped from wide hat brim to collar
+    ctx.fillStyle = beeOutfit.veil;
+    ctx.strokeStyle = '#6b7e8a';
+    ctx.lineWidth = lw * 0.8;
+    ctx.beginPath();
+    ctx.roundRect(-u * 4.4, headY - u * 2.4, u * 8.8, u * 6.8, u * 1.4);
+    ctx.fill();
+    ctx.stroke();
+    // Subtle netted mesh cross-lines
+    ctx.strokeStyle = 'rgba(72, 96, 108, 0.36)';
+    ctx.lineWidth = Math.max(0.55, u * 0.35);
+    ctx.beginPath();
+    for (let mx = -3; mx <= 3; mx += 2) {
+      ctx.moveTo(u * mx, headY - u * 2.2);
+      ctx.lineTo(u * mx, headY + u * 4.1);
+    }
+    ctx.moveTo(-u * 4.1, headY + u * 0.2);
+    ctx.lineTo(u * 4.1, headY + u * 0.2);
+    ctx.moveTo(-u * 4.1, headY + u * 2.2);
+    ctx.lineTo(u * 4.1, headY + u * 2.2);
+    ctx.stroke();
+
+    // Beekeeper sunhat brim & crown
+    ctx.fillStyle = beeOutfit.hat;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(0, headY - u * 2.4, u * 6.8, u * 2.1, -0.04, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = beeOutfit.hatShade;
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 2.8, u * 3.7, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Slate hatband
+    ctx.strokeStyle = beeOutfit.ribbon;
+    ctx.lineWidth = u * 1.05;
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.4, headY - u * 3.0);
+    ctx.lineTo(u * 3.4, headY - u * 3.0);
+    ctx.stroke();
+  } else {
+    // Expressive little storybook eyes & rosy cheek!
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(u * 1.2, headY + u * 0.1, u * 0.58, 0, Math.PI * 2);
+    ctx.arc(u * 3.0, headY + u * 0.1, u * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(224, 118, 108, 0.52)';
+    ctx.beginPath();
+    ctx.ellipse(u * 0.6, headY + u * 1.2, u * 0.85, u * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Iconic wide-brimmed woven golden straw sunhat!
+    ctx.fillStyle = '#e7c268';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(u * 0.2, headY - u * 2.1, u * 7.2, u * 2.3, -0.06, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Rounded straw hat crown
+    ctx.fillStyle = '#f0d07e';
+    ctx.beginPath();
+    ctx.arc(0, headY - u * 2.5, u * 3.9, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Colorful ribbon band + tiny fluttering tail
+    ctx.strokeStyle = outfit.ribbon;
+    ctx.lineWidth = u * 1.15;
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.6, headY - u * 2.8);
+    ctx.lineTo(u * 3.6, headY - u * 2.8);
+    ctx.stroke();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.7;
+    ctx.beginPath();
+    ctx.moveTo(-u * 3.7, headY - u * 3.3);
+    ctx.lineTo(u * 3.7, headY - u * 3.3);
+    ctx.stroke();
+  }
+
+  // ---- 4. Front Arm + Farm-Matched Tool (Watering Can / Basket / Milk Pail / Hive Smoker / Dusk Lantern!) ----
+  const armSwing = walking ? stride * 0.34 : Math.sin(timeSec * 2.8 + phase * 4) * 0.18;
+  ctx.save();
+  ctx.translate(u * 3.0, -u * 6.6);
+  ctx.rotate(armSwing);
+
+  // Arm sleeve
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = u * 2.5;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(u * 2.4, u * 3.6);
+  ctx.stroke();
+  ctx.strokeStyle = isBeekeeper ? beeOutfit.smock : outfit.shirt;
+  ctx.lineWidth = u * 1.35;
+  ctx.stroke();
+  // Hand / leather glove
+  ctx.fillStyle = isBeekeeper ? beeOutfit.gloves : outfit.skin;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.arc(u * 2.6, u * 3.8, u * 1.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Held prop right in hand!
+  ctx.translate(u * 2.8, u * 4.4);
+  if (carryLantern) {
+    // Warm glowing brass dusk lantern!
+    ctx.strokeStyle = '#5c4324';
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(0, u * 0.4, u * 1.2, Math.PI, 0);
+    ctx.stroke();
+    // Glowing amber glass chamber
+    ctx.fillStyle = '#ffe58f';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.4, u * 0.8, u * 2.8, u * 3.3, u * 0.6);
+    ctx.fill();
+    ctx.stroke();
+    // Brass cap & base
+    ctx.fillStyle = '#8c6230';
+    ctx.fillRect(-u * 1.7, u * 0.4, u * 3.4, u * 0.75);
+    ctx.fillRect(-u * 1.6, u * 3.8, u * 3.2, u * 0.7);
+    // Inner bright flame core
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, u * 2.3, u * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (isBeekeeper || tool === 'hive_smoker') {
+    // Brass apiary hive smoker with rising cream smoke puffs!
+    ctx.fillStyle = '#c99442';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.5, u * 0.4, u * 3.0, u * 3.4, u * 0.6);
+    ctx.fill();
+    ctx.stroke();
+    // Conical nozzle
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.2, u * 0.5);
+    ctx.lineTo(u * 1.4, u * 0.5);
+    ctx.lineTo(u * 1.9, -u * 1.3);
+    ctx.lineTo(u * 0.6, -u * 1.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Gentle animated smoke curls when tending hives!
+    if (!walking) {
+      ctx.save();
+      const baseAlpha = ctx.globalAlpha;
+      for (let s = 0; s < 3; s++) {
+        const cyc = (timeSec * 0.75 + s * 0.33 + phase) % 1;
+        ctx.fillStyle = 'rgba(248, 245, 232, 0.72)';
+        ctx.globalAlpha = baseAlpha * (1 - cyc) * 0.7;
+        ctx.beginPath();
+        ctx.arc(u * (1.8 + cyc * 3.5), -u * (2.0 + cyc * 5.8), u * (0.9 + cyc * 1.4), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  } else if (tool === 'milk_pail') {
+    // Gleaming tin dairy milk pail with frothy cream rim
+    ctx.fillStyle = '#cfd9de';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 1.7, u * 0.4);
+    ctx.lineTo(u * 1.7, u * 0.4);
+    ctx.lineTo(u * 1.35, u * 3.8);
+    ctx.lineTo(-u * 1.35, u * 3.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff9eb';
+    ctx.beginPath();
+    ctx.ellipse(0, u * 0.5, u * 1.5, u * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (tool === 'harvest_basket') {
+    // Woven wicker harvest basket brimming with farm-matched produce!
+    ctx.fillStyle = '#c99754';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-u * 2.2, u * 0.5);
+    ctx.lineTo(u * 2.2, u * 0.5);
+    ctx.lineTo(u * 1.6, u * 3.5);
+    ctx.lineTo(-u * 1.6, u * 3.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    const cargoColor =
+      crateKind === 'pumpkins'
+        ? '#e87e2e'
+        : crateKind === 'mushrooms'
+        ? '#d14334'
+        : crateKind === 'grapes'
+        ? '#6a4182'
+        : crateKind === 'flowers'
+        ? '#e85d7a'
+        : '#d64538';
+    ctx.fillStyle = cargoColor;
+    for (const [cx, cy] of [[-u * 1.0, u * 0.2], [u * 0.1, -u * 0.2], [u * 1.1, u * 0.2]]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, u * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else {
+    // Tin/copper garden watering can — tips gently with tiny water droplets when pausing!
+    const tilt = !walking ? 0.34 + Math.sin(timeSec * 3.2 + phase) * 0.08 : 0;
+    ctx.rotate(tilt);
+    ctx.fillStyle = '#5c93a8';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.roundRect(-u * 1.8, u * 0.4, u * 3.4, u * 3.0, u * 0.6);
+    ctx.fill();
+    ctx.stroke();
+    // Spout
+    ctx.beginPath();
+    ctx.moveTo(u * 1.4, u * 2.4);
+    ctx.lineTo(u * 3.8, u * 0.6);
+    ctx.lineTo(u * 3.4, u * 0.1);
+    ctx.lineTo(u * 1.2, u * 1.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (!walking) {
+      ctx.save();
+      const baseAlpha = ctx.globalAlpha;
+      ctx.fillStyle = palette.rippleBright;
+      for (let d = 0; d < 3; d++) {
+        const cyc = (timeSec * 2.6 + d * 0.33) % 1;
+        ctx.globalAlpha = baseAlpha * Math.sin(cyc * Math.PI) * 0.85;
+        ctx.beginPath();
+        ctx.arc(u * (4.1 + cyc * 2.4), u * (0.9 + cyc * 3.6), u * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+
+  ctx.restore(); // end torso
+  ctx.restore(); // end farmer
+}

@@ -1,0 +1,12 @@
+{
+  "name": "artazen-farm-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Generative illustrated farm parcel atlas — deterministic world-space layouts, overhead blueprints, and clean storybook rendering.",
+  "scripts": {
+    "dev": "npx --yes serve@14 . -l 4173",
+    "start": "python3 -m http.server 4173",
+    "test": "node test/verify.js"
+  }
+}

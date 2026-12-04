@@ -1,0 +1,1658 @@
+/**
+ * Full-Farm Low-Poly 3D (Artazen Edged) World Renderer — 100% Pure Canvas 2D (zero WebGL!).
+ *
+ * Inspired by Karim Maaloul's *Run Bunny Run* & *The Aviator* fused with Artazen's warm
+ * dark-brown storybook edge aesthetic (`Artazen Edged`):
+ * - Faceted triangulated meadow terrain & *The Aviator*-style animated triangular creek waves
+ * - Faceted low-poly 3D trees (oak, apple with 3D fruit cubes, tiered pine pyramids, willow),
+ *   chiseled mossy boulders, bushes, reeds & geometric wildflowers
+ * - All 12 Artazen Farmers in smooth-360° Low-Poly 3D Artazen Edged (using exact official
+ *   palettes from `ARTAZEN_FARMERS`, with `floraLowPoly3D` for Flora Green!)
+ * - *Run Bunny Run*-style Low-Poly 3D Artazen Edged farm pets (dogs, cats) & livestock
+ *   (sheep, cows, pigs, hens, geese, and hopping cottontail rabbits!)
+ */
+
+import { createRng } from '../core/prng.js';
+import { localToWorld } from '../core/geometry.js';
+import { ARTAZEN_FARMERS } from './farmers.js?v=44';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=4';
+
+const TAU = Math.PI * 2;
+const PITCH_RAD = (28 * Math.PI) / 180;
+const COS_P = Math.cos(PITCH_RAD);
+const SIN_P = Math.sin(PITCH_RAD);
+
+// --- Shared Tiny 3D Engine (Flat-Shaded Boxes + Pyramids + Artazen Edged Facets) ---
+function matMul(a, b) {
+  return [
+    a[0] * b[0] + a[1] * b[4] + a[2] * b[8],
+    a[0] * b[1] + a[1] * b[5] + a[2] * b[9],
+    a[0] * b[2] + a[1] * b[6] + a[2] * b[10],
+    a[0] * b[3] + a[1] * b[7] + a[2] * b[11] + a[3],
+
+    a[4] * b[0] + a[5] * b[4] + a[6] * b[8],
+    a[4] * b[1] + a[5] * b[5] + a[6] * b[9],
+    a[4] * b[2] + a[5] * b[6] + a[6] * b[10],
+    a[4] * b[3] + a[5] * b[7] + a[6] * b[11] + a[7],
+
+    a[8] * b[0] + a[9] * b[4] + a[10] * b[8],
+    a[8] * b[1] + a[9] * b[5] + a[10] * b[9],
+    a[8] * b[2] + a[9] * b[6] + a[10] * b[10],
+    a[8] * b[3] + a[9] * b[7] + a[10] * b[11] + a[11],
+  ];
+}
+const matT = (x, y, z) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z];
+const matS = (sx, sy, sz) => [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0];
+const matRX = (r) => {
+  const c = Math.cos(r), s = Math.sin(r);
+  return [1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0];
+};
+const matRY = (r) => {
+  const c = Math.cos(r), s = Math.sin(r);
+  return [c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0];
+};
+const matRZ = (r) => {
+  const c = Math.cos(r), s = Math.sin(r);
+  return [c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0];
+};
+const xfPt = (m, p) => [
+  m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+  m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+  m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+];
+
+const BOX_FACES = [
+  [3, 2, 1, 0], // -Z back  (normal 0, 0, -1)
+  [4, 5, 6, 7], // +Z front (normal 0, 0, +1)
+  [0, 4, 7, 3], // -X left  (normal -1, 0, 0)
+  [5, 1, 2, 6], // +X right (normal +1, 0, 0)
+  [7, 6, 2, 3], // +Y top   (normal 0, +1, 0)
+  [0, 1, 5, 4], // -Y bot   (normal 0, -1, 0)
+];
+
+const hexCache = new Map();
+function hexToRgb(hex) {
+  if (Array.isArray(hex)) return hex;
+  if (!hex || typeof hex !== 'string') return [150, 150, 150];
+  let cached = hexCache.get(hex);
+  if (cached) return cached;
+  const h = hex.startsWith('#') ? hex.slice(1) : hex;
+  if (h.length === 6) {
+    cached = [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  } else {
+    cached = [150, 150, 150];
+  }
+  hexCache.set(hex, cached);
+  return cached;
+}
+
+function clampByte(v) {
+  return v < 0 ? 0 : v > 255 ? 255 : v | 0;
+}
+
+function pushFace(faces, pts, color, emissive = 0, depthBias = 0) {
+  const p0 = pts[0], p1 = pts[1], p2 = pts[2];
+  const ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
+  const bx = p2[0] - p0[0], by = p2[1] - p0[1], bz = p2[2] - p0[2];
+  let nx = ay * bz - az * by;
+  let ny = az * bx - ax * bz;
+  let nz = ax * by - ay * bx;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  faces.push({ pts, normal: [nx / nLen, ny / nLen, nz / nLen], color, emissive, depthBias });
+}
+
+function pushBox(faces, mat, w, h, d, color, opts = {}) {
+  const { topX = 1, topZ = 1, botX = 1, botZ = 1, emissive = 0, shearX = 0, depthBias = 0 } = opts;
+  const hx = w * 0.5, hy = h * 0.5, hz = d * 0.5;
+  const v = [
+    [-hx * botX, -hy, -hz * botZ],
+    [ hx * botX, -hy, -hz * botZ],
+    [ hx * topX + shearX, hy, -hz * topZ],
+    [-hx * topX + shearX, hy, -hz * topZ],
+    [-hx * botX, -hy,  hz * botZ],
+    [ hx * botX, -hy,  hz * botZ],
+    [ hx * topX + shearX, hy,  hz * topZ],
+    [-hx * topX + shearX, hy,  hz * topZ],
+  ].map((p) => xfPt(mat, p));
+  for (let i = 0; i < 6; i++) {
+    const idx = BOX_FACES[i];
+    pushFace(faces, [v[idx[0]], v[idx[1]], v[idx[2]], v[idx[3]]], color, emissive, depthBias);
+  }
+}
+
+/** 4-sided low-poly pyramid (for iconic *Run Bunny Run* / *Aviator* pine trees & roofs!) */
+function pushPyramid(faces, mat, w, h, d, color, apexOffX = 0, apexOffZ = 0) {
+  const hx = w * 0.5, hz = d * 0.5;
+  const b0 = xfPt(mat, [-hx, 0, -hz]);
+  const b1 = xfPt(mat, [ hx, 0, -hz]);
+  const b2 = xfPt(mat, [ hx, 0,  hz]);
+  const b3 = xfPt(mat, [-hx, 0,  hz]);
+  const top = xfPt(mat, [apexOffX, h, apexOffZ]);
+  pushFace(faces, [b1, b0, top], color);
+  pushFace(faces, [b2, b1, top], color);
+  pushFace(faces, [b3, b2, top], color);
+  pushFace(faces, [b0, b3, top], color);
+  pushFace(faces, [b0, b1, b2, b3], color);
+}
+
+/** Octahedral faceted foliage cluster (ultra-clean low-poly tree canopy diamond!) */
+function pushCrystal(faces, mat, rx, ry, rz, color) {
+  const top = xfPt(mat, [0, ry, 0]);
+  const bot = xfPt(mat, [0, -ry * 0.72, 0]);
+  const ring = [
+    xfPt(mat, [ rx, 0,  0]),
+    xfPt(mat, [ 0,  0,  rz]),
+    xfPt(mat, [-rx, 0,  0]),
+    xfPt(mat, [ 0,  0, -rz]),
+  ];
+  for (let i = 0; i < 4; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) & 3];
+    pushFace(faces, [a, top, b], color);
+    pushFace(faces, [b, bot, a], color);
+  }
+}
+
+function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
+  const {
+    edged = true,
+    edgeAlpha = 0.54,
+    pitchCos = COS_P,
+    pitchSin = SIN_P,
+    lanternCamPos = null,
+    lanternStrength = 0,
+  } = opts;
+
+  const sun =
+    lighting === 'golden'
+      ? [-0.62, 0.56, 0.55]
+      : lighting === 'moonlit'
+      ? [-0.35, 0.72, 0.60]
+      : [-0.48, 0.72, 0.50];
+  const sLen = Math.hypot(sun[0], sun[1], sun[2]);
+  sun[0] /= sLen; sun[1] /= sLen; sun[2] /= sLen;
+
+  const skyTint =
+    lighting === 'moonlit'
+      ? [125, 165, 185]
+      : lighting === 'golden'
+      ? [255, 214, 152]
+      : [248, 245, 232];
+  const ambBoost = lighting === 'moonlit' ? 0.54 : lighting === 'golden' ? 0.69 : 0.74;
+  const sunBoost = lighting === 'moonlit' ? 0.34 : lighting === 'golden' ? 0.45 : 0.42;
+
+  const list = [];
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    const n = f.normal;
+    if (n[1] * pitchSin + n[2] * pitchCos <= -0.02) continue;
+
+    let cx = 0, cy = 0, cz = 0;
+    const sPts = new Array(f.pts.length);
+    for (let k = 0; k < f.pts.length; k++) {
+      const p = f.pts[k];
+      cx += p[0]; cy += p[1]; cz += p[2];
+      sPts[k] = [sx + p[0] * u, sy - (p[1] * pitchCos - p[2] * pitchSin) * u];
+    }
+    const inv = 1 / f.pts.length;
+    cx *= inv; cy *= inv; cz *= inv;
+    const depth = cz * pitchCos + cy * pitchSin + (f.depthBias || 0);
+
+    const ndl = Math.max(0, n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]);
+    const hemi = 0.5 + 0.5 * n[1];
+    const shade = ambBoost * (0.76 + 0.36 * hemi) + sunBoost * ndl;
+
+    let bounce = 0;
+    if (lanternCamPos && lanternStrength > 0.04) {
+      const d = Math.hypot(cx - lanternCamPos[0], cy - lanternCamPos[1], cz - lanternCamPos[2]) + 1.4;
+      bounce = lanternStrength * Math.max(0, 1 - d / 16) * 0.52;
+    }
+
+    const base = f.color;
+    let r, g, b;
+    if (f.emissive > 0.01) {
+      r = base[0] * (0.85 + 0.25 * f.emissive);
+      g = base[1] * (0.85 + 0.25 * f.emissive);
+      b = base[2] * (0.82 + 0.2 * f.emissive);
+    } else {
+      r = base[0] * shade * (0.86 + 0.14 * (skyTint[0] / 255)) + bounce * 255;
+      g = base[1] * shade * (0.86 + 0.14 * (skyTint[1] / 255)) + bounce * 188;
+      b = base[2] * shade * (0.86 + 0.14 * (skyTint[2] / 255)) + bounce * 92;
+    }
+
+    list.push({ depth, sPts, fill: `rgb(${clampByte(r)},${clampByte(g)},${clampByte(b)})` });
+  }
+
+  list.sort((a, b) => a.depth - b.depth);
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  const edgeW = edged ? Math.max(0.45, Math.min(1.55, u * 0.32)) : 0.55;
+  const edgeColor = `rgba(43, 22, 13, ${edgeAlpha})`;
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i];
+    const p = q.sPts;
+    ctx.beginPath();
+    ctx.moveTo(p[0][0], p[0][1]);
+    for (let k = 1; k < p.length; k++) ctx.lineTo(p[k][0], p[k][1]);
+    ctx.closePath();
+    ctx.fillStyle = q.fill;
+    ctx.fill();
+    ctx.strokeStyle = edged ? edgeColor : q.fill;
+    ctx.lineWidth = edgeW;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// =============================================================================
+// 1. *THE AVIATOR* ROLLING FACETED MEADOW + 3D GRASS BLADES + LOW-POLY PATHS + RIVER
+// =============================================================================
+const terrainGridCache = new WeakMap();
+
+function getTerrainTriGrid(parcel) {
+  let cached = terrainGridCache.get(parcel);
+  if (cached) return cached;
+  const rng = createRng(`${parcel.seed}:lp-terrain2`);
+  // Cover full isometric viewport margin around parcel bounds (centered around [0, 0])
+  const minX = -46, maxX = 46;
+  const minY = -32, maxY = 32;
+  const stepX = 4.6;
+  const stepY = 4.4;
+  const cols = Math.ceil((maxX - minX) / stepX);
+  const rows = Math.ceil((maxY - minY) / stepY);
+  const pts = [];
+  for (let r = 0; r <= rows; r++) {
+    const row = [];
+    for (let c = 0; c <= cols; c++) {
+      const bx = minX + c * stepX;
+      const by = minY + r * stepY;
+      const edge = c === 0 || c === cols || r === 0 || r === rows;
+      const wx = bx + (edge ? 0 : (rng() - 0.5) * stepX * 0.46);
+      const wy = by + (edge ? 0 : (rng() - 0.5) * stepY * 0.46);
+      // Gentle virtual 3D hill elevation for true directional sunlit vs shaded facets!
+      const wz =
+        Math.sin(wx * 0.14 + 0.6) * Math.cos(wy * 0.16 - 0.3) * 0.52 +
+        (rng() - 0.5) * 0.34;
+      row.push([wx, wy, wz]);
+    }
+    pts.push(row);
+  }
+  const sun = [-0.62, -0.24, 0.75];
+  const tris = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = pts[r][c], b = pts[r][c + 1], d = pts[r + 1][c], e = pts[r + 1][c + 1];
+      const flip = ((r + c) & 1) === 0;
+      const pair = flip ? [[a, b, e], [a, e, d]] : [[a, b, d], [b, e, d]];
+      for (const tri of pair) {
+        const ax = tri[1][0] - tri[0][0], ay = tri[1][1] - tri[0][1], az = tri[1][2] - tri[0][2];
+        const bx = tri[2][0] - tri[0][0], by = tri[2][1] - tri[0][1], bz = tri[2][2] - tri[0][2];
+        let nx = ay * bz - az * by;
+        let ny = az * bx - ax * bz;
+        let nz = ax * by - ay * bx;
+        if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        const nL = Math.hypot(nx, ny, nz) || 1;
+        const ndl = (nx * sun[0] + ny * sun[1] + nz * sun[2]) / nL;
+        const shade = Math.max(-1, Math.min(1, (ndl - 0.74) * 5.2));
+        tris.push({
+          tri: [[tri[0][0], tri[0][1]], [tri[1][0], tri[1][1]], [tri[2][0], tri[2][1]]],
+          shade,
+        });
+      }
+    }
+  }
+
+  // Scattered 3D low-poly grass tuft blades across the pasture (away from river & paths!)
+  const tufts = [];
+  const nearPath = (wx, wy) => {
+    for (const p of parcel.paths || []) {
+      const r2 = ((p.width || 2.2) * 0.72) ** 2;
+      for (let i = 0; i < p.samples.length; i += 2) {
+        const dx = wx - p.samples[i][0];
+        const dy = wy - p.samples[i][1];
+        if (dx * dx + dy * dy < r2) return true;
+      }
+    }
+    return false;
+  };
+  const nearCreek = (wx, wy) => {
+    const cl = parcel.creek?.centerline || [];
+    const r2 = ((parcel.creek?.width || 5.2) * 0.78) ** 2;
+    for (let i = 0; i < cl.length; i += 2) {
+      const cx = cl[i].x ?? cl[i][0];
+      const cy = cl[i].y ?? cl[i][1];
+      const dx = wx - cx;
+      const dy = wy - cy;
+      if (dx * dx + dy * dy < r2) return true;
+    }
+    return false;
+  };
+  for (let i = 0; i < 240; i++) {
+    const wx = rng.range(-34, 34);
+    const wy = rng.range(-22, 22);
+    if (nearPath(wx, wy) || nearCreek(wx, wy)) continue;
+    tufts.push({
+      pos: [wx, wy],
+      size: rng.range(0.82, 1.48),
+      phase: rng.range(0, TAU),
+      tone: rng.chance(0.55) ? 1 : 0,
+      lush: rng.chance(0.38),
+    });
+  }
+
+  cached = { tris, tufts };
+  terrainGridCache.set(parcel, cached);
+  return cached;
+}
+
+/**
+ * Rolling 3D-normal-shaded low-poly meadow triangles + tactile 3D angled grass tuft blades!
+ */
+export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec = 0) {
+  const { tris, tufts } = getTerrainTriGrid(parcel);
+  const night = lighting === 'moonlit';
+  const snowy = !!pal.snowy;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(0.45, Math.min(1.05, vp.scale * 0.026));
+  const edgeStroke = snowy
+    ? night ? 'rgba(90, 128, 162, 0.14)' : 'rgba(130, 166, 198, 0.15)'
+    : night
+    ? 'rgba(16, 38, 46, 0.14)'
+    : 'rgba(54, 82, 34, 0.085)';
+
+  for (let i = 0; i < tris.length; i++) {
+    const { tri, shade } = tris[i];
+    const p0 = vp.projectGround(tri[0]);
+    const p1 = vp.projectGround(tri[1]);
+    const p2 = vp.projectGround(tri[2]);
+    ctx.beginPath();
+    ctx.moveTo(p0[0], p0[1]);
+    ctx.lineTo(p1[0], p1[1]);
+    ctx.lineTo(p2[0], p2[1]);
+    ctx.closePath();
+    if (shade > 0) {
+      ctx.fillStyle = snowy
+        ? `rgba(255, 255, 255, ${(shade * 0.16).toFixed(3)})`
+        : night
+        ? `rgba(176, 232, 214, ${(shade * 0.075).toFixed(3)})`
+        : `rgba(255, 248, 186, ${(shade * 0.125).toFixed(3)})`;
+    } else {
+      ctx.fillStyle = snowy
+        ? `rgba(116, 152, 190, ${(-shade * 0.12).toFixed(3)})`
+        : night
+        ? `rgba(10, 26, 36, ${(-shade * 0.12).toFixed(3)})`
+        : `rgba(38, 76, 30, ${(-shade * 0.11).toFixed(3)})`;
+    }
+    ctx.fill();
+    ctx.strokeStyle = edgeStroke;
+    ctx.stroke();
+  }
+
+  // Tactile 3D low-poly grass tuft blades matching the seasonal meadow palette (never red oak leaves in Autumn!)
+  const bladeHi = snowy ? '#eef6fc' : pal.meadowSun || '#a2cc66';
+  const bladeMid = snowy ? '#c4dced' : pal.meadowMid || pal.meadowLight || '#74a852';
+  const bladeEdge = night ? 'rgba(16, 36, 44, 0.42)' : 'rgba(43, 62, 26, 0.42)';
+  const sc = vp.scale;
+  ctx.lineWidth = Math.max(0.55, Math.min(1.1, sc * 0.032));
+  for (let i = 0; i < tufts.length; i++) {
+    const tf = tufts[i];
+    const [sx, sy] = vp.projectGround(tf.pos);
+    if (sx < -24 || sx > vp.canvasW + 24 || sy < -24 || sy > vp.canvasH + 24) continue;
+    const h = sc * 0.28 * tf.size;
+    const w = sc * 0.14 * tf.size;
+    const sway = Math.sin(timeSec * 1.05 + tf.phase) * w * 0.48;
+    // Left angled blade triangle
+    ctx.fillStyle = tf.tone ? bladeMid : bladeHi;
+    ctx.strokeStyle = bladeEdge;
+    ctx.beginPath();
+    ctx.moveTo(sx - w * 1.15, sy);
+    ctx.lineTo(sx - w * 0.15, sy);
+    ctx.lineTo(sx - w * 1.35 + sway, sy - h * 0.85);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Center tall sunlit prism blade
+    ctx.fillStyle = bladeHi;
+    ctx.beginPath();
+    ctx.moveTo(sx - w * 0.45, sy + h * 0.08);
+    ctx.lineTo(sx + w * 0.55, sy + h * 0.08);
+    ctx.lineTo(sx + w * 0.25 + sway * 1.15, sy - h * 1.15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Right blade triangle
+    ctx.fillStyle = bladeMid;
+    ctx.beginPath();
+    ctx.moveTo(sx + w * 0.25, sy);
+    ctx.lineTo(sx + w * 1.2, sy);
+    ctx.lineTo(sx + w * 1.55 + sway * 0.9, sy - h * 0.78);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Extra 4th lush foreground blade on dense meadow clusters
+    if (tf.lush) {
+      ctx.fillStyle = bladeHi;
+      ctx.beginPath();
+      ctx.moveTo(sx - w * 0.9, sy + h * 0.14);
+      ctx.lineTo(sx + w * 0.1, sy + h * 0.14);
+      ctx.lineTo(sx - w * 0.55 + sway * 1.1, sy - h * 0.72);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Crisp Low-Poly 3D Faceted Paths & Raised Beveled Flagstone Slabs!
+ */
+export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
+  const pathStyle = parcel.style?.pathStyle || 'warm-sand';
+  const pathPal = pal.pathStyles?.[pathStyle] || {
+    edge: pal.pathEdge,
+    base: pal.pathBase,
+    light: pal.pathLight,
+    speck: pal.pathSpeck,
+    stone: pal.pathBase,
+  };
+  const night = lighting === 'moonlit';
+  const baseRgb = hexToRgb(pathPal.base);
+  const lightRgb = hexToRgb(pathPal.light);
+  const edgeRgb = hexToRgb(pathPal.edge);
+  const stoneRgb = hexToRgb(pathPal.stone || pathPal.light);
+  const mixCol = (a, b, f) =>
+    `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  const facetStroke = night ? 'rgba(26, 40, 48, 0.34)' : 'rgba(68, 48, 30, 0.26)';
+  const edgeStroke = night ? 'rgba(22, 34, 42, 0.55)' : 'rgba(54, 34, 18, 0.48)';
+
+  // Pass 1: Angular low-poly triangulated roadbed strips (step=2 for crisp polygonal turns!)
+  for (const path of parcel.paths || []) {
+    const raw = path.samples || [];
+    if (raw.length < 2) continue;
+    const pRng = createRng(`${parcel.seed}:lp-path:${path.id}`);
+    const samples = [];
+    for (let i = 0; i < raw.length; i += 2) samples.push(raw[i]);
+    if (samples[samples.length - 1] !== raw[raw.length - 1]) samples.push(raw[raw.length - 1]);
+
+    const halfW = (path.width || 2.1) * 0.46;
+    const leftPts = [];
+    const rightPts = [];
+    const midPts = [];
+    for (let i = 0; i < samples.length; i++) {
+      const prev = samples[Math.max(0, i - 1)];
+      const next = samples[Math.min(samples.length - 1, i + 1)];
+      const dx = next[0] - prev[0];
+      const dy = next[1] - prev[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const jL = halfW * (0.94 + pRng() * 0.16);
+      const jR = halfW * (0.94 + pRng() * 0.16);
+      leftPts.push(vp.projectGround([samples[i][0] + nx * jL, samples[i][1] + ny * jL]));
+      rightPts.push(vp.projectGround([samples[i][0] - nx * jR, samples[i][1] - ny * jR]));
+      midPts.push(vp.projectGround([samples[i][0] + nx * (pRng() - 0.5) * 0.22, samples[i][1] + ny * (pRng() - 0.5) * 0.22]));
+    }
+
+    // Outer chiseled earth shoulder rim
+    ctx.fillStyle = pathPal.edge;
+    ctx.strokeStyle = edgeStroke;
+    ctx.lineWidth = Math.max(0.8, Math.min(1.6, vp.scale * 0.04));
+    ctx.beginPath();
+    leftPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i][0], rightPts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Crisp triangulated sunlit/shaded gravel facets along the lane!
+    ctx.lineWidth = Math.max(0.45, Math.min(0.95, vp.scale * 0.025));
+    for (let i = 0; i < samples.length - 1; i++) {
+      const aL = leftPts[i], bL = leftPts[i + 1];
+      const aM = midPts[i], bM = midPts[i + 1];
+      const aR = rightPts[i], bR = rightPts[i + 1];
+      const tris = [
+        [aL, bL, aM, 0.28 + (i % 2) * 0.18],
+        [bL, bM, aM, 0.62 - (i % 2) * 0.16],
+        [aM, bM, aR, 0.72 - (i % 2) * 0.2],
+        [bM, bR, aR, 0.18 + (i % 2) * 0.16],
+      ];
+      for (const [p0, p1, p2, tone] of tris) {
+        ctx.fillStyle = tone > 0.5 ? mixCol(baseRgb, lightRgb, (tone - 0.5) * 1.4) : mixCol(edgeRgb, baseRgb, tone * 2);
+        ctx.strokeStyle = facetStroke;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.lineTo(p2[0], p2[1]);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Pass 2: Raised 3D beveled flat-shaded flagstone slabs!
+    const bevelH = Math.max(1.6, vp.scale * 0.09);
+    for (let i = 1; i < samples.length - 1; i++) {
+      const prev = samples[i - 1];
+      const next = samples[i + 1];
+      const dx = next[0] - prev[0];
+      const dy = next[1] - prev[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy, ny = ux;
+      const lat = (i % 2 === 0 ? -1 : 1) * halfW * pRng.range(0.06, 0.34);
+      const cx = samples[i][0] + nx * lat;
+      const cy = samples[i][1] + ny * lat;
+      const sw = halfW * pRng.range(0.32, 0.48);
+      const sd = halfW * pRng.range(0.24, 0.36);
+
+      // Angular hexagonal low-poly stone polygon
+      const poly = [
+        [cx - ux * sw - nx * sd * 0.7, cy - uy * sw - ny * sd * 0.7],
+        [cx + ux * sw * 0.85 - nx * sd, cy + uy * sw * 0.85 - ny * sd],
+        [cx + ux * sw + nx * sd * 0.3, cy + uy * sw + ny * sd * 0.3],
+        [cx + ux * sw * 0.6 + nx * sd, cy + uy * sw * 0.6 + ny * sd],
+        [cx - ux * sw * 0.85 + nx * sd * 0.85, cy - uy * sw * 0.85 + ny * sd * 0.85],
+      ].map((pt) => vp.projectGround(pt));
+
+      // Shaded bottom 3D bevel slab
+      ctx.fillStyle = mixCol(edgeRgb, [43, 22, 13], 0.36);
+      ctx.strokeStyle = edgeStroke;
+      ctx.lineWidth = Math.max(0.65, Math.min(1.2, vp.scale * 0.032));
+      ctx.beginPath();
+      poly.forEach((p, k) => (k === 0 ? ctx.moveTo(p[0], p[1] + bevelH) : ctx.lineTo(p[0], p[1] + bevelH)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Bright sunlit flat top stone slab!
+      ctx.fillStyle = pRng.chance(0.48) ? mixCol(stoneRgb, lightRgb, 0.55) : mixCol(baseRgb, stoneRgb, 0.65);
+      ctx.beginPath();
+      poly.forEach((p, k) => (k === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * TRUE Low-Poly 3D Chiseled River & Pond (replaces smooth illustrated creek when `lowPoly3D` is ON!):
+ * - Angled 3D polygonal carved sloped riverbanks (`z = 0 -> z = -0.52`)
+ * - Full-width *The Aviator* animated triangulated water mesh (orbiting wave vertices!)
+ * - Faceted hexagonal lily pads with angular pink blooms & chunky low-poly swimming ducks!
+ */
+export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = 'day') {
+  const creek = parcel.creek;
+  if (!creek?.leftBank || !creek?.rightBank || !creek?.centerline) return;
+  const night = lighting === 'moonlit';
+  const snowy = !!pal.snowy;
+
+  const fullL = creek.leftBank;
+  const fullR = creek.rightBank;
+  const fullC = creek.centerline;
+  const step = 2; // Bold angular low-poly river segments!
+
+  const idxList = [];
+  for (let i = 0; i < fullL.length; i += step) idxList.push(i);
+  if (idxList[idxList.length - 1] !== fullL.length - 1) idxList.push(fullL.length - 1);
+
+  const waterZ = -0.46;
+  const bankTopL = [], bankTopR = [];
+  const waterL = [], waterML = [], waterC = [], waterMR = [], waterR = [];
+
+  for (let k = 0; k < idxList.length; k++) {
+    const i = idxList[k];
+    const l = fullL[i];
+    const r = fullR[i];
+    const c = fullC[i];
+    const cx = c.x ?? c[0];
+    const cy = c.y ?? c[1];
+
+    // Recessed inner water-edge points pulled slightly inward from bank top for crisp 3D sloped embankment!
+    const wl = [l[0] + (cx - l[0]) * 0.14, l[1] + (cy - l[1]) * 0.14];
+    const wr = [r[0] + (cx - r[0]) * 0.14, r[1] + (cy - r[1]) * 0.14];
+
+    // Goldilocks calm-flowing *The Aviator* wave vertices on interior water nodes!
+    const waveA = Math.sin(timeSec * 1.05 + k * 1.15) * 0.12;
+    const waveB = Math.cos(timeSec * 0.92 + k * 1.45 + 0.8) * 0.12;
+    const waveC = Math.sin(timeSec * 1.15 + k * 0.92 + 2.1) * 0.13;
+
+    const ml = [(wl[0] + cx) * 0.5 + waveA, (wl[1] + cy) * 0.5 + waveB];
+    const mr = [(wr[0] + cx) * 0.5 - waveB, (wr[1] + cy) * 0.5 + waveA];
+    const mc = [cx + waveC, cy - waveA * 0.7];
+
+    bankTopL.push(vp.project([l[0], l[1], 0]));
+    bankTopR.push(vp.project([r[0], r[1], 0]));
+    waterL.push(vp.project([wl[0], wl[1], waterZ]));
+    waterML.push(vp.project([ml[0], ml[1], waterZ + waveA * 0.35]));
+    waterC.push(vp.project([mc[0], mc[1], waterZ + waveC * 0.45]));
+    waterMR.push(vp.project([mr[0], mr[1], waterZ + waveB * 0.35]));
+    waterR.push(vp.project([wr[0], wr[1], waterZ]));
+  }
+
+  const deepRgb = hexToRgb(pal.waterDeep);
+  const midRgb = hexToRgb(pal.waterMid);
+  const shalRgb = hexToRgb(pal.waterShallow);
+  const bankEarthRgb = hexToRgb(pal.bankEarth || '#7e6648');
+  const bankLipRgb = hexToRgb(pal.bankLip || '#52402c');
+  const mixCol = (a, b, f) =>
+    `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  const bankEdge = night ? 'rgba(14, 28, 36, 0.62)' : 'rgba(43, 22, 13, 0.52)';
+  const waterEdge = snowy
+    ? 'rgba(220, 242, 255, 0.34)'
+    : night
+    ? 'rgba(130, 206, 226, 0.24)'
+    : 'rgba(235, 252, 255, 0.32)';
+
+  // 1. Draw Carved 3D Polygonal Embankments (sunlit vs shaded angled dirt slopes!)
+  ctx.lineWidth = Math.max(0.7, Math.min(1.3, vp.scale * 0.035));
+  for (let k = 0; k < idxList.length - 1; k++) {
+    // Left bank slope (faces upper-right / shaded-cool)
+    ctx.fillStyle = mixCol(bankLipRgb, bankEarthRgb, (k % 2) * 0.35 + 0.25);
+    ctx.strokeStyle = bankEdge;
+    ctx.beginPath();
+    ctx.moveTo(bankTopL[k][0], bankTopL[k][1]);
+    ctx.lineTo(bankTopL[k + 1][0], bankTopL[k + 1][1]);
+    ctx.lineTo(waterL[k + 1][0], waterL[k + 1][1]);
+    ctx.lineTo(waterL[k][0], waterL[k][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Right bank slope (catches warm sun!)
+    ctx.fillStyle = mixCol(bankEarthRgb, snowy ? [220, 234, 246] : [188, 152, 108], (k % 2) * 0.25 + 0.22);
+    ctx.beginPath();
+    ctx.moveTo(bankTopR[k][0], bankTopR[k][1]);
+    ctx.lineTo(bankTopR[k + 1][0], bankTopR[k + 1][1]);
+    ctx.lineTo(waterR[k + 1][0], waterR[k + 1][1]);
+    ctx.lineTo(waterR[k][0], waterR[k][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 2. Full-Width Animated *The Aviator* Triangulated Water Mesh (4 faceted strips across the river!)
+  const strips = [
+    [waterL, waterML, 0.72],
+    [waterML, waterC, 0.35],
+    [waterC, waterMR, 0.22],
+    [waterMR, waterR, 0.68],
+  ];
+  ctx.lineWidth = Math.max(0.55, Math.min(1.05, vp.scale * 0.028));
+  for (let sIdx = 0; sIdx < strips.length; sIdx++) {
+    const [colA, colB, shallowBias] = strips[sIdx];
+    for (let k = 0; k < idxList.length - 1; k++) {
+      const a0 = colA[k], a1 = colA[k + 1], b0 = colB[k], b1 = colB[k + 1];
+      const flip = ((k + sIdx) & 1) === 0;
+      const tris = flip
+        ? [[a0, b0, b1], [a0, b1, a1]]
+        : [[a0, b0, a1], [b0, b1, a1]];
+      for (let ti = 0; ti < 2; ti++) {
+        const tri = tris[ti];
+        const waveGlint = Math.sin(timeSec * 1.12 + k * 1.1 + sIdx * 1.7 + ti * 2.1);
+        const tVal = Math.max(0, Math.min(1, shallowBias + waveGlint * 0.22));
+        ctx.fillStyle =
+          tVal > 0.55
+            ? mixCol(midRgb, shalRgb, (tVal - 0.55) * 2.1)
+            : mixCol(deepRgb, midRgb, tVal / 0.55);
+        ctx.strokeStyle = waterEdge;
+        ctx.beginPath();
+        ctx.moveTo(tri[0][0], tri[0][1]);
+        ctx.lineTo(tri[1][0], tri[1][1]);
+        ctx.lineTo(tri[2][0], tri[2][1]);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  // 3. Faceted Hexagonal Lily Pads + Angular Lotus Gems (when not frozen winter)
+  if (!snowy) {
+    const lRng = createRng(`${parcel.seed}:lp-lilies`);
+    const padCol = night ? '#2c5a4a' : '#4f944a';
+    const padHi = night ? '#3c7660' : '#74b85e';
+    for (let k = 2; k < idxList.length - 2; k += 3) {
+      if (!lRng.chance(0.58)) continue;
+      const side = lRng.chance(0.5) ? waterML[k] : waterMR[k];
+      const bob = Math.sin(timeSec * 1.15 + k) * 0.85;
+      const px = side[0] + (lRng() - 0.5) * vp.scale * 0.45;
+      const py = side[1] + bob;
+      const r = Math.max(3.2, vp.scale * lRng.range(0.24, 0.36));
+      ctx.fillStyle = lRng.chance(0.5) ? padCol : padHi;
+      ctx.strokeStyle = bankEdge;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (let a = 0; a < 6; a++) {
+        const ang = (a / 6) * TAU + 0.3;
+        const vx = px + Math.cos(ang) * r;
+        const vy = py + Math.sin(ang) * r * 0.58;
+        if (a === 0) ctx.moveTo(vx, vy);
+        else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      if (lRng.chance(0.4)) {
+        // Faceted pink lotus diamond
+        ctx.fillStyle = night ? '#d48ca6' : '#f5a6be';
+        ctx.beginPath();
+        ctx.moveTo(px, py - r * 0.45);
+        ctx.lineTo(px + r * 0.36, py - r * 0.1);
+        ctx.lineTo(px, py + r * 0.18);
+        ctx.lineTo(px - r * 0.36, py - r * 0.1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  // 4. Chunky Low-Poly 3D Swimming Ducks!
+  for (const dObj of parcel.fauna?.waterfowl || []) {
+    const pos = dObj.position || [0, 0];
+    const drift = Math.sin(timeSec * 0.52 + (dObj.phase || 0) * 6) * 0.42;
+    const [dx, dy] = vp.project([pos[0] + drift, pos[1] + Math.cos(timeSec * 0.42 + (dObj.phase || 0) * 5) * 0.32, waterZ + 0.04]);
+    const du = vp.scale / 19;
+    const faces = [];
+    const yaw = Math.cos(timeSec * 0.52 + (dObj.phase || 0) * 6) >= 0 ? 0 : Math.PI;
+    const m = matRY(-yaw);
+    const bodyCol = dObj.variant % 2 === 0 ? [244, 240, 232] : [132, 92, 58];
+    const headCol = dObj.variant % 2 === 0 ? [48, 118, 76] : [116, 78, 48];
+    pushBox(faces, matMul(m, matT(0, 1.8, 0)), 5.2, 2.6, 3.4, bodyCol, { topX: 0.85 });
+    pushBox(faces, matMul(m, matT(2.6, 3.8, 0)), 2.6, 2.6, 2.4, headCol);
+    pushBox(faces, matMul(m, matT(4.2, 3.4, 0)), 1.6, 0.9, 1.3, [238, 152, 42]);
+    flushFaces(ctx, faces, dx, dy, du, lighting, { edged: true, edgeAlpha: 0.42 });
+  }
+  ctx.restore();
+}
+
+// =============================================================================
+// 1b. LOW-POLY 3D MUSHROOMS & ALL RAISED CROP BEDS (`drawLowPolyBedCrops`)!
+// =============================================================================
+export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = 'day') {
+  const w = obj.width ?? 3.5;
+  const d = obj.depth ?? 2.2;
+  const topZ = obj.assetId === 'bed_flowers' ? 0.28 : 0.42;
+  const variant = obj.variant ?? 0;
+  const rng = createRng(`lp-crop:${obj.id}`);
+  const night = lighting === 'moonlit';
+  const u = vp.scale / 11.5;
+
+  const projectLocal = (lu, lv, z = topZ) =>
+    vp.project(localToWorld(obj.position, obj.heading ?? 0, [lu, lv, z]));
+
+  if (obj.assetId === 'bed_mushroom') {
+    // 4 signature Low-Poly 3D Mushroom varieties: Crimson Toadstool, Golden Chanterelle, Shiitake Logs, Glowing Cyan Glow-Caps!
+    const isGlow = variant === 3;
+    const isLog = variant === 2;
+    const isGold = variant === 1;
+    const stemCol = isGlow ? [178, 242, 236] : isGold ? [232, 186, 86] : [242, 232, 212];
+    const capCol = isGlow
+      ? [78, 228, 212]
+      : isGold
+      ? [238, 174, 52]
+      : isLog
+      ? [144, 88, 52]
+      : [216, 56, 48];
+    const spotCol = [252, 248, 238];
+
+    const slots = [];
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 4; c++) {
+        const lu = -w * 0.34 + (w * 0.68 * c) / 3 + (rng() - 0.5) * 0.28;
+        const lv = -d * 0.24 + d * 0.48 * r + (rng() - 0.5) * 0.2;
+        slots.push({ lu, lv, sc: rng.range(0.75, 1.28), rot: rng() * TAU });
+      }
+    }
+    slots.sort((a, b) => projectLocal(a.lu, a.lv)[1] - projectLocal(b.lu, b.lv)[1]);
+
+    for (const sl of slots) {
+      const [mx, my] = projectLocal(sl.lu, sl.lv, topZ + 0.04);
+      const faces = [];
+      const m = matMul(matRY(sl.rot), matS(sl.sc, sl.sc, sl.sc));
+      if (isLog) {
+        // Chunky low-poly oak mushroom log + protruding faceted shiitake shelf blocks!
+        pushBox(faces, matMul(m, matT(0, 1.1, 0)), 4.2, 1.9, 2.0, [118, 76, 46]);
+        pushBox(faces, matMul(m, matT(-0.6, 2.3, 0.3)), 2.2, 1.0, 2.1, capCol, { topX: 0.72, topZ: 0.72 });
+        pushBox(faces, matMul(m, matT(1.1, 2.1, -0.3)), 1.8, 0.85, 1.8, capCol, { topX: 0.72, topZ: 0.72 });
+      } else {
+        // Sculpted low-poly stem + faceted 3D mushroom cap!
+        pushBox(faces, matMul(m, matT(0, 1.5, 0)), 1.5, 3.0, 1.5, stemCol, { topX: 0.8, topZ: 0.8, emissive: isGlow && night ? 0.45 : 0 });
+        if (isGold) {
+          // Inverted faceted funnel chanterelle!
+          pushBox(faces, matMul(m, matT(0, 3.3, 0)), 3.6, 1.5, 3.6, capCol, { botX: 0.48, botZ: 0.48 });
+        } else {
+          // Iconic faceted toadstool / glow-cap crystal dome!
+          pushBox(faces, matMul(m, matT(0, 3.1, 0)), 4.4, 1.4, 4.4, capCol, {
+            topX: 0.78, topZ: 0.78, emissive: isGlow ? (night ? 0.92 : 0.42) : 0,
+          });
+          pushPyramid(faces, matMul(m, matT(0, 3.75, 0)), 3.5, 1.4, 3.5, capCol);
+          if (!isGlow) {
+            // Crisp 3D cream spots on crimson toadstools!
+            pushBox(faces, matMul(m, matT(1.1, 3.85, 0.8)), 0.75, 0.5, 0.75, spotCol);
+            pushBox(faces, matMul(m, matT(-1.1, 3.7, -0.7)), 0.7, 0.5, 0.7, spotCol);
+            pushBox(faces, matMul(m, matT(0.1, 4.35, -0.9)), 0.65, 0.45, 0.65, spotCol);
+          }
+        }
+      }
+      flushFaces(ctx, faces, mx, my, u, lighting, { edged: true, edgeAlpha: 0.48 });
+    }
+    return;
+  }
+
+  // Vegetables, Flowers, Pumpkins & Vineyard Trellis in matching Low-Poly 3D!
+  const cols = obj.assetId === 'trellis_vine' ? 4 : 3;
+  const rows = obj.assetId === 'trellis_vine' ? 1 : 2;
+  const items = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const lu = -w * 0.34 + (w * 0.68 * c) / Math.max(1, cols - 1);
+      const lv = rows === 1 ? 0 : -d * 0.24 + d * 0.48 * r;
+      items.push({ lu, lv, sc: rng.range(0.85, 1.15), rot: rng() * TAU });
+    }
+  }
+  items.sort((a, b) => projectLocal(a.lu, a.lv)[1] - projectLocal(b.lu, b.lv)[1]);
+
+  for (const it of items) {
+    const [cx, cy] = projectLocal(it.lu, it.lv, topZ + 0.04);
+    const faces = [];
+    const m = matMul(matRY(it.rot), matS(it.sc, it.sc, it.sc));
+
+    if (obj.assetId === 'bed_vegetable') {
+      if (variant === 1) {
+        // Pointy orange carrots + green frond pyramids
+        pushBox(faces, matMul(m, matT(0, 1.0, 0)), 1.6, 1.6, 1.6, [238, 126, 46], { botX: 0.65, botZ: 0.65 });
+        pushPyramid(faces, matMul(m, matT(0, 1.6, 0)), 2.8, 3.0, 2.8, [78, 152, 66]);
+      } else if (variant === 2) {
+        // Chunky ribbed low-poly pumpkin
+        pushBox(faces, matMul(m, matT(0, 1.8, 0)), 3.8, 3.0, 3.8, [236, 128, 38], { topX: 0.85, topZ: 0.85 });
+        pushBox(faces, matMul(m, matT(0, 3.6, 0)), 0.8, 1.1, 0.8, [76, 118, 48]);
+      } else if (variant === 3) {
+        // Tomato stake + leafy vine + bright red tomato cubes
+        pushBox(faces, matMul(m, matT(0, 2.6, 0)), 0.7, 5.2, 0.7, [134, 94, 56]);
+        pushCrystal(faces, matMul(m, matT(0, 2.6, 0)), 2.4, 2.2, 2.4, [72, 138, 58]);
+        pushBox(faces, matMul(m, matT(1.3, 2.5, 1.1)), 1.1, 1.1, 1.1, [224, 58, 46]);
+        pushBox(faces, matMul(m, matT(-1.1, 3.2, 0.8)), 1.0, 1.0, 1.0, [224, 58, 46]);
+      } else {
+        // Faceted leafy cabbages
+        pushCrystal(faces, matMul(m, matT(0, 1.9, 0)), 3.0, 2.2, 3.0, [98, 166, 84]);
+        pushCrystal(faces, matMul(m, matT(0, 2.5, 0)), 2.0, 1.5, 2.0, [146, 206, 118]);
+      }
+    } else if (obj.assetId === 'bed_flowers') {
+      const stem = [76, 138, 62];
+      const sway = Math.sin(timeSec * 2.1 + it.rot) * 0.08;
+      const sm = matMul(m, matRZ(sway));
+      if (variant === 0) {
+        // Blocky golden sunflowers!
+        pushBox(faces, matMul(sm, matT(0, 2.4, 0)), 0.75, 4.8, 0.75, stem);
+        pushBox(faces, matMul(sm, matT(0, 5.1, 0)), 3.2, 3.2, 1.1, [246, 198, 48]);
+        pushBox(faces, matMul(sm, matT(0, 5.1, 0.35)), 1.6, 1.6, 0.8, [96, 56, 28]);
+      } else if (variant === 1) {
+        // Vertical purple lavender crystal spikes!
+        pushBox(faces, matMul(sm, matT(0, 1.6, 0)), 2.4, 1.8, 2.4, stem);
+        pushPyramid(faces, matMul(sm, matT(-0.6, 2.2, 0.4)), 1.3, 3.4, 1.3, [154, 118, 212]);
+        pushPyramid(faces, matMul(sm, matT(0.7, 2.1, -0.3)), 1.3, 3.2, 1.3, [176, 140, 232]);
+      } else {
+        // Crimson poppies or white daisies
+        const petal = variant === 2 ? [226, 66, 58] : [250, 246, 236];
+        pushBox(faces, matMul(sm, matT(0, 1.6, 0)), 0.7, 3.2, 0.7, stem);
+        pushBox(faces, matMul(sm, matT(0, 3.4, 0)), 2.6, 1.2, 2.6, petal);
+        pushBox(faces, matMul(sm, matT(0, 4.1, 0)), 1.1, 0.7, 1.1, variant === 2 ? [42, 26, 20] : [244, 194, 56]);
+      }
+    } else if (obj.assetId === 'patch_pumpkin') {
+      if (variant === 1) {
+        // Faceted blueberry brambles
+        pushCrystal(faces, matMul(m, matT(0, 2.1, 0)), 3.2, 2.4, 3.2, [68, 126, 58]);
+        pushBox(faces, matMul(m, matT(1.3, 2.6, 1.2)), 1.0, 1.0, 1.0, [74, 108, 198]);
+        pushBox(faces, matMul(m, matT(-1.2, 2.9, 1.0)), 1.0, 1.0, 1.0, [94, 132, 222]);
+      } else {
+        // Chunky heirloom pumpkins!
+        const pCol = rng.chance(0.25) ? [232, 184, 72] : [234, 122, 36];
+        pushBox(faces, matMul(m, matT(0, 1.9, 0)), 4.2, 3.2, 4.2, pCol, { topX: 0.86, topZ: 0.86 });
+        pushBox(faces, matMul(m, matT(0, 3.8, 0)), 0.9, 1.2, 0.9, [74, 114, 46]);
+      }
+    } else if (obj.assetId === 'trellis_vine') {
+      // Vineyard leafy cubes + hanging grape prisms
+      pushCrystal(faces, matMul(m, matT(0, 4.2, 0)), 2.8, 2.4, 2.2, [76, 134, 56]);
+      pushBox(faces, matMul(m, matT(0.6, 2.7, 1.1)), 1.3, 1.8, 1.3, [118, 62, 148], { botX: 0.5, botZ: 0.5 });
+      pushBox(faces, matMul(m, matT(-0.7, 2.9, 1.0)), 1.2, 1.6, 1.2, [142, 82, 174], { botX: 0.5, botZ: 0.5 });
+    }
+
+    flushFaces(ctx, faces, cx, cy, u, lighting, { edged: true, edgeAlpha: 0.46 });
+  }
+}
+
+// =============================================================================
+// 2. FACETED LOW-POLY 3D TREES, BOULDERS, SHRUBS, REEDS & WILDFLOWERS
+// =============================================================================
+export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, lighting = 'day') {
+  const rng = createRng(`${obj.id}:lp-tree`);
+  const faces = [];
+  // Matches the exact lush silhouette & ground-shadow footprint of Artazen's full-scale trees!
+  const u = (scale * (obj.scale ?? 1)) / 4.35;
+  const sway = Math.sin(timeSec * 1.4 + rng() * TAU) * 0.035;
+  const yaw = rng() * TAU;
+
+  const trunkCol = hexToRgb(pal.wood?.[1] || '#7a5233');
+  const leafPal =
+    obj.assetId === 'tree_pine'
+      ? pal.pine || ['#2c5838', '#3c7348', '#52905c']
+      : obj.assetId === 'tree_willow'
+      ? pal.willow || ['#5d8c44', '#7ab056', '#98cc6c']
+      : obj.assetId === 'tree_apple'
+      ? pal.appleTree || pal.oak || ['#3d7a36', '#569c42', '#7ac258']
+      : pal.oak || ['#3b7534', '#529642', '#74b856'];
+
+  const cDark = hexToRgb(leafPal[0]);
+  const cMid = hexToRgb(leafPal[1] || leafPal[0]);
+  const cHi = hexToRgb(leafPal[2] || leafPal[1] || leafPal[0]);
+  const snowCol = pal.snowy ? [238, 245, 250] : null;
+
+  const baseMat = matMul(matRY(yaw), matRZ(sway));
+
+  if (obj.assetId === 'tree_pine') {
+    // Iconic *Run Bunny Run* / *The Aviator* 3-tier stacked low-poly conifer pyramids!
+    pushBox(faces, matMul(baseMat, matT(0, 3.2, 0)), 2.2, 6.4, 2.2, trunkCol, { topX: 0.72, topZ: 0.72 });
+    const tiers = [
+      { y: 5.5, w: 12.2, h: 9.2, col: cDark, rot: 0.1 },
+      { y: 11.2, w: 9.6, h: 8.6, col: cMid, rot: 0.55 },
+      { y: 16.4, w: 6.6, h: 7.4, col: snowCol || cHi, rot: 0.95 },
+    ];
+    for (const tr of tiers) {
+      pushPyramid(faces, matMul(baseMat, matMul(matT(0, tr.y, 0), matRY(tr.rot))), tr.w, tr.h, tr.w, tr.col);
+    }
+  } else if (obj.assetId === 'tree_willow') {
+    // Graceful faceted willow trunk + cascading low-poly drapery clusters!
+    pushBox(faces, matMul(baseMat, matT(0, 5.2, 0)), 2.8, 10.4, 2.8, trunkCol, {
+      topX: 0.7, topZ: 0.7, shearX: 0.8,
+    });
+    const clusters = [
+      [0, 14.5, 0, 7.6, 5.2, 7.6, cHi],
+      [-4.8, 11.2, 2.6, 4.6, 6.8, 4.6, cMid],
+      [ 4.8, 11.4, -2.2, 4.8, 6.6, 4.8, cMid],
+      [ 1.6, 10.6, 4.6, 4.4, 6.2, 4.4, cDark],
+      [-2.2, 10.8, -4.6, 4.4, 6.2, 4.4, cDark],
+    ];
+    for (const [cx, cy, cz, cw, ch, cd, col] of clusters) {
+      pushBox(faces, matMul(baseMat, matT(cx, cy, cz)), cw, ch, cd, col, { topX: 0.78, topZ: 0.78, botX: 0.88, botZ: 0.88 });
+    }
+  } else {
+    // Oak & Apple Tree: sculpted timber trunk + faceted octahedral/block crown + 3D apple cubes!
+    const isApple = obj.assetId === 'tree_apple';
+    const trunkH = isApple ? 7.6 : 9.6;
+    pushBox(faces, matMul(baseMat, matT(0, trunkH * 0.5, 0)), isApple ? 2.4 : 3.0, trunkH, isApple ? 2.4 : 3.0, trunkCol, {
+      topX: 0.74, topZ: 0.74, botX: 1.15, botZ: 1.15,
+    });
+    const s = isApple ? 0.86 : 1.08;
+    const lobes = [
+      [0, trunkH + 5.8 * s, 0, 7.8 * s, 6.0 * s, 7.8 * s, snowCol || cHi, 0.2],
+      [-4.4 * s, trunkH + 3.2 * s, 2.4 * s, 5.6 * s, 4.4 * s, 5.6 * s, cMid, 0.8],
+      [ 4.4 * s, trunkH + 3.5 * s, -2.0 * s, 5.8 * s, 4.5 * s, 5.8 * s, cMid, 1.4],
+      [ 1.2 * s, trunkH + 2.8 * s, 4.2 * s, 5.2 * s, 4.1 * s, 5.2 * s, cDark, 0.5],
+      [-2.2 * s, trunkH + 3.0 * s, -4.0 * s, 5.0 * s, 4.0 * s, 5.0 * s, cDark, 1.1],
+    ];
+    for (const [lx, ly, lz, rx, ry, rz, col, rot] of lobes) {
+      pushCrystal(faces, matMul(baseMat, matMul(matT(lx, ly, lz), matRY(rot))), rx, ry, rz, col);
+    }
+
+    if (isApple && !pal.snowy) {
+      const appleCols = (pal.apples || ['#d94032', '#e86a3a', '#f0b840']).map(hexToRgb);
+      for (let a = 0; a < 5; a++) {
+        const ang = (a / 5) * TAU + 0.35;
+        const ax = Math.cos(ang) * 4.8 * s;
+        const az = Math.sin(ang) * 4.8 * s;
+        const ay = trunkH + (2.6 + (a % 2) * 2.4) * s;
+        pushBox(faces, matMul(baseMat, matT(ax, ay, az)), 1.35, 1.35, 1.35, appleCols[a % appleCols.length]);
+      }
+    }
+  }
+
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.46 });
+}
+
+export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lighting = 'day') {
+  const rng = createRng(`${obj.id}:lp-nat`);
+  const faces = [];
+  const u = (scale * (obj.scale ?? 1)) / 5.2;
+  const yaw = rng() * TAU;
+
+  if (obj.assetId === 'rock_mossy') {
+    const stone = hexToRgb(pal.stone?.[2] || '#8e969c');
+    const moss = hexToRgb(pal.pine?.[1] || '#4e7c48');
+    const m = matRY(yaw);
+    pushCrystal(faces, matMul(m, matT(0, 2.2, 0)), 4.6, 3.2, 3.8, stone);
+    pushCrystal(faces, matMul(m, matT(2.6, 1.5, 1.4)), 2.8, 2.1, 2.6, stone);
+    pushBox(faces, matMul(m, matT(-0.3, 4.1, 0.2)), 4.0, 1.2, 3.4, moss, { topX: 0.72, topZ: 0.72 });
+  } else if (obj.assetId === 'shrub_meadow') {
+    const c0 = hexToRgb(pal.oak?.[0] || '#3e7336');
+    const c1 = hexToRgb(pal.oak?.[1] || '#5a9944');
+    const c2 = hexToRgb(pal.oak?.[2] || '#7dc05a');
+    const m = matRY(yaw);
+    pushCrystal(faces, matMul(m, matT(0, 2.4, 0)), 4.0, 3.2, 3.8, c1);
+    pushCrystal(faces, matMul(m, matT(-2.5, 1.8, 1.2)), 2.9, 2.3, 2.8, c0);
+    pushCrystal(faces, matMul(m, matT(2.4, 2.0, -1.0)), 2.8, 2.4, 2.6, c2);
+    // Tiny bright berry/blossom cubes
+    const bloom = hexToRgb(pal.crops?.poppy?.[1] || '#f2c85b');
+    pushBox(faces, matMul(m, matT(1.1, 3.8, 1.4)), 1.0, 1.0, 1.0, bloom);
+    pushBox(faces, matMul(m, matT(-1.4, 3.1, 1.6)), 0.9, 0.9, 0.9, bloom);
+  } else if (obj.assetId === 'reeds_cluster') {
+    const reedCol = hexToRgb(pal.willow?.[1] || '#6b9a4a');
+    const tipCol = [110, 68, 38];
+    const sway = Math.sin(timeSec * 2.1 + rng() * TAU) * 0.09;
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * TAU + yaw;
+      const rx = Math.cos(ang) * 1.4;
+      const rz = Math.sin(ang) * 1.4;
+      const h = 4.5 + (i % 2) * 1.6;
+      const m = matMul(matT(rx, 0, rz), matRZ(sway + (i - 1.5) * 0.08));
+      pushBox(faces, matMul(m, matT(0, h * 0.5, 0)), 0.65, h, 0.65, reedCol, { topX: 0.45, topZ: 0.45 });
+      if (i % 2 === 0) pushBox(faces, matMul(m, matT(0, h * 0.84, 0)), 1.05, 1.4, 1.05, tipCol);
+    }
+  } else if (obj.assetId === 'wildflowers') {
+    // Ground-hugging crisp diamond bloom gems!
+    const cols = ['#f7e16d', '#f28b7d', '#a995eb', '#ffffff'];
+    ctx.save();
+    for (let i = 0; i < 4; i++) {
+      const fx = sx + (rng() - 0.5) * scale * 1.1;
+      const fy = sy + (rng() - 0.5) * scale * 0.6;
+      const r = Math.max(1.8, scale * 0.11);
+      ctx.fillStyle = cols[i % cols.length];
+      ctx.strokeStyle = 'rgba(43, 22, 13, 0.52)';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy - r);
+      ctx.lineTo(fx + r * 1.1, fy);
+      ctx.lineTo(fx, fy + r);
+      ctx.lineTo(fx - r * 1.1, fy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.48 });
+}
+
+// =============================================================================
+// 3. *RUN BUNNY RUN* LOW-POLY 3D ARTAZEN-EDGED PETS & LIVESTOCK!
+//    Oversized expressive blocky heads, protruding 3D white eye boxes + black
+//    pupil cubes with animated blinking, square cheek blocks, dramatic sweeping
+//    lagged ears, contrasting rump blocks & crisp springy detached paws!
+// =============================================================================
+function pushExpressiveEye(faces, headM, x, y, z, side, eyeScaleY) {
+  const white = [252, 248, 240];
+  const pupil = [24, 15, 11];
+  // Protruding 3D white eye box snugly mounted into the side wall (squashes cleanly to flat bar during blink!)
+  const eyH = Math.max(0.28, 1.72 * eyeScaleY);
+  pushBox(faces, matMul(headM, matT(x, y, side * z)), 1.62, eyH, 0.58, white);
+  // Crisp black square pupil cube tucked forward-top inside the white eye block!
+  pushBox(
+    faces,
+    matMul(headM, matT(x + 0.34, y + 0.16 * eyeScaleY, side * (z + 0.2))),
+    0.84,
+    Math.max(0.24, 0.88 * eyeScaleY),
+    0.34,
+    pupil
+  );
+}
+
+function smooth01(x) {
+  const c = x < 0 ? 0 : x > 1 ? 1 : x;
+  return c * c * (3 - 2 * c);
+}
+
+/** Smooth 0..1 envelope active while cyclic phase `u` (0..1) is inside [a, b] with soft ramp `r`. */
+function phaseWindow(u, a, b, r = 0.06) {
+  return smooth01((u - a) / r) * (1 - smooth01((u - (b - r)) / r));
+}
+
+export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
+  const {
+    facing = 1,
+    view = 'side',
+    headingRad = null,
+    variant = 0,
+    walkCycle = 0,
+    state = null,
+    timeSec = 0,
+    phase = 0,
+    lighting = 'day',
+  } = opts;
+
+  const heading =
+    headingRad !== null
+      ? headingRad
+      : view === 'front'
+      ? Math.PI * 0.5
+      : view === 'back'
+      ? -Math.PI * 0.5
+      : facing >= 0
+      ? 0
+      : Math.PI;
+  const faces = [];
+
+  // Periodic *Run Bunny Run* crisp eye blink (natural ~4.2s rhythm, staggered per animal!)
+  const blinkCycle = (timeSec + phase * 5.3) % 4.2;
+  const eyeScaleY = blinkCycle < 0.14 ? Math.max(0.14, Math.abs(Math.cos((blinkCycle / 0.14) * Math.PI))) : 1.0;
+
+  // Gentle shared idle breathing & occasional ear twitch
+  const breathe = Math.sin(timeSec * 1.65 + phase * 6) * 0.18;
+  const twitchCycle = (timeSec + phase * 7.1) % 5.4;
+  const earTwitch = twitchCycle < 0.24 ? Math.sin((twitchCycle / 0.24) * Math.PI) * 0.32 : 0;
+
+  const darkEye = [28, 16, 12];
+  const nosePink = [238, 146, 146];
+  const creamWhite = [248, 240, 224];
+
+  let heightScale = 1.0;
+  let shadowR = 4.8;
+  let shadowOffX = 0;
+
+  if (kind === 'dog_farm' || kind === 'cat_farm') {
+    const isDog = kind === 'dog_farm';
+    heightScale = isDog ? 0.78 : 0.66;
+    const coatPal = isDog
+      ? [[218, 144, 72], [126, 82, 52], [228, 194, 138]][variant % 3]
+      : [[242, 138, 86], [244, 234, 216], [78, 82, 92]][variant % 3];
+    const accentPal = isDog
+      ? [[248, 236, 210], [238, 220, 192], [148, 102, 62]][variant % 3]
+      : [[248, 242, 228], [224, 122, 64], [246, 240, 228]][variant % 3];
+    const cheekCol = [246, 186, 144];
+    const sitting = state === 'sitting';
+    const petMoving = !sitting && (state === 'walking' || state === 'trotting');
+    // Unhurried, springy pet stride synced to walkCycle (never frantic!)
+    const t = walkCycle ? walkCycle * 0.78 : timeSec * 2.8 + phase * 6;
+    const bob = petMoving ? Math.abs(Math.sin(t)) * 0.68 : breathe * 0.6;
+    const root = matMul(matT(0, bob, 0), matRY(-heading));
+
+    // When sitting/idle: subtle curious head tilt & sniff cycle!
+    const idleU = ((timeSec + phase * 9.3) % 8.5) / 8.5;
+    const sniffAmt = !petMoving ? phaseWindow(idleU, 0.45, 0.78, 0.08) : 0;
+    const lookYaw = !petMoving ? Math.sin(timeSec * 0.85 + phase * 4) * 0.24 * (1 - sniffAmt) : 0;
+    const curiousTilt = !petMoving ? Math.sin(timeSec * 0.6 + phase * 3) * 0.14 * (1 - sniffAmt) : 0;
+    const bodyTilt = sitting ? 0.34 : petMoving ? Math.sin(t) * 0.09 : 0;
+
+    const bodyM = matMul(root, matMul(matT(0, sitting ? 5.0 : 4.8 + breathe * 0.4, 0), matRZ(bodyTilt)));
+    pushBox(faces, bodyM, isDog ? 7.4 : 6.4, isDog ? 4.4 : 3.9, isDog ? 4.4 : 3.9, coatPal, { topX: 0.92 });
+    pushBox(faces, matMul(bodyM, matT(-2.2, 0.2, 0)), 2.8, isDog ? 4.55 : 4.05, isDog ? 4.55 : 4.05, accentPal);
+
+    const headBob = petMoving ? Math.cos(t * 2 - Math.PI * 0.5) * 0.32 : -sniffAmt * 1.15;
+    const headPitch = -bodyTilt * 0.65 - sniffAmt * 0.42 + (sniffAmt > 0.1 ? Math.sin(timeSec * 6.5) * 0.06 * sniffAmt : 0);
+    const headM = matMul(
+      bodyM,
+      matMul(
+        matT(isDog ? 4.4 : 3.8, 2.6 + headBob, 0),
+        matMul(matRY(lookYaw), matMul(matRZ(headPitch), matRX(curiousTilt)))
+      )
+    );
+    pushBox(faces, headM, isDog ? 5.6 : 5.2, isDog ? 5.0 : 4.6, isDog ? 5.2 : 5.0, coatPal, { topX: 0.92, topZ: 0.92 });
+    pushBox(faces, matMul(headM, matT(isDog ? 3.2 : 2.5, -0.6, 0)), isDog ? 2.4 : 1.5, 1.9, 2.4, accentPal);
+    pushBox(faces, matMul(headM, matT(isDog ? 4.5 : 3.3, 0.0, 0)), 1.0, 1.0, 1.1, isDog ? darkEye : nosePink);
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 1.0, 0.55, isDog ? 2.52 : 2.42, side, eyeScaleY);
+      pushBox(faces, matMul(headM, matT(1.15, -1.15, side * (isDog ? 2.56 : 2.46))), 1.5, 1.38, 0.56, cheekCol);
+      const earWag = petMoving
+        ? Math.cos(t - Math.PI * 0.5 + side * 0.25) * 0.24
+        : side > 0 ? earTwitch * 0.7 : 0;
+      if (isDog) {
+        const earM = matMul(headM, matMul(matT(-0.6, 1.9, side * 2.7), matRX(side * 0.22 + earWag)));
+        pushBox(faces, matMul(earM, matT(0, -2.0, 0)), 1.7, 4.0, 1.0, accentPal);
+      } else {
+        pushPyramid(faces, matMul(headM, matMul(matT(-0.2, 2.3, side * 1.65), matRZ(earWag * 0.4))), 1.7, 2.6, 1.5, accentPal);
+      }
+    }
+
+    // Happy relaxed tail wag (slower & contented when sitting!)
+    const tailFreq = isDog ? (petMoving ? 6.2 : 4.0) : (petMoving ? 2.8 : 1.7);
+    const tailWag = Math.sin(timeSec * tailFreq + phase * 4) * (isDog ? 0.42 : 0.34);
+    const tailM = matMul(bodyM, matMul(matT(isDog ? -3.6 : -3.1, 1.6, 0), matMul(matRY(tailWag), matRZ(-0.55))));
+    pushBox(faces, matMul(tailM, matT(-1.1, 1.6, 0)), 1.35, isDog ? 3.8 : 4.6, 1.35, accentPal);
+
+    for (const fx of [2.3, -2.3]) {
+      for (const fz of [-1.65, 1.65]) {
+        const legSwing = petMoving ? Math.sin(t + (fx > 0 ? 0 : Math.PI) + (fz > 0 ? 0.3 : 0)) * 0.52 : 0;
+        const legM = matMul(bodyM, matMul(matT(fx, -1.6, fz), matRZ(-bodyTilt * 0.6 + legSwing)));
+        pushBox(faces, matMul(legM, matT(0, -1.35, 0)), 1.65, 2.9, 1.55, cheekCol);
+      }
+    }
+  } else if (kind === 'rabbit_cottontail') {
+    // *RUN BUNNY RUN* HERO BUNNY — Natural 3-phase meadow behavior!
+    // (1) Unhurried pause-and-spring hops -> (2) Grazing/nibbling clover -> (3) Alert periscope sit!
+    heightScale = 0.64;
+    const fur = [[240, 118, 86], [224, 154, 98], [242, 232, 218]][variant % 3];
+    const pawCol = [248, 190, 134];
+
+    // If explicitly forced (e.g. close-up demo with walkCycle), honor walkCycle; otherwise run natural 11.5s cycle!
+    const forceHop = walkCycle > 0;
+    const cycleU = ((timeSec + phase * 11.5) % 11.5) / 11.5;
+    const hopEnv = forceHop ? 1.0 : phaseWindow(cycleU, 0.0, 0.36, 0.055);
+    const grazeEnv = forceHop ? 0.0 : phaseWindow(cycleU, 0.36, 0.74, 0.065);
+    const alertEnv = forceHop ? 0.0 : phaseWindow(cycleU, 0.74, 1.0, 0.065);
+
+    // Slow, natural spring-and-pause hop (~0.72 hops/sec, landing cleanly between hops!)
+    const hopPhase = forceHop ? walkCycle : timeSec * 2.35 + phase * 6;
+    const rawArc = Math.max(0, Math.sin(hopPhase));
+    const hopHeight = hopEnv * Math.pow(rawArc, 1.45) * 2.35;
+    const hopPitch = hopEnv * (Math.cos(hopPhase) * rawArc * 0.32);
+    // Gentle local forward-back drift while hopping so it feels genuinely springy on the grass!
+    const hopSlide = hopEnv * Math.sin(hopPhase * 0.5) * 0.75;
+    shadowOffX = hopSlide * (facing >= 0 ? 1 : -1);
+    shadowR = 4.6 - hopHeight * 0.25;
+
+    // Grazing bows forward gently; Alert periscope sits upright!
+    const bodyY = 3.55 + hopHeight - grazeEnv * 0.35 + alertEnv * 0.55 + breathe * 0.5;
+    const bodyPitch = hopPitch - grazeEnv * 0.16 + alertEnv * 0.28;
+    const bunnyM = matMul(matT(0, bodyY, 0), matMul(matRY(-heading), matMul(matT(hopSlide, 0, 0), matRZ(bodyPitch))));
+
+    // Compact torso + iconic contrasting cream pants/rump block + puffy tail cube!
+    pushBox(faces, matMul(bunnyM, matT(-1.9, 0.2, 0)), 3.6, 3.8, 4.1, fur);
+    pushBox(faces, matMul(bunnyM, matT(-3.6, 0.7, 0)), 2.5, 4.1, 4.4, creamWhite);
+    const tailPuff = grazeEnv * Math.sin(timeSec * 3.5) * 0.12;
+    pushBox(faces, matMul(bunnyM, matT(-5.1, 1.6 + tailPuff, 0)), 1.7, 1.7, 1.7, pawCol);
+
+    // OVERSIZED *Run Bunny Run* expressive head: dips to nibble clover OR looks around on alert!
+    const nibble = grazeEnv * Math.sin(timeSec * 6.4 + phase * 5) * 0.16;
+    const headLookYaw = alertEnv * Math.sin(timeSec * 1.15 + phase * 4) * 0.34;
+    const headPitch = -bodyPitch * 0.52 - grazeEnv * 0.44 + nibble + hopEnv * Math.cos(hopPhase - 0.6) * 0.09;
+    const headDropY = -grazeEnv * 1.35 + alertEnv * 0.38;
+    const headM = matMul(
+      bunnyM,
+      matMul(matT(2.6 + grazeEnv * 0.55, 0.85 + headDropY, 0), matMul(matRY(headLookYaw), matRZ(headPitch)))
+    );
+    pushBox(faces, headM, 6.2, 5.4, 5.4, fur);
+    // Cute little twitching nose cube!
+    const noseWiggle = (grazeEnv + alertEnv) * Math.sin(timeSec * 7.8 + phase * 3) * 0.14;
+    pushBox(faces, matMul(headM, matT(3.3, -0.3 + noseWiggle, 0)), 0.9, 1.0, 1.3, pawCol);
+
+    // Side-mounted protruding blinking white eyes + square peach cheeks + SUPER-TALL expressive ears!
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.6, 0.62, 2.66, side, eyeScaleY);
+      pushBox(faces, matMul(headM, matT(0.55, -1.35, side * 2.68)), 1.85, 1.85, 0.62, pawCol);
+
+      // Ears sweep back on hop, relax slightly while nibbling, perk upright + flick on alert!
+      const earBase = -0.38 * hopEnv - 0.52 * grazeEnv - 0.12 * alertEnv;
+      const earHopLag = hopEnv * (-Math.cos(hopPhase - 0.5 + side * 0.16) * 0.28);
+      const earFlick = (side > 0 ? earTwitch : 0) * (1 - hopEnv * 0.7);
+      const earRot = earBase + earHopLag + earFlick;
+      const earM = matMul(headM, matMul(matT(-1.8, 2.5, side * 1.45), matMul(matRZ(earRot), matRX(side * 0.08))));
+      pushBox(faces, matMul(earM, matT(0, 4.2, 0)), 1.25, 8.4, 1.25, fur, { topX: 0.78, topZ: 0.78 });
+    }
+
+    // Springy detached peach paws (kick on hop, tuck neatly on grass while grazing/sitting!)
+    const fSwing = hopEnv * Math.sin(hopPhase) * 0.58;
+    const bSwing = hopEnv * Math.sin(hopPhase + Math.PI) * 0.58;
+    for (const side of [-1, 1]) {
+      const fPawM = matMul(
+        bunnyM,
+        matMul(matT(2.4 + fSwing * 1.25 - alertEnv * 0.4, -2.85 + alertEnv * 0.35, side * 2.0), matRZ(hopEnv * (0.4 + fSwing * 0.45) - bodyPitch * 0.5))
+      );
+      pushBox(faces, fPawM, 2.1, 1.35, 1.3, pawCol);
+      const bPawM = matMul(
+        bunnyM,
+        matMul(matT(-3.6 + bSwing * 1.35, -2.55, side * 2.1), matRZ(hopEnv * (-0.48 + bSwing * 0.48) - bodyPitch * 0.5))
+      );
+      pushBox(faces, bPawM, 2.7, 1.45, 1.35, pawCol);
+    }
+  } else if (kind === 'sheep_meadow') {
+    // Calm pastoral grazing sheep: Grazing (52%) -> Standing/Looking (32%) -> Slow Stroll (16%)
+    heightScale = 0.88;
+    const wool = [[246, 240, 226], [230, 224, 212], [86, 78, 74]][variant % 3];
+    const face = [58, 48, 44];
+    const forceWalk = walkCycle > 0;
+    const u = ((timeSec + phase * 14.0) % 14.0) / 14.0;
+    const graze = forceWalk ? 0 : phaseWindow(u, 0.0, 0.52, 0.075);
+    const look = forceWalk ? 0 : phaseWindow(u, 0.52, 0.84, 0.065);
+    const stroll = forceWalk ? 1 : phaseWindow(u, 0.84, 1.0, 0.05);
+
+    const stepT = forceWalk ? walkCycle : timeSec * 1.9 + phase * 6;
+    const stepBob = stroll * Math.abs(Math.sin(stepT)) * 0.28 + breathe * 0.7;
+    const root = matMul(matT(0, stepBob, 0), matRY(-heading));
+    const bodyM = matMul(root, matMul(matT(0, 5.6, 0), matRZ(-graze * 0.08)));
+    pushBox(faces, bodyM, 9.4, 6.2, 6.6, wool, { topX: 0.94, topZ: 0.94 });
+    pushBox(faces, matMul(bodyM, matT(0, 3.3, 0)), 7.0, 2.0, 5.0, wool);
+    // Cute bobbing wool tail!
+    const tailWag = Math.sin(timeSec * 3.1 + phase * 5) * 0.22;
+    pushBox(faces, matMul(bodyM, matMul(matT(-4.9, 1.0, 0), matRY(tailWag))), 1.6, 2.2, 1.8, wool);
+
+    // Head dips smoothly down to grass to graze & chew, or lifts & scans pasture!
+    const chew = graze * Math.sin(timeSec * 4.4 + phase * 4) * 0.08;
+    const headYaw = look * Math.sin(timeSec * 0.75 + phase * 5) * 0.34;
+    const headM = matMul(
+      bodyM,
+      matMul(matT(5.4 + graze * 0.95, 1.6 - graze * 3.15, 0), matMul(matRY(headYaw), matRZ(-graze * 0.62 + chew)))
+    );
+    pushBox(faces, headM, 4.6, 4.4, 4.4, face);
+    pushBox(faces, matMul(headM, matT(-0.3, 2.3, 0)), 3.6, 1.7, 3.8, wool);
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.8, 0.6, 2.25, side, eyeScaleY);
+      const earF = side > 0 ? earTwitch * 0.65 : 0;
+      pushBox(faces, matMul(headM, matMul(matT(-0.4, 0.4, side * 2.65), matRZ(earF))), 1.3, 1.3, 1.8, face);
+    }
+    for (const fx of [3.0, -3.0]) {
+      for (const fz of [-2.0, 2.0]) {
+        const legSwing = stroll * Math.sin(stepT + (fx > 0 ? 0 : Math.PI)) * 0.3;
+        const legM = matMul(root, matMul(matT(fx, 2.8, fz), matRZ(legSwing)));
+        pushBox(faces, matMul(legM, matT(0, -1.4, 0)), 1.65, 3.4, 1.65, face);
+      }
+    }
+  } else if (kind === 'cow_dairy') {
+    // Unhurried grazing dairy cow: Grazing & Chewing (54%) -> Calm Look + Tail Swish (32%) -> Slow Walk (14%)
+    heightScale = 1.1;
+    const base = [246, 240, 228];
+    const spot = variant % 2 === 0 ? [52, 42, 36] : [156, 94, 52];
+    const forceWalk = walkCycle > 0;
+    const u = ((timeSec + phase * 16.0) % 16.0) / 16.0;
+    const graze = forceWalk ? 0 : phaseWindow(u, 0.0, 0.54, 0.08);
+    const look = forceWalk ? 0 : phaseWindow(u, 0.54, 0.86, 0.065);
+    const stroll = forceWalk ? 1 : phaseWindow(u, 0.86, 1.0, 0.05);
+
+    const stepT = forceWalk ? walkCycle : timeSec * 1.65 + phase * 6;
+    const stepBob = stroll * Math.abs(Math.sin(stepT)) * 0.25 + breathe * 0.85;
+    const root = matMul(matT(0, stepBob, 0), matRY(-heading));
+    const bodyM = matMul(root, matMul(matT(0, 7.0, 0), matRZ(-graze * 0.07)));
+    pushBox(faces, bodyM, 11.8, 6.4, 6.2, base);
+    pushBox(faces, matMul(bodyM, matT(-1.2, 0.4, 0)), 4.2, 6.55, 6.35, spot);
+    // Swishing low-poly cow tail!
+    const swish = Math.sin(timeSec * 2.1 + phase * 5) * 0.38;
+    const tailM = matMul(bodyM, matMul(matT(-6.1, 1.8, 0), matRX(swish)));
+    pushBox(faces, matMul(tailM, matT(-0.3, -2.1, 0)), 0.9, 4.2, 0.9, spot);
+
+    // Grazing head lowers gracefully to meadow with slow cud-chewing nod!
+    const chew = (graze + look * 0.5) * Math.sin(timeSec * 3.4 + phase * 3) * 0.06;
+    const headYaw = look * Math.sin(timeSec * 0.65 + phase * 4) * 0.28;
+    const headM = matMul(
+      bodyM,
+      matMul(matT(6.8 + graze * 1.15, 2.0 - graze * 4.25, 0), matMul(matRY(headYaw), matRZ(-graze * 0.68 + chew)))
+    );
+    pushBox(faces, headM, 5.2, 5.0, 5.0, base);
+    pushBox(faces, matMul(headM, matT(2.9, -0.9, 0)), 2.0, 2.6, 4.4, nosePink);
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.9, 0.9, 2.55, side, eyeScaleY);
+      pushBox(faces, matMul(headM, matT(-0.5, 3.0, side * 1.9)), 1.1, 2.0, 1.1, [224, 206, 168]);
+    }
+    for (const fx of [4.0, -4.0]) {
+      for (const fz of [-2.0, 2.0]) {
+        const legSwing = stroll * Math.sin(stepT + (fx > 0 ? 0 : Math.PI)) * 0.24;
+        const legM = matMul(root, matMul(matT(fx, 3.6, fz), matRZ(legSwing)));
+        pushBox(faces, matMul(legM, matT(0, -1.8, 0)), 1.85, 4.6, 1.85, fx > 0 ? base : spot);
+      }
+    }
+  } else if (kind === 'pig_meadow') {
+    // Rooting/truffle-sniffing pig: Snout Rooting (52%) -> Standing + Tail Wiggle (30%) -> Trot (18%)
+    heightScale = 0.76;
+    const pink = [242, 166, 160];
+    const snout = [232, 128, 132];
+    const forceWalk = walkCycle > 0;
+    const u = ((timeSec + phase * 12.5) % 12.5) / 12.5;
+    const rootGround = forceWalk ? 0 : phaseWindow(u, 0.0, 0.52, 0.075);
+    const look = forceWalk ? 0 : phaseWindow(u, 0.52, 0.82, 0.065);
+    const stroll = forceWalk ? 1 : phaseWindow(u, 0.82, 1.0, 0.05);
+
+    const stepT = forceWalk ? walkCycle : timeSec * 2.2 + phase * 6;
+    const stepBob = stroll * Math.abs(Math.sin(stepT)) * 0.28 + breathe * 0.6;
+    const root = matMul(matT(0, stepBob, 0), matRY(-heading));
+    const bodyM = matMul(root, matMul(matT(0, 4.8, 0), matRZ(-rootGround * 0.1)));
+    pushBox(faces, bodyM, 9.0, 5.2, 5.6, pink);
+    // Wiggly little piggy tail!
+    const pigTail = Math.sin(timeSec * 5.2 + phase * 4) * 0.42;
+    pushBox(faces, matMul(bodyM, matMul(matT(-4.8, 1.2, 0), matRY(pigTail))), 1.3, 1.3, 1.2, snout);
+
+    // Snout-rooting wiggle into the grass!
+    const rootYaw = rootGround * Math.sin(timeSec * 5.2 + phase * 5) * 0.22 + look * Math.sin(timeSec * 0.9 + phase * 3) * 0.28;
+    const rootBob = rootGround * Math.sin(timeSec * 6.0) * 0.08;
+    const headM = matMul(
+      bodyM,
+      matMul(matT(5.0 + rootGround * 0.7, 1.0 - rootGround * 2.2, 0), matMul(matRY(rootYaw), matRZ(-rootGround * 0.48 + rootBob)))
+    );
+    pushBox(faces, headM, 4.8, 4.6, 4.8, pink);
+    pushBox(faces, matMul(headM, matT(2.8, -0.4, 0)), 1.6, 2.2, 2.6, snout);
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.9, 0.8, 2.45, side, eyeScaleY);
+      const earF = side > 0 ? earTwitch * 0.55 : 0;
+      pushBox(faces, matMul(headM, matMul(matT(0.4, 2.5, side * 1.6), matRZ(earF))), 1.5, 1.6, 1.3, snout);
+    }
+    for (const fx of [2.8, -2.8]) {
+      for (const fz of [-1.8, 1.8]) {
+        const legSwing = stroll * Math.sin(stepT + (fx > 0 ? 0 : Math.PI)) * 0.32;
+        const legM = matMul(root, matMul(matT(fx, 2.2, fz), matRZ(legSwing)));
+        pushBox(faces, matMul(legM, matT(0, -0.8, 0)), 1.65, 2.8, 1.65, snout);
+      }
+    }
+  } else if (kind === 'duck_mallard') {
+    // Plump Low-Poly 3D Mallard Duck with emerald drake head & orange bill!
+    heightScale = 0.56;
+    const isHen = variant % 2 === 1;
+    const bodyCol = isHen ? [168, 128, 86] : [236, 232, 224];
+    const wingCol = isHen ? [126, 92, 60] : [132, 118, 108];
+    const headCol = isHen ? [152, 112, 74] : [36, 116, 74];
+    const billCol = [242, 166, 46];
+    const floatY = Math.sin(timeSec * 1.6 + phase * 4) * 0.35;
+    const root = matMul(matT(0, floatY, 0), matRY(-heading));
+    const bodyM = matMul(root, matT(0, 2.4, 0));
+    pushBox(faces, bodyM, 6.4, 3.2, 4.0, bodyCol, { topX: 0.88 });
+    pushBox(faces, matMul(bodyM, matT(-0.3, 0.2, 0)), 4.2, 2.4, 4.3, wingCol);
+    const headM = matMul(bodyM, matT(3.0, 2.6, 0));
+    pushBox(faces, headM, 3.1, 3.0, 2.9, headCol);
+    if (!isHen) pushBox(faces, matMul(bodyM, matT(2.6, 1.15, 0)), 2.2, 0.7, 2.3, creamWhite);
+    pushBox(faces, matMul(headM, matT(2.1, -0.3, 0)), 1.9, 1.0, 1.5, billCol, { topX: 0.7 });
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.55, 0.45, 1.48, side, eyeScaleY);
+    }
+  } else {
+    // Hen or Goose: Crisp 2-3 seed pecks (44%) -> Perky Look-Around (36%) -> Gentle Waddle (20%)
+    const isGoose = kind === 'goose_white';
+    heightScale = isGoose ? 0.66 : 0.52;
+    const bodyCol = isGoose
+      ? [248, 245, 238]
+      : [[228, 142, 72], [246, 238, 224], [128, 78, 48]][variant % 3];
+    const beakCol = [242, 152, 42];
+    const combCol = [220, 56, 48];
+    const forceWalk = walkCycle > 0;
+    const u = ((timeSec + phase * 9.5) % 9.5) / 9.5;
+    const peckWin = forceWalk ? 0 : phaseWindow(u, 0.0, 0.44, 0.06);
+    const lookWin = forceWalk ? 0 : phaseWindow(u, 0.44, 0.8, 0.06);
+    const waddle = forceWalk ? 1 : phaseWindow(u, 0.8, 1.0, 0.05);
+
+    const stepT = forceWalk ? walkCycle : timeSec * 2.6 + phase * 5;
+    const stepBob = waddle * Math.abs(Math.sin(stepT)) * 0.25 + breathe * 0.45;
+    const root = matMul(matT(0, stepBob, 0), matRY(-heading));
+
+    // Crisp double-peck dip toward ground!
+    const peckTap = Math.pow(Math.max(0, Math.sin(timeSec * 5.2 + phase * 6)), 2.2);
+    const peckAmt = peckWin * (0.45 + 0.55 * peckTap);
+    const bodyM = matMul(root, matMul(matT(0, 3.4, 0), matRZ(-peckAmt * 0.26)));
+    pushBox(faces, bodyM, isGoose ? 6.6 : 5.4, 4.0, 4.0, bodyCol, { topX: 0.88 });
+
+    const headYaw = lookWin * Math.sin(timeSec * 1.4 + phase * 4) * 0.42;
+    const headM = matMul(
+      bodyM,
+      matMul(
+        matT(isGoose ? 3.2 + peckAmt * 0.8 : 2.6 + peckAmt * 0.6, (isGoose ? 4.3 : 2.8) - peckAmt * 2.1, 0),
+        matMul(matRY(headYaw), matRZ(-peckAmt * 0.72))
+      )
+    );
+    if (isGoose) {
+      pushBox(faces, matMul(bodyM, matMul(matT(2.8 + peckAmt * 0.4, 2.2 - peckAmt * 0.7, 0), matRZ(-peckAmt * 0.45))), 1.8, 3.8, 1.8, bodyCol);
+    }
+    pushBox(faces, headM, 3.4, 3.4, 3.2, bodyCol);
+    pushBox(faces, matMul(headM, matT(2.3, -0.2, 0)), 1.9, 1.15, 1.3, beakCol, { topX: 0.6 });
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.5, 0.5, 1.65, side, eyeScaleY);
+    }
+    if (!isGoose) pushBox(faces, matMul(headM, matT(0.2, 2.0, 0)), 2.2, 1.25, 0.9, combCol);
+    for (const fz of [-1.0, 1.0]) {
+      const legSwing = waddle * Math.sin(stepT + (fz > 0 ? 0 : Math.PI)) * 0.4;
+      const legM = matMul(root, matMul(matT(0, 1.8, fz), matRZ(legSwing)));
+      pushBox(faces, matMul(legM, matT(0, -0.8, 0)), 1.15, 2.0, 1.05, beakCol);
+    }
+  }
+
+  const u = (scale * heightScale) / 10.2;
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 30, 38, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(sx + shadowOffX * u, sy + u * 0.3, u * shadowR, u * shadowR * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+  // Crisp flat-shaded *Run Bunny Run* planes with lighter refined edge so the bold facets & contrast pop!
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.34 });
+}
+
+// =============================================================================
+// 4. ALL 12 ARTAZEN FARMERS IN LOW-POLY 3D ARTAZEN EDGED!
+// =============================================================================
+const FARMER_BY_ID = new Map(ARTAZEN_FARMERS.map((f) => [f.id, f]));
+
+export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts = {}) {
+  const { lighting = 'day', timeSec = 0 } = opts;
+  const headingRad =
+    st.screenHeading ??
+    (((st.backView ? 180 : (st.profileAmt ?? 0.5) > 0.42 ? (st.facing >= 0 ? 270 : 90) : 0) + 90) *
+      Math.PI) /
+      180;
+
+  // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!)
+  if (farmerObj.assetId === 'farmer_flora_green') {
+    return drawFloraLowPoly3D(ctx, sx, sy, scale, pal, {
+      headingRad,
+      lighting,
+      walking: st.state === 'walking',
+      walkCycle: st.walkCycle,
+      timeSec,
+      opacity: st.opacity,
+      bouncy: false,
+      edged: true,
+      heightFactor: 1.56,
+    });
+  }
+
+  // Every other Artazen farmer gets a crisp Low-Poly 3D Artazen Edged rig with their exact official palette & hat!
+  const spec = FARMER_BY_ID.get(farmerObj.assetId) || ARTAZEN_FARMERS[1];
+  const skin = hexToRgb(spec.skin);
+  const hair = hexToRgb(spec.hair);
+  const hat = hexToRgb(spec.hatColor || '#c89b48');
+  const hatAcc = hexToRgb(spec.hatAccent || '#8b6830');
+  const shirt = hexToRgb(spec.shirt || '#ece2cc');
+  const main = hexToRgb(spec.main || '#4a6442');
+  const pants = hexToRgb(spec.pants || spec.main || '#3e5266');
+  const boot = hexToRgb(spec.boot || '#6e4222');
+  const darkEye = [32, 18, 12];
+  const white = [248, 244, 236];
+  const cheek = [226, 118, 100];
+  const brass = [206, 152, 52];
+  const flame = [255, 224, 118];
+
+  const walking = st.state === 'walking';
+  const t = st.walkCycle || timeSec * 5.2;
+  const u = (scale * 1.52) / 30.0;
+  const night = lighting === 'moonlit';
+  const lightStrength = night ? 1.0 : lighting === 'golden' ? 0.42 : 0;
+  const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
+
+  const bob = walking ? Math.abs(Math.sin(t)) * 1.3 : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
+  const hipTwist = walking ? Math.cos(t) * 0.15 : 0;
+  const shTwist = walking ? -Math.cos(t) * 0.18 : 0;
+  const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * 0.36 : 0;
+
+  const faces = [];
+  const root = matMul(matT(0, bob, 0), matRY(-headingRad));
+  const pelvis = matMul(root, matMul(matT(0, 9.5, 0), matRY(hipTwist)));
+  pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
+
+  const torso = matMul(pelvis, matMul(matT(0, 2.5, 0), matRY(shTwist - hipTwist)));
+  pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 5.4, 5.4, 7.2, shirt, { topZ: 1.06 });
+  pushBox(faces, matMul(torso, matT(2.92, 2.1, 0)), 0.55, 4.3, 4.6, main, { depthBias: 0.8 });
+  pushBox(faces, matMul(torso, matT(-2.92, 1.9, 0)), 0.55, 3.8, 4.4, main);
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
+  }
+
+  // Head counter-rotates torso twist so gaze stays steady (zero dizzy left/right shake!)
+  // Eyes, catchlights, cheeks & nose use `depthBias` so BOTH eyes stay crisp at every 3/4 diagonal angle!
+  const head = matMul(torso, matMul(matT(0.15, 6.2 + headBob, 0), matRY(-shTwist * 0.85)));
+  pushBox(faces, matMul(head, matT(0, 4.7, 0)), 8.4, 9.0, 9.2, skin, { topX: 0.92, topZ: 0.92 });
+  pushBox(faces, matMul(head, matT(4.45, 3.8, 0)), 0.75, 1.05, 1.2, skin, { depthBias: 1.8 });
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(head, matT(4.32, 3.0, side * 3.0)), 0.55, 1.3, 1.7, cheek, { depthBias: 2.0 });
+    pushBox(faces, matMul(head, matT(4.38, 4.8, side * 2.1)), 0.55, 1.9, 1.7, darkEye, { depthBias: 2.2 });
+    pushBox(faces, matMul(head, matT(4.62, 5.2, side * 1.8)), 0.3, 0.65, 0.6, white, { depthBias: 2.6 });
+  }
+  // Back hair cleanly behind skull (`x <= -4.2`) so skin never flashes through hair while turning!
+  pushBox(faces, matMul(head, matT(-4.85, 4.4, 0)), 1.5, 7.2, 9.6, hair);
+
+  // Distinctive hat per farmer style!
+  const hs = spec.hairStyle || '';
+  if (hs.includes('sunhat') || hs.includes('straw') || hs.includes('brim')) {
+    pushBox(faces, matMul(head, matT(0, 8.2, 0)), 13.4, 1.1, 13.6, hat);
+    pushBox(faces, matMul(head, matT(0, 10.0, 0)), 8.2, 2.8, 8.4, hat, { topX: 0.85, topZ: 0.85 });
+    pushBox(faces, matMul(head, matT(0, 8.9, 0)), 8.5, 0.8, 8.7, hatAcc);
+  } else if (hs.includes('flatcap') || hs.includes('newsboy') || hs.includes('cap')) {
+    pushBox(faces, matMul(head, matT(-0.3, 8.6, 0)), 9.6, 2.6, 9.8, hat, { topX: 0.86, topZ: 0.86 });
+    pushBox(faces, matMul(head, matT(5.2, 7.6, 0)), 2.8, 0.8, 7.4, hatAcc);
+  } else {
+    pushBox(faces, matMul(head, matT(-0.2, 8.5, 0)), 9.2, 3.2, 9.6, hat, { topX: 0.78, topZ: 0.8 });
+    pushBox(faces, matMul(head, matT(0, 7.2, 0)), 9.5, 1.0, 9.8, hatAcc);
+  }
+
+  // Arms (+ dusk lantern at Moonlit!)
+  let flameCam = null;
+  for (const side of [-1, 1]) {
+    const holdsLantern = night && side === 1;
+    const swing = holdsLantern ? 0.42 : walking ? -side * Math.cos(t) * 0.46 : 0;
+    const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matRZ(swing)));
+    pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 3.0, 3.7, 3.0, shirt);
+    pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
+    if (holdsLantern) {
+      const lanM = matMul(armM, matMul(matT(0.2, -7.2, 0.2), matRZ(-swing)));
+      pushBox(faces, matMul(lanM, matT(0, -0.6, 0)), 2.4, 0.7, 2.4, brass);
+      pushBox(faces, matMul(lanM, matT(0, -2.3, 0)), 2.1, 2.8, 2.1, flame, { emissive: 0.88 * flamePower });
+      pushBox(faces, matMul(lanM, matT(0, -4.0, 0)), 2.6, 0.7, 2.6, brass);
+      flameCam = xfPt(lanM, [0, -2.3, 0]);
+    }
+  }
+
+  // Legs + boots
+  for (let li = 0; li < 2; li++) {
+    const side = li ? 1 : -1;
+    const ph = t + li * Math.PI;
+    const hipSwing = walking ? Math.sin(ph) * 0.44 : 0;
+    const kneeBend = walking ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06 : -0.04;
+    const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.0), matRZ(hipSwing)));
+    pushBox(faces, matMul(hipM, matT(0, -2.1, 0)), 3.3, 4.3, 3.3, pants);
+    const kneeM = matMul(hipM, matMul(matT(0, -4.1, 0), matRZ(kneeBend)));
+    pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 2.9, 3.9, 2.9, pants);
+    pushBox(faces, matMul(kneeM, matT(0.5, -4.5, 0)), 4.4, 2.2, 2.9, boot);
+  }
+
+  ctx.save();
+  if (st.opacity < 0.999) ctx.globalAlpha *= st.opacity;
+  ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, {
+    edged: true,
+    edgeAlpha: 0.54,
+    lanternCamPos: flameCam,
+    lanternStrength: lightStrength * flamePower,
+  });
+  ctx.restore();
+
+  const flameScreen = flameCam
+    ? [sx + flameCam[0] * u, sy - (flameCam[1] * COS_P - flameCam[2] * SIN_P) * u]
+    : [sx, sy - scale * 0.42];
+  return { flame: flameScreen, lanternPower: night ? flamePower : 0 };
+}

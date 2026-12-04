@@ -1,0 +1,3089 @@
+import { createRng, normalizeSeed } from '../core/prng.js';
+import {
+  convexPolysOverlap,
+  dist2,
+  lerp,
+  localToWorld2D,
+  obbCorners,
+  pointInBounds,
+  pointInConvexPoly,
+  pointToPolylineDist,
+  sampleSmoothPath,
+} from '../core/geometry.js';
+import {
+  ARTAZEN_FARMER_ROSTER,
+  headingFacingPoint,
+  objectFootprint,
+  resolveConnection2D,
+} from '../catalog/assets.js?v=33';
+import { FARM_RECIPES, PRIMARY_FARM_IDS } from '../catalog/recipes.js';
+import { creekAtX, creekAtY, isPointInWater, isPolyDry, validateParcel } from './validate.js';
+
+export const GENERATOR_VERSION = '1.6.0';
+
+export const PARCEL_BOUNDS = {
+  minX: -32,
+  maxX: 32,
+  minY: -21,
+  maxY: 21,
+  width: 64,
+  depth: 42,
+};
+
+export const SHOWCASE_SEEDS = {
+  'WILLOW-07': {
+    archetype: 'center-creek',
+    primaryFarm: 'orchard',
+    title: 'Alder Meadow',
+    mirrored: false,
+    roofStyle: 'slate',
+    bridgeType: 'bridge_stone',
+    heroBuilding: 'barn_timber',
+    barnStyle: 'red',
+    pathStyle: 'warm-sand',
+    farmAngle: 0,
+    groveMotif: 'classic-glade',
+  },
+  'CLOVER-19': {
+    archetype: 'center-creek',
+    primaryFarm: 'vegetable',
+    title: 'Clover Patch',
+    mirrored: false,
+    roofStyle: 'terracotta',
+    bridgeType: 'bridge_timber',
+    heroBuilding: 'greenhouse_glass',
+    barnStyle: 'cedar',
+    pathStyle: 'river-gravel',
+    farmAngle: -0.07,
+    groveMotif: 'corner-groves',
+  },
+  'POPPY-08': {
+    archetype: 'edge-creek',
+    primaryFarm: 'flower',
+    title: 'Poppy Meadow',
+    mirrored: false,
+    roofStyle: 'moss',
+    bridgeType: 'bridge_stone',
+    heroBuilding: 'greenhouse_glass',
+    barnStyle: 'sage',
+    pathStyle: 'flagstone',
+    farmAngle: 0.08,
+    groveMotif: 'north-woods',
+  },
+  'VERDANT-64': {
+    archetype: 'oxbow-bend',
+    primaryFarm: 'vineyard',
+    title: 'Verdant Slope',
+    mirrored: false,
+    roofStyle: 'terracotta',
+    bridgeType: 'bridge_stone',
+    heroBuilding: 'watermill_stone',
+    barnStyle: 'cedar',
+    pathStyle: 'red-clay',
+    farmAngle: -0.09,
+    groveMotif: 'corner-groves',
+  },
+  'MAPLE-31': {
+    archetype: 'winding-brook',
+    primaryFarm: 'vegetable',
+    title: 'Maple Brook',
+    mirrored: false,
+    roofStyle: 'terracotta',
+    bridgeType: 'bridge_timber',
+    heroBuilding: 'watermill_stone',
+    barnStyle: 'red',
+    pathStyle: 'river-gravel',
+    farmAngle: 0.09,
+    groveMotif: 'twin-glades',
+  },
+  'LILY-44': {
+    archetype: 'pond-meadow',
+    primaryFarm: 'flower',
+    title: 'Lily Pond',
+    mirrored: true,
+    roofStyle: 'moss',
+    bridgeType: 'bridge_stone',
+    heroBuilding: 'greenhouse_glass',
+    barnStyle: 'sage',
+    pathStyle: 'flagstone',
+    farmAngle: -0.10,
+    groveMotif: 'corner-groves',
+  },
+  'CEDAR-14': {
+    archetype: 'edge-creek',
+    primaryFarm: 'orchard',
+    title: 'Cedar Glade',
+    mirrored: true,
+    roofStyle: 'terracotta',
+    bridgeType: 'bridge_timber',
+    heroBuilding: 'barn_timber',
+    barnStyle: 'red',
+    pathStyle: 'red-clay',
+    farmAngle: 0.06,
+    groveMotif: 'north-woods',
+  },
+  'ROWAN-22': {
+    archetype: 'upstream-crossing',
+    primaryFarm: 'vineyard',
+    title: 'Rowan Crossing',
+    mirrored: false,
+    roofStyle: 'slate',
+    bridgeType: 'bridge_stone',
+    heroBuilding: 'watermill_stone',
+    barnStyle: 'cedar',
+    pathStyle: 'warm-sand',
+    farmAngle: -0.08,
+    groveMotif: 'twin-glades',
+  },
+  'MOREL-52': {
+    archetype: 'oxbow-bend',
+    primaryFarm: 'mushroom',
+    title: 'Morel Hollow',
+    mirrored: true,
+    roofStyle: 'moss',
+    bridgeType: 'bridge_stone',
+    heroBuilding: 'watermill_stone',
+    barnStyle: 'sage',
+    pathStyle: 'flagstone',
+    farmAngle: 0.08,
+    groveMotif: 'north-woods',
+  },
+  'DAISY-88': {
+    archetype: 'center-creek',
+    primaryFarm: 'dairy',
+    title: 'Daisy Pasture',
+    mirrored: false,
+    roofStyle: 'slate',
+    bridgeType: 'bridge_timber',
+    heroBuilding: 'barn_timber',
+    barnStyle: 'red',
+    pathStyle: 'warm-sand',
+    farmAngle: -0.06,
+    groveMotif: 'classic-glade',
+  },
+  'HARVEST-95': {
+    archetype: 'winding-brook',
+    primaryFarm: 'pumpkin',
+    title: 'Bramble Hollow',
+    mirrored: false,
+    roofStyle: 'terracotta',
+    bridgeType: 'bridge_timber',
+    heroBuilding: 'barn_timber',
+    barnStyle: 'cedar',
+    pathStyle: 'red-clay',
+    farmAngle: 0.07,
+    groveMotif: 'corner-groves',
+  },
+};
+
+export const ARCHETYPES = [
+  'center-creek',
+  'edge-creek',
+  'upstream-crossing',
+  'oxbow-bend',
+  'pond-meadow',
+  'winding-brook',
+];
+
+const ROOF_STYLES = ['slate', 'terracotta', 'moss'];
+const BARN_STYLES = ['red', 'cedar', 'sage'];
+const PATH_STYLES = ['warm-sand', 'river-gravel', 'flagstone', 'red-clay'];
+const BRIDGE_TYPES = ['bridge_stone', 'bridge_timber'];
+const GROVE_MOTIFS = ['corner-groves', 'north-woods', 'twin-glades', 'classic-glade'];
+
+const NAME_FIRST = [
+  'Alder', 'Willow', 'Cedar', 'Rowan', 'Clover', 'Hazel', 'Honey',
+  'Fern', 'Linden', 'Poppy', 'Maple', 'Lily', 'Birch', 'Bramble', 'Meadow',
+];
+const NAME_SECOND = [
+  'Meadow', 'Brook', 'Hollow', 'Bend', 'Glade', 'Patch', 'Crossing', 'Pond', 'Vale', 'Rise',
+];
+
+function pickArchetype(seed, rng) {
+  if (SHOWCASE_SEEDS[seed]) return SHOWCASE_SEEDS[seed].archetype;
+  return rng.pick(ARCHETYPES);
+}
+
+function pickPrimaryFarm(seed, rng) {
+  if (SHOWCASE_SEEDS[seed]) return SHOWCASE_SEEDS[seed].primaryFarm;
+  return rng.pick(PRIMARY_FARM_IDS);
+}
+
+function pickTitle(seed, rng) {
+  if (SHOWCASE_SEEDS[seed]) return SHOWCASE_SEEDS[seed].title;
+  return `${rng.pick(NAME_FIRST)} ${rng.pick(NAME_SECOND)}`;
+}
+
+function pickStyle(seed, archetype, primaryFarmId, rng) {
+  const preset = SHOWCASE_SEEDS[seed];
+  if (preset) {
+    return {
+      mirrored: !!preset.mirrored,
+      roofStyle: preset.roofStyle,
+      bridgeType: preset.bridgeType,
+      heroBuilding: preset.heroBuilding,
+      barnStyle: preset.barnStyle || 'red',
+      pathStyle: preset.pathStyle || 'warm-sand',
+      farmAngle: preset.farmAngle,
+      groveMotif: preset.groveMotif,
+    };
+  }
+  // Artful farm-affinity weighting for hero companion building
+  const buildingPool =
+    primaryFarmId === 'dairy'
+      ? ['barn_timber', 'barn_timber', 'barn_timber', 'watermill_stone']
+      : primaryFarmId === 'flower' || primaryFarmId === 'vegetable'
+      ? ['greenhouse_glass', 'greenhouse_glass', 'watermill_stone', 'barn_timber']
+      : primaryFarmId === 'mushroom'
+      ? ['watermill_stone', 'watermill_stone', 'greenhouse_glass', 'barn_timber']
+      : ['watermill_stone', 'barn_timber', 'barn_timber', 'greenhouse_glass'];
+  return {
+    mirrored: archetype !== 'winding-brook' && rng.chance(0.48),
+    roofStyle: rng.pick(ROOF_STYLES),
+    bridgeType: rng.pick(BRIDGE_TYPES),
+    heroBuilding: rng.pick(buildingPool),
+    barnStyle: rng.pick(BARN_STYLES),
+    pathStyle: rng.pick(PATH_STYLES),
+    farmAngle: rng.chance(0.25) ? 0 : rng.range(-0.15, 0.15),
+    groveMotif: rng.pick(GROVE_MOTIFS),
+  };
+}
+
+/**
+ * Generates creek centerline & natural bank contours across all 6 watershed shapes.
+ * Supports both NS vertical creeks and EW horizontal brooks (`winding-brook`).
+ */
+function buildCreek(archetype, terrainRng) {
+  const phase = terrainRng.range(-1.1, 1.1);
+  const bankPhase = terrainRng.range(0, Math.PI * 2);
+
+  if (archetype === 'winding-brook') {
+    const baseY = terrainRng.range(-1.4, 1.4);
+    const slope = terrainRng.range(-0.04, 0.05);
+    const baseHalf = terrainRng.range(2.35, 2.85);
+    const amp1 = terrainRng.range(1.6, 2.7);
+    const amp2 = terrainRng.range(0.45, 0.95);
+
+    const centerline = [];
+    const leftBank = [];
+    const rightBank = [];
+    for (let x = -78; x <= 78; x += 1.0) {
+      const t = x / 32;
+      const cy =
+        baseY +
+        slope * x +
+        Math.sin(t * 2.2 + phase) * amp1 +
+        Math.cos(t * 4.1 - phase * 0.5) * amp2;
+      const half =
+        baseHalf *
+        (0.92 + 0.14 * Math.sin(t * 2.8 + bankPhase) + 0.06 * Math.cos(t * 5.2));
+      const wobbleT = 0.22 * Math.sin(x * 0.42 + bankPhase) + 0.10 * Math.cos(x * 0.85);
+      const wobbleB = 0.22 * Math.sin(x * 0.40 - bankPhase) + 0.10 * Math.sin(x * 0.82);
+      const topY = cy - half + wobbleT;
+      const bottomY = cy + half + wobbleB;
+
+      centerline.push({ x, y: cy, halfWidth: half, topY, bottomY });
+      leftBank.push([x, topY]);
+      rightBank.push([x, bottomY]);
+    }
+    return {
+      orientation: 'ew',
+      centerline,
+      leftBank,
+      rightBank,
+    };
+  }
+
+  // North-South watershed shapes (center-creek, edge-creek, upstream-crossing, oxbow-bend, pond-meadow)
+  const baseHalf = terrainRng.range(2.45, 3.05);
+  const amp1 =
+    archetype === 'oxbow-bend'
+      ? terrainRng.range(1.2, 1.9)
+      : terrainRng.range(2.2, 3.6);
+  const amp2 = terrainRng.range(0.6, 1.25);
+
+  let baseX = 0;
+  let slope = 0;
+  if (archetype === 'center-creek') {
+    baseX = terrainRng.range(-1.4, 1.4);
+    slope = terrainRng.range(-0.04, 0.05);
+  } else if (archetype === 'edge-creek') {
+    baseX = terrainRng.range(13.2, 15.0);
+    slope = terrainRng.range(-0.04, 0.04);
+  } else if (archetype === 'upstream-crossing') {
+    baseX = terrainRng.range(-2.2, -0.4);
+    slope = terrainRng.range(0.24, 0.32);
+  } else if (archetype === 'oxbow-bend') {
+    // Sweeps dramatically eastward in the center (-8..+8), creating a sunny western peninsula
+    baseX = terrainRng.range(-2.4, -0.6);
+    slope = terrainRng.range(-0.03, 0.03);
+  } else {
+    // pond-meadow: gentle central creek that swells into a wide calm lily pond around y = -2..+2
+    baseX = terrainRng.range(-0.8, 1.0);
+    slope = terrainRng.range(-0.03, 0.03);
+  }
+
+  const pondCenterY = terrainRng.range(-2.4, 1.8);
+  const oxbowAmp = terrainRng.range(7.2, 9.2);
+
+  const centerline = [];
+  const leftBank = [];
+  const rightBank = [];
+
+  for (let y = -74; y <= 74; y += 1.0) {
+    const t = y / 21;
+    let cx =
+      baseX +
+      slope * y +
+      Math.sin(t * 2.15 + phase) * amp1 +
+      Math.cos(t * 4.3 - phase * 0.6) * amp2;
+
+    if (archetype === 'oxbow-bend') {
+      const bell = Math.exp(-Math.pow((y - 0.5) / 12.5, 2));
+      cx += oxbowAmp * bell;
+    }
+
+    let half =
+      baseHalf *
+      (0.92 + 0.16 * Math.sin(t * 2.8 + bankPhase) + 0.07 * Math.cos(t * 5.7));
+
+    if (archetype === 'pond-meadow') {
+      const pondBell = Math.exp(-Math.pow((y - pondCenterY) / 7.2, 2));
+      half += 3.15 * pondBell;
+    }
+
+    const wobbleL = 0.26 * Math.sin(y * 0.45 + bankPhase) + 0.13 * Math.cos(y * 0.9);
+    const wobbleR = 0.26 * Math.sin(y * 0.43 - bankPhase) + 0.13 * Math.sin(y * 0.88);
+    const leftX = cx - half + wobbleL;
+    const rightX = cx + half + wobbleR;
+
+    centerline.push({ y, x: cx, halfWidth: half, leftX, rightX });
+    leftBank.push([leftX, y]);
+    rightBank.push([rightX, y]);
+  }
+
+  return {
+    orientation: 'ns',
+    pondCenterY: archetype === 'pond-meadow' ? pondCenterY : null,
+    centerline,
+    leftBank,
+    rightBank,
+  };
+}
+
+/**
+ * Generates perimeter enclosure segments + matching gate & harvest crate
+ * in rotated local farm coordinates (`farmBox.heading`).
+ */
+function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects) {
+  const { center, w, d, heading = 0 } = farmBox;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const toWorld = (u, v) => localToWorld2D(center, heading, [u, v]);
+
+  const cNW = toWorld(-hw, -hd);
+  const cNE = toWorld(hw, -hd);
+  const cSE = toWorld(hw, hd);
+  const cSW = toWorld(-hw, hd);
+
+  const enc = recipe.enclosure;
+  const gateSpan = enc.gateWidth ?? 2.8;
+  const segStep = enc.segmentStep ?? 1.9;
+  const wallDepth = enc.wallDepth ?? 0.72;
+  let gatePos;
+  let gateHeading;
+  let gateOutside;
+  let gateInside;
+  let cratePos;
+
+  const edges = [];
+  const addWallSpan = (a, b, tag) => {
+    const len = dist2(a, b);
+    if (len < 0.7) return;
+    const count = Math.max(1, Math.round(len / segStep));
+    const segLen = len / count;
+    const yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      objects.push({
+        id: `wall_${tag}_${i}`,
+        assetId: enc.wallAsset,
+        position: [lerp(a[0], b[0], t), lerp(a[1], b[1], t)],
+        heading: yaw,
+        width: segLen + 0.12,
+        depth: wallDepth,
+        scale: 1,
+        variant: i % 3,
+      });
+    }
+  };
+
+  if (gateSide === 'south') {
+    const gu = hw * 0.30;
+    const gv = hd;
+    gatePos = toWorld(gu, gv);
+    gateHeading = heading;
+    gateOutside = toWorld(gu, gv + 1.55);
+    gateInside = toWorld(gu, gv - 1.55);
+    cratePos = toWorld(gu + 2.15, gv + 0.85);
+
+    edges.push([cNW, cNE, 'n'], [cNE, cSE, 'e'], [cSW, cNW, 'w']);
+    edges.push([cSW, toWorld(gu - gateSpan * 0.5, gv), 's1']);
+    edges.push([toWorld(gu + gateSpan * 0.5, gv), cSE, 's2']);
+  } else if (gateSide === 'north') {
+    const gu = hw * 0.25;
+    const gv = -hd;
+    gatePos = toWorld(gu, gv);
+    gateHeading = heading + Math.PI;
+    gateOutside = toWorld(gu, gv - 1.55);
+    gateInside = toWorld(gu, gv + 1.55);
+    cratePos = toWorld(gu - 2.15, gv - 0.85);
+
+    edges.push([cSW, cSE, 's'], [cNE, cSE, 'e'], [cSW, cNW, 'w']);
+    edges.push([cNW, toWorld(gu - gateSpan * 0.5, gv), 'n1']);
+    edges.push([toWorld(gu + gateSpan * 0.5, gv), cNE, 'n2']);
+  } else {
+    const gu = hw;
+    const gv = hd * 0.24;
+    gatePos = toWorld(gu, gv);
+    gateHeading = heading - Math.PI * 0.5;
+    gateOutside = toWorld(gu + 1.55, gv);
+    gateInside = toWorld(gu - 1.55, gv);
+    cratePos = toWorld(gu + 0.85, gv - 2.1);
+
+    edges.push([cNW, cNE, 'n'], [cSW, cSE, 's'], [cSW, cNW, 'w']);
+    edges.push([cNE, toWorld(gu, gv - gateSpan * 0.5), 'e1']);
+    edges.push([toWorld(gu, gv + gateSpan * 0.5), cSE, 'e2']);
+  }
+
+  for (const [a, b, tag] of edges) addWallSpan(a, b, tag);
+
+  const gateObj = {
+    id: 'primary_gate',
+    assetId: enc.gateAsset,
+    position: gatePos,
+    heading: gateHeading,
+    width: gateSpan,
+    depth: wallDepth,
+    scale: 1,
+    variant: 0,
+  };
+  objects.push(gateObj);
+
+  objects.push({
+    id: 'primary_crate',
+    assetId: 'crate_apples',
+    crateKind: recipe.crateVariant || 'apples',
+    position: cratePos,
+    heading: gateHeading + 0.14,
+    scale: 1,
+    variant: 0,
+  });
+
+  return { gateObj, gateOutside, gateInside };
+}
+
+/**
+ * Mirrors an entire NS-oriented parcel cleanly across X = 0 (`x -> -x`),
+ * flipping west/east banks while preserving 100% of clearances & path connectivity.
+ */
+function mirrorParcelAcrossX(parcel) {
+  const mirrorPt = ([x, y]) => [-x, y];
+
+  // 1. Creek banks & centerline
+  const newCenterline = parcel.creek.centerline.map((row) => ({
+    y: row.y,
+    x: -row.x,
+    halfWidth: row.halfWidth,
+    leftX: -row.rightX,
+    rightX: -row.leftX,
+  }));
+  parcel.creek = {
+    ...parcel.creek,
+    centerline: newCenterline,
+    leftBank: parcel.creek.rightBank.map(mirrorPt),
+    rightBank: parcel.creek.leftBank.map(mirrorPt),
+  };
+
+  // 2. Paths
+  for (const p of parcel.paths) {
+    p.controlPoints = p.controlPoints.map(mirrorPt);
+    p.samples = p.samples.map(mirrorPt);
+  }
+
+  // 3. Farm areas
+  for (const area of parcel.farmAreas) {
+    area.center = mirrorPt(area.center);
+    area.heading = -(area.heading || 0);
+    area.outline = area.outline.map(mirrorPt).reverse();
+    area.accessPoint = mirrorPt(area.accessPoint);
+    if (area.gateSide === 'east') area.gateSide = 'west';
+    else if (area.gateSide === 'west') area.gateSide = 'east';
+  }
+
+  // 4. Bridge (swap landings so landingWest stays west-most)
+  const newWest = mirrorPt(parcel.bridge.landingEast);
+  const newEast = mirrorPt(parcel.bridge.landingWest);
+  const newBridgeHeading = Math.atan2(newEast[1] - newWest[1], newEast[0] - newWest[0]);
+  parcel.bridge.landingWest = newWest;
+  parcel.bridge.landingEast = newEast;
+  parcel.bridge.position = newWest;
+  parcel.bridge.heading = newBridgeHeading;
+
+  // 5. Objects
+  for (const obj of parcel.objects) {
+    if (obj.assetId === 'bridge_stone' || obj.assetId === 'bridge_timber') {
+      obj.position = newWest;
+      obj.heading = newBridgeHeading;
+      continue;
+    }
+    obj.position = mirrorPt(obj.position);
+    if (
+      obj.assetId === 'wall_stone' ||
+      obj.assetId === 'fence_timber' ||
+      obj.assetId === 'watermill_stone'
+    ) {
+      obj.heading = Math.atan2(Math.sin(obj.heading), -Math.cos(obj.heading));
+    } else if (obj.heading) {
+      obj.heading = -obj.heading;
+    }
+  }
+
+  // 6. Fireflies
+  for (const f of parcel.fireflies) {
+    f.x = -f.x;
+  }
+
+  // 7. Living Fauna & Ambient Bugs (waterfowl, livestock, swallows, dragonflies, ladybugs, spores)
+  if (parcel.fauna) {
+    for (const d of parcel.fauna.ducks || []) d.laneOffset = -(d.laneOffset || 0);
+    for (const a of parcel.fauna.livestock || []) {
+      a.position = mirrorPt(a.position);
+      a.facing = -(a.facing || 1);
+    }
+    for (const b of parcel.fauna.birds || []) {
+      b.cx = -b.cx;
+    }
+    const bugs = parcel.fauna.bugs;
+    if (bugs) {
+      for (const df of bugs.dragonflies || []) df.x = -df.x;
+      for (const lb of bugs.ladybugs || []) lb.x = -lb.x;
+      for (const sp of bugs.spores || []) sp.x = -sp.x;
+    }
+    for (const pet of parcel.fauna.pets || []) {
+      if (pet.home) pet.home = [-pet.home[0], pet.home[1], pet.home[2] || 0, pet.home[3] || 0];
+      if (pet.waypoints) {
+        pet.waypoints = pet.waypoints.map((w) => [-w[0], w[1], w[2] || 0, w[3] || 0]);
+      }
+      pet.facing = -(pet.facing || 1);
+    }
+  }
+
+  // 8. Living Storybook Farmers (mirror route waypoints cleanly across X!)
+  if (parcel.farmers) {
+    for (const f of parcel.farmers) {
+      if (f.home) f.home = [-f.home[0], f.home[1], f.home[2] || 0];
+      if (f.waypoints) {
+        f.waypoints = f.waypoints.map((w) => [-w[0], w[1], w[2] || 0, w[3] || 0]);
+      }
+      f.facing = -(f.facing || 1);
+    }
+  }
+
+  parcel.mirrored = true;
+  return parcel;
+}
+
+/**
+ * Evaluates whether a perimeter woodland candidate should be kept under the seed's
+ * sculptural grove motif (creates painterly negative space & sunlit vistas!).
+ */
+function keepInGroveMotif(pt, bounds, motif, rng) {
+  const [x, y] = pt;
+  // Always keep outer forest skirt outside visible parcel margins well-populated
+  const outsideParcel =
+    x < bounds.minX - 2.5 ||
+    x > bounds.maxX + 2.5 ||
+    y < bounds.minY - 2.5 ||
+    y > bounds.maxY + 2.5;
+  if (outsideParcel) return true;
+
+  if (motif === 'corner-groves') {
+    // Open breezy meadow on top-right & bottom-left mid-edges; lush corner groves
+    const nearNE = x > 6 && x < 24 && y < -14;
+    const nearSW = x < -4 && x > -24 && y > 14;
+    if ((nearNE || nearSW) && rng.chance(0.78)) return false;
+  } else if (motif === 'north-woods') {
+    // Dense storybook northern forest opening into an airy sunlit southern meadow
+    if (y > 15 && Math.abs(x) < 22 && rng.chance(0.75)) return false;
+  } else if (motif === 'twin-glades') {
+    // Lush eastern & western woodland wings with open central valley views north & south
+    if (Math.abs(x) < 16 && Math.abs(y) > 15 && rng.chance(0.72)) return false;
+  }
+  return true;
+}
+
+function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
+  const rootRng = createRng(attempt === 0 ? seed : `${seed}#retry${attempt}`);
+  const terrainRng = rootRng.fork('terrain');
+  const zoneRng = rootRng.fork('zones');
+  const pathRng = rootRng.fork('paths');
+  const propRng = rootRng.fork('props');
+
+  const bounds = { ...PARCEL_BOUNDS };
+  const creek = buildCreek(archetype, terrainRng);
+  const objects = [];
+  const farmAreas = [];
+  const paths = [];
+  const landmarks = [];
+
+  let farmBox;
+  let gateSide;
+  let cottagePos;
+  let cottageTarget;
+  let apiaryCenter;
+  let apiaryAccess;
+  let bridgeStart;
+  let bridgeEnd;
+
+  const farmHeading = attempt > 2 ? 0 : style.farmAngle || 0;
+
+  if (archetype === 'center-creek') {
+    const bridgeY = zoneRng.range(4.8, 8.2);
+    const rowB = creekAtY(creek, bridgeY);
+    bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.35];
+    bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.35];
+
+    const ow = zoneRng.range(15.6, 17.4);
+    const od = zoneRng.range(11.6, 13.0);
+    const ocY = zoneRng.range(-4.8, -1.8);
+    let minLeft = Infinity;
+    for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
+      minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
+    }
+    const maxCenterX = minLeft - ow * 0.5 - 3.2;
+    const minCenterX = bounds.minX + ow * 0.5 + 3.6;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.45, 0.78));
+    farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
+    gateSide = 'south';
+
+    const cotY = zoneRng.range(-7.8, -4.4);
+    let maxRightCot = -Infinity;
+    for (let y = cotY - 4; y <= cotY + 4; y += 1) {
+      maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
+    }
+    const cotX = Math.min(bounds.maxX - 7.5, maxRightCot + zoneRng.range(9.2, 11.8));
+    cottagePos = [cotX, cotY];
+    cottageTarget = [bridgeEnd[0] + 2.5, bridgeEnd[1] - 0.5];
+
+    const apiY = zoneRng.range(8.2, 11.4);
+    let maxRightApi = -Infinity;
+    for (let y = apiY - 4; y <= apiY + 4; y += 1) {
+      maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
+    }
+    const apiX = Math.min(bounds.maxX - 7.5, maxRightApi + zoneRng.range(9.0, 12.2));
+    apiaryCenter = [apiX, apiY];
+    apiaryAccess = [apiX - 4.4, apiY - 1.2];
+  } else if (archetype === 'edge-creek') {
+    const bridgeY = zoneRng.range(-2.2, 2.2);
+    const rowB = creekAtY(creek, bridgeY);
+    bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.25];
+    bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.25];
+
+    const ow = zoneRng.range(15.2, 16.8);
+    const od = zoneRng.range(11.6, 12.8);
+    const ocX = zoneRng.range(-19.2, -16.8);
+    const ocY = zoneRng.range(-8.2, -5.6);
+    farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
+    gateSide = 'east';
+
+    const cotX = zoneRng.range(-4.5, 0.5);
+    const cotY = zoneRng.range(6.8, 9.6);
+    cottagePos = [cotX, cotY];
+    cottageTarget = [cotX - 3.5, cotY - 7.5];
+
+    const apiY = bridgeY + zoneRng.range(-1.4, 2.2);
+    let maxRightApi = -Infinity;
+    for (let y = apiY - 4; y <= apiY + 4; y += 1) {
+      maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
+    }
+    const apiX = Math.min(bounds.maxX - 5.6, Math.max(maxRightApi + 5.8, bridgeEnd[0] + 4.8));
+    apiaryCenter = [apiX, apiY];
+    apiaryAccess = [bridgeEnd[0] + 1.4, bridgeEnd[1]];
+  } else if (archetype === 'upstream-crossing') {
+    const bridgeY = zoneRng.range(-12.5, -9.5);
+    const rowB = creekAtY(creek, bridgeY);
+    bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.3];
+    bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.3];
+
+    const ow = zoneRng.range(15.2, 16.8);
+    const od = zoneRng.range(11.4, 12.6);
+    const ocY = zoneRng.range(5.4, 8.0);
+    let minLeft = Infinity;
+    for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
+      minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
+    }
+    const maxCenterX = minLeft - ow * 0.5 - 3.2;
+    const minCenterX = bounds.minX + ow * 0.5 + 3.4;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.35, 0.70));
+    farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
+    gateSide = 'north';
+
+    const cotY = zoneRng.range(-8.5, -5.2);
+    let maxRightCot = -Infinity;
+    for (let y = cotY - 4; y <= cotY + 4; y += 1) {
+      maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
+    }
+    const cotX = Math.min(bounds.maxX - 7.5, maxRightCot + zoneRng.range(9.2, 12.0));
+    cottagePos = [cotX, cotY];
+    cottageTarget = [bridgeEnd[0] + 2.0, bridgeEnd[1] + 2.2];
+
+    const apiY = zoneRng.range(6.4, 10.2);
+    let maxRightApi = -Infinity;
+    for (let y = apiY - 4; y <= apiY + 4; y += 1) {
+      maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
+    }
+    const apiX = Math.min(bounds.maxX - 6.6, maxRightApi + zoneRng.range(8.5, 11.4));
+    apiaryCenter = [apiX, apiY];
+    apiaryAccess = [apiX - 4.2, apiY - 1.5];
+  } else if (archetype === 'oxbow-bend') {
+    // Sweeping east-curving oxbow bend: farm nestled comfortably in west peninsula,
+    // bridge crosses south of the bend, cottage perched on upper-east bluff, apiary in lower-east cove.
+    const bridgeY = zoneRng.range(9.0, 12.2);
+    const rowB = creekAtY(creek, bridgeY);
+    bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.25];
+    bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.25];
+
+    const ow = zoneRng.range(15.2, 16.8);
+    const od = zoneRng.range(11.4, 12.6);
+    const ocY = zoneRng.range(-4.5, -1.2);
+    let minLeft = Infinity;
+    for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
+      minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
+    }
+    const maxCenterX = minLeft - ow * 0.5 - 3.0;
+    const minCenterX = bounds.minX + ow * 0.5 + 3.6;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.50, 0.82));
+    farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
+    gateSide = 'south';
+
+    const cotY = zoneRng.range(-12.2, -9.2);
+    let maxRightCot = -Infinity;
+    for (let y = cotY - 4; y <= cotY + 4; y += 1) {
+      maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
+    }
+    const cotX = Math.min(bounds.maxX - 7.0, Math.max(maxRightCot + 5.8, 15.5));
+    cottagePos = [cotX, cotY];
+    cottageTarget = [cotX - 1.5, cotY + 7.5];
+
+    const apiY = zoneRng.range(6.8, 10.6);
+    let maxRightApi = -Infinity;
+    for (let y = apiY - 4; y <= apiY + 4; y += 1) {
+      maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
+    }
+    const apiX = Math.min(bounds.maxX - 6.8, Math.max(maxRightApi + 6.4, bridgeEnd[0] + 6.0));
+    apiaryCenter = [apiX, apiY];
+    apiaryAccess = [apiX - 4.4, apiY - 0.8];
+  } else if (archetype === 'pond-meadow') {
+    // Wide lily pond near center; bridge spans narrower reach south of the pool!
+    const bridgeY = zoneRng.range(9.2, 12.0);
+    const rowB = creekAtY(creek, bridgeY);
+    bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.3];
+    bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.3];
+
+    const ow = zoneRng.range(15.0, 16.6);
+    const od = zoneRng.range(11.4, 12.6);
+    const ocY = zoneRng.range(-6.0, -2.5);
+    let minLeft = Infinity;
+    for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
+      minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
+    }
+    const maxCenterX = minLeft - ow * 0.5 - 3.0;
+    const minCenterX = bounds.minX + ow * 0.5 + 3.4;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.35, 0.72));
+    farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
+    gateSide = 'south';
+
+    const cotY = zoneRng.range(-10.5, -6.8);
+    let maxRightCot = -Infinity;
+    for (let y = cotY - 4; y <= cotY + 4; y += 1) {
+      maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
+    }
+    const cotX = Math.min(bounds.maxX - 7.2, maxRightCot + zoneRng.range(7.2, 9.6));
+    cottagePos = [cotX, cotY];
+    cottageTarget = [bridgeEnd[0] + 2.0, bridgeEnd[1] - 2.0];
+
+    const apiY = zoneRng.range(7.4, 11.2);
+    let maxRightApi = -Infinity;
+    for (let y = apiY - 4; y <= apiY + 4; y += 1) {
+      maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
+    }
+    const apiX = Math.min(bounds.maxX - 7.0, maxRightApi + zoneRng.range(8.2, 11.0));
+    apiaryCenter = [apiX, apiY];
+    apiaryAccess = [apiX - 4.4, apiY - 1.0];
+  } else {
+    // winding-brook: horizontal East-West brook! Bridge crosses North-to-South!
+    const bridgeX = zoneRng.range(4.0, 9.5);
+    const rowB = creekAtX(creek, bridgeX);
+    bridgeStart = [bridgeX - 0.3, rowB.topY - 1.45];
+    bridgeEnd = [bridgeX + 0.3, rowB.bottomY + 1.45];
+
+    // Primary farm in sunny north-west meadow above the brook
+    const ow = zoneRng.range(15.2, 16.8);
+    const od = zoneRng.range(10.8, 12.0);
+    const ocX = zoneRng.range(-17.5, -13.0);
+    let minTop = Infinity;
+    for (let x = ocX - ow * 0.5 - 2; x <= ocX + ow * 0.5 + 2; x += 1) {
+      minTop = Math.min(minTop, creekAtX(creek, x).topY);
+    }
+    const maxCenterY = minTop - od * 0.5 - 2.6;
+    const minCenterY = bounds.minY + od * 0.5 + 2.6;
+    const ocY = lerp(minCenterY, Math.max(minCenterY, maxCenterY), zoneRng.range(0.38, 0.72));
+    farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading * 0.7 };
+    gateSide = 'east';
+
+    // Cottage in cozy south-west meadow below the brook
+    const cotX = zoneRng.range(-13.0, -7.5);
+    let maxBotCot = -Infinity;
+    for (let x = cotX - 4.5; x <= cotX + 4.5; x += 1) {
+      maxBotCot = Math.max(maxBotCot, creekAtX(creek, x).bottomY);
+    }
+    const cotY = Math.min(bounds.maxY - 6.8, maxBotCot + zoneRng.range(6.4, 8.4));
+    cottagePos = [cotX, cotY];
+    cottageTarget = [bridgeEnd[0] - 2.0, bridgeEnd[1] + 1.0];
+
+    // Honey apiary in south-east sunlit clearing across from cottage
+    const apiX = zoneRng.range(14.5, 20.5);
+    let maxBotApi = -Infinity;
+    for (let x = apiX - 4.5; x <= apiX + 4.5; x += 1) {
+      maxBotApi = Math.max(maxBotApi, creekAtX(creek, x).bottomY);
+    }
+    const apiY = Math.min(bounds.maxY - 6.2, maxBotApi + zoneRng.range(6.2, 8.2));
+    apiaryCenter = [apiX, apiY];
+    apiaryAccess = [apiX - 4.5, apiY - 1.2];
+  }
+
+  // Place Cottage with per-seed roof style oriented cleanly toward its approach
+  const rawHeading = headingFacingPoint(cottagePos, cottageTarget);
+  const cottageHeading = rawHeading + zoneRng.range(-0.14, 0.14);
+  const cottageObj = {
+    id: 'cottage_main',
+    assetId: 'cottage_timber',
+    roofStyle: style.roofStyle,
+    position: cottagePos,
+    heading: cottageHeading,
+    scale: 1,
+    variant: ROOF_STYLES.indexOf(style.roofStyle),
+  };
+  objects.push(cottageObj);
+  const cottageDoor = resolveConnection2D(cottageObj, 'doorway');
+  const cottageApproach = resolveConnection2D(cottageObj, 'approach');
+
+  // Build Primary Farm enclosure + recipe-specific interior pattern (honoring farmBox.heading!)
+  const primaryRecipe = FARM_RECIPES[primaryFarmId] || FARM_RECIPES.orchard;
+  const farmOutline = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d);
+  const { gateObj, gateOutside, gateInside } = buildPrimaryEnclosure(
+    farmBox,
+    gateSide,
+    primaryRecipe,
+    objects
+  );
+  const toFarmWorld = (u, v) => localToWorld2D(farmBox.center, farmBox.heading, [u, v]);
+
+  let patternSummary;
+  if (primaryRecipe.farmId === 'orchard') {
+    const treeRows = 3;
+    const treeCols = farmBox.w > 16.5 ? 4 : 3;
+    const innerW = farmBox.w - 4.4;
+    const innerD = farmBox.d - 4.0;
+    for (let r = 0; r < treeRows; r++) {
+      for (let c = 0; c < treeCols; c++) {
+        const u =
+          -innerW * 0.5 +
+          (innerW * c) / Math.max(1, treeCols - 1) +
+          propRng.range(-0.26, 0.26);
+        const v =
+          -innerD * 0.5 +
+          (innerD * r) / Math.max(1, treeRows - 1) +
+          propRng.range(-0.20, 0.20);
+        objects.push({
+          id: `apple_${r}_${c}`,
+          assetId: 'tree_apple',
+          position: toFarmWorld(u, v),
+          heading: 0,
+          scale: propRng.range(0.92, 1.07),
+          variant: (r * treeCols + c) % 3,
+        });
+      }
+    }
+    patternSummary = { type: 'rows', rows: treeRows, cols: treeCols };
+  } else if (primaryRecipe.farmId === 'vegetable') {
+    const bedRows = 2;
+    const bedCols = 3;
+    const innerW = farmBox.w - 5.4;
+    const innerD = farmBox.d - 5.8;
+    const bedW = Math.min(3.95, innerW / bedCols + 0.52);
+    const bedD = Math.min(2.65, innerD / bedRows + 0.12);
+    let idx = 0;
+    for (let r = 0; r < bedRows; r++) {
+      for (let c = 0; c < bedCols; c++) {
+        const u = -innerW * 0.5 + (innerW * c) / (bedCols - 1);
+        const v = -innerD * 0.5 + (innerD * r) / (bedRows - 1);
+        objects.push({
+          id: `veg_bed_${r}_${c}`,
+          assetId: 'bed_vegetable',
+          position: toFarmWorld(u, v),
+          heading: farmBox.heading,
+          width: bedW,
+          depth: bedD,
+          scale: 1,
+          variant: (idx++) % 4,
+        });
+      }
+    }
+    patternSummary = { type: 'raised-beds', rows: bedRows, cols: bedCols };
+  } else if (primaryRecipe.farmId === 'vineyard') {
+    const vineRows = 3;
+    const vineCols = 2;
+    const innerW = farmBox.w - 4.8;
+    const innerD = farmBox.d - 4.2;
+    const rowW = Math.min(4.8, innerW / vineCols - 0.55);
+    for (let r = 0; r < vineRows; r++) {
+      for (let c = 0; c < vineCols; c++) {
+        const u = -innerW * 0.27 + innerW * 0.54 * c;
+        const v = -innerD * 0.5 + (innerD * r) / (vineRows - 1);
+        objects.push({
+          id: `vine_${r}_${c}`,
+          assetId: 'trellis_vine',
+          position: toFarmWorld(u, v),
+          heading: farmBox.heading,
+          width: rowW,
+          depth: 0.96,
+          scale: 1,
+          variant: (r + c) % 2,
+        });
+      }
+    }
+    patternSummary = { type: 'vine-trellis', rows: vineRows, cols: vineCols };
+  } else if (primaryRecipe.farmId === 'mushroom') {
+    const bedRows = 2;
+    const bedCols = 3;
+    const innerW = farmBox.w - 5.6;
+    const innerD = farmBox.d - 5.8;
+    const bedW = Math.min(3.5, innerW / bedCols + 0.44);
+    const bedD = Math.min(2.2, innerD / bedRows + 0.08);
+    const variants = [0, 1, 3, 2, 0, 3]; // Spotted crimson, golden chanterelle, glowing seafoam, shiitake
+    let idx = 0;
+    for (let r = 0; r < bedRows; r++) {
+      for (let c = 0; c < bedCols; c++) {
+        const u = -innerW * 0.5 + (innerW * c) / (bedCols - 1);
+        const v = -innerD * 0.5 + (innerD * r) / (bedRows - 1);
+        objects.push({
+          id: `mushroom_bed_${r}_${c}`,
+          assetId: 'bed_mushroom',
+          position: toFarmWorld(u, v),
+          heading: farmBox.heading,
+          width: bedW,
+          depth: bedD,
+          scale: 1,
+          variant: variants[idx++ % variants.length],
+        });
+      }
+    }
+    patternSummary = { type: 'mushroom-logs', rows: bedRows, cols: bedCols };
+  } else if (primaryRecipe.farmId === 'dairy') {
+    // Lush open clover dairy pasture with cedar water trough & stacked golden hay bales!
+    objects.push({
+      id: 'dairy_trough',
+      assetId: 'trough_water',
+      position: toFarmWorld(-farmBox.w * 0.28, -farmBox.d * 0.28),
+      heading: farmBox.heading,
+      width: 2.3,
+      depth: 1.0,
+      scale: 1,
+      variant: 0,
+    });
+    objects.push({
+      id: 'dairy_hay',
+      assetId: 'hay_bale',
+      position: toFarmWorld(farmBox.w * 0.28, -farmBox.d * 0.26),
+      heading: farmBox.heading + 0.08,
+      scale: 1,
+      variant: 0,
+    });
+    patternSummary = { type: 'dairy-paddock', rows: 2, cols: 2 };
+  } else if (primaryRecipe.farmId === 'pumpkin') {
+    const bedRows = 2;
+    const bedCols = 3;
+    const innerW = farmBox.w - 5.4;
+    const innerD = farmBox.d - 5.8;
+    const bedW = Math.min(3.85, innerW / bedCols + 0.50);
+    const bedD = Math.min(2.55, innerD / bedRows + 0.10);
+    let idx = 0;
+    for (let r = 0; r < bedRows; r++) {
+      for (let c = 0; c < bedCols; c++) {
+        const u = -innerW * 0.5 + (innerW * c) / (bedCols - 1);
+        const v = -innerD * 0.5 + (innerD * r) / (bedRows - 1);
+        objects.push({
+          id: `pumpkin_bed_${r}_${c}`,
+          assetId: 'patch_pumpkin',
+          position: toFarmWorld(u, v),
+          heading: farmBox.heading,
+          width: bedW,
+          depth: bedD,
+          scale: 1,
+          variant: (idx++) % 2, // Alternating giant heirloom pumpkins & blueberry bramble rows
+        });
+      }
+    }
+    patternSummary = { type: 'pumpkin-berry', rows: bedRows, cols: bedCols };
+  } else {
+    const bedRows = 3;
+    const bedCols = 3;
+    const innerW = farmBox.w - 5.0;
+    const innerD = farmBox.d - 4.2;
+    const bedW = Math.min(3.65, innerW / bedCols + 0.42);
+    const bedD = Math.min(1.80, innerD / bedRows - 0.18);
+    for (let r = 0; r < bedRows; r++) {
+      for (let c = 0; c < bedCols; c++) {
+        const u = -innerW * 0.5 + (innerW * c) / (bedCols - 1);
+        const v = -innerD * 0.5 + (innerD * r) / (bedRows - 1);
+        objects.push({
+          id: `flower_bed_${r}_${c}`,
+          assetId: 'bed_flowers',
+          position: toFarmWorld(u, v),
+          heading: farmBox.heading,
+          width: bedW,
+          depth: bedD,
+          scale: 1,
+          variant: (r + c) % 4,
+        });
+      }
+    }
+    patternSummary = { type: 'flower-rows', rows: bedRows, cols: bedCols };
+  }
+
+  farmAreas.push({
+    id: `area_${primaryRecipe.farmId}`,
+    farmId: primaryRecipe.farmId,
+    role: 'primary',
+    label: primaryRecipe.name,
+    center: farmBox.center,
+    heading: farmBox.heading,
+    w: farmBox.w,
+    d: farmBox.d,
+    outline: farmOutline,
+    accessPoint: gateObj.position,
+    gateSide,
+    pattern: patternSummary,
+  });
+
+  // Build Honey Apiary cluster (4-5 hives)
+  const hiveCount = zoneRng.chance(0.72) ? 5 : 4;
+  const apiW = 8.4;
+  const apiD = 6.2;
+  const apiOutline = obbCorners(apiaryCenter, 0, apiW, apiD);
+  const hiveHeading = headingFacingPoint(apiaryCenter, apiaryAccess) * 0.25;
+  const hiveOffsets =
+    hiveCount === 5
+      ? [
+          [-2.6, -1.35],
+          [0.0, -1.55],
+          [2.6, -1.35],
+          [-1.35, 1.25],
+          [1.45, 1.25],
+        ]
+      : [
+          [-2.2, -1.25],
+          [0.9, -1.4],
+          [-1.3, 1.25],
+          [1.8, 1.15],
+        ];
+  hiveOffsets.forEach(([ox, oy], idx) => {
+    const pos = [
+      apiaryCenter[0] + ox + propRng.range(-0.18, 0.18),
+      apiaryCenter[1] + oy + propRng.range(-0.15, 0.15),
+    ];
+    objects.push({
+      id: `hive_${idx}`,
+      assetId: 'hive_cedar',
+      position: pos,
+      heading: hiveHeading + propRng.range(-0.08, 0.08),
+      scale: 1,
+      variant: idx % 2,
+    });
+  });
+
+  farmAreas.push({
+    id: 'area_honey',
+    farmId: 'honey',
+    label: 'Honey Apiary',
+    center: apiaryCenter,
+    heading: 0,
+    w: apiW,
+    d: apiD,
+    outline: apiOutline,
+    accessPoint: apiaryAccess,
+    pattern: { type: 'hive-cluster', count: hiveCount },
+  });
+
+  // Bridge object spanning dry opposite landings (stone or cedar timber)
+  const bridgeSpan = dist2(bridgeStart, bridgeEnd);
+  const bridgeHeading = Math.atan2(bridgeEnd[1] - bridgeStart[1], bridgeEnd[0] - bridgeStart[0]);
+  const bridgeAssetId = style.bridgeType || 'bridge_stone';
+  const bridge = {
+    id: 'bridge_main',
+    assetId: bridgeAssetId,
+    position: bridgeStart,
+    landingWest: bridgeStart,
+    landingEast: bridgeEnd,
+    heading: bridgeHeading,
+    span: bridgeSpan,
+    width: bridgeAssetId === 'bridge_timber' ? 2.45 : 2.55,
+  };
+  objects.push({
+    id: bridge.id,
+    assetId: bridgeAssetId,
+    roofStyle: style.roofStyle,
+    position: bridgeStart,
+    heading: bridgeHeading,
+    span: bridgeSpan,
+    width: bridgeSpan,
+    depth: bridge.width,
+    scale: 1,
+    variant: 0,
+  });
+
+  // Route smooth paths based on watershed archetype
+  const addPath = (id, ctrlPoints, width) => {
+    paths.push({
+      id,
+      width,
+      controlPoints: ctrlPoints,
+      samples: sampleSmoothPath(ctrlPoints, 0.6),
+    });
+  };
+
+  let primaryHub = null;
+  if (archetype === 'center-creek' || archetype === 'oxbow-bend' || archetype === 'pond-meadow') {
+    const westJunction = [gateOutside[0], lerp(gateOutside[1], bridgeStart[1], 0.62)];
+    primaryHub = westJunction;
+    addPath(
+      'west_lane',
+      [
+        [bounds.minX - 24, bounds.maxY - 1.5],
+        [bounds.minX - 6, bounds.maxY - 3.5],
+        [
+          lerp(bounds.minX, westJunction[0], 0.55),
+          lerp(bounds.maxY - 4.5, westJunction[1], 0.55) + pathRng.range(-1.1, 1.1),
+        ],
+        westJunction,
+        [lerp(westJunction[0], bridgeStart[0], 0.55), bridgeStart[1] + 0.5],
+        bridgeStart,
+      ],
+      2.25
+    );
+    addPath('farm_spur', [westJunction, gateOutside, gateObj.position, gateInside], 1.55);
+
+    const eastHub = [bridgeEnd[0] + 4.2, bridgeEnd[1] - 0.6];
+    addPath(
+      'east_lane',
+      [
+        bridgeEnd,
+        eastHub,
+        [lerp(eastHub[0], cottageApproach[0], 0.52), lerp(eastHub[1], cottageApproach[1], 0.52)],
+        cottageApproach,
+        cottageDoor,
+      ],
+      2.0
+    );
+    addPath(
+      'apiary_spur',
+      [
+        eastHub,
+        [lerp(eastHub[0], apiaryAccess[0], 0.55), lerp(eastHub[1], apiaryAccess[1], 0.55) + 0.7],
+        apiaryAccess,
+      ],
+      1.5
+    );
+  } else if (archetype === 'edge-creek') {
+    const courtyardHub = [
+      lerp(gateOutside[0], bridgeStart[0], 0.48),
+      lerp(gateOutside[1], bridgeStart[1], 0.52),
+    ];
+    primaryHub = courtyardHub;
+    addPath(
+      'west_entry',
+      [
+        [bounds.minX - 24, bounds.maxY - 2.5],
+        [bounds.minX - 6, bounds.maxY - 4.5],
+        [lerp(bounds.minX, courtyardHub[0], 0.45), lerp(bounds.maxY - 5, courtyardHub[1], 0.45)],
+        courtyardHub,
+        [lerp(courtyardHub[0], bridgeStart[0], 0.55), bridgeStart[1]],
+        bridgeStart,
+      ],
+      2.2
+    );
+    addPath('farm_spur', [courtyardHub, gateOutside, gateObj.position, gateInside], 1.55);
+    addPath('cottage_spur', [courtyardHub, cottageApproach, cottageDoor], 1.9);
+    addPath(
+      'apiary_spur',
+      [bridgeEnd, apiaryAccess, [apiaryCenter[0] - 2.6, apiaryCenter[1] + 0.2]],
+      1.55
+    );
+  } else if (archetype === 'upstream-crossing') {
+    const northWestHub = [
+      lerp(gateOutside[0], bridgeStart[0], 0.48),
+      lerp(gateOutside[1], bridgeStart[1], 0.52),
+    ];
+    primaryHub = northWestHub;
+    addPath(
+      'west_lane',
+      [
+        [bounds.minX - 24, gateOutside[1] + 6.0],
+        [bounds.minX - 6, gateOutside[1] + 4.5],
+        [lerp(bounds.minX, gateOutside[0], 0.45), gateOutside[1] + 1.5],
+        gateOutside,
+        northWestHub,
+        [bridgeStart[0] - 2.4, bridgeStart[1] + 0.5],
+        bridgeStart,
+      ],
+      2.2
+    );
+    addPath('farm_spur', [gateOutside, gateObj.position, gateInside], 1.55);
+
+    const eastHub = [bridgeEnd[0] + 4.5, bridgeEnd[1] + 0.8];
+    addPath('east_lane', [bridgeEnd, eastHub, cottageApproach, cottageDoor], 2.0);
+    addPath(
+      'apiary_spur',
+      [
+        eastHub,
+        [lerp(eastHub[0], apiaryAccess[0], 0.52) - 1.2, lerp(eastHub[1], apiaryAccess[1], 0.5)],
+        apiaryAccess,
+      ],
+      1.55
+    );
+  } else {
+    // winding-brook: horizontal brook; entry lane enters from west on south bank,
+    // branches to cottage & apiary, and crosses bridge north to the primary farm!
+    const southHub = [lerp(cottageApproach[0], bridgeEnd[0], 0.55), bridgeEnd[1] + 2.4];
+    primaryHub = southHub;
+    addPath(
+      'south_entry',
+      [
+        [bounds.minX - 24, bounds.maxY - 2.5],
+        [bounds.minX - 6, bounds.maxY - 4.0],
+        [cottageApproach[0] - 5.5, cottageApproach[1] + 2.2],
+        cottageApproach,
+        southHub,
+        bridgeEnd,
+      ],
+      2.2
+    );
+    addPath('cottage_spur', [cottageApproach, cottageDoor], 1.8);
+    addPath(
+      'apiary_spur',
+      [
+        southHub,
+        [lerp(southHub[0], apiaryAccess[0], 0.5), lerp(southHub[1], apiaryAccess[1], 0.5)],
+        apiaryAccess,
+      ],
+      1.55
+    );
+    addPath(
+      'north_farm_lane',
+      [
+        bridgeStart,
+        [bridgeStart[0] - 2.4, lerp(bridgeStart[1], gateOutside[1], 0.65)],
+        gateOutside,
+        gateObj.position,
+        gateInside,
+      ],
+      1.85
+    );
+  }
+
+  // Protected footprint list (primary structures + placed landmarks) with generous storybook breathing room
+  const protectedPolys = [
+    objectFootprint(cottageObj, 2.15),
+    obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 2.35),
+    obbCorners(apiaryCenter, 0, apiW, apiD, 1.85),
+  ];
+  // Extra-generous canopy clearance zones so woodland trees never crowd roofs, fences, or landmarks
+  const treeProtectedPolys = [
+    objectFootprint(cottageObj, 4.1),
+    obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 4.0),
+    obbCorners(apiaryCenter, 0, apiW, apiD, 3.4),
+  ];
+  const allPathLines = paths.map((p) => p.samples);
+  const nearAnyPath = (pt, clearance) =>
+    allPathLines.some((line) => pointToPolylineDist(pt, line) < clearance);
+  // Check EVERY corner, edge midpoint, and center of a footprint polygon against all paths
+  const isPolyClearOfPaths = (poly, clearance) => {
+    let cx = 0;
+    let cy = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      cx += a[0];
+      cy += a[1];
+      if (nearAnyPath(a, clearance)) return false;
+      if (nearAnyPath([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], clearance)) return false;
+    }
+    return !nearAnyPath([cx / poly.length, cy / poly.length], clearance);
+  };
+  const inProtected = (pt) => protectedPolys.some((poly) => pointInConvexPoly(pt, poly));
+  const inTreeProtected = (pt) => treeProtectedPolys.some((poly) => pointInConvexPoly(pt, poly));
+
+  const tryPlaceBuilding = (
+    spec,
+    { waterBuf = 0.65, pathBuf = 1.95, edgePad = 3.0, footPad = 0.45 } = {}
+  ) => {
+    const poly = objectFootprint(spec, footPad);
+    if (!pointInBounds(spec.position, bounds, edgePad)) return false;
+    if (!isPolyDry(creek, poly, waterBuf)) return false;
+    if (protectedPolys.some((p) => convexPolysOverlap(p, poly))) return false;
+    if (!isPolyClearOfPaths(poly, pathBuf)) return false;
+    if (dist2(spec.position, bridgeStart) < 5.4 || dist2(spec.position, bridgeEnd) < 5.4) return false;
+    objects.push(spec);
+    protectedPolys.push(objectFootprint(spec, 1.95));
+    treeProtectedPolys.push(objectFootprint(spec, 3.85));
+    return true;
+  };
+
+  // ==================== BESPOKE HERO BUILDING PLACEMENT ====================
+  // Every parcel tries its farm-matched hero building using an artful spatial rule:
+  // - watermill_stone: hugs the creek bank tightly so its rotating paddlewheel dips straight into the blue current!
+  // - greenhouse_glass: nestles comfortably beside the primary farm or sunny cottage yard with lawn clearance
+  // - barn_timber: anchors a wide homestead clearing side-by-side with the cottage
+  let heroBuildingPlaced = null;
+  const heroOrder = [
+    style.heroBuilding,
+    'greenhouse_glass',
+    'watermill_stone',
+    'barn_timber',
+  ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+
+  for (const hb of heroOrder) {
+    if (heroBuildingPlaced) break;
+
+    if (hb === 'watermill_stone') {
+      if (creek.orientation === 'ew') {
+        const xSpots = [-18, -10, 16, 21, -2, 12];
+        // Prefer north bank (side -1, wheel pointing south toward camera!)
+        for (const side of [-1, 1]) {
+          for (const x of xSpots) {
+            const row = creekAtX(creek, x);
+            const rPrev = creekAtX(creek, x - 1.8);
+            const rNext = creekAtX(creek, x + 1.8);
+            const bankY = side < 0 ? row.topY : row.bottomY;
+            const dyBank = (side < 0 ? rNext.topY - rPrev.topY : rNext.bottomY - rPrev.bottomY) / 3.6;
+            // Unit outward normal pointing from bank straight into the water (local +X wheel axis!)
+            const tLen = Math.hypot(1, dyBank);
+            const nx = side < 0 ? -dyBank / tLen : dyBank / tLen;
+            const ny = side < 0 ? 1 / tLen : -1 / tLen;
+            const heading = Math.atan2(ny, nx);
+            for (const bankDist of [2.56, 2.78, 3.02]) {
+              const pt = [x - nx * bankDist, bankY - ny * bankDist];
+              if (
+                tryPlaceBuilding(
+                  {
+                    id: 'hero_watermill',
+                    assetId: 'watermill_stone',
+                    roofStyle: style.roofStyle,
+                    position: pt,
+                    heading,
+                    scale: 1,
+                    variant: ROOF_STYLES.indexOf(style.roofStyle),
+                  },
+                  { waterBuf: 0.05, pathBuf: 1.55, edgePad: 2.8, footPad: 0.0 }
+                )
+              ) {
+                heroBuildingPlaced = 'watermill_stone';
+                break;
+              }
+            }
+            if (heroBuildingPlaced) break;
+          }
+          if (heroBuildingPlaced) break;
+        }
+      } else {
+        const ySpots = [-12, -8, -4, 4, 8, 12, -15, 15, 0];
+        // Prefer the bank that ends up as the camera-facing WEST bank after optional X mirroring!
+        const preferredSides = style.mirrored ? [1, -1] : [-1, 1];
+        for (const side of preferredSides) {
+          for (const y of ySpots) {
+            const row = creekAtY(creek, y);
+            const rPrev = creekAtY(creek, y - 1.8);
+            const rNext = creekAtY(creek, y + 1.8);
+            const bankX = side < 0 ? row.leftX : row.rightX;
+            const dxBank = (side < 0 ? rNext.leftX - rPrev.leftX : rNext.rightX - rPrev.rightX) / 3.6;
+            // Unit outward normal pointing from dry bank straight into the creek current (local +X wheel axis!)
+            const tLen = Math.hypot(dxBank, 1);
+            const nx = side < 0 ? 1 / tLen : -1 / tLen;
+            const ny = side < 0 ? -dxBank / tLen : dxBank / tLen;
+            const heading = Math.atan2(ny, nx);
+            for (const bankDist of [2.56, 2.78, 3.02]) {
+              const pt = [bankX - nx * bankDist, y - ny * bankDist];
+              if (
+                tryPlaceBuilding(
+                  {
+                    id: 'hero_watermill',
+                    assetId: 'watermill_stone',
+                    roofStyle: style.roofStyle,
+                    position: pt,
+                    heading,
+                    scale: 1,
+                    variant: ROOF_STYLES.indexOf(style.roofStyle),
+                  },
+                  { waterBuf: 0.05, pathBuf: 1.55, edgePad: 2.8, footPad: 0.0 }
+                )
+              ) {
+                heroBuildingPlaced = 'watermill_stone';
+                break;
+              }
+            }
+            if (heroBuildingPlaced) break;
+          }
+          if (heroBuildingPlaced) break;
+        }
+      }
+    } else if (hb === 'greenhouse_glass') {
+      // Conservatory comfortably spaced beside the primary garden or cottage yard (Small or grand Large size!)
+      const wantLarge =
+        primaryFarmId === 'flower' || primaryFarmId === 'vegetable'
+          ? propRng.chance(0.55)
+          : propRng.chance(0.35);
+      const ghThemeVariant =
+        primaryFarmId === 'flower'
+          ? 2
+          : primaryFarmId === 'vegetable' || primaryFarmId === 'pumpkin'
+          ? 1
+          : primaryFarmId === 'orchard'
+          ? 3
+          : 0;
+      const ghCandidates = [
+        toFarmWorld(0, -farmBox.d * 0.5 - (wantLarge ? 5.2 : 4.7)),
+        toFarmWorld(-farmBox.w * 0.5 - (wantLarge ? 5.8 : 5.1), 0),
+        toFarmWorld(farmBox.w * 0.5 + (wantLarge ? 5.8 : 5.1), -1.5),
+        toFarmWorld(-farmBox.w * 0.35, farmBox.d * 0.5 + (wantLarge ? 5.3 : 4.9)),
+        [cottagePos[0] + 8.6, cottagePos[1] - 1.2],
+        [cottagePos[0] - 8.6, cottagePos[1] - 1.2],
+        [cottagePos[0], cottagePos[1] - 8.0],
+        [18, -11],
+        [-19, 12],
+      ];
+      const ghAssetIds = wantLarge ? ['greenhouse_large', 'greenhouse_glass'] : ['greenhouse_glass'];
+      for (const ghId of ghAssetIds) {
+        for (const pt of ghCandidates) {
+          if (
+            tryPlaceBuilding(
+              {
+                id: 'hero_greenhouse',
+                assetId: ghId,
+                position: pt,
+                heading: farmBox.heading,
+                scale: 1,
+                variant: ghThemeVariant,
+              },
+              { waterBuf: 0.85, pathBuf: 1.9, edgePad: 3.2 }
+            )
+          ) {
+            heroBuildingPlaced = ghId;
+            break;
+          }
+        }
+        if (heroBuildingPlaced) break;
+      }
+    } else if (hb === 'barn_timber') {
+      // Iconic Gambrel Barn anchoring a broad sunlit clearing beside the homestead or farm
+      // Prefer side-by-side silhouettes before north-of-cottage slots so the cottage roof never occludes the barn
+      const barnCandidates = [
+        [cottagePos[0] + 10.0, cottagePos[1] + 0.6],
+        [cottagePos[0] - 10.0, cottagePos[1] + 0.6],
+        [cottagePos[0] - 2.4, cottagePos[1] - 10.4],
+        [cottagePos[0] + 2.4, cottagePos[1] - 10.4],
+        toFarmWorld(-farmBox.w * 0.30, -farmBox.d * 0.5 - 5.8),
+        toFarmWorld(-farmBox.w * 0.30, farmBox.d * 0.5 + 5.8),
+        [18, -12],
+        [-20, 12],
+        [20, 12],
+        [-20, -13],
+      ];
+      for (const pt of barnCandidates) {
+        const lookAt = primaryHub || cottageDoor;
+        if (
+          tryPlaceBuilding(
+            {
+              id: 'hero_barn',
+              assetId: 'barn_timber',
+              roofStyle: style.roofStyle,
+              barnStyle: style.barnStyle,
+              position: pt,
+              heading: headingFacingPoint(pt, lookAt) * 0.35,
+              scale: 1,
+              variant: BARN_STYLES.indexOf(style.barnStyle),
+            },
+            { waterBuf: 0.9, pathBuf: 2.0, edgePad: 3.6 }
+          )
+        ) {
+          heroBuildingPlaced = 'barn_timber';
+          break;
+        }
+      }
+    }
+  }
+
+  // Placement Tidy-Up: Connect the placed Hero Building's front doorway to the nearest dry lane
+  // with a clean courtyard gravel spur (when within 8.5m, outside the building footprint, and clear of creek & fences!)
+  if (heroBuildingPlaced) {
+    const heroObj = objects.find(
+      (o) =>
+        o.id === 'hero_barn' ||
+        o.id === 'hero_greenhouse' ||
+        o.id === 'hero_watermill'
+    );
+    const doorPt = heroObj ? resolveConnection2D(heroObj, 'doorway') : null;
+    if (doorPt && !isPointInWater(creek, doorPt, 0.45)) {
+      let bestPt = null;
+      let bestD = 8.5;
+      for (const line of allPathLines) {
+        for (const p of line) {
+          const d = dist2(doorPt, p);
+          if (d < bestD) {
+            bestD = d;
+            bestPt = p;
+          }
+        }
+      }
+      if (bestPt && bestD > 1.5) {
+        const farmPolyStrict = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 0.45);
+        const heroStrict = objectFootprint(heroObj, 0.05);
+        let clear = true;
+        for (const t of [0.22, 0.45, 0.68, 0.85]) {
+          const mid = [lerp(doorPt[0], bestPt[0], t), lerp(doorPt[1], bestPt[1], t)];
+          if (
+            isPointInWater(creek, mid, 0.5) ||
+            pointInConvexPoly(mid, farmPolyStrict) ||
+            pointInConvexPoly(mid, heroStrict)
+          ) {
+            clear = false;
+            break;
+          }
+        }
+        if (clear) {
+          const midPt = [lerp(doorPt[0], bestPt[0], 0.52), lerp(doorPt[1], bestPt[1], 0.52)];
+          addPath('hero_door_spur', [doorPt, midPt, bestPt], 1.3);
+          allPathLines.push(paths[paths.length - 1].samples);
+        }
+      }
+    }
+  }
+
+  const tryPlaceLandmark = (spec) => {
+    const poly = objectFootprint(spec, 0.45);
+    if (!pointInBounds(spec.position, bounds, 2.4)) return false;
+    if (!isPolyDry(creek, poly, 0.5)) return false;
+    if (protectedPolys.some((p) => convexPolysOverlap(p, poly))) return false;
+    if (!isPolyClearOfPaths(poly, 1.55)) return false;
+    if (dist2(spec.position, bridgeStart) < 4.2 || dist2(spec.position, bridgeEnd) < 4.2) return false;
+    objects.push(spec);
+    protectedPolys.push(objectFootprint(spec, 1.35));
+    treeProtectedPolys.push(objectFootprint(spec, 3.1));
+    landmarks.push(spec.assetId);
+    return true;
+  };
+
+  // ==================== SIGNATURE LANDMARKS (1–2 per seed) ====================
+  const landmarkCandidates = ['well_stone', 'cart_wooden', 'dock_creek', 'farmstand_timber'];
+  for (let i = landmarkCandidates.length - 1; i > 0; i--) {
+    const j = propRng.int(0, i);
+    [landmarkCandidates[i], landmarkCandidates[j]] = [landmarkCandidates[j], landmarkCandidates[i]];
+  }
+
+  const maxLandmarks = archetype === 'pond-meadow' || archetype === 'winding-brook' ? 2 : propRng.chance(0.72) ? 2 : 1;
+
+  for (const lm of landmarkCandidates) {
+    if (landmarks.length >= maxLandmarks) break;
+    if (lm === 'well_stone') {
+      // Cozy wishing well beside or in front of the cottage yard (never hidden behind the tall cottage roof!)
+      for (const offset of [[-6.4, 2.2], [6.4, 2.2], [0, 6.2], [-6.8, -0.6], [6.8, -0.6]]) {
+        const pt = [cottagePos[0] + offset[0], cottagePos[1] + offset[1]];
+        if (
+          tryPlaceLandmark({
+            id: 'landmark_well',
+            assetId: 'well_stone',
+            roofStyle: style.roofStyle,
+            position: pt,
+            heading: headingFacingPoint(pt, cottageDoor) * 0.2,
+            scale: 1,
+            variant: ROOF_STYLES.indexOf(style.roofStyle),
+          })
+        ) {
+          break;
+        }
+      }
+    } else if (lm === 'cart_wooden') {
+      // Parked harvest cart near the primary farm gate or hub with farm-matched cargo variant!
+      const anchor = gateOutside;
+      const cartVariant =
+        primaryFarmId === 'pumpkin' || primaryFarmId === 'vegetable'
+          ? 1
+          : primaryFarmId === 'flower'
+          ? 2
+          : primaryFarmId === 'dairy'
+          ? 3
+          : primaryFarmId === 'mushroom'
+          ? 4
+          : 0;
+      const cartKinds = ['apples', 'pumpkins', 'flowers', 'hay_milk', 'mushrooms'];
+      for (const offset of [[-3.4, 2.2], [3.6, 2.2], [-3.4, -2.4], [3.4, -2.4]]) {
+        const pt = [anchor[0] + offset[0], anchor[1] + offset[1]];
+        if (
+          tryPlaceLandmark({
+            id: 'landmark_cart',
+            assetId: 'cart_wooden',
+            crateKind: cartKinds[cartVariant],
+            position: pt,
+            heading: propRng.range(-0.45, 0.45),
+            scale: 1,
+            variant: cartVariant,
+          })
+        ) {
+          break;
+        }
+      }
+    } else if (lm === 'dock_creek') {
+      // Quiet creekside cedar bench / lookout facing the water (especially lovely on pond-meadow!)
+      const spots =
+        creek.orientation === 'ew'
+          ? [-12, -4, 16, -20]
+          : creek.pondCenterY != null
+          ? [creek.pondCenterY, creek.pondCenterY - 4, creek.pondCenterY + 4]
+          : [-10, -3, 12, -14];
+      for (const coord of spots) {
+        let pt;
+        let lookAt;
+        if (creek.orientation === 'ew') {
+          const row = creekAtX(creek, coord);
+          pt = [coord, row.bottomY + 1.9];
+          lookAt = [coord, row.y];
+        } else {
+          const row = creekAtY(creek, coord);
+          const side = propRng.chance(0.5) ? 1 : -1;
+          pt = [side > 0 ? row.rightX + 2.0 : row.leftX - 2.0, coord];
+          lookAt = [row.x, coord];
+        }
+        if (
+          tryPlaceLandmark({
+            id: 'landmark_dock',
+            assetId: 'dock_creek',
+            position: pt,
+            heading: headingFacingPoint(pt, lookAt),
+            scale: 1,
+            variant: 0,
+          })
+        ) {
+          break;
+        }
+      }
+    } else if (lm === 'farmstand_timber' && primaryHub) {
+      // Charming roadside farmstand near the main lane junction with farm-matched striped awning & stock!
+      const standVariant =
+        primaryFarmId === 'flower'
+          ? 1
+          : primaryFarmId === 'pumpkin' || primaryFarmId === 'vegetable'
+          ? 2
+          : primaryFarmId === 'dairy' || primaryFarmId === 'mushroom'
+          ? 3
+          : 0;
+      for (const offset of [[0, 3.4], [-3.8, 3.0], [3.8, 2.8], [0, -3.5]]) {
+        const pt = [primaryHub[0] + offset[0], primaryHub[1] + offset[1]];
+        if (
+          tryPlaceLandmark({
+            id: 'landmark_farmstand',
+            assetId: 'farmstand_timber',
+            crateKind: primaryRecipe.crateVariant || 'apples',
+            position: pt,
+            heading: headingFacingPoint(pt, primaryHub),
+            scale: 1,
+            variant: standVariant,
+          })
+        ) {
+          break;
+        }
+      }
+    }
+  }
+
+  const placedTrees = [];
+  const tooCloseToTree = (pt, minDist) => placedTrees.some((t) => dist2(pt, t) < minDist);
+  // Keep tall tree canopies from visually crowding gates, front doors, crates, or signature landmarks
+  const sightlineAnchors = [
+    gateObj.position,
+    gateOutside,
+    cottageDoor,
+    ...objects
+      .filter((o) =>
+        ['well_stone', 'cart_wooden', 'farmstand_timber', 'dock_creek', 'crate_apples'].includes(o.assetId)
+      )
+      .map((o) => o.position),
+  ];
+  const crowdsSightline = (pt, minDist = 4.6) =>
+    sightlineAnchors.some((a) => dist2(pt, a) < minDist);
+
+  // 1. Weeping willows near the creek banks (away from bridge)
+  const willowCoords =
+    creek.orientation === 'ew'
+      ? [-18, 17]
+      : archetype === 'upstream-crossing'
+      ? [2.5, 14.5]
+      : [-12.5, 14.2];
+  willowCoords.forEach((wc, idx) => {
+    const side = idx % 2 === 0 ? 1 : -1;
+    let pt;
+    if (creek.orientation === 'ew') {
+      const row = creekAtX(creek, wc);
+      pt = [wc, side > 0 ? row.bottomY + propRng.range(2.2, 3.3) : row.topY - propRng.range(2.2, 3.3)];
+    } else {
+      const row = creekAtY(creek, wc);
+      pt = [side > 0 ? row.rightX + propRng.range(2.2, 3.3) : row.leftX - propRng.range(2.2, 3.3), wc];
+    }
+    if (
+      pointInBounds(pt, bounds, 1.5) &&
+      !inProtected(pt) &&
+      !nearAnyPath(pt, 2.7) &&
+      dist2(pt, bridgeStart) > 4.6 &&
+      dist2(pt, bridgeEnd) > 4.6
+    ) {
+      placedTrees.push(pt);
+      objects.push({
+        id: `willow_${idx}`,
+        assetId: 'tree_willow',
+        position: pt,
+        heading: 0,
+        scale: propRng.range(0.92, 1.12),
+        variant: idx % 2,
+      });
+    }
+  });
+
+  // 2. Creek bank mossy boulders & reed tufts (driven by bank contour, clear of bridge & watermill wheel!)
+  const placedMill = objects.find((o) => o.assetId === 'watermill_stone');
+  for (const side of [-1, 1]) {
+    const count = creek.orientation === 'ew' ? 13 : 11;
+    for (let i = 0; i < count; i++) {
+      let pt;
+      let reedPt;
+      if (creek.orientation === 'ew') {
+        const x = -30 + i * 5.0 + propRng.range(-1.2, 1.2);
+        const row = creekAtX(creek, x);
+        const bankY = side < 0 ? row.topY : row.bottomY;
+        pt = [x, bankY + side * propRng.range(-0.15, 0.7)];
+        reedPt = [x, bankY + side * propRng.range(0.1, 0.8)];
+      } else {
+        const y = -22 + i * 4.3 + propRng.range(-1.1, 1.1);
+        const row = creekAtY(creek, y);
+        const bankX = side < 0 ? row.leftX : row.rightX;
+        pt = [bankX + side * propRng.range(-0.15, 0.7), y];
+        reedPt = [bankX + side * propRng.range(0.1, 0.8), y];
+      }
+      if (dist2(pt, bridgeStart) < 3.6 || dist2(pt, bridgeEnd) < 3.6) continue;
+      if (placedMill && dist2(pt, placedMill.position) < 5.0) continue;
+      if (nearAnyPath(pt, 1.8) || inProtected(pt)) continue;
+
+      if (propRng.chance(0.60)) {
+        objects.push({
+          id: `rock_${side > 0 ? 'e' : 'w'}_${i}`,
+          assetId: 'rock_mossy',
+          position: pt,
+          heading: propRng.range(0, Math.PI * 2),
+          scale: propRng.range(0.75, 1.25),
+          variant: i % 3,
+        });
+      } else {
+        objects.push({
+          id: `reeds_${side > 0 ? 'e' : 'w'}_${i}`,
+          assetId: 'reeds_cluster',
+          position: reedPt,
+          heading: 0,
+          scale: propRng.range(0.85, 1.2),
+          variant: i % 2,
+        });
+      }
+    }
+  }
+
+  // 3. Sculpted Woodland Groves (pushed cleanly outward with generous breathing room around buildings, fences & lanes!)
+  const pineRate = style.groveMotif === 'north-woods' ? 0.38 : 0.28;
+  const addWoodlandTreeIfClear = (id, pt, scale, minSpacing = 5.0) => {
+    if (!keepInGroveMotif(pt, bounds, style.groveMotif, propRng)) return;
+    if (isPointInWater(creek, pt, 3.0)) return;
+    if (inTreeProtected(pt)) return;
+    if (nearAnyPath(pt, 4.0)) return;
+    if (crowdsSightline(pt, 5.6)) return;
+    if (dist2(pt, bridgeStart) < 5.6 || dist2(pt, bridgeEnd) < 5.6) return;
+    if (tooCloseToTree(pt, minSpacing)) return;
+    placedTrees.push(pt);
+    const isPine = propRng.chance(pineRate);
+    objects.push({
+      id,
+      assetId: isPine ? 'tree_pine' : 'tree_oak',
+      position: pt,
+      heading: 0,
+      scale: isPine ? scale * 1.05 : scale,
+      variant: Math.floor(propRng() * 3),
+    });
+  };
+
+  let treeIdx = 0;
+  for (let x = -54; x <= 54; x += 5.5) {
+    for (const yBand of [-38.5, -32.8, -27.2, -22.2, 22.4, 27.6, 33.2, 39.0]) {
+      const pt = [x + propRng.range(-2.0, 2.0), yBand + propRng.range(-1.6, 1.6)];
+      addWoodlandTreeIfClear(`wood_ns_${treeIdx++}`, pt, propRng.range(0.92, 1.26), 4.9);
+    }
+  }
+  for (let y = -22; y <= 22; y += 5.5) {
+    for (const xBand of [-50.0, -44.2, -38.4, -33.2, 33.2, 38.4, 44.2, 50.0]) {
+      const pt = [xBand + propRng.range(-1.9, 1.9), y + propRng.range(-1.9, 1.9)];
+      addWoodlandTreeIfClear(`wood_ew_${treeIdx++}`, pt, propRng.range(0.92, 1.24), 4.9);
+    }
+  }
+
+  // 4. Sculpted interior meadow accent tree cluster (1-2 airy standalone trees in wide open lawn)
+  for (let i = 0; i < 6; i++) {
+    const pt = [propRng.range(-23, 23), propRng.range(-14, 14)];
+    if (isPointInWater(creek, pt, 3.6)) continue;
+    if (inTreeProtected(pt)) continue;
+    if (nearAnyPath(pt, 4.5)) continue;
+    if (crowdsSightline(pt, 6.2)) continue;
+    if (tooCloseToTree(pt, 7.2)) continue;
+    if (dist2(pt, bridgeStart) < 6.4 || dist2(pt, bridgeEnd) < 6.4) continue;
+    placedTrees.push(pt);
+    objects.push({
+      id: `meadow_accent_tree_${i}`,
+      assetId: propRng.chance(0.45) ? 'tree_pine' : 'tree_oak',
+      position: pt,
+      heading: 0,
+      scale: propRng.range(0.92, 1.15),
+      variant: i % 3,
+    });
+    if (i >= 2) break;
+  }
+
+  // Sparse accent shrubs near woodland margins & cottage edges
+  for (let i = 0; i < 16; i++) {
+    const pt = [propRng.range(-30, 30), propRng.range(-19, 19)];
+    if (isPointInWater(creek, pt, 1.5)) continue;
+    if (inProtected(pt)) continue;
+    if (nearAnyPath(pt, 2.2)) continue;
+    if (tooCloseToTree(pt, 2.6)) continue;
+    const edgeDist = Math.min(
+      Math.abs(pt[0] - bounds.minX),
+      Math.abs(bounds.maxX - pt[0]),
+      Math.abs(pt[1] - bounds.minY),
+      Math.abs(bounds.maxY - pt[1])
+    );
+    if (edgeDist > 9 && propRng.chance(0.72)) continue;
+    objects.push({
+      id: `shrub_${i}`,
+      assetId: 'shrub_meadow',
+      position: pt,
+      heading: 0,
+      scale: propRng.range(0.8, 1.18),
+      variant: i % 3,
+    });
+  }
+
+  // Wildflower clusters around honey apiary + sunny meadow accents
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * Math.PI * 2 + propRng.range(-0.25, 0.25);
+    const rx = propRng.range(2.6, 4.6);
+    const ry = propRng.range(2.0, 3.4);
+    const pt = [apiaryCenter[0] + Math.cos(angle) * rx, apiaryCenter[1] + Math.sin(angle) * ry];
+    if (!isPointInWater(creek, pt, 0.6)) {
+      objects.push({
+        id: `flower_api_${i}`,
+        assetId: 'wildflowers',
+        position: pt,
+        heading: 0,
+        scale: propRng.range(0.9, 1.3),
+        variant: i % 4,
+      });
+    }
+  }
+  for (let i = 0; i < 12; i++) {
+    const pt = [propRng.range(-26, 26), propRng.range(-16, 16)];
+    if (isPointInWater(creek, pt, 1.1) || nearAnyPath(pt, 1.8)) continue;
+    objects.push({
+      id: `flower_meadow_${i}`,
+      assetId: 'wildflowers',
+      position: pt,
+      heading: 0,
+      scale: propRng.range(0.7, 1.05),
+      variant: i % 4,
+    });
+  }
+
+  // Ambient fireflies (used by Moonlit & Golden Hour renderer)
+  const fireflies = [];
+  for (let i = 0; i < 18; i++) {
+    const anchor = i < 7 ? apiaryCenter : [propRng.range(-24, 24), propRng.range(-15, 15)];
+    fireflies.push({
+      x: anchor[0] + propRng.range(-5.5, 5.5),
+      y: anchor[1] + propRng.range(-4.0, 4.0),
+      z: propRng.range(0.7, 2.5),
+      phase: propRng.range(0, Math.PI * 2),
+      speed: propRng.range(0.7, 1.4),
+    });
+  }
+
+  // ==================== CURATED LIVING FAUNA & BUG ECOSYSTEM (v1.5.0) ====================
+  // Every parcel selects a UNIQUE farm-matched combination of animals & ambient bugs so
+  // no two farms feel identical (Dairy cows, woolly sheep, rosy pigs, ducks & ducklings,
+  // snowy geese, barnyard hens, cottontail bunnies, dragonflies, ladybugs & glowing spores).
+  const faunaRng = rootRng.fork('fauna');
+
+  // 1. Waterfowl Personality: Ducks (+ ducklings), Snowy Geese, OR Quiet Dragonfly Creek
+  const cl = creek.centerline;
+  const clDenom = Math.max(1, cl.length - 1);
+  let visMinIdx = cl.length - 1;
+  let visMaxIdx = 0;
+  for (let i = 0; i < cl.length; i++) {
+    const s = cl[i];
+    if (Math.abs(s.x) <= 27 && Math.abs(s.y) <= 17.5) {
+      if (i < visMinIdx) visMinIdx = i;
+      if (i > visMaxIdx) visMaxIdx = i;
+    }
+  }
+  const tVisMin = visMinIdx / clDenom;
+  const tVisMax = visMaxIdx / clDenom;
+
+  const bridgeMid = [lerp(bridgeStart[0], bridgeEnd[0], 0.5), lerp(bridgeStart[1], bridgeEnd[1], 0.5)];
+  let bridgeSampleIdx = Math.round((visMinIdx + visMaxIdx) * 0.5);
+  let bestBridgeD = Infinity;
+  for (let i = visMinIdx; i <= visMaxIdx; i++) {
+    const s = cl[i];
+    const d = dist2([s.x, s.y], bridgeMid);
+    if (d < bestBridgeD) {
+      bestBridgeD = d;
+      bridgeSampleIdx = i;
+    }
+  }
+  const tBridge = bridgeSampleIdx / clDenom;
+  const visSpan = Math.max(0.06, tVisMax - tVisMin);
+  const bridgePad = visSpan * 0.16;
+
+  const waterReaches = [];
+  if (archetype === 'pond-meadow') {
+    const pondCenterT = lerp(tVisMin, tVisMax, 0.46);
+    waterReaches.push([
+      Math.max(tVisMin + 0.02, pondCenterT - visSpan * 0.16),
+      Math.min(tBridge - bridgePad * 0.6, pondCenterT + visSpan * 0.14),
+    ]);
+    waterReaches.push([
+      tVisMin + visSpan * 0.08,
+      Math.max(tVisMin + visSpan * 0.24, pondCenterT - visSpan * 0.05),
+    ]);
+  } else {
+    if (tBridge - bridgePad > tVisMin + visSpan * 0.20) {
+      waterReaches.push([tVisMin + visSpan * 0.06, tBridge - bridgePad]);
+    }
+    if (tBridge + bridgePad < tVisMax - visSpan * 0.20) {
+      waterReaches.push([tBridge + bridgePad, tVisMax - visSpan * 0.06]);
+    }
+  }
+  if (!waterReaches.length) {
+    waterReaches.push([tVisMin + visSpan * 0.08, tVisMin + visSpan * 0.34]);
+  }
+
+  let waterfowlKind = faunaRng.chance(0.58) ? 'ducks' : faunaRng.chance(0.72) ? 'geese' : 'quiet';
+  if (seed === 'LILY-44' || seed === 'WILLOW-07') waterfowlKind = 'ducks';
+  else if (seed === 'DAISY-88' || seed === 'CEDAR-14') waterfowlKind = 'geese';
+  else if (seed === 'MOREL-52') waterfowlKind = 'quiet';
+
+  const ducks = [];
+  if (waterfowlKind !== 'quiet') {
+    const count = archetype === 'pond-meadow' ? 3 : 2;
+    for (let i = 0; i < count; i++) {
+      const reach = waterReaches[i % waterReaches.length];
+      const span = Math.max(0.02, reach[1] - reach[0]);
+      const subA = reach[0] + span * (i === 0 ? 0.12 : 0.30);
+      const subB = Math.min(reach[1], subA + Math.max(0.025, span * 0.56));
+      if (waterfowlKind === 'geese') {
+        ducks.push({
+          id: `goose_w_${i}`,
+          assetId: 'goose_white',
+          tMin: subA,
+          tMax: Math.max(subA + 0.015, subB),
+          laneOffset: faunaRng.range(-0.30, 0.30),
+          speed: faunaRng.range(0.11, 0.17),
+          phase: faunaRng.range(0, Math.PI * 2),
+          variant: i % 2,
+          ducklings: 0,
+        });
+      } else {
+        ducks.push({
+          id: `duck_${i}`,
+          assetId: 'duck_mallard',
+          tMin: subA,
+          tMax: Math.max(subA + 0.015, subB),
+          laneOffset: faunaRng.range(-0.34, 0.34),
+          speed: faunaRng.range(0.14, 0.22),
+          phase: faunaRng.range(0, Math.PI * 2),
+          variant: i === 0 ? 0 : i === 1 ? 2 : 1,
+          ducklings: i === 1 ? 2 : 0,
+        });
+      }
+    }
+  }
+
+  // 2. Curated Land Fauna (`livestock`) — unique species mix per farm type & seed!
+  const livestock = [];
+  const barnObj = objects.find((o) => o.assetId === 'barn_timber');
+  const millObj = objects.find((o) => o.assetId === 'watermill_stone');
+
+  const isDryPastureSpot = (pt, extraTreeClear = 2.0) =>
+    pointInBounds(pt, bounds, 3.6) &&
+    !isPointInWater(creek, pt, 2.0) &&
+    !inProtected(pt) &&
+    !nearAnyPath(pt, 2.2) &&
+    !tooCloseToTree(pt, extraTreeClear) &&
+    (!millObj || dist2(pt, millObj.position) > 4.2) &&
+    dist2(pt, bridgeStart) > 4.2 &&
+    dist2(pt, bridgeEnd) > 4.2;
+
+  const findPastureCenter = (preferred = []) => {
+    const candidates = [...preferred];
+    for (let i = 0; i < 40; i++) {
+      candidates.push([faunaRng.range(-23, 23), faunaRng.range(-14, 14)]);
+    }
+    return candidates.find((c) => isDryPastureSpot(c, 2.4)) || null;
+  };
+
+  const spawnMeadowCluster = (assetId, count, minSep, preferred = [], maxVariants = 3) => {
+    const center = findPastureCenter(preferred);
+    if (!center) return;
+    let added = 0;
+    for (let i = 0; i < count * 7 && added < count; i++) {
+      const ang = (i / Math.max(1, count)) * Math.PI * 2 + faunaRng.range(-0.45, 0.45);
+      const rad = i === 0 ? faunaRng.range(0.2, 0.9) : faunaRng.range(1.6, 3.8);
+      const pt = [center[0] + Math.cos(ang) * rad, center[1] + Math.sin(ang) * rad];
+      if (!isDryPastureSpot(pt, 1.8)) continue;
+      if (livestock.some((other) => dist2(other.position, pt) < minSep)) continue;
+      livestock.push({
+        id: `${assetId}_${livestock.length}`,
+        assetId,
+        position: pt,
+        facing: faunaRng.chance(0.5) ? 1 : -1,
+        variant: added % maxVariants,
+        phase: faunaRng.range(0, Math.PI * 2),
+      });
+      added++;
+    }
+  };
+
+  const barnSpots = barnObj
+    ? [
+        [barnObj.position[0] + 6.8, barnObj.position[1] + 2.2],
+        [barnObj.position[0] - 6.8, barnObj.position[1] + 2.2],
+        [barnObj.position[0], barnObj.position[1] + 7.2],
+        [barnObj.position[0], barnObj.position[1] - 7.2],
+      ]
+    : [];
+
+  // Farm-specific signature animals!
+  if (primaryFarmId === 'dairy') {
+    // 3–4 Dairy Cows grazing peacefully RIGHT INSIDE the fenced clover dairy paddock!
+    const cowOffsets = [
+      [-farmBox.w * 0.24, farmBox.d * 0.16],
+      [farmBox.w * 0.14, farmBox.d * 0.18],
+      [-farmBox.w * 0.02, -farmBox.d * 0.08],
+      [farmBox.w * 0.26, -farmBox.d * 0.02],
+    ];
+    cowOffsets.forEach(([u, v], idx) => {
+      const pt = toFarmWorld(u + faunaRng.range(-0.45, 0.45), v + faunaRng.range(-0.35, 0.35));
+      if (!isPointInWater(creek, pt, 1.0)) {
+        livestock.push({
+          id: `cow_dairy_${idx}`,
+          assetId: 'cow_dairy',
+          position: pt,
+          facing: idx % 2 === 0 ? 1 : -1,
+          variant: idx % 3,
+          phase: faunaRng.range(0, Math.PI * 2),
+        });
+      }
+    });
+  } else if (primaryFarmId === 'mushroom') {
+    // Cottontail bunnies hopping near the mossy grove + optional rosy truffle pigs
+    spawnMeadowCluster('rabbit_cottontail', 4, 1.15, [toFarmWorld(0, -farmBox.d * 0.5 - 3.2)], 3);
+    if (faunaRng.chance(0.65)) {
+      spawnMeadowCluster('pig_meadow', 2, 1.6, barnSpots, 3);
+    }
+  } else if (primaryFarmId === 'pumpkin') {
+    // Rosy meadow pigs rooting near the pumpkin patch & barn!
+    spawnMeadowCluster('pig_meadow', 3, 1.65, barnSpots, 3);
+    if (faunaRng.chance(0.55)) {
+      spawnMeadowCluster('rabbit_cottontail', 2, 1.1, [toFarmWorld(0, farmBox.d * 0.5 + 3.0)], 3);
+    }
+  } else {
+    // Curated per-seed meadow species roll for orchard, vegetable, flower & vineyard!
+    const pool = barnObj
+      ? ['sheep_meadow', 'cow_dairy', 'pig_meadow']
+      : ['sheep_meadow', 'rabbit_cottontail', 'pig_meadow'];
+    const chosen =
+      seed === 'WILLOW-07'
+        ? 'sheep_meadow'
+        : seed === 'CLOVER-19'
+        ? 'rabbit_cottontail'
+        : seed === 'POPPY-08'
+        ? 'rabbit_cottontail'
+        : seed === 'VERDANT-64'
+        ? 'sheep_meadow'
+        : seed === 'MAPLE-31'
+        ? 'pig_meadow'
+        : seed === 'CEDAR-14'
+        ? 'cow_dairy'
+        : faunaRng.pick(pool);
+    const count = chosen === 'cow_dairy' ? 2 : chosen === 'pig_meadow' ? 3 : 4;
+    const minSep = chosen === 'cow_dairy' ? 2.2 : chosen === 'rabbit_cottontail' ? 1.1 : 1.55;
+    spawnMeadowCluster(chosen, count, minSep, barnSpots, 3);
+  }
+
+  // Optional Courtyard Fowl (Barnyard Hens OR Waddling Land Geese — NOT on every farm!)
+  const wantsCourtyardFowl =
+    seed === 'WILLOW-07' ||
+    seed === 'CLOVER-19' ||
+    seed === 'HARVEST-95' ||
+    (seed !== 'MOREL-52' && faunaRng.chance(0.62));
+  if (wantsCourtyardFowl) {
+    const fowlAsset =
+      waterfowlKind !== 'geese' && faunaRng.chance(0.28) ? 'goose_white' : 'hen_barnyard';
+    const fowlTarget = fowlAsset === 'goose_white' ? 2 : 4;
+    const yardAnchors = [cottageApproach, cottagePos, gateOutside];
+    if (barnObj) yardAnchors.unshift(barnObj.position);
+    let added = 0;
+    for (const anchor of yardAnchors) {
+      if (added >= fowlTarget) break;
+      for (let tries = 0; tries < 22 && added < fowlTarget; tries++) {
+        const ang = faunaRng.range(0, Math.PI * 2);
+        const rad = faunaRng.range(2.4, 4.8);
+        const pt = [anchor[0] + Math.cos(ang) * rad, anchor[1] + Math.sin(ang) * rad];
+        if (!pointInBounds(pt, bounds, 3.0)) continue;
+        if (isPointInWater(creek, pt, 1.4)) continue;
+        if (inProtected(pt)) continue;
+        if (objects.some((o) => o.assetId !== 'wildflowers' && dist2(o.position, pt) < 2.2)) continue;
+        if (livestock.some((a) => dist2(a.position, pt) < 1.15)) continue;
+        livestock.push({
+          id: `${fowlAsset}_${livestock.length}`,
+          assetId: fowlAsset,
+          position: pt,
+          facing: faunaRng.chance(0.5) ? 1 : -1,
+          variant: added % (fowlAsset === 'goose_white' ? 2 : 3),
+          phase: faunaRng.range(0, Math.PI * 2),
+        });
+        added++;
+      }
+    }
+  }
+
+  // 3. Gliding Meadow Swallows (high overhead arcs with delicate ground shadows)
+  const birds = [];
+  const birdCount = faunaRng.chance(0.8) ? 2 : 1;
+  for (let i = 0; i < birdCount; i++) {
+    birds.push({
+      id: `bird_${i}`,
+      cx: faunaRng.range(-10, 10),
+      cy: faunaRng.range(-6, 6),
+      rx: faunaRng.range(16, 24),
+      ry: faunaRng.range(9, 14),
+      z: faunaRng.range(9.5, 13.5),
+      speed: faunaRng.range(0.16, 0.23) * (i % 2 === 0 ? 1 : -1),
+      phase: faunaRng.range(0, Math.PI * 2),
+    });
+  }
+
+  // 4. Unique Ambient Bugs & Magical Spores (Dragonflies, Ladybugs & Glowing Mushroom Spores!)
+  const dragonflies = [];
+  if (waterfowlKind === 'quiet' || archetype === 'pond-meadow' || archetype === 'winding-brook' || faunaRng.chance(0.72)) {
+    const dfCount = waterfowlKind === 'quiet' || archetype === 'pond-meadow' ? 5 : 3;
+    const dfColors = ['#2ec4d6', '#3b8ce6', '#4ad4a2', '#70a8f5'];
+    for (let i = 0; i < dfCount; i++) {
+      const idx = Math.round(lerp(visMinIdx + 2, visMaxIdx - 2, (i + 0.5) / dfCount));
+      const s = cl[Math.max(0, Math.min(cl.length - 1, idx))];
+      dragonflies.push({
+        x: s.x + faunaRng.range(-1.6, 1.6),
+        y: s.y + faunaRng.range(-1.6, 1.6),
+        speed: faunaRng.range(0.75, 1.25),
+        phase: faunaRng.range(0, Math.PI * 2),
+        color: dfColors[i % dfColors.length],
+      });
+    }
+  }
+
+  const ladybugs = [];
+  if (
+    primaryFarmId === 'vegetable' ||
+    primaryFarmId === 'flower' ||
+    primaryFarmId === 'pumpkin' ||
+    primaryFarmId === 'orchard' ||
+    faunaRng.chance(0.45)
+  ) {
+    const lbCount = 5;
+    for (let i = 0; i < lbCount; i++) {
+      const pt = toFarmWorld(
+        faunaRng.range(-farmBox.w * 0.38, farmBox.w * 0.38),
+        faunaRng.range(-farmBox.d * 0.38, farmBox.d * 0.38)
+      );
+      ladybugs.push({
+        x: pt[0],
+        y: pt[1],
+        speed: faunaRng.range(0.45, 0.85),
+        phase: faunaRng.range(0, Math.PI * 2),
+      });
+    }
+  }
+
+  const spores = [];
+  if (primaryFarmId === 'mushroom') {
+    for (let i = 0; i < 16; i++) {
+      const pt = toFarmWorld(
+        faunaRng.range(-farmBox.w * 0.42, farmBox.w * 0.42),
+        faunaRng.range(-farmBox.d * 0.42, farmBox.d * 0.42)
+      );
+      spores.push({
+        x: pt[0],
+        y: pt[1],
+        speed: faunaRng.range(0.16, 0.30),
+        phase: faunaRng.range(0, 1),
+      });
+    }
+  }
+
+  const fauna = {
+    ducks,
+    livestock,
+    birds,
+    bugs: { dragonflies, ladybugs, spores },
+  };
+
+  // ==================== LIVING STORYBOOK FARMERS (Path & Bridge Routines!) ====================
+  const buildPathGraphRoute = (startPt, endPt) => {
+    const nodes = [];
+    const polyOf = [];
+    const adj = [];
+    const addNode = (x, y, z, isBridge, polyId) => {
+      const idx = nodes.length;
+      nodes.push([x, y, z, isBridge]);
+      polyOf.push(polyId);
+      adj.push([]);
+      return idx;
+    };
+    const link = (i, j, w) => {
+      adj[i].push([j, w]);
+      adj[j].push([i, w]);
+    };
+
+    // 1. Add all dry path samples (clipped to visible parcel bounds so farmers never wander off-map)
+    let polyId = 0;
+    for (const p of paths) {
+      let prev = -1;
+      for (const s of p.samples) {
+        if (!pointInBounds(s, bounds, 0.8)) {
+          prev = -1;
+          continue;
+        }
+        const cur = addNode(s[0], s[1], 0, 0, polyId);
+        if (prev >= 0) link(prev, cur, dist2(nodes[prev], nodes[cur]));
+        prev = cur;
+      }
+      polyId++;
+    }
+
+    // 2. Add elevated arched bridge spine connecting landingWest <-> landingEast
+    let prevB = -1;
+    const bridgePolyId = polyId++;
+    for (let i = 0; i <= 8; i++) {
+      const t = i / 8;
+      const bx = lerp(bridge.landingWest[0], bridge.landingEast[0], t);
+      const by = lerp(bridge.landingWest[1], bridge.landingEast[1], t);
+      const bz = Math.sin(t * Math.PI) * 0.68;
+      const cur = addNode(bx, by, bz, i > 0 && i < 8 ? 1 : 0, bridgePolyId);
+      if (prevB >= 0) link(prevB, cur, dist2(nodes[prevB], nodes[cur]));
+      prevB = cur;
+    }
+
+    // 3. Stitch junctions between different polylines within 2.5m (dry midpoints only)
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        if (polyOf[i] === polyOf[j]) continue;
+        const d = dist2(nodes[i], nodes[j]);
+        if (d <= 2.55) {
+          const mid = [(nodes[i][0] + nodes[j][0]) * 0.5, (nodes[i][1] + nodes[j][1]) * 0.5];
+          const bridgeTouch = polyOf[i] === bridgePolyId || polyOf[j] === bridgePolyId;
+          if (bridgeTouch || !isPointInWater(creek, mid, 0.25)) {
+            link(i, j, d + 0.05);
+          }
+        }
+      }
+    }
+
+    const nearestNode = (pt) => {
+      let best = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        const d = dist2(pt, nodes[i]);
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+      return best;
+    };
+
+    const sIdx = nearestNode(startPt);
+    const eIdx = nearestNode(endPt);
+    if (sIdx < 0 || eIdx < 0) return [[startPt[0], startPt[1], 0, 0]];
+    if (sIdx === eIdx) return [nodes[sIdx]];
+
+    // Tiny Dijkstra shortest path along the lane & bridge network
+    const n = nodes.length;
+    const dist = new Array(n).fill(Infinity);
+    const prev = new Array(n).fill(-1);
+    const used = new Array(n).fill(false);
+    dist[sIdx] = 0;
+    for (let step = 0; step < n; step++) {
+      let u = -1;
+      let best = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (!used[i] && dist[i] < best) {
+          best = dist[i];
+          u = i;
+        }
+      }
+      if (u < 0 || u === eIdx) break;
+      used[u] = true;
+      for (const [v, w] of adj[u]) {
+        if (dist[u] + w < dist[v]) {
+          dist[v] = dist[u] + w;
+          prev[v] = u;
+        }
+      }
+    }
+    if (prev[eIdx] < 0) return [nodes[sIdx]];
+
+    const route = [];
+    for (let cur = eIdx; cur >= 0; cur = prev[cur]) route.push(nodes[cur]);
+    route.reverse();
+    return route;
+  };
+
+  const farmerRng = rootRng.fork('farmers');
+  const farmers = [];
+  const primaryTool =
+    primaryFarmId === 'dairy'
+      ? 'milk_pail'
+      : primaryFarmId === 'orchard' || primaryFarmId === 'mushroom' || primaryFarmId === 'pumpkin'
+      ? 'harvest_basket'
+      : 'watering_can';
+
+  // Farmer 1: Homestead Steward strolling from Cottage Doorway -> over the Arched Bridge -> Primary Farm Gate!
+  // Steps smoothly inside the cottage for a cozy stay (~5–7s) before heading back out along the lane!
+  const stewardRoute = buildPathGraphRoute(cottageDoor, gateOutside);
+  const cottageThreshold = [
+    lerp(cottageDoor[0], cottagePos[0], 0.24),
+    lerp(cottageDoor[1], cottagePos[1], 0.24),
+    0,
+    0,
+  ];
+  if (stewardRoute.length >= 1 && dist2(stewardRoute[0], cottageThreshold) > 0.35) {
+    stewardRoute.unshift(cottageThreshold);
+  }
+  const heroObjForHand = objects.find((o) =>
+    ['barn_timber', 'greenhouse_glass', 'greenhouse_large', 'watermill_stone'].includes(o.assetId)
+  );
+  const heroDoorPt = heroObjForHand
+    ? resolveConnection2D(heroObjForHand, 'approach') ||
+      resolveConnection2D(heroObjForHand, 'doorway') ||
+      heroObjForHand.position
+    : cottageApproach;
+
+  // Official 12-farmer Artazen roster!
+  // Every parcel is GUARANTEED at least 1 farmer, with varied crew sizes of 1–4 unique farmers:
+  // ~26% solo steward (1), ~34% cozy pair (2), ~25% lively trio (3), ~15% bustling harvest crew (4).
+  const SHOWCASE_FARMER_PLANS = {
+    'WILLOW-07': ['farmer_rowan_appleby', 'farmer_bea_honeywell', 'farmer_june_berry'],
+    'CLOVER-19': ['farmer_poppy_lane', 'farmer_wren_fields'],
+    'POPPY-08': ['farmer_sunny_vale', 'farmer_clover_reed'],
+    'VERDANT-64': ['farmer_flora_green'],
+    'MAPLE-31': ['farmer_tess_maker', 'farmer_rowan_appleby'],
+    'LILY-44': ['farmer_sage_bell', 'farmer_sunny_vale', 'farmer_clover_reed'],
+    'CEDAR-14': ['farmer_june_berry'],
+    'ROWAN-22': ['farmer_wren_fields', 'farmer_tess_maker'],
+    'MOREL-52': ['farmer_flora_green', 'farmer_sage_bell'],
+    'DAISY-88': ['farmer_corro_creamer', 'farmer_milo_meadows', 'farmer_bea_honeywell', 'farmer_wren_fields'],
+    'HARVEST-95': ['farmer_poppy_lane', 'farmer_milo_meadows', 'farmer_tess_maker'],
+  };
+
+  const rosterById = Object.fromEntries(ARTAZEN_FARMER_ROSTER.map((r) => [r.id, r]));
+  let chosenFarmerIds = SHOWCASE_FARMER_PLANS[seed] ? [...SHOWCASE_FARMER_PLANS[seed]] : null;
+
+  if (!chosenFarmerIds) {
+    const crewRoll = farmerRng();
+    const targetCrewCount =
+      crewRoll < 0.26 ? 1 : crewRoll < 0.60 ? 2 : crewRoll < 0.85 ? 3 : 4;
+
+    const specialtyPool = ARTAZEN_FARMER_ROSTER.filter(
+      (r) => r.farms.includes(primaryFarmId) || r.id === 'farmer_wren_fields'
+    );
+    const secondaryPool = ARTAZEN_FARMER_ROSTER.filter((r) => !specialtyPool.includes(r));
+
+    const shuffle = (arr) => {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(farmerRng() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    };
+
+    const orderedCandidates = [...shuffle(specialtyPool), ...shuffle(secondaryPool)];
+    chosenFarmerIds = [];
+    for (const cand of orderedCandidates) {
+      if (chosenFarmerIds.length >= targetCrewCount) break;
+      if (!chosenFarmerIds.includes(cand.id)) {
+        chosenFarmerIds.push(cand.id);
+      }
+    }
+    // Occasionally invite Bea Honeywell as slot 2 for the apiary hives if not already picked!
+    if (
+      targetCrewCount >= 2 &&
+      !chosenFarmerIds.includes('farmer_bea_honeywell') &&
+      farmerRng.chance(0.32)
+    ) {
+      chosenFarmerIds[1] = 'farmer_bea_honeywell';
+    }
+  }
+
+  // Build up to 4 distinct scenic lane routes across the homestead
+  const buildApiaryRoute = () => {
+    const beeDest =
+      archetype === 'edge-creek'
+        ? cottageApproach
+        : farmerRng.chance(0.55)
+        ? gateOutside
+        : primaryHub || cottageApproach;
+    let route = buildPathGraphRoute(apiaryAccess, beeDest);
+    const hiveSpot = [
+      lerp(apiaryAccess[0], apiaryCenter[0], 0.32),
+      lerp(apiaryAccess[1], apiaryCenter[1], 0.32),
+      0,
+      0,
+    ];
+    if (
+      !isPointInWater(creek, hiveSpot, 0.35) &&
+      route.length >= 1 &&
+      dist2(route[0], hiveSpot) > 0.4
+    ) {
+      route.unshift(hiveSpot);
+    }
+    if (route.length < 2) {
+      route = [hiveSpot, [apiaryAccess[0], apiaryAccess[1], 0, 0]];
+    }
+    return route;
+  };
+
+  const buildHeroRoute = () => {
+    const start = !isPointInWater(creek, heroDoorPt, 0.35) ? heroDoorPt : cottageApproach;
+    const dest =
+      dist2(start, gateOutside) > 8.5
+        ? gateOutside
+        : dist2(start, cottageApproach) > 8.5
+        ? cottageApproach
+        : primaryHub || apiaryAccess;
+    let route = buildPathGraphRoute(start, dest);
+    if (route.length < 2) route = buildPathGraphRoute(cottageApproach, gateOutside);
+    return route;
+  };
+
+  const buildLandmarkRoute = () => {
+    const lmObjs = objects.filter((o) =>
+      ['well_stone', 'farmstand_timber', 'dock_creek', 'cart_wooden'].includes(o.assetId)
+    );
+    const lmAnchor = lmObjs.length
+      ? resolveConnection2D(lmObjs[0], 'front') || lmObjs[0].position
+      : primaryHub || apiaryAccess;
+    const start = !isPointInWater(creek, lmAnchor, 0.35) ? lmAnchor : primaryHub || cottageApproach;
+    const destCandidates = [cottageApproach, gateOutside, apiaryAccess, primaryHub].filter(
+      (pt) => pt && dist2(pt, start) > 9.0
+    );
+    const dest = destCandidates.length
+      ? farmerRng.pick(destCandidates)
+      : dist2(start, gateOutside) > dist2(start, cottageApproach)
+      ? gateOutside
+      : cottageApproach;
+    let route = buildPathGraphRoute(start, dest);
+    if (route.length < 2) route = buildPathGraphRoute(apiaryAccess, gateOutside);
+    return route;
+  };
+
+  const slotPhaseWindows = [
+    [0.16, 0.38],
+    [0.44, 0.68],
+    [0.04, 0.24],
+    [0.72, 0.94],
+  ];
+
+  for (let idx = 0; idx < chosenFarmerIds.length; idx++) {
+    const assetId = chosenFarmerIds[idx];
+    const spec = rosterById[assetId];
+    if (!spec) continue;
+
+    let route;
+    let entersHouse = false;
+    if (idx === 0) {
+      route = stewardRoute;
+      entersHouse = true;
+    } else if (
+      idx === 1 &&
+      (assetId === 'farmer_bea_honeywell' || assetId === 'farmer_sunny_vale' || farmerRng.chance(0.55))
+    ) {
+      route = buildApiaryRoute();
+    } else if (idx === 1 || idx === 2) {
+      route = buildHeroRoute();
+    } else {
+      route = buildLandmarkRoute();
+    }
+
+    if (!route || route.length < 2) route = stewardRoute;
+    const [pMin, pMax] = slotPhaseWindows[idx % slotPhaseWindows.length];
+    farmers.push({
+      id: `${assetId}_${idx}`,
+      assetId,
+      name: spec.name,
+      shortName: spec.shortName,
+      specialty: spec.specialty,
+      tool: spec.defaultTool,
+      crateKind: primaryRecipe.crateVariant || 'apples',
+      variant: 0,
+      entersHouse,
+      walkSpeed: farmerRng.range(0.92, 1.16),
+      dwellHome: entersHouse ? farmerRng.range(5.2, 7.2) : farmerRng.range(3.6, 5.4),
+      dwellDest: farmerRng.range(3.2, 4.8),
+      phase: farmerRng.range(pMin, pMax),
+      facing: idx % 2 === 0 ? 1 : -1,
+      home: route[0] || cottageThreshold,
+      waypoints: route,
+    });
+  }
+
+  // ==================== WANDERING FARM DOGS & CATS (Obstacle-Safe Ground Navigation!) ====================
+  // Dogs & cats roam freely across the entire open grounds (and may trot cleanly across the
+  // arched bridge to explore both sides), while NEVER crossing rivers off-bridge, walls,
+  // fences, gates, buildings, crop beds, hives, trees, shrubs, or rocks!
+  const petRng = rootRng.fork('pets');
+  const petSolidPolys = [];
+  const petSolidCircles = [];
+
+  for (const area of farmAreas) {
+    if (area.role === 'primary' && area.outline && area.outline.length >= 3) {
+      petSolidPolys.push(area.outline);
+    }
+  }
+  for (const obj of objects) {
+    const id = obj.assetId;
+    if (id === 'bridge_stone' || id === 'bridge_timber' || id === 'wildflowers') continue;
+    if (id === 'tree_oak' || id === 'tree_willow' || id === 'tree_pine') {
+      petSolidCircles.push([obj.position[0], obj.position[1], 1.52 * (obj.scale ?? 1)]);
+    } else if (id === 'tree_apple') {
+      petSolidCircles.push([obj.position[0], obj.position[1], 1.30 * (obj.scale ?? 1)]);
+    } else if (id === 'shrub_meadow' || id === 'rock_mossy') {
+      petSolidCircles.push([obj.position[0], obj.position[1], 1.12 * (obj.scale ?? 1)]);
+    } else if (id === 'reeds_cluster') {
+      petSolidCircles.push([obj.position[0], obj.position[1], 0.90 * (obj.scale ?? 1)]);
+    } else if (
+      id === 'cottage_timber' ||
+      id === 'barn_timber' ||
+      id === 'watermill_stone' ||
+      id === 'greenhouse_glass' ||
+      id === 'greenhouse_large'
+    ) {
+      petSolidPolys.push(objectFootprint(obj, 0.92));
+    } else if (
+      id === 'wall_stone' ||
+      id === 'fence_timber' ||
+      id === 'gate_orchard' ||
+      id === 'gate_timber'
+    ) {
+      petSolidPolys.push(objectFootprint(obj, 0.78));
+    } else {
+      petSolidPolys.push(objectFootprint(obj, 0.72));
+    }
+  }
+
+  const isGroundClearForPet = (pt, waterBuf = 1.15) => {
+    if (!pointInBounds(pt, bounds, 2.1)) return false;
+    if (isPointInWater(creek, pt, waterBuf)) return false;
+    for (let i = 0; i < petSolidPolys.length; i++) {
+      if (pointInConvexPoly(pt, petSolidPolys[i])) return false;
+    }
+    for (let i = 0; i < petSolidCircles.length; i++) {
+      const c = petSolidCircles[i];
+      const dx = pt[0] - c[0];
+      const dy = pt[1] - c[1];
+      if (dx * dx + dy * dy < c[2] * c[2]) return false;
+    }
+    return true;
+  };
+
+  const isSegmentClearForPet = (a, b, waterBuf = 1.15) => {
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(2, Math.ceil(d / 0.25));
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      if (!isGroundClearForPet([lerp(a[0], b[0], f), lerp(a[1], b[1], f)], waterBuf)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Build crisp 1.25m navigation grid + elevated bridge spine
+  const gridStep = 1.25;
+  const gMinX = bounds.minX + 2.4;
+  const gMaxX = bounds.maxX - 2.4;
+  const gMinY = bounds.minY + 2.4;
+  const gMaxY = bounds.maxY - 2.4;
+  const cols = Math.floor((gMaxX - gMinX) / gridStep) + 1;
+  const rows = Math.floor((gMaxY - gMinY) / gridStep) + 1;
+  const cellNode = new Int32Array(cols * rows).fill(-1);
+  const navNodes = [];
+  const navAdj = [];
+  const addNavNode = (x, y, z, isBridge) => {
+    const idx = navNodes.length;
+    navNodes.push([x, y, z, isBridge]);
+    navAdj.push([]);
+    return idx;
+  };
+  const linkNav = (i, j, w) => {
+    navAdj[i].push([j, w]);
+    navAdj[j].push([i, w]);
+  };
+
+  for (let r = 0; r < rows; r++) {
+    const y = gMinY + r * gridStep;
+    for (let c = 0; c < cols; c++) {
+      const x = gMinX + c * gridStep;
+      if (isGroundClearForPet([x, y])) {
+        cellNode[r * cols + c] = addNavNode(x, y, 0, 0);
+      }
+    }
+  }
+  const dryNodeCount = navNodes.length;
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const u = cellNode[r * cols + c];
+      if (u < 0) continue;
+      // Right neighbor
+      if (c + 1 < cols) {
+        const v = cellNode[r * cols + (c + 1)];
+        if (v >= 0 && isSegmentClearForPet(navNodes[u], navNodes[v])) {
+          linkNav(u, v, gridStep);
+        }
+      }
+      // Down neighbor
+      if (r + 1 < rows) {
+        const v = cellNode[(r + 1) * cols + c];
+        if (v >= 0 && isSegmentClearForPet(navNodes[u], navNodes[v])) {
+          linkNav(u, v, gridStep);
+        }
+      }
+      // Diagonals (only when BOTH orthogonal neighbors are clear — zero corner-cutting!)
+      if (r + 1 < rows && c + 1 < cols) {
+        const v = cellNode[(r + 1) * cols + (c + 1)];
+        if (
+          v >= 0 &&
+          cellNode[r * cols + (c + 1)] >= 0 &&
+          cellNode[(r + 1) * cols + c] >= 0 &&
+          isSegmentClearForPet(navNodes[u], navNodes[v])
+        ) {
+          linkNav(u, v, gridStep * Math.SQRT2);
+        }
+      }
+      if (r + 1 < rows && c - 1 >= 0) {
+        const v = cellNode[(r + 1) * cols + (c - 1)];
+        if (
+          v >= 0 &&
+          cellNode[r * cols + (c - 1)] >= 0 &&
+          cellNode[(r + 1) * cols + c] >= 0 &&
+          isSegmentClearForPet(navNodes[u], navNodes[v])
+        ) {
+          linkNav(u, v, gridStep * Math.SQRT2);
+        }
+      }
+    }
+  }
+
+  // Link the elevated arched bridge spine onto nearest clear dry grid nodes on BOTH banks!
+  const bridgeNodeIds = [];
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    const bx = lerp(bridge.landingWest[0], bridge.landingEast[0], t);
+    const by = lerp(bridge.landingWest[1], bridge.landingEast[1], t);
+    const bz = Math.sin(t * Math.PI) * 0.68;
+    const id = addNavNode(bx, by, bz, i > 0 && i < 8 ? 1 : 0);
+    bridgeNodeIds.push(id);
+    if (i > 0) linkNav(bridgeNodeIds[i - 1], id, dist2(navNodes[bridgeNodeIds[i - 1]], navNodes[id]));
+  }
+  const connectBridgeEnd = (bNodeId) => {
+    const bPt = navNodes[bNodeId];
+    const candidates = [];
+    for (let i = 0; i < dryNodeCount; i++) {
+      const d = dist2(bPt, navNodes[i]);
+      if (d <= 3.6 && isSegmentClearForPet(bPt, navNodes[i], 0.15)) {
+        candidates.push([i, d]);
+      }
+    }
+    candidates.sort((a, b) => a[1] - b[1]);
+    for (let k = 0; k < Math.min(3, candidates.length); k++) {
+      linkNav(bNodeId, candidates[k][0], candidates[k][1] + 0.1);
+    }
+  };
+  connectBridgeEnd(bridgeNodeIds[0]);
+  connectBridgeEnd(bridgeNodeIds[bridgeNodeIds.length - 1]);
+
+  // Min-heap Dijkstra on the obstacle-free pet navigation graph
+  const findPetPath = (startIdx, endIdx) => {
+    if (startIdx === endIdx) return [startIdx];
+    const n = navNodes.length;
+    const dist = new Float64Array(n).fill(Infinity);
+    const prev = new Int32Array(n).fill(-1);
+    const heapNode = [startIdx];
+    const heapDist = [0];
+    dist[startIdx] = 0;
+
+    const push = (node, d) => {
+      let i = heapNode.length;
+      heapNode.push(node);
+      heapDist.push(d);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapDist[p] <= d) break;
+        heapNode[i] = heapNode[p];
+        heapDist[i] = heapDist[p];
+        i = p;
+      }
+      heapNode[i] = node;
+      heapDist[i] = d;
+    };
+    const pop = () => {
+      const top = heapNode[0];
+      const topD = heapDist[0];
+      const lastN = heapNode.pop();
+      const lastD = heapDist.pop();
+      if (heapNode.length > 0) {
+        let i = 0;
+        const len = heapNode.length;
+        while (true) {
+          const l = (i << 1) + 1;
+          const r = l + 1;
+          let s = i;
+          if (l < len && heapDist[l] < lastD) s = l;
+          if (r < len && heapDist[r] < (s === i ? lastD : heapDist[s])) s = r;
+          if (s === i) break;
+          heapNode[i] = heapNode[s];
+          heapDist[i] = heapDist[s];
+          i = s;
+        }
+        heapNode[i] = lastN;
+        heapDist[i] = lastD;
+      }
+      return [top, topD];
+    };
+
+    while (heapNode.length > 0) {
+      const [u, du] = pop();
+      if (du > dist[u] + 1e-6) continue;
+      if (u === endIdx) break;
+      const edges = navAdj[u];
+      for (let k = 0; k < edges.length; k++) {
+        const [v, w] = edges[k];
+        const nd = du + w;
+        if (nd < dist[v]) {
+          dist[v] = nd;
+          prev[v] = u;
+          push(v, nd);
+        }
+      }
+    }
+    if (prev[endIdx] < 0) return null;
+    const chain = [];
+    for (let cur = endIdx; cur >= 0; cur = prev[cur]) chain.push(cur);
+    chain.reverse();
+    return chain;
+  };
+
+  // Smooth non-bridge sub-chains via obstacle-verified line-of-sight string-pulling
+  const smoothPetChain = (nodeIndices) => {
+    if (nodeIndices.length <= 2) return nodeIndices.map((idx) => [...navNodes[idx]]);
+    const out = [[...navNodes[nodeIndices[0]]]];
+    let i = 0;
+    while (i < nodeIndices.length - 1) {
+      const a = navNodes[nodeIndices[i]];
+      if (a[3] === 1 || navNodes[nodeIndices[i + 1]][3] === 1) {
+        out.push([...navNodes[nodeIndices[i + 1]]]);
+        i++;
+        continue;
+      }
+      let best = i + 1;
+      const limit = Math.min(nodeIndices.length - 1, i + 10);
+      for (let j = limit; j > i + 1; j--) {
+        // Never skip across bridge nodes!
+        let hasBridgeBetween = false;
+        for (let k = i + 1; k <= j; k++) {
+          if (navNodes[nodeIndices[k]][3] === 1 || navNodes[nodeIndices[k]][2] > 0.05) {
+            hasBridgeBetween = true;
+            break;
+          }
+        }
+        if (hasBridgeBetween) continue;
+        if (isSegmentClearForPet(a, navNodes[nodeIndices[j]])) {
+          best = j;
+          break;
+        }
+      }
+      out.push([...navNodes[nodeIndices[best]]]);
+      i = best;
+    }
+    return out;
+  };
+
+  const nearestDryNode = (pt) => {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < dryNodeCount; i++) {
+      const d = dist2(pt, navNodes[i]);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  const buildPetLoop = (seedAnchorPt, targetCount, preferCrossRiver) => {
+    const startIdx = nearestDryNode(seedAnchorPt);
+    if (startIdx < 0) return null;
+
+    // Collect reachable dry nodes via BFS so every chosen stop is guaranteed reachable!
+    const visited = new Uint8Array(navNodes.length);
+    const queue = [startIdx];
+    visited[startIdx] = 1;
+    const reachableDry = [];
+    for (let q = 0; q < queue.length; q++) {
+      const u = queue[q];
+      if (u < dryNodeCount) reachableDry.push(u);
+      for (const [v] of navAdj[u]) {
+        if (!visited[v]) {
+          visited[v] = 1;
+          queue.push(v);
+        }
+      }
+    }
+    if (reachableDry.length < 6) return null;
+
+    const sideOfRiver = (pt) => {
+      if (creek.orientation === 'ew') return pt[1] < creekAtX(creek, pt[0]).y ? -1 : 1;
+      return pt[0] < creekAtY(creek, pt[1]).x ? -1 : 1;
+    };
+    const startSide = sideOfRiver(navNodes[startIdx]);
+    const otherSideNodes = reachableDry.filter((id) => sideOfRiver(navNodes[id]) !== startSide);
+
+    const targets = [startIdx];
+    for (let s = 1; s < targetCount; s++) {
+      const wantOtherSide = preferCrossRiver && s === Math.floor(targetCount / 2) && otherSideNodes.length >= 4;
+      const pool = wantOtherSide ? otherSideNodes : reachableDry;
+      let chosen = -1;
+      let bestScore = -Infinity;
+      for (let tries = 0; tries < 28; tries++) {
+        const cand = pool[petRng.int(0, pool.length - 1)];
+        const pt = navNodes[cand];
+        let minD = Infinity;
+        for (const tId of targets) {
+          minD = Math.min(minD, dist2(pt, navNodes[tId]));
+        }
+        const dFromPrev = dist2(pt, navNodes[targets[targets.length - 1]]);
+        if (minD < 5.5 || dFromPrev > 36) continue;
+        const score = minD + petRng.range(0, 4);
+        if (score > bestScore) {
+          bestScore = score;
+          chosen = cand;
+        }
+      }
+      if (chosen >= 0) targets.push(chosen);
+    }
+    if (targets.length < 3) return null;
+
+    // Stitch closed loop: T0 -> T1 -> ... -> Tk -> T0
+    const fullWaypoints = [];
+    const stops = [];
+    for (let s = 0; s < targets.length; s++) {
+      const fromId = targets[s];
+      const toId = targets[(s + 1) % targets.length];
+      const raw = findPetPath(fromId, toId);
+      if (!raw || raw.length < 2) return null;
+      const smoothed = smoothPetChain(raw);
+      if (s === 0) {
+        stops.push({ index: 0 });
+        for (const pt of smoothed) fullWaypoints.push(pt);
+      } else {
+        stops.push({ index: fullWaypoints.length - 1 });
+        for (let k = 1; k < smoothed.length; k++) fullWaypoints.push(smoothed[k]);
+      }
+    }
+    // Remove duplicate closing point matching index 0 so closed-loop evaluation wraps seamlessly
+    if (fullWaypoints.length > 2 && dist2(fullWaypoints[0], fullWaypoints[fullWaypoints.length - 1]) < 0.1) {
+      fullWaypoints.pop();
+    }
+    return { waypoints: fullWaypoints, stops };
+  };
+
+  // Collector pet rarity distribution:
+  // ~74% of homesteads have 1 loyal Farm Dog or Barn Cat;
+  // ~20% are Rare Double-Pet homesteads (2 pets);
+  // ~6% are Ultra-Rare Triple-Pet homesteads (3 pets)!
+  const SHOWCASE_PET_PLANS = {
+    'WILLOW-07': ['dog_farm'],
+    'CLOVER-19': ['cat_farm'],
+    'POPPY-08': ['cat_farm'],
+    'VERDANT-64': ['dog_farm'],
+    'MAPLE-31': ['cat_farm'],
+    'LILY-44': ['dog_farm', 'cat_farm'],
+    'CEDAR-14': ['dog_farm'],
+    'ROWAN-22': ['dog_farm'],
+    'MOREL-52': ['cat_farm'],
+    'DAISY-88': ['dog_farm', 'cat_farm', 'dog_farm'],
+    'HARVEST-95': ['dog_farm', 'cat_farm'],
+  };
+
+  let petKinds;
+  if (SHOWCASE_PET_PLANS[seed]) {
+    petKinds = SHOWCASE_PET_PLANS[seed];
+  } else {
+    const r = petRng();
+    if (r < 0.74) {
+      petKinds = [petRng.chance(0.5) ? 'dog_farm' : 'cat_farm'];
+    } else if (r < 0.94) {
+      petKinds = petRng.chance(0.75)
+        ? ['dog_farm', 'cat_farm']
+        : petRng.chance(0.5)
+        ? ['dog_farm', 'dog_farm']
+        : ['cat_farm', 'cat_farm'];
+    } else {
+      petKinds = petRng.chance(0.5)
+        ? ['dog_farm', 'cat_farm', 'dog_farm']
+        : ['cat_farm', 'dog_farm', 'cat_farm'];
+    }
+  }
+
+  const pets = [];
+  const dogStartAnchors = [cottageApproach, primaryHub || gateOutside, apiaryAccess];
+  const catStartAnchors = [heroDoorPt || cottageApproach, apiaryAccess, gateOutside];
+  let dogIdx = 0;
+  let catIdx = 0;
+  const baseDogVariant = petRng.int(0, 2);
+  const baseCatVariant = petRng.int(0, 2);
+
+  for (let i = 0; i < petKinds.length; i++) {
+    const kind = petKinds[i];
+    const isDog = kind === 'dog_farm';
+    const anchor = isDog
+      ? dogStartAnchors[dogIdx % dogStartAnchors.length]
+      : catStartAnchors[catIdx % catStartAnchors.length];
+    const loop = buildPetLoop(anchor, 5, i === 0 || (petKinds.length >= 2 && i === 1));
+    if (!loop) continue;
+    const stops = loop.stops.map((st, idx) => ({
+      index: st.index,
+      dwell: isDog ? petRng.range(2.2, 4.2) : petRng.range(3.2, 5.8),
+      pose: isDog ? (idx % 2 === 0 ? 'sniffing' : 'sitting') : idx % 2 === 0 ? 'sitting' : 'napping',
+    }));
+    pets.push({
+      id: isDog ? `dog_farm_${dogIdx}` : `cat_farm_${catIdx}`,
+      assetId: kind,
+      variant: isDog ? (baseDogVariant + dogIdx) % 3 : (baseCatVariant + catIdx) % 3,
+      speed: isDog ? petRng.range(1.52, 1.88) : petRng.range(0.95, 1.24),
+      phase: petRng.range(0, 1),
+      facing: isDog ? 1 : -1,
+      home: loop.waypoints[0],
+      waypoints: loop.waypoints,
+      stops,
+    });
+    if (isDog) dogIdx++;
+    else catIdx++;
+  }
+
+  fauna.pets = pets;
+
+  const parcel = {
+    seed,
+    title: pickTitle(seed, createRng(`${seed}::title`)),
+    generatorVersion: GENERATOR_VERSION,
+    archetype,
+    primaryFarmId,
+    mirrored: false,
+    style: {
+      roofStyle: style.roofStyle,
+      bridgeType: bridgeAssetId,
+      heroBuilding: heroBuildingPlaced,
+      barnStyle: style.barnStyle,
+      pathStyle: style.pathStyle,
+      groveMotif: style.groveMotif,
+      farmAngleDeg: Math.round((farmBox.heading * 180) / Math.PI),
+    },
+    landmarks,
+    attempt,
+    bounds,
+    creek,
+    bridge,
+    paths,
+    farmAreas,
+    objects,
+    fireflies,
+    fauna,
+    farmers,
+  };
+
+  if (style.mirrored && creek.orientation !== 'ew') {
+    mirrorParcelAcrossX(parcel);
+  }
+
+  return parcel;
+}
+
+/**
+ * Deterministically generates a validated farm parcel from any seed string.
+ * Camera and lighting settings remain strictly outside parcel data.
+ */
+export function generateParcel(rawSeed) {
+  const seed = normalizeSeed(rawSeed);
+  const archetype = pickArchetype(seed, createRng(`${seed}::archetype`));
+  const primaryFarmId = pickPrimaryFarm(seed, createRng(`${seed}::farmType`));
+  const style = pickStyle(seed, archetype, primaryFarmId, createRng(`${seed}::style`));
+
+  let lastParcel = null;
+  let lastValidation = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const parcel = buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt);
+    const validation = validateParcel(parcel);
+    if (validation.ok) {
+      parcel.validation = validation;
+      return parcel;
+    }
+    lastParcel = parcel;
+    lastValidation = validation;
+  }
+
+  lastParcel.validation = lastValidation;
+  return lastParcel;
+}

@@ -1,0 +1,1504 @@
+import { normalizeSeed, randomSeedString } from './core/prng.js';
+import { createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
+import {
+  evaluateLightingAtHour,
+  evaluateWeatherAtHour,
+  formatDayOfYear,
+  formatHour12,
+  generateFarmAlmanac,
+  getTodayDayAndHour,
+  isWeatherAllowedInSeason,
+  sanitizeWeatherForSeason,
+} from './core/almanac.js?v=24';
+import { getAsset } from './catalog/assets.js?v=33';
+import { generateParcel } from './generator/parcel.js?v=34';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=67';
+import { evaluateParcelFarmers } from './render/farmers.js?v=43';
+import { renderOverheadPlan } from './render/planRenderer.js';
+import { preloadAssetSprites } from './render/sprites.js?v=25';
+import { extractParcelTraits } from './studio/traits.js?v=33';
+import {
+  buildSolarBarGradient,
+  createAlmanacGridController,
+  describeAlmanacMoment,
+  renderHourlyWeatherStrip,
+} from './studio/almanacUi.js?v=24';
+import {
+  WORKBENCH_GROUPS,
+  WORKBENCH_EXPERIMENTS,
+  getWorkbenchItem,
+  getWorkbenchAssetDef,
+  renderAssetWorkbench,
+} from './studio/workbench.js?v=63';
+import {
+  exportClean4K,
+  exportCollectorPrint4K,
+  exportOverheadBlueprint,
+  exportWorkbenchSpecimen,
+} from './studio/exporter.js?v=37';
+
+const elTitle = document.getElementById('farm-title');
+const elMeta = document.getElementById('farm-meta');
+const elSeedInput = document.getElementById('seed-input');
+const elSeedForm = document.getElementById('seed-form');
+const elBtnNew = document.getElementById('btn-new');
+const elBtnDay = document.getElementById('btn-day');
+const elBtnGolden = document.getElementById('btn-golden');
+const elBtnMoonlit = document.getElementById('btn-moonlit');
+const elBtnPixelArt = document.getElementById('btn-pixel-art');
+const elBtnLowPoly3D = document.getElementById('btn-lowpoly-3d');
+const elBtnViewIllustrated = document.getElementById('btn-view-illustrated');
+const elBtnViewSplit = document.getElementById('btn-view-split');
+const elBtnViewPlan = document.getElementById('btn-view-plan');
+const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
+const elBtnTraits = document.getElementById('btn-traits');
+const elBtnExportMenu = document.getElementById('btn-export-menu');
+const elExportMenu = document.getElementById('export-menu');
+const elBtnExportClean = document.getElementById('btn-export-clean');
+const elBtnExportPrint = document.getElementById('btn-export-print');
+const elBtnExportPlan = document.getElementById('btn-export-plan');
+const elBtnExportAsset = document.getElementById('btn-export-asset');
+const elBtnCopyLink = document.getElementById('btn-copy-link');
+const elValidationPill = document.getElementById('validation-pill');
+const elStage = document.getElementById('stage');
+const canvasIllustrated = document.getElementById('canvas-illustrated');
+const canvasPlan = document.getElementById('canvas-plan');
+const canvasWorkbench = document.getElementById('canvas-workbench');
+const fixtureChips = Array.from(document.querySelectorAll('.chip[data-seed]'));
+
+// Atlas Traits plaque elements
+const elTraitsPlaque = document.getElementById('traits-plaque');
+const elPlaqueSeed = document.getElementById('plaque-seed');
+const elPlaqueTitle = document.getElementById('plaque-title');
+const elPlaqueGrid = document.getElementById('plaque-grid');
+const elPlaqueDims = document.getElementById('plaque-dims');
+const elBtnPlaqueClose = document.getElementById('btn-plaque-close');
+const elBtnPlaqueExport = document.getElementById('btn-plaque-export');
+
+// Workbench elements
+const elWbCatalog = document.getElementById('wb-catalog');
+const elWbHeadingGroup = document.getElementById('wb-heading-group');
+const elWbBtnSpin = document.getElementById('wb-btn-spin');
+const elWbVariantWrap = document.getElementById('wb-variant-wrap');
+const elWbVariantGroup = document.getElementById('wb-variant-group');
+const elWbZoomGroup = document.getElementById('wb-zoom-group');
+const elWbSeasonGroup = document.getElementById('wb-season-group');
+const elWbBtnPixel = document.getElementById('wb-btn-pixel');
+const elWbBtnLowPoly = document.getElementById('wb-btn-lowpoly');
+const elWbBtnGrid = document.getElementById('wb-btn-grid');
+const elWbBtnGuides = document.getElementById('wb-btn-guides');
+const elWbSpecBar = document.getElementById('wb-spec-bar');
+const elEnvSeasonGroup = document.getElementById('env-season-group');
+const elEnvWeatherGroup = document.getElementById('env-weather-group');
+const elBtnWeatherBlossoms = document.getElementById('btn-weather-blossoms');
+const elBtnAlmanac = document.getElementById('btn-almanac');
+const elAlmanacDrawer = document.getElementById('almanac-drawer');
+const elAlmClimateBadge = document.getElementById('alm-climate-badge');
+const elAlmSeasonPills = document.getElementById('alm-season-pills');
+const elBtnAlmToday = document.getElementById('btn-alm-today');
+const elBtnAlmPlay = document.getElementById('btn-alm-play');
+const elBtnAlmClose = document.getElementById('btn-alm-close');
+const canvasAlmanac = document.getElementById('canvas-almanac');
+const elAlmEvTabs = document.getElementById('alm-ev-tabs');
+const elAlmEventsBar = document.getElementById('alm-events-bar');
+const elAlmDateTitle = document.getElementById('alm-date-title');
+const elAlmDateSub = document.getElementById('alm-date-sub');
+const canvasSolarWeather = document.getElementById('canvas-solar-weather');
+const elAlmSolarTrack = document.getElementById('alm-solar-track');
+const elAlmHourSlider = document.getElementById('alm-hour-slider');
+const elAlmSolarMeta = document.getElementById('alm-solar-meta');
+const elCamZoomGroup = document.getElementById('cam-zoom-group');
+const elBtnCamFollow = document.getElementById('btn-cam-follow');
+const elToast = document.getElementById('toast');
+const elDatePill = document.getElementById('almanac-date-pill');
+const elDatePillSeal = document.getElementById('date-pill-seal');
+const elDatePillKicker = document.getElementById('date-pill-kicker');
+const elDatePillMain = document.getElementById('date-pill-main');
+const elDatePillSub = document.getElementById('date-pill-sub');
+
+function pickRandomScenicDateAndHour() {
+  const dayOfYear = 1 + Math.floor(Math.random() * 365);
+  // Scenic 15-min spread: ~82% morning/sunlit/golden (7:30 AM–7:15 PM), ~18% moonlit evening (7:30 PM–10:45 PM)
+  const rawHour =
+    Math.random() < 0.82
+      ? 7.5 + Math.random() * 11.75
+      : 19.5 + Math.random() * 3.25;
+  const hour = Math.max(0, Math.min(23.75, Math.round(rawHour * 4) / 4));
+  return { dayOfYear, hour };
+}
+
+const hashParams = new URLSearchParams(location.hash.slice(1));
+const initialToday = getTodayDayAndHour();
+let currentSeed = normalizeSeed(hashParams.get('seed') || 'WILLOW-07');
+const hasExplicitHashLight = ['day', 'golden', 'moonlit'].includes(hashParams.get('light'));
+const hasExplicitHashSeason = ['spring', 'summer', 'autumn', 'winter'].includes(hashParams.get('season'));
+const hasExplicitHashWeather = ['clear', 'rain', 'blossoms', 'snow'].includes(hashParams.get('weather'));
+const hasExplicitManualAtmosphere =
+  hasExplicitHashLight || hasExplicitHashSeason || hasExplicitHashWeather;
+
+let lighting = hasExplicitHashLight ? hashParams.get('light') : 'day';
+let season = hasExplicitHashSeason ? hashParams.get('season') : 'summer';
+let weather = sanitizeWeatherForSeason(
+  season,
+  hasExplicitHashWeather ? hashParams.get('weather') : 'clear'
+);
+let viewMode = ['illustrated', 'split', 'plan', 'workbench'].includes(hashParams.get('view'))
+  ? hashParams.get('view')
+  : 'illustrated';
+let showTraits = hashParams.get('traits') !== '0';
+let pixelArt = hashParams.get('pixel') === '1';
+let lowPoly3D = hashParams.get('lowpoly') === '1';
+function readFloraTrialFromHash() {
+  const p = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('trial');
+  return p === 'flora' || p === 'flora-code' || p === 'flora-stack' || p === 'flora-lowpoly' ? p : null;
+}
+let floraTrial = readFloraTrialFromHash();
+window.addEventListener('hashchange', () => {
+  const nextTrial = readFloraTrialFromHash();
+  if (nextTrial !== floraTrial) {
+    floraTrial = nextTrial;
+    drawIllustratedFrame();
+  }
+});
+
+const parsedHashDay = Number(hashParams.get('day'));
+const parsedHashHour = Number(hashParams.get('hour'));
+const hasExplicitHashDay =
+  hashParams.has('day') && Number.isFinite(parsedHashDay) && parsedHashDay >= 1 && parsedHashDay <= 365;
+const hasExplicitHashHour =
+  hashParams.has('hour') && Number.isFinite(parsedHashHour) && parsedHashHour >= 0 && parsedHashHour < 24;
+const wantsAutoRandomMoment =
+  !hasExplicitHashDay && !hasExplicitManualAtmosphere && hashParams.get('almanac') !== '1';
+const initialRandomMoment = wantsAutoRandomMoment ? pickRandomScenicDateAndHour() : null;
+
+const almanacState = {
+  open: hashParams.get('almanac') === '1',
+  driven: hasExplicitHashDay || hashParams.get('almanac') === '1' || wantsAutoRandomMoment,
+  dayOfYear: hasExplicitHashDay
+    ? Math.round(parsedHashDay)
+    : initialRandomMoment
+    ? initialRandomMoment.dayOfYear
+    : initialToday.dayOfYear,
+  hour: hasExplicitHashHour
+    ? Math.round(parsedHashHour * 4) / 4
+    : initialRandomMoment
+    ? initialRandomMoment.hour
+    : Math.round(initialToday.hour * 4) / 4,
+  hoverDay: null,
+  eventFilter: 'all',
+  playing: false,
+  lastPlayMs: 0,
+  playAccum: 0,
+};
+let currentAlmanac = null;
+let activePhenology = null;
+let activeEvent = null;
+
+// Interactive Illustrated Camera state (locked 40°/30° ortho, smooth pan & zoom + Follow Farmer!)
+const camState = {
+  zoom: 1,
+  targetZoom: 1,
+  panU: 0,
+  panV: 0,
+  targetPanU: 0,
+  targetPanV: 0,
+  followFarmer: false,
+  followIdx: -1,
+  dragging: false,
+  lastClientX: 0,
+  lastClientY: 0,
+};
+
+// Workbench state
+const wbState = {
+  assetId: getWorkbenchItem(hashParams.get('asset') || 'cottage_timber').id,
+  headingDeg: 0,
+  spin: false,
+  variant: 0,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  dragging: false,
+  lastClientX: 0,
+  lastClientY: 0,
+  showGrid: true,
+  showGuides: true,
+  pixelArt,
+  lowPoly3D,
+};
+
+let currentParcel = null;
+let startTime = performance.now();
+let toastTimer = null;
+
+function showToast(msg) {
+  elToast.textContent = msg;
+  elToast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    elToast.hidden = true;
+  }, 2400);
+}
+
+function syncHash() {
+  const params = {
+    seed: currentSeed,
+    light: lighting,
+    view: viewMode,
+  };
+  if (almanacState.driven) {
+    if (almanacState.open) params.almanac = '1';
+    params.day = String(almanacState.dayOfYear);
+    params.hour = almanacState.hour.toFixed(2).replace(/\.00$/, '');
+  } else {
+    if (season !== 'summer') params.season = season;
+    if (weather !== 'clear') params.weather = weather;
+  }
+  if (!showTraits) params.traits = '0';
+  if (pixelArt) params.pixel = '1';
+  if (lowPoly3D) params.lowpoly = '1';
+  if (floraTrial) params.trial = floraTrial;
+  if (viewMode === 'workbench') params.asset = wbState.assetId;
+  const next = new URLSearchParams(params);
+  history.replaceState(null, '', `#${next.toString()}`);
+}
+
+function renderTraitsPlaque() {
+  if (!currentParcel) return;
+  const traits = extractParcelTraits(currentParcel, lighting, season, weather, activeEvent);
+  elPlaqueSeed.textContent = traits.seed;
+  elPlaqueTitle.textContent = traits.title;
+  elPlaqueDims.textContent = `${traits.dimensions} · Pure-Code v${traits.version}`;
+
+  elPlaqueGrid.innerHTML = traits.rows
+    .map(
+      (r) =>
+        `<div class="plaque-row"><dt>${r.label}</dt><dd title="${r.value}">${r.value}</dd></div>`
+    )
+    .join('');
+
+  elTraitsPlaque.classList.toggle('is-hidden', !showTraits);
+  elBtnTraits.classList.toggle('is-active', showTraits);
+  elBtnTraits.setAttribute('aria-pressed', String(showTraits));
+}
+
+function buildWorkbenchCatalog() {
+  elWbCatalog.innerHTML = '';
+  for (const group of [...WORKBENCH_GROUPS, ...WORKBENCH_EXPERIMENTS]) {
+    const wrap = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'wb-group-title';
+    title.textContent = group.group;
+    wrap.appendChild(title);
+
+    const list = document.createElement('div');
+    list.className = 'wb-group-list';
+    for (const item of group.items) {
+      const def = getWorkbenchAssetDef(item.id);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-item';
+      btn.dataset.assetId = item.id;
+      btn.innerHTML = `<span>${item.name}</span><span class="wb-item-dim">${def.footprint.w}×${def.footprint.d}m</span>`;
+      btn.addEventListener('click', () => selectWorkbenchAsset(item.id));
+      list.appendChild(btn);
+    }
+    wrap.appendChild(list);
+    elWbCatalog.appendChild(wrap);
+  }
+}
+
+function updateWorkbenchUI() {
+  const item = getWorkbenchItem(wbState.assetId);
+  const def = getWorkbenchAssetDef(item.id);
+
+  // Active item highlight
+  for (const btn of elWbCatalog.querySelectorAll('.wb-item')) {
+    btn.classList.toggle('is-active', btn.dataset.assetId === item.id);
+  }
+
+  // Heading controls (dimmed if non-rotatable foliage)
+  elWbHeadingGroup.style.opacity = item.rotatable ? '1' : '0.45';
+  for (const btn of elWbHeadingGroup.querySelectorAll('[data-deg]')) {
+    btn.disabled = !item.rotatable;
+    btn.classList.toggle(
+      'is-active',
+      !wbState.spin && Number(btn.dataset.deg) === wbState.headingDeg
+    );
+  }
+  elWbBtnSpin.disabled = !item.rotatable;
+  elWbBtnSpin.classList.toggle('is-active', wbState.spin && item.rotatable);
+
+  // Dynamic variant pills
+  const variants = item.variants || ['Standard'];
+  if (wbState.variant >= variants.length) wbState.variant = 0;
+  elWbVariantWrap.style.display = variants.length > 1 ? 'inline-flex' : 'none';
+  elWbVariantGroup.innerHTML = '';
+  variants.forEach((label, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `seg${idx === wbState.variant ? ' is-active' : ''}`;
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      wbState.variant = idx;
+      updateWorkbenchUI();
+      drawWorkbenchFrame();
+    });
+    elWbVariantGroup.appendChild(b);
+  });
+
+  // Zoom pills
+  for (const btn of elWbZoomGroup.querySelectorAll('[data-zoom]')) {
+    btn.classList.toggle('is-active', Math.abs(Number(btn.dataset.zoom) - wbState.zoom) < 0.08);
+  }
+
+  if (elWbSeasonGroup) {
+    for (const btn of elWbSeasonGroup.querySelectorAll('[data-season]')) {
+      btn.classList.toggle('is-active', btn.dataset.season === season);
+    }
+  }
+
+  if (elWbBtnPixel) {
+    elWbBtnPixel.classList.toggle('is-active', wbState.pixelArt);
+    elWbBtnPixel.setAttribute('aria-pressed', String(wbState.pixelArt));
+  }
+  if (elWbBtnLowPoly) {
+    elWbBtnLowPoly.classList.toggle('is-active', wbState.lowPoly3D);
+    elWbBtnLowPoly.setAttribute('aria-pressed', String(wbState.lowPoly3D));
+  }
+  elWbBtnGrid.classList.toggle('is-active', wbState.showGrid);
+  elWbBtnGuides.classList.toggle('is-active', wbState.showGuides);
+
+  // Spec readout bar
+  const conns = Object.keys(def.connections || {});
+  const connText = conns.length ? conns.join(', ') : 'none';
+  const trialKey =
+    def.id === 'flora_painterly_code'
+      ? 'flora-code'
+      : def.id === 'flora_sprite_stack'
+      ? 'flora-stack'
+      : def.id === 'flora_lowpoly_3d'
+      ? 'flora-lowpoly'
+      : def.id === 'flora_painted_trial'
+      ? 'flora'
+      : null;
+  elWbSpecBar.innerHTML = `
+    <strong>${def.label}</strong>
+    <span class="wb-spec-sep">·</span>
+    <span>ID: <code>${def.id}</code></span>
+    <span class="wb-spec-sep">·</span>
+    <span>Footprint: ${def.footprint.w}m × ${def.footprint.d}m</span>
+    <span class="wb-spec-sep">·</span>
+    <span>Height: ${def.height}m</span>
+    <span class="wb-spec-sep">·</span>
+    <span>Pins: ${connText}</span>
+    ${
+      trialKey
+        ? `<span class="wb-spec-sep">·</span><button type="button" class="btn btn-sm" id="wb-btn-preview-farm">Preview in Farm →</button>${
+            trialKey === 'flora-stack' || trialKey === 'flora-lowpoly'
+              ? ` <button type="button" class="btn btn-sm" id="wb-btn-preview-pixel">Preview in Pixel Art →</button>`
+              : ''
+          }`
+        : ''
+    }
+  `;
+  const launchTrialPreview = (usePixel) => {
+    floraTrial = trialKey;
+    if (pixelArt !== usePixel) {
+      pixelArt = usePixel;
+      elBtnPixelArt.classList.toggle('is-active', pixelArt);
+      elBtnPixelArt.setAttribute('aria-pressed', String(pixelArt));
+    }
+    setViewMode('illustrated');
+    loadSeed('MOREL-52');
+    camState.followFarmer = true;
+    camState.followIdx = Math.max(
+      0,
+      currentParcel.farmers.findIndex((f) => f.assetId === 'farmer_flora_green')
+    );
+    camState.targetZoom = usePixel ? 2.8 : 3.2;
+    updateCamUI();
+    syncHash();
+    showToast(
+      `Previewing Style Experiment in MOREL-52 (${usePixel ? 'Pixel Art' : 'Illustrated'} — default farm unchanged)`
+    );
+  };
+  const previewBtn = document.getElementById('wb-btn-preview-farm');
+  if (previewBtn && trialKey) previewBtn.addEventListener('click', () => launchTrialPreview(false));
+  const previewPixelBtn = document.getElementById('wb-btn-preview-pixel');
+  if (previewPixelBtn && trialKey) previewPixelBtn.addEventListener('click', () => launchTrialPreview(true));
+}
+
+function selectWorkbenchAsset(assetId) {
+  const item = getWorkbenchItem(assetId);
+  wbState.assetId = item.id;
+  wbState.variant = 0;
+  wbState.panX = 0;
+  wbState.panY = 0;
+  if (!item.rotatable) {
+    wbState.spin = false;
+    wbState.headingDeg = 0;
+  }
+  updateWorkbenchUI();
+  syncHash();
+  drawWorkbenchFrame();
+}
+
+function updateUI() {
+  elTitle.textContent = currentParcel.title;
+  elMeta.textContent = `${currentParcel.seed} · ${currentParcel.archetype} · ${currentParcel.primaryFarmId} + honey · ${currentParcel.bounds.width}m × ${currentParcel.bounds.depth}m`;
+  elSeedInput.value = currentParcel.seed;
+
+  elBtnDay.classList.toggle('is-active', lighting === 'day');
+  elBtnGolden.classList.toggle('is-active', lighting === 'golden');
+  elBtnMoonlit.classList.toggle('is-active', lighting === 'moonlit');
+  if (elBtnPixelArt) {
+    elBtnPixelArt.classList.toggle('is-active', pixelArt);
+    elBtnPixelArt.setAttribute('aria-pressed', String(pixelArt));
+  }
+  if (elBtnLowPoly3D) {
+    elBtnLowPoly3D.classList.toggle('is-active', lowPoly3D);
+    elBtnLowPoly3D.setAttribute('aria-pressed', String(lowPoly3D));
+  }
+  if (elEnvSeasonGroup) {
+    for (const btn of elEnvSeasonGroup.querySelectorAll('[data-season]')) {
+      btn.classList.toggle('is-active', btn.dataset.season === season);
+    }
+  }
+  if (elEnvWeatherGroup) {
+    for (const btn of elEnvWeatherGroup.querySelectorAll('[data-weather]')) {
+      const w = btn.dataset.weather;
+      const allowed = isWeatherAllowedInSeason(season, w);
+      btn.disabled = !allowed;
+      btn.classList.toggle('is-active', w === weather);
+      if (!allowed) {
+        btn.title =
+          w === 'snow'
+            ? 'Snow only falls during Winter'
+            : w === 'rain'
+            ? 'Winter precipitation falls as snow'
+            : 'Petals drift in Spring & Leaves fall in Autumn';
+      } else {
+        btn.title = '';
+      }
+    }
+  }
+  if (elBtnWeatherBlossoms) {
+    elBtnWeatherBlossoms.textContent = season === 'autumn' ? 'Leaves' : 'Petals';
+  }
+  if (elBtnAlmanac) {
+    elBtnAlmanac.classList.toggle('is-active', almanacState.open);
+    elBtnAlmanac.setAttribute('aria-pressed', String(almanacState.open));
+  }
+  if (elAlmanacDrawer) {
+    elAlmanacDrawer.hidden = !almanacState.open;
+  }
+  updateAlmanacReadout();
+
+  elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
+  elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
+  elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
+  elBtnViewWorkbench.classList.toggle('is-active', viewMode === 'workbench');
+
+  elStage.classList.remove('mode-illustrated', 'mode-split', 'mode-plan', 'mode-workbench');
+  elStage.classList.add(`mode-${viewMode}`);
+
+  for (const chip of fixtureChips) {
+    chip.classList.toggle('is-active', chip.dataset.seed === currentParcel.seed);
+  }
+
+  const ok = currentParcel.validation?.ok;
+  elValidationPill.textContent = ok
+    ? 'Placement OK'
+    : `Issues: ${currentParcel.validation.issues.length}`;
+  elValidationPill.classList.toggle('pill-ok', !!ok);
+  elValidationPill.classList.toggle('pill-warn', !ok);
+
+  renderTraitsPlaque();
+  updateWorkbenchUI();
+}
+
+function clampCameraPan(zoom, panU, panV) {
+  if (!currentParcel || zoom <= 1.001) return { panU: 0, panV: 0 };
+  const cssW = canvasIllustrated.clientWidth || 1200;
+  const cssH = canvasIllustrated.clientHeight || 675;
+  const baseVp = createIllustratedViewport(currentParcel.bounds, cssW, cssH, 1, 0, 0);
+  const maxPanU = Math.max(0, ((cssW * (zoom - 1)) / (2 * baseVp.baseScale * zoom)) * 1.05);
+  const maxPanV = Math.max(0, ((cssH * (zoom - 1)) / (2 * baseVp.baseScale * zoom)) * 1.05);
+  return {
+    panU: Math.max(-maxPanU, Math.min(maxPanU, panU)),
+    panV: Math.max(-maxPanV, Math.min(maxPanV, panV)),
+  };
+}
+
+function updateCamUI() {
+  if (!elCamZoomGroup || !elBtnCamFollow) return;
+  for (const btn of elCamZoomGroup.querySelectorAll('[data-cam-zoom]')) {
+    const z = Number(btn.dataset.camZoom);
+    const active = Math.abs(camState.targetZoom - z) < 0.22;
+    btn.classList.toggle('is-active', active);
+  }
+  elBtnCamFollow.classList.toggle('is-active', camState.followFarmer);
+  elBtnCamFollow.setAttribute('aria-pressed', String(camState.followFarmer));
+  canvasIllustrated.classList.toggle('is-pannable', camState.targetZoom > 1.02 && !camState.dragging);
+  canvasIllustrated.classList.toggle('is-dragging', camState.dragging);
+}
+
+function resetCamera(instant = false) {
+  camState.followFarmer = false;
+  camState.followIdx = -1;
+  camState.targetZoom = 1;
+  camState.targetPanU = 0;
+  camState.targetPanV = 0;
+  if (instant) {
+    camState.zoom = 1;
+    camState.panU = 0;
+    camState.panV = 0;
+  }
+  updateCamUI();
+}
+
+function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
+  const clamped = Math.max(1, Math.min(4.5, nextZoom));
+  if (clamped <= 1.02) {
+    resetCamera(false);
+    return;
+  }
+  if (anchorClientX !== null && anchorClientY !== null && currentParcel) {
+    const rect = canvasIllustrated.getBoundingClientRect();
+    const cssW = rect.width || 1200;
+    const cssH = rect.height || 675;
+    const mx = anchorClientX - rect.left;
+    const my = anchorClientY - rect.top;
+    const curVp = createIllustratedViewport(
+      currentParcel.bounds,
+      cssW,
+      cssH,
+      camState.targetZoom,
+      camState.targetPanU,
+      camState.targetPanV
+    );
+    const uAtMouse = (mx - curVp.originX) / curVp.scale;
+    const vAtMouse = (my - curVp.originY) / curVp.scale;
+    const newScale = curVp.baseScale * clamped;
+    const nextPanU = uAtMouse - curVp.centerU - (mx - cssW * 0.5) / newScale;
+    const nextPanV = vAtMouse - curVp.centerV - (my - cssH * 0.52) / newScale;
+    const c = clampCameraPan(clamped, nextPanU, nextPanV);
+    camState.targetPanU = c.panU;
+    camState.targetPanV = c.panV;
+  } else {
+    const c = clampCameraPan(clamped, camState.targetPanU, camState.targetPanV);
+    camState.targetPanU = c.panU;
+    camState.targetPanV = c.panV;
+  }
+  camState.targetZoom = clamped;
+  updateCamUI();
+}
+
+function getHeroFarmerTarget(timeSec) {
+  if (!currentParcel || !currentParcel.farmers?.length) return null;
+  const states = evaluateParcelFarmers(currentParcel, timeSec);
+  // Lock cleanly onto one hero farmer (preferring Meadow Gardener) so camera NEVER whips across the map when she visits the cottage!
+  if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
+    let idx = currentParcel.farmers.findIndex((f) => f.entersHouse);
+    if (idx < 0) idx = 0;
+    camState.followIdx = idx;
+  }
+  const st = states[camState.followIdx];
+  if (!st || !st.pos) return null;
+  const [u, v] = worldToCameraSpace([st.pos[0], st.pos[1], (st.pos[2] || 0) + 0.75]);
+  return { u, v };
+}
+
+const almanacGrid = canvasAlmanac
+  ? createAlmanacGridController(canvasAlmanac, {
+      onSelectDay(day) {
+        almanacState.playing = false;
+        setAlmanacMoment(day, almanacState.hour);
+      },
+      onHoverDay(day) {
+        almanacState.hoverDay = day;
+        updateAlmanacReadout();
+      },
+    })
+  : null;
+
+function updateAlmanacReadout() {
+  if (!currentAlmanac || !elAlmDateTitle) return;
+  const shownDay = almanacState.hoverDay || almanacState.dayOfYear;
+  const dayInfo = currentAlmanac.days[Math.max(0, Math.min(364, shownDay - 1))];
+  const desc = describeAlmanacMoment(dayInfo, almanacState.hour);
+  elAlmDateTitle.textContent = almanacState.hoverDay ? `Preview: ${desc.title}` : desc.title;
+  elAlmDateSub.textContent = desc.sub;
+  if (elAlmSolarTrack) {
+    elAlmSolarTrack.style.background = buildSolarBarGradient(dayInfo);
+  }
+  if (canvasSolarWeather && almanacState.open) {
+    renderHourlyWeatherStrip(canvasSolarWeather, dayInfo, almanacState.hour);
+  }
+  if (elAlmHourSlider && document.activeElement !== elAlmHourSlider) {
+    elAlmHourSlider.value = String(almanacState.hour);
+  }
+  if (elAlmSolarMeta) {
+    elAlmSolarMeta.textContent = desc.solar;
+  }
+  if (elBtnAlmPlay) {
+    elBtnAlmPlay.classList.toggle('is-active', almanacState.playing);
+    elBtnAlmPlay.setAttribute('aria-pressed', String(almanacState.playing));
+    elBtnAlmPlay.textContent = almanacState.playing ? '❚❚ Pause' : '▶ Play Year';
+  }
+  if (elAlmEventsBar) {
+    const curEvId = almanacState.driven && activeEvent ? activeEvent.id : '';
+    for (const chip of elAlmEventsBar.querySelectorAll('.alm-ev-chip')) {
+      chip.classList.toggle('is-active', chip.dataset.eventId === curEvId);
+    }
+  }
+  updateDatePill();
+}
+
+function updateDatePill() {
+  if (!elDatePill || !currentAlmanac) return;
+  elDatePill.hidden = almanacState.open;
+  elDatePill.dataset.season = season;
+  elDatePill.dataset.light = lighting;
+  elDatePill.classList.toggle('is-event', !!(almanacState.driven && activeEvent));
+
+  const shownDay = almanacState.dayOfYear;
+  const shownHour = almanacState.hour;
+  const todayInfo = getTodayDayAndHour();
+  const isToday = shownDay === todayInfo.dayOfYear;
+
+  const seasonWord =
+    season === 'spring'
+      ? 'Spring'
+      : season === 'summer'
+      ? 'Summer'
+      : season === 'autumn'
+      ? 'Autumn'
+      : 'Winter';
+  const weatherWord =
+    weather === 'snow'
+      ? 'Snow'
+      : weather === 'rain'
+      ? 'Rain'
+      : weather === 'blossoms'
+      ? season === 'autumn'
+        ? 'Leaves'
+        : 'Petals'
+      : lighting === 'moonlit'
+      ? 'Moonlit'
+      : lighting === 'golden'
+      ? 'Golden Hour'
+      : 'Clear';
+
+  const sealGlyph =
+    almanacState.driven && activeEvent
+      ? '✦'
+      : lighting === 'moonlit'
+      ? '☾'
+      : weather === 'snow'
+      ? '❄'
+      : weather === 'rain'
+      ? '☂'
+      : weather === 'blossoms'
+      ? season === 'autumn'
+        ? '❧'
+        : '✿'
+      : '☀';
+
+  if (elDatePillSeal) elDatePillSeal.textContent = sealGlyph;
+  if (elDatePillKicker) {
+    if (almanacState.driven && activeEvent) {
+      elDatePillKicker.textContent = `★ ${activeEvent.shortName}`;
+    } else if (isToday) {
+      elDatePillKicker.textContent = `Today · ${seasonWord}`;
+    } else {
+      elDatePillKicker.textContent = `${seasonWord} · ${weatherWord}`;
+    }
+  }
+  if (elDatePillMain) {
+    elDatePillMain.textContent = `${formatDayOfYear(shownDay)} · ${formatHour12(shownHour)}`;
+  }
+  if (elDatePillSub) {
+    elDatePillSub.textContent = `Almanac · Day ${shownDay} →`;
+  }
+}
+
+function renderAlmanacEventsBar() {
+  if (!currentAlmanac || !elAlmEventsBar) return;
+  const allEvents = currentAlmanac.events || [];
+  const counts = {
+    all: allEvents.length,
+    holiday: allEvents.filter((e) => e.kind === 'holiday').length,
+    guest: allEvents.filter((e) => e.kind === 'guest').length,
+    wildlife: allEvents.filter((e) => e.kind === 'wildlife').length,
+  };
+
+  if (elAlmEvTabs) {
+    const labels = {
+      all: `All (${counts.all})`,
+      holiday: `Holidays (${counts.holiday})`,
+      guest: `★ Visitors (${counts.guest})`,
+      wildlife: `★ Wildlife (${counts.wildlife})`,
+    };
+    for (const tab of elAlmEvTabs.querySelectorAll('.alm-ev-tab')) {
+      const f = tab.dataset.evFilter;
+      if (labels[f]) tab.textContent = labels[f];
+      tab.classList.toggle('is-active', f === almanacState.eventFilter);
+    }
+  }
+
+  const filtered =
+    almanacState.eventFilter === 'all'
+      ? allEvents
+      : allEvents.filter((e) => e.kind === almanacState.eventFilter);
+
+  const curEvId = almanacState.driven && activeEvent ? activeEvent.id : '';
+  elAlmEventsBar.innerHTML = '';
+  for (const ev of filtered) {
+    const isUnique = ev.kind === 'guest' || ev.kind === 'wildlife';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `alm-ev-chip${isUnique ? ' is-unique' : ''}${ev.id === curEvId ? ' is-active' : ''}`;
+    btn.dataset.eventId = ev.id;
+    btn.style.setProperty('--ev-accent', ev.accent);
+    const uniqueTag = isUnique ? ' [Plot-Unique Discovery]' : '';
+    btn.title = `${ev.name} (${ev.dateLabel})${uniqueTag} — ${ev.description}`;
+    btn.innerHTML = `<i class="alm-ev-dot"></i><span>${isUnique ? '★ ' : ''}${ev.shortName}</span><span class="alm-ev-date">${ev.dateLabel}</span>`;
+    btn.addEventListener('click', () => {
+      almanacState.playing = false;
+      setAlmanacMoment(ev.dayOfYear, ev.recommendedHour, { openDrawer: true, syncUrl: true });
+    });
+    elAlmEventsBar.appendChild(btn);
+  }
+}
+
+function renderAlmanacHeader() {
+  if (!currentAlmanac || !elAlmClimateBadge) return;
+  elAlmClimateBadge.textContent = `${currentAlmanac.isRare ? '★ ' : ''}${currentAlmanac.climateName} · ${currentAlmanac.latitudeLabel}`;
+  elAlmClimateBadge.classList.toggle('is-rare', !!currentAlmanac.isRare);
+  if (elAlmSeasonPills) {
+    const sc = currentAlmanac.seasonCounts;
+    elAlmSeasonPills.innerHTML = `
+      <span class="alm-sp"><i class="alm-dot" style="background:#f59ab7"></i>Spr ${sc.spring}d</span>
+      <span class="alm-sp"><i class="alm-dot" style="background:#44a655"></i>Sum ${sc.summer}d</span>
+      <span class="alm-sp"><i class="alm-dot" style="background:#df6d38"></i>Aut ${sc.autumn}d</span>
+      <span class="alm-sp"><i class="alm-dot" style="background:#8ebde0"></i>Win ${sc.winter}d</span>
+    `;
+  }
+  renderAlmanacEventsBar();
+}
+
+function applyAlmanacMomentToScene({ syncUrl = true } = {}) {
+  if (!currentAlmanac) return;
+  const idx = Math.max(0, Math.min(364, Math.round(almanacState.dayOfYear) - 1));
+  const dayInfo = currentAlmanac.days[idx];
+  const { lighting: nextLight } = evaluateLightingAtHour(dayInfo, almanacState.hour);
+  season = dayInfo.season;
+  weather = evaluateWeatherAtHour(dayInfo, almanacState.hour);
+  lighting = nextLight;
+  activePhenology = {
+    blossomActive: dayInfo.blossomActive,
+    snowOnRoofs: dayInfo.snowOnRoofs,
+    snowCover: dayInfo.snowCover,
+    seasonProgress: dayInfo.seasonProgress,
+    dayOfYear: dayInfo.dayOfYear,
+  };
+  activeEvent = dayInfo.event || null;
+  almanacState.driven = true;
+  if (almanacGrid && almanacState.open) {
+    almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
+  }
+  updateUI();
+  if (syncUrl) syncHash();
+  drawIllustratedFrame();
+  drawWorkbenchFrame();
+}
+
+function setAlmanacMoment(dayOfYear, hour = almanacState.hour, { openDrawer = true, syncUrl = true } = {}) {
+  almanacState.dayOfYear = Math.max(1, Math.min(365, Math.round(dayOfYear)));
+  almanacState.hour = Math.max(0, Math.min(23.75, Math.round(hour * 4) / 4));
+  if (openDrawer) almanacState.open = true;
+  applyAlmanacMomentToScene({ syncUrl });
+}
+
+function toggleAlmanac(forceOpen = null) {
+  const nextOpen = forceOpen === null ? !almanacState.open : !!forceOpen;
+  almanacState.open = nextOpen;
+  if (!nextOpen) {
+    almanacState.playing = false;
+    updateUI();
+    syncHash();
+    return;
+  }
+  // Opening the Almanac snaps cleanly into this plot's deterministic 365-day year!
+  applyAlmanacMomentToScene({ syncUrl: true });
+  requestAnimationFrame(() => {
+    if (almanacGrid && currentAlmanac) {
+      almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
+      updateAlmanacReadout();
+    }
+  });
+}
+
+function loadSeed(seedStr) {
+  currentSeed = normalizeSeed(seedStr);
+  currentParcel = generateParcel(currentSeed);
+  currentAlmanac = generateFarmAlmanac(currentParcel);
+  renderAlmanacHeader();
+  resetCamera(true);
+  if (almanacState.driven) {
+    applyAlmanacMomentToScene({ syncUrl: true });
+    requestAnimationFrame(() => {
+      if (almanacGrid && almanacState.open) {
+        almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
+        updateAlmanacReadout();
+      }
+    });
+  } else {
+    activePhenology = null;
+    activeEvent = null;
+    updateUI();
+    syncHash();
+    drawStaticPlan();
+    drawIllustratedFrame();
+    drawWorkbenchFrame();
+  }
+}
+
+function findRepresentativeDayForSeason(almanac, targetSeason) {
+  if (!almanac || !almanac.days) return almanacState.dayOfYear;
+  const matching = almanac.days.filter((d) => d.season === targetSeason);
+  if (!matching.length) return almanacState.dayOfYear;
+  return matching[Math.floor(matching.length * 0.5)].dayOfYear;
+}
+
+function setLighting(mode) {
+  lighting = mode;
+  almanacState.driven = false;
+  almanacState.playing = false;
+  activePhenology = null;
+  activeEvent = null;
+  almanacState.hour = mode === 'moonlit' ? 21.25 : mode === 'golden' ? 18.25 : 13.5;
+  // Lighting changes MUST NOT regenerate parcel data
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  drawWorkbenchFrame();
+}
+
+function setSeason(nextSeason) {
+  if (!['spring', 'summer', 'autumn', 'winter'].includes(nextSeason)) return;
+  season = nextSeason;
+  weather = sanitizeWeatherForSeason(season, weather);
+  almanacState.driven = false;
+  almanacState.playing = false;
+  activePhenology = null;
+  activeEvent = null;
+  if (currentAlmanac) {
+    almanacState.dayOfYear = findRepresentativeDayForSeason(currentAlmanac, nextSeason);
+  }
+  // Season changes MUST NOT regenerate parcel data
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  drawWorkbenchFrame();
+}
+
+function setWeather(nextWeather) {
+  if (!['clear', 'rain', 'blossoms', 'snow'].includes(nextWeather)) return;
+  if (!isWeatherAllowedInSeason(season, nextWeather)) return;
+  weather = nextWeather;
+  almanacState.driven = false;
+  almanacState.playing = false;
+  activeEvent = null;
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+}
+
+function setPixelArt(enabled) {
+  pixelArt = !!enabled;
+  wbState.pixelArt = pixelArt;
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  drawWorkbenchFrame();
+}
+
+function setLowPoly3D(enabled) {
+  lowPoly3D = !!enabled;
+  wbState.lowPoly3D = lowPoly3D;
+  if (lowPoly3D) floraTrial = null;
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  drawWorkbenchFrame();
+}
+
+function setViewMode(mode) {
+  viewMode = mode;
+  updateUI();
+  syncHash();
+  requestAnimationFrame(() => {
+    drawStaticPlan();
+    drawIllustratedFrame();
+    drawWorkbenchFrame();
+  });
+}
+
+function setShowTraits(visible) {
+  showTraits = !!visible;
+  renderTraitsPlaque();
+  syncHash();
+}
+
+function drawStaticPlan() {
+  if (!currentParcel || (viewMode !== 'plan' && viewMode !== 'split')) return;
+  renderOverheadPlan(canvasPlan, currentParcel);
+}
+
+function drawIllustratedFrame() {
+  if (!currentParcel || (viewMode !== 'illustrated' && viewMode !== 'split')) return;
+  const timeSec = (performance.now() - startTime) * 0.001;
+
+  // Gently track the active farmer when Follow Farmer mode is enabled
+  if (camState.followFarmer) {
+    const target = getHeroFarmerTarget(timeSec);
+    if (target) {
+      const cssW = canvasIllustrated.clientWidth || 1200;
+      const cssH = canvasIllustrated.clientHeight || 675;
+      const baseVp = createIllustratedViewport(currentParcel.bounds, cssW, cssH, 1, 0, 0);
+      const c = clampCameraPan(
+        camState.targetZoom,
+        target.u - baseVp.centerU,
+        target.v - baseVp.centerV
+      );
+      camState.targetPanU = c.panU;
+      camState.targetPanV = c.panV;
+    }
+  }
+
+  // Smooth exponential camera glide (snappy when dragging, silky when zooming or following!)
+  const ease = camState.dragging ? 0.45 : 0.16;
+  camState.zoom += (camState.targetZoom - camState.zoom) * ease;
+  camState.panU += (camState.targetPanU - camState.panU) * ease;
+  camState.panV += (camState.targetPanV - camState.panV) * ease;
+  if (Math.abs(camState.zoom - 1) < 0.002 && camState.targetZoom === 1) {
+    camState.zoom = 1;
+    camState.panU = 0;
+    camState.panV = 0;
+  }
+
+  renderIllustratedView(canvasIllustrated, currentParcel, {
+    lighting,
+    season,
+    weather,
+    phenology: activePhenology,
+    activeEvent,
+    timeSec,
+    zoom: camState.zoom,
+    panU: camState.panU,
+    panV: camState.panV,
+    pixelArt,
+    lowPoly3D,
+    floraTrial,
+  });
+}
+
+function drawWorkbenchFrame() {
+  if (viewMode !== 'workbench') return;
+  const timeSec = (performance.now() - startTime) * 0.001;
+  const item = getWorkbenchItem(wbState.assetId);
+  const headingRad =
+    item.rotatable && wbState.spin
+      ? (timeSec * 0.65) % (Math.PI * 2)
+      : (wbState.headingDeg * Math.PI) / 180;
+  renderAssetWorkbench(canvasWorkbench, {
+    assetId: wbState.assetId,
+    lighting,
+    season,
+    heading: headingRad,
+    variant: wbState.variant,
+    zoom: wbState.zoom,
+    panX: wbState.panX,
+    panY: wbState.panY,
+    showGrid: wbState.showGrid,
+    showGuides: wbState.showGuides,
+    pixelArt: wbState.pixelArt,
+    lowPoly3D: wbState.lowPoly3D,
+    timeSec,
+  });
+}
+
+function tick(nowMs = performance.now()) {
+  requestAnimationFrame(tick);
+  try {
+    // Cozy Almanac Play Year timelapse (~14 days/sec so a full 365-day year glides by in ~26s!)
+    if (almanacState.playing && currentAlmanac) {
+      if (!almanacState.lastPlayMs) almanacState.lastPlayMs = nowMs;
+      const dt = Math.min(0.12, Math.max(0, (nowMs - almanacState.lastPlayMs) * 0.001));
+      almanacState.lastPlayMs = nowMs;
+      almanacState.playAccum += dt * 14;
+      if (almanacState.playAccum >= 1) {
+        const step = Math.floor(almanacState.playAccum);
+        almanacState.playAccum -= step;
+        almanacState.dayOfYear = ((almanacState.dayOfYear - 1 + step) % 365) + 1;
+        applyAlmanacMomentToScene({ syncUrl: false });
+      }
+    } else {
+      almanacState.lastPlayMs = 0;
+    }
+
+    if (viewMode === 'illustrated' || viewMode === 'split') {
+      drawIllustratedFrame();
+    } else if (viewMode === 'workbench') {
+      drawWorkbenchFrame();
+    }
+  } catch (err) {
+    console.error('Artazen frame render error:', err);
+  }
+}
+
+function closeExportMenu() {
+  elExportMenu.hidden = true;
+  elBtnExportMenu.setAttribute('aria-expanded', 'false');
+}
+
+// ==================== Event Bindings ====================
+elSeedForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  loadSeed(elSeedInput.value);
+});
+
+elBtnNew.addEventListener('click', () => {
+  let candidate = randomSeedString();
+  if (candidate === currentSeed) candidate = randomSeedString(Date.now() + 997);
+  if (!almanacState.open) {
+    const rnd = pickRandomScenicDateAndHour();
+    almanacState.dayOfYear = rnd.dayOfYear;
+    almanacState.hour = rnd.hour;
+    almanacState.driven = true;
+  }
+  loadSeed(candidate);
+});
+
+elBtnDay.addEventListener('click', () => setLighting('day'));
+elBtnGolden.addEventListener('click', () => setLighting('golden'));
+elBtnMoonlit.addEventListener('click', () => setLighting('moonlit'));
+if (elBtnPixelArt) {
+  elBtnPixelArt.addEventListener('click', () => setPixelArt(!pixelArt));
+}
+if (elBtnLowPoly3D) {
+  elBtnLowPoly3D.addEventListener('click', () => setLowPoly3D(!lowPoly3D));
+}
+
+elBtnViewIllustrated.addEventListener('click', () => setViewMode('illustrated'));
+elBtnViewSplit.addEventListener('click', () => setViewMode('split'));
+elBtnViewPlan.addEventListener('click', () => setViewMode('plan'));
+elBtnViewWorkbench.addEventListener('click', () => setViewMode('workbench'));
+
+elBtnTraits.addEventListener('click', () => {
+  if (viewMode === 'plan' || viewMode === 'workbench') {
+    setViewMode('illustrated');
+    setShowTraits(true);
+  } else {
+    setShowTraits(!showTraits);
+  }
+});
+elBtnPlaqueClose.addEventListener('click', () => setShowTraits(false));
+elBtnPlaqueExport.addEventListener('click', async () => {
+  showToast('Rendering 4K Collector Print (3840 × 2160)…');
+  const timeSec = (performance.now() - startTime) * 0.001;
+  await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
+  showToast('Saved 4K Collector Print PNG!');
+});
+
+// Export dropdown popover
+elBtnExportMenu.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const willOpen = elExportMenu.hidden;
+  elExportMenu.hidden = !willOpen;
+  elBtnExportMenu.setAttribute('aria-expanded', String(willOpen));
+});
+
+document.addEventListener('click', (e) => {
+  if (!elExportMenu.hidden && !elExportMenu.contains(e.target) && e.target !== elBtnExportMenu) {
+    closeExportMenu();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeExportMenu();
+});
+
+elBtnExportClean.addEventListener('click', async () => {
+  closeExportMenu();
+  showToast('Rendering 4K Clean Art (3840 × 2160)…');
+  const timeSec = (performance.now() - startTime) * 0.001;
+  await exportClean4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
+  showToast('Saved 4K Clean Art PNG!');
+});
+
+elBtnExportPrint.addEventListener('click', async () => {
+  closeExportMenu();
+  showToast('Rendering 4K Collector Print (3840 × 2160)…');
+  const timeSec = (performance.now() - startTime) * 0.001;
+  await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
+  showToast('Saved 4K Collector Print PNG!');
+});
+
+elBtnExportPlan.addEventListener('click', async () => {
+  closeExportMenu();
+  showToast('Rendering 2K Overhead Blueprint…');
+  await exportOverheadBlueprint(currentParcel);
+  showToast('Saved Overhead Blueprint PNG!');
+});
+
+elBtnExportAsset.addEventListener('click', async () => {
+  closeExportMenu();
+  const timeSec = (performance.now() - startTime) * 0.001;
+  await exportWorkbenchSpecimen({
+    assetId: wbState.assetId,
+    lighting,
+    season,
+    heading: (wbState.headingDeg * Math.PI) / 180,
+    variant: wbState.variant,
+    zoom: wbState.zoom,
+    showGrid: wbState.showGrid,
+    showGuides: wbState.showGuides,
+    pixelArt: wbState.pixelArt,
+    lowPoly3D: wbState.lowPoly3D,
+    timeSec,
+  });
+  showToast(`Saved ${wbState.assetId} specimen PNG!`);
+});
+
+elBtnCopyLink.addEventListener('click', async () => {
+  closeExportMenu();
+  syncHash();
+  try {
+    await navigator.clipboard.writeText(location.href);
+    showToast('Copied farm share link!');
+  } catch {
+    showToast(`Link ready in address bar (${currentSeed})`);
+  }
+});
+
+// Workbench toolbar listeners
+for (const btn of elWbHeadingGroup.querySelectorAll('[data-deg]')) {
+  btn.addEventListener('click', () => {
+    wbState.spin = false;
+    wbState.headingDeg = Number(btn.dataset.deg);
+    updateWorkbenchUI();
+    drawWorkbenchFrame();
+  });
+}
+
+elWbBtnSpin.addEventListener('click', () => {
+  wbState.spin = !wbState.spin;
+  updateWorkbenchUI();
+});
+
+for (const btn of elWbZoomGroup.querySelectorAll('[data-zoom]')) {
+  btn.addEventListener('click', () => {
+    const nextZoom = Number(btn.dataset.zoom);
+    const ratio = nextZoom / Math.max(0.1, wbState.zoom);
+    wbState.zoom = nextZoom;
+    if (nextZoom <= 1.01) {
+      wbState.panX = 0;
+      wbState.panY = 0;
+    } else {
+      wbState.panX *= ratio;
+      wbState.panY *= ratio;
+    }
+    updateWorkbenchUI();
+    drawWorkbenchFrame();
+  });
+}
+
+// Interactive Workbench scroll-wheel zoom (0.6×..6×) & drag-to-pan (double-click resets)
+canvasWorkbench.style.cursor = 'grab';
+canvasWorkbench.addEventListener(
+  'wheel',
+  (e) => {
+    if (viewMode !== 'workbench') return;
+    e.preventDefault();
+    const rect = canvasWorkbench.getBoundingClientRect();
+    const mx = e.clientX - rect.left - rect.width * 0.5;
+    const my = e.clientY - rect.top - rect.height * 0.585;
+    const prevZoom = wbState.zoom;
+    const factor = Math.exp(-e.deltaY * 0.0022);
+    const nextZoom = Math.max(0.6, Math.min(6.0, prevZoom * factor));
+    const ratio = nextZoom / prevZoom;
+    wbState.panX = mx - (mx - wbState.panX) * ratio;
+    wbState.panY = my - (my - wbState.panY) * ratio;
+    wbState.zoom = nextZoom;
+    updateWorkbenchUI();
+    drawWorkbenchFrame();
+  },
+  { passive: false }
+);
+canvasWorkbench.addEventListener('pointerdown', (e) => {
+  if (viewMode !== 'workbench' || e.button !== 0) return;
+  wbState.dragging = true;
+  wbState.lastClientX = e.clientX;
+  wbState.lastClientY = e.clientY;
+  canvasWorkbench.style.cursor = 'grabbing';
+  canvasWorkbench.setPointerCapture?.(e.pointerId);
+});
+canvasWorkbench.addEventListener('pointermove', (e) => {
+  if (!wbState.dragging) return;
+  wbState.panX += e.clientX - wbState.lastClientX;
+  wbState.panY += e.clientY - wbState.lastClientY;
+  wbState.lastClientX = e.clientX;
+  wbState.lastClientY = e.clientY;
+  drawWorkbenchFrame();
+});
+const endWbDrag = () => {
+  if (!wbState.dragging) return;
+  wbState.dragging = false;
+  canvasWorkbench.style.cursor = 'grab';
+};
+canvasWorkbench.addEventListener('pointerup', endWbDrag);
+canvasWorkbench.addEventListener('pointercancel', endWbDrag);
+canvasWorkbench.addEventListener('dblclick', () => {
+  if (viewMode !== 'workbench') return;
+  wbState.zoom = 1;
+  wbState.panX = 0;
+  wbState.panY = 0;
+  updateWorkbenchUI();
+  drawWorkbenchFrame();
+});
+
+if (elWbBtnPixel) {
+  elWbBtnPixel.addEventListener('click', () => {
+    setPixelArt(!pixelArt);
+  });
+}
+
+if (elWbBtnLowPoly) {
+  elWbBtnLowPoly.addEventListener('click', () => {
+    setLowPoly3D(!lowPoly3D);
+  });
+}
+
+elWbBtnGrid.addEventListener('click', () => {
+  wbState.showGrid = !wbState.showGrid;
+  updateWorkbenchUI();
+  drawWorkbenchFrame();
+});
+
+elWbBtnGuides.addEventListener('click', () => {
+  wbState.showGuides = !wbState.showGuides;
+  updateWorkbenchUI();
+  drawWorkbenchFrame();
+});
+
+for (const chip of fixtureChips) {
+  chip.addEventListener('click', () => {
+    if (viewMode === 'workbench') setViewMode('illustrated');
+    loadSeed(chip.dataset.seed);
+  });
+}
+
+// Season, Weather & 365-Day Almanac bindings
+if (elBtnAlmanac) {
+  elBtnAlmanac.addEventListener('click', () => toggleAlmanac());
+}
+if (elDatePill) {
+  elDatePill.addEventListener('click', () => {
+    if (viewMode === 'plan' || viewMode === 'workbench') setViewMode('illustrated');
+    toggleAlmanac(true);
+  });
+}
+if (elBtnAlmClose) {
+  elBtnAlmClose.addEventListener('click', () => toggleAlmanac(false));
+}
+if (elBtnAlmToday) {
+  elBtnAlmToday.addEventListener('click', () => {
+    almanacState.playing = false;
+    const now = getTodayDayAndHour();
+    setAlmanacMoment(now.dayOfYear, now.hour, { openDrawer: true, syncUrl: true });
+    showToast(`Jumped to Today on ${currentParcel.title}`);
+  });
+}
+if (elBtnAlmPlay) {
+  elBtnAlmPlay.addEventListener('click', () => {
+    almanacState.playing = !almanacState.playing;
+    almanacState.lastPlayMs = 0;
+    almanacState.playAccum = 0;
+    if (almanacState.playing) {
+      almanacState.driven = true;
+    } else {
+      syncHash();
+    }
+    updateAlmanacReadout();
+  });
+}
+if (elAlmEvTabs) {
+  for (const tab of elAlmEvTabs.querySelectorAll('.alm-ev-tab')) {
+    tab.addEventListener('click', () => {
+      almanacState.eventFilter = tab.dataset.evFilter || 'all';
+      renderAlmanacEventsBar();
+      if (almanacGrid) almanacGrid.setEventFilter(almanacState.eventFilter);
+    });
+  }
+}
+if (elAlmHourSlider) {
+  elAlmHourSlider.addEventListener('input', () => {
+    const nextHour = Number(elAlmHourSlider.value);
+    if (Number.isFinite(nextHour)) {
+      setAlmanacMoment(almanacState.dayOfYear, nextHour, { openDrawer: true, syncUrl: true });
+    }
+  });
+}
+if (elEnvSeasonGroup) {
+  for (const btn of elEnvSeasonGroup.querySelectorAll('[data-season]')) {
+    btn.addEventListener('click', () => setSeason(btn.dataset.season));
+  }
+}
+if (elEnvWeatherGroup) {
+  for (const btn of elEnvWeatherGroup.querySelectorAll('[data-weather]')) {
+    btn.addEventListener('click', () => setWeather(btn.dataset.weather));
+  }
+}
+if (elWbSeasonGroup) {
+  for (const btn of elWbSeasonGroup.querySelectorAll('[data-season]')) {
+    btn.addEventListener('click', () => setSeason(btn.dataset.season));
+  }
+}
+
+// Interactive Illustrated Camera Zoom, Pan & Follow Farmer bindings
+if (elCamZoomGroup) {
+  for (const btn of elCamZoomGroup.querySelectorAll('[data-cam-zoom]')) {
+    btn.addEventListener('click', () => {
+      const z = Number(btn.dataset.camZoom);
+      if (z <= 1.01) {
+        resetCamera(false);
+      } else {
+        setCameraZoom(z);
+      }
+    });
+  }
+}
+
+if (elBtnCamFollow) {
+  elBtnCamFollow.addEventListener('click', () => {
+    camState.followFarmer = !camState.followFarmer;
+    if (camState.followFarmer) {
+      camState.targetZoom = Math.max(3.2, camState.targetZoom);
+    } else {
+      resetCamera(false);
+    }
+    updateCamUI();
+  });
+}
+
+canvasIllustrated.addEventListener(
+  'wheel',
+  (e) => {
+    if (viewMode !== 'illustrated' && viewMode !== 'split') return;
+    e.preventDefault();
+    // Ignore pure horizontal trackpad drift (deltaY === 0) so zoom never bounces!
+    if (Math.abs(e.deltaY) < 0.5) return;
+    camState.followFarmer = false;
+    const clampedDelta = Math.max(-90, Math.min(90, e.deltaY));
+    const factor = Math.exp(-clampedDelta * 0.0028);
+    const nextZoom = camState.targetZoom * factor;
+    if (nextZoom <= 1.02) {
+      resetCamera(false);
+    } else {
+      setCameraZoom(nextZoom, e.clientX, e.clientY);
+    }
+  },
+  { passive: false }
+);
+
+canvasIllustrated.addEventListener('dblclick', (e) => {
+  if (viewMode !== 'illustrated' && viewMode !== 'split') return;
+  if (camState.targetZoom > 1.35) {
+    resetCamera(false);
+  } else {
+    camState.followFarmer = false;
+    setCameraZoom(2.8, e.clientX, e.clientY);
+  }
+});
+
+canvasIllustrated.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || camState.targetZoom <= 1.02) return;
+  camState.dragging = true;
+  camState.followFarmer = false;
+  camState.lastClientX = e.clientX;
+  camState.lastClientY = e.clientY;
+  canvasIllustrated.setPointerCapture(e.pointerId);
+  updateCamUI();
+});
+
+canvasIllustrated.addEventListener('pointermove', (e) => {
+  if (!camState.dragging || !currentParcel) return;
+  const dx = e.clientX - camState.lastClientX;
+  const dy = e.clientY - camState.lastClientY;
+  camState.lastClientX = e.clientX;
+  camState.lastClientY = e.clientY;
+  const cssW = canvasIllustrated.clientWidth || 1200;
+  const cssH = canvasIllustrated.clientHeight || 675;
+  const curVp = createIllustratedViewport(
+    currentParcel.bounds,
+    cssW,
+    cssH,
+    camState.zoom,
+    camState.panU,
+    camState.panV
+  );
+  const c = clampCameraPan(
+    camState.targetZoom,
+    camState.targetPanU - dx / curVp.scale,
+    camState.targetPanV - dy / curVp.scale
+  );
+  camState.targetPanU = c.panU;
+  camState.targetPanV = c.panV;
+});
+
+const endPan = () => {
+  if (!camState.dragging) return;
+  camState.dragging = false;
+  updateCamUI();
+};
+canvasIllustrated.addEventListener('pointerup', endPan);
+canvasIllustrated.addEventListener('pointercancel', endPan);
+
+window.addEventListener('resize', () => {
+  drawStaticPlan();
+  drawIllustratedFrame();
+  drawWorkbenchFrame();
+  if (almanacGrid && almanacState.open) {
+    almanacGrid.render();
+    updateAlmanacReadout();
+  }
+});
+
+// Expose helper for debugging / inspection
+window.__ATLAS__ = {
+  getParcel: () => currentParcel,
+  getAlmanac: () => currentAlmanac,
+  getTraits: () => extractParcelTraits(currentParcel, lighting, season, weather),
+  loadSeed,
+  setLighting,
+  setSeason,
+  setWeather,
+  setPixelArt,
+  toggleAlmanac,
+  setAlmanacMoment,
+  setViewMode,
+  setShowTraits,
+  selectWorkbenchAsset,
+  exportClean4K: () => exportClean4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
+  exportCollectorPrint4K: () => exportCollectorPrint4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
+};
+
+buildWorkbenchCatalog();
+preloadAssetSprites(() => {
+  loadSeed(currentSeed);
+  requestAnimationFrame(tick);
+});

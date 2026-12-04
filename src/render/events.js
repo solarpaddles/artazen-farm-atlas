@@ -1,0 +1,3267 @@
+import { cameraDepth } from '../core/camera.js';
+import { lerp, localToWorld2D } from '../core/geometry.js';
+import { createRng } from '../core/prng.js';
+import { isPointInWater } from '../generator/validate.js';
+import { evaluateDuckState } from './fauna.js';
+
+/**
+ * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
+ *
+ * All 7 Almanac Rare Events render cleanly in both Illustrated & Pixel Art modes,
+ * depth-sort naturally with structures/trees/bridges, and reuse real parcel paths,
+ * creek geometry, and cottage landmarks so nothing ever collides or walks on water.
+ */
+
+function sampleRoute(pts, distTarget, forward) {
+  if (!pts || pts.length === 0) return { pos: [0, 0, 0], facing: 1, isBridge: false };
+  if (pts.length === 1) {
+    const p = pts[0];
+    return { pos: [p[0], p[1], p[2] || 0], facing: 1, isBridge: !!(p[3] || (p[2] || 0) > 0.14) };
+  }
+  const segLens = [];
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(d);
+    totalDist += d;
+  }
+  let rem = Math.max(0, Math.min(totalDist, distTarget));
+  let idx = 0;
+  while (idx < segLens.length - 1 && rem > segLens[idx]) {
+    rem -= segLens[idx];
+    idx++;
+  }
+  const len = segLens[idx] || 1;
+  const f = Math.max(0, Math.min(1, rem / len));
+  const a = pts[idx];
+  const b = pts[idx + 1];
+  const x = lerp(a[0], b[0], f);
+  const y = lerp(a[1], b[1], f);
+  const z = lerp(a[2] || 0, b[2] || 0, f);
+  const dx = forward ? b[0] - a[0] : a[0] - b[0];
+  const dy = forward ? b[1] - a[1] : a[1] - b[1];
+  const screenDx = 0.866 * dx - 0.5 * dy;
+  const facing = screenDx >= -0.02 ? 1 : -1;
+  const isBridge = !!(a[3] || b[3] || z > 0.14);
+  return { pos: [x, y, z], facing, isBridge, totalDist };
+}
+
+function evaluateVisitorAlongRoad(parcel, timeSec, { speed = 1.05, phase = 0.25, trailBehind = 0 } = {}) {
+  const mainFarmer = parcel.farmers?.[0];
+  // Reverse steward's road so the visitor arrives from the outer gate across the bridge toward the cottage!
+  const rawPts = mainFarmer?.waypoints?.length >= 2 ? [...mainFarmer.waypoints].reverse() : [[0, 0, 0]];
+  // Trim the last doorway step so visitors politely pause in the front yard instead of walking inside
+  const pts = rawPts.length > 2 ? rawPts.slice(0, rawPts.length - 1) : rawPts;
+
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    totalDist += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  }
+  const legSec = Math.max(4.0, totalDist / speed);
+  const dwell = 3.2;
+  const cycle = legSec + dwell + legSec + dwell;
+  const t = (((timeSec + phase * cycle) % cycle) + cycle) % cycle;
+
+  let dist = 0;
+  let forward = true;
+  let walking = true;
+
+  if (t < legSec) {
+    dist = (t / legSec) * totalDist;
+    forward = true;
+  } else if (t < legSec + dwell) {
+    dist = totalDist;
+    forward = true;
+    walking = false;
+  } else if (t < legSec * 2 + dwell) {
+    dist = (1 - (t - legSec - dwell) / legSec) * totalDist;
+    forward = false;
+  } else {
+    dist = 0;
+    forward = false;
+    walking = false;
+  }
+
+  // Optional trailing companion (e.g. Pack Pony trotting politely 1.55m behind the Peddler!)
+  if (trailBehind > 0) {
+    dist = forward ? Math.max(0, dist - trailBehind) : Math.min(totalDist, dist + trailBehind);
+  }
+  const sampled = sampleRoute(pts, dist, forward);
+  return {
+    ...sampled,
+    walking,
+    walkCycle: walking ? timeSec * 5.6 : 0,
+  };
+}
+
+function findDryMeadowClearing(parcel, seedTag, preferredSide = 1) {
+  const rng = createRng(`${parcel.seed}:event-spot:${seedTag}`);
+  const b = parcel.bounds;
+  const blockers = [];
+  for (const obj of parcel.objects) {
+    if (obj.assetId === 'wildflowers') continue;
+    const r =
+      obj.assetId.startsWith('cottage') || obj.assetId.startsWith('barn') || obj.assetId.startsWith('watermill')
+        ? 5.6
+        : obj.assetId.startsWith('greenhouse')
+        ? 4.6
+        : obj.assetId.startsWith('tree_')
+        ? 2.8
+        : obj.assetId.startsWith('bed_') || obj.assetId.startsWith('patch_') || obj.assetId.startsWith('trellis_')
+        ? 3.2
+        : 2.0;
+    blockers.push([obj.position[0], obj.position[1], r]);
+  }
+  for (const area of parcel.farmAreas || []) {
+    blockers.push([area.center[0], area.center[1], Math.max(area.w, area.d) * 0.56]);
+  }
+
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const x =
+      attempt < 50
+        ? rng.range(preferredSide > 0 ? 4 : b.minX + 6, preferredSide > 0 ? b.maxX - 6 : -4)
+        : rng.range(b.minX + 6, b.maxX - 6);
+    const y = rng.range(b.minY + 5, b.maxY - 5);
+    if (isPointInWater(parcel.creek, [x, y], 2.4)) continue;
+    let clear = true;
+    for (const [bx, by, br] of blockers) {
+      if (Math.hypot(x - bx, y - by) < br) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return [x, y];
+  }
+  return [preferredSide * 10, 6];
+}
+
+// ==================== PURE-CODE SPECIAL GUEST & RARE WILDLIFE SPRITES ====================
+
+/**
+ * Traveling Storybook Peddler in emerald feathered beret, burgundy patchwork cloak & ribboned pack!
+ */
+export function drawTravelingPeddler(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true, night = false } = opts;
+  const s = unit * 0.78;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.14 : Math.sin(walkCycle * 0.5) * s * 0.03;
+  const stride = walking ? Math.sin(walkCycle) * s * 0.22 : 0;
+  const ink = pal.ink;
+  const lw = Math.max(1.0, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Ground shadow
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.44, s * 0.19, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Sturdy traveling boots
+  ctx.fillStyle = '#4a3022';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.12 - stride * 0.5, -s * 0.05, s * 0.13, s * 0.08, 0, 0, Math.PI * 2);
+  ctx.ellipse(s * 0.14 + stride * 0.5, -s * 0.05, s * 0.13, s * 0.08, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Overstuffed colorful merchant pack behind shoulders (rolled blanket + hanging brass trinket!)
+  ctx.fillStyle = '#8b5732';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.54, -s * 1.15, s * 0.36, s * 0.62, s * 0.1);
+  ctx.fill();
+  ctx.stroke();
+  // Rolled turquoise blanket strapped atop pack
+  ctx.fillStyle = '#3ca3a0';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.58, -s * 1.28, s * 0.42, s * 0.19, s * 0.09);
+  ctx.fill();
+  ctx.stroke();
+  // Tiny gleaming brass bell / trinket on pack
+  ctx.fillStyle = '#f5c742';
+  ctx.beginPath();
+  ctx.arc(-s * 0.44, -s * 0.62, s * 0.075, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Burgundy patchwork merchant cloak
+  ctx.fillStyle = night ? '#6e283b' : '#9c324a';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.30, -s * 0.18);
+  ctx.lineTo(-s * 0.24, -s * 1.02);
+  ctx.lineTo(s * 0.25, -s * 1.02);
+  ctx.lineTo(s * 0.32, -s * 0.18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Golden sash & waistcoat trim
+  ctx.fillStyle = '#e8b648';
+  ctx.fillRect(-s * 0.09, -s * 0.96, s * 0.18, s * 0.72);
+  ctx.strokeRect(-s * 0.09, -s * 0.96, s * 0.18, s * 0.72);
+
+  // Walking staff in front hand
+  ctx.strokeStyle = '#6b4528';
+  ctx.lineWidth = lw * 1.35;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.34, -s * 1.28);
+  ctx.lineTo(s * 0.42 + stride * 0.35, -s * 0.02);
+  ctx.stroke();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+
+  // Cheerful rosy face
+  ctx.fillStyle = '#f5cfa8';
+  ctx.beginPath();
+  ctx.arc(s * 0.04, -s * 1.24, s * 0.23, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Crisp eye + rosy cheek
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.14, -s * 1.25, s * 0.04, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(232, 110, 110, 0.55)';
+  ctx.beginPath();
+  ctx.arc(s * 0.11, -s * 1.18, s * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Emerald velvet peddler beret + jaunty golden plume feather!
+  ctx.fillStyle = '#247552';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.02, -s * 1.44, s * 0.33, s * 0.15, -0.18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Plume feather curving boldly upward
+  ctx.fillStyle = '#ffd55a';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.10, -s * 1.52);
+  ctx.quadraticCurveTo(-s * 0.36, -s * 1.94, -s * 0.06, -s * 1.96);
+  ctx.quadraticCurveTo(-s * 0.12, -s * 1.72, -s * 0.02, -s * 1.54);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Cute Dappled Pack Pony with scarlet woven saddle-blanket & pannier baskets!
+ */
+export function drawPackPony(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true, night = false } = opts;
+  const s = unit * 0.72;
+  const trot = walking ? Math.sin(walkCycle) * s * 0.16 : 0;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.09 : 0;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.62, s * 0.24, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Animated trotting legs
+  ctx.fillStyle = night ? '#8a7a6a' : '#ccbba4';
+  const legs = [
+    [-s * 0.34 - trot * 0.5, -s * 0.38],
+    [-s * 0.18 + trot * 0.5, -s * 0.38],
+    [s * 0.22 - trot * 0.5, -s * 0.38],
+    [s * 0.38 + trot * 0.5, -s * 0.38],
+  ];
+  for (const [lx, ly] of legs) {
+    ctx.beginPath();
+    ctx.roundRect(lx - s * 0.06, ly, s * 0.12, s * 0.38, s * 0.04);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Flowing chestnut tail
+  ctx.fillStyle = '#734224';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.48, -s * 0.72);
+  ctx.quadraticCurveTo(-s * 0.76, -s * 0.62, -s * 0.68, -s * 0.28);
+  ctx.quadraticCurveTo(-s * 0.54, -s * 0.40, -s * 0.44, -s * 0.60);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm cream-dappled body
+  ctx.fillStyle = night ? '#b0a292' : '#efe3ce';
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.62, s * 0.52, s * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Scarlet woven blanket & cedar pannier saddlebag
+  ctx.fillStyle = '#c83b36';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.24, -s * 0.90, s * 0.44, s * 0.36, s * 0.07);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#d99e48';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.14, -s * 0.78, s * 0.26, s * 0.24, s * 0.05);
+  ctx.fill();
+  ctx.stroke();
+
+  // Graceful neck + chestnut mane + cute head
+  ctx.fillStyle = night ? '#b0a292' : '#efe3ce';
+  ctx.beginPath();
+  ctx.moveTo(s * 0.28, -s * 0.72);
+  ctx.lineTo(s * 0.44, -s * 1.12);
+  ctx.lineTo(s * 0.64, -s * 1.04);
+  ctx.lineTo(s * 0.48, -s * 0.58);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.ellipse(s * 0.64, -s * 1.06, s * 0.22, s * 0.15, 0.28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Pointed pony ears & chestnut forelock
+  ctx.fillStyle = '#734224';
+  ctx.beginPath();
+  ctx.moveTo(s * 0.40, -s * 1.14);
+  ctx.lineTo(s * 0.48, -s * 1.32);
+  ctx.lineTo(s * 0.56, -s * 1.14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.68, -s * 1.08, s * 0.038, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Festival Lute Bard (Blossom Lantern Festival) with feathered cap, emerald tunic & floating music notes!
+ */
+export function drawLuteBard(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true, timeSec = 0 } = opts;
+  const s = unit * 0.76;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.13 : Math.sin(timeSec * 3) * s * 0.04;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.40, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Forest-green minstrel tunic
+  ctx.fillStyle = '#2d8a5e';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.25, -s * 0.98, s * 0.50, s * 0.80, s * 0.12);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cream collar & crimson sash
+  ctx.fillStyle = '#f59bb5';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.24, -s * 0.96);
+  ctx.lineTo(s * 0.24, -s * 0.44);
+  ctx.lineTo(s * 0.24, -s * 0.30);
+  ctx.lineTo(-s * 0.24, -s * 0.82);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Wooden lute held across chest
+  ctx.fillStyle = '#d99345';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.08, -s * 0.56, s * 0.22, s * 0.17, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = '#6e401d';
+  ctx.lineWidth = lw * 1.3;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.22, -s * 0.66);
+  ctx.lineTo(s * 0.48, -s * 0.86);
+  ctx.stroke();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+
+  // Head & feathered robin cap
+  ctx.fillStyle = '#f6d2ae';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.20, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#206b47';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.26, -s * 1.32);
+  ctx.lineTo(s * 0.28, -s * 1.32);
+  ctx.lineTo(-s * 0.06, -s * 1.60);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Pink blossom feather
+  ctx.fillStyle = '#ff9ec0';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.22, -s * 1.54, s * 0.16, s * 0.07, -0.55, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Cheerful floating golden music notes drifting gently up!
+  for (let i = 0; i < 2; i++) {
+    const cyc = (timeSec * 0.55 + i * 0.5) % 1;
+    const nx = facing * (s * 0.35 + Math.sin(timeSec * 3 + i * 2) * s * 0.16);
+    const ny = -s * 1.15 - cyc * s * 0.95;
+    ctx.globalAlpha = Math.sin(cyc * Math.PI);
+    ctx.fillStyle = '#ffe375';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.7, lw * 0.65);
+    ctx.beginPath();
+    ctx.arc(nx, ny, s * 0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(nx + s * 0.07, ny);
+    ctx.lineTo(nx + s * 0.07, ny - s * 0.24);
+    ctx.lineTo(nx + s * 0.20, ny - s * 0.18);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Village Pie Baker (Harvest Moon Feast) carrying a steaming golden lattice pie!
+ */
+export function drawPieBaker(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true, timeSec = 0 } = opts;
+  const s = unit * 0.76;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.12 : 0;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Cozy cinnamon apron dress + cream baker blouse
+  ctx.fillStyle = '#b54c2a';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.26, -s * 0.96, s * 0.52, s * 0.80, s * 0.14);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#fff5e4';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.16, -s * 0.88, s * 0.34, s * 0.66, s * 0.08);
+  ctx.fill();
+  ctx.stroke();
+
+  // Golden lattice pie held proudly in front!
+  ctx.fillStyle = '#e8a23c';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.36, -s * 0.62, s * 0.24, s * 0.12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Little wisps of cozy pie steam
+  ctx.strokeStyle = 'rgba(255, 250, 235, 0.8)';
+  ctx.lineWidth = lw * 0.75;
+  for (let i = 0; i < 2; i++) {
+    const wy = -s * 0.78 - ((timeSec * 0.7 + i * 0.5) % 1) * s * 0.35;
+    ctx.beginPath();
+    ctx.moveTo(s * (0.30 + i * 0.12), wy);
+    ctx.quadraticCurveTo(s * (0.35 + i * 0.12), wy - s * 0.09, s * (0.29 + i * 0.12), wy - s * 0.18);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+
+  // Head + puffy white baker toque!
+  ctx.fillStyle = '#f6cfa9';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.18, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#fcf8f0';
+  ctx.beginPath();
+  ctx.arc(-s * 0.08, -s * 1.44, s * 0.15, 0, Math.PI * 2);
+  ctx.arc(s * 0.10, -s * 1.46, s * 0.16, 0, Math.PI * 2);
+  ctx.arc(s * 0.02, -s * 1.54, s * 0.16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Wandering Stargazer in star-speckled midnight-indigo cloak, scholar cap & glowing brass astrolabe!
+ */
+export function drawStargazer(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true } = opts;
+  const s = unit * 0.78;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.12 : 0;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.44, s * 0.19, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Flowing star-speckled indigo scholar cloak
+  ctx.fillStyle = '#2b346e';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.34, -s * 0.08);
+  ctx.lineTo(-s * 0.22, -s * 1.04);
+  ctx.lineTo(s * 0.24, -s * 1.04);
+  ctx.lineTo(s * 0.36, -s * 0.08);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Golden star embroidery specks along cloak hem
+  ctx.fillStyle = '#ffe078';
+  for (const [gx, gy] of [[-0.14, -0.34], [0.08, -0.26], [-0.04, -0.58], [0.16, -0.48]]) {
+    ctx.beginPath();
+    ctx.arc(gx * s, gy * s, s * 0.042, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Glowing brass astrolabe / star-lantern held ahead
+  ctx.fillStyle = '#ffdf70';
+  ctx.beginPath();
+  ctx.arc(s * 0.40, -s * 0.72, s * 0.14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = '#d99e26';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.40, -s * 0.72, s * 0.20, s * 0.08, 0.4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = ink;
+
+  // Face & tall pointed starry astronomer hat!
+  ctx.fillStyle = '#f2cca6';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.22, s * 0.21, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#252d63';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.02, -s * 1.38, s * 0.38, s * 0.11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.22, -s * 1.38);
+  ctx.lineTo(s * 0.24, -s * 1.38);
+  ctx.lineTo(-s * 0.06, -s * 1.94);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Gold crescent trim on hat
+  ctx.fillStyle = '#ffe078';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.56, s * 0.065, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Majestic Woodland White Stag with gilded branching antlers!
+ */
+export function drawWhiteStag(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, timeSec = 0, snowy = false, night = false } = opts;
+  const s = unit * 0.92;
+  const headLift = Math.sin(timeSec * 0.85) * s * 0.08;
+  const ink = pal.ink;
+  const lw = Math.max(1.0, s * 0.075);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Soft noble shadow
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.70, s * 0.26, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const coat = night ? '#d4e2f0' : '#f8fafc';
+  const coatShade = night ? '#a6bdd4' : '#dce6f0';
+
+  // Slender noble legs
+  ctx.fillStyle = coatShade;
+  for (const lx of [-s * 0.38, -s * 0.22, s * 0.22, s * 0.38]) {
+    ctx.beginPath();
+    ctx.roundRect(lx - s * 0.045, -s * 0.56, s * 0.09, s * 0.58, s * 0.03);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Luminous ivory-white stag body
+  ctx.fillStyle = coat;
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.74, s * 0.54, s * 0.28, -0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Fluffy white tail
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.54, -s * 0.80, s * 0.11, s * 0.08, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Tall proud neck & noble head
+  ctx.beginPath();
+  ctx.moveTo(s * 0.28, -s * 0.80);
+  ctx.lineTo(s * 0.44, -s * 1.38 + headLift);
+  ctx.lineTo(s * 0.62, -s * 1.30 + headLift);
+  ctx.lineTo(s * 0.48, -s * 0.68);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.ellipse(s * 0.62, -s * 1.36 + headLift, s * 0.22, s * 0.13, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Crisp dark eye & muzzle
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.66, -s * 1.38 + headLift, s * 0.036, 0, Math.PI * 2);
+  ctx.arc(s * 0.82, -s * 1.32 + headLift, s * 0.038, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Gilded branching stag antlers!
+  ctx.strokeStyle = '#e5b84b';
+  ctx.lineWidth = Math.max(1.6, lw * 1.35);
+  const ax = s * 0.50;
+  const ay = -s * 1.46 + headLift;
+  for (const dir of [-1, 1]) {
+    const ox = dir * s * 0.08;
+    ctx.beginPath();
+    ctx.moveTo(ax + ox, ay);
+    ctx.quadraticCurveTo(ax + ox - s * 0.14, ay - s * 0.28, ax + ox - s * 0.02, ay - s * 0.54);
+    ctx.moveTo(ax + ox - s * 0.08, ay - s * 0.24);
+    ctx.lineTo(ax + ox + s * 0.16, ay - s * 0.36);
+    ctx.moveTo(ax + ox - s * 0.06, ay - s * 0.40);
+    ctx.lineTo(ax + ox - s * 0.24, ay - s * 0.50);
+    ctx.stroke();
+  }
+
+  // Soft misty breath puff in crisp winter air
+  if (snowy) {
+    const cyc = (timeSec * 0.45) % 1;
+    if (cyc < 0.55) {
+      const f = cyc / 0.55;
+      ctx.fillStyle = `rgba(240, 250, 255, ${(1 - f) * 0.58})`;
+      ctx.beginPath();
+      ctx.arc(s * 0.88 + f * s * 0.26, -s * 1.30 + headLift - f * s * 0.12, s * (0.06 + f * 0.09), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Playful Woodland Red Fox with pointed ears & fluffy white-tipped tail!
+ */
+export function drawRedFox(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, timeSec = 0, phase = 0, night = false } = opts;
+  const s = unit * 0.52;
+  const wag = Math.sin(timeSec * 4.2 + phase) * 0.18;
+  const hop = Math.abs(Math.sin(timeSec * 2.4 + phase)) * s * 0.06;
+  const ink = pal.ink;
+  const lw = Math.max(0.85, s * 0.11);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.55, s * 0.22, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -hop);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Fluffy russet tail with bright cream tip
+  ctx.save();
+  ctx.translate(-s * 0.36, -s * 0.36);
+  ctx.rotate(wag);
+  ctx.fillStyle = night ? '#b54c24' : '#e05d28';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.28, -s * 0.04, s * 0.36, s * 0.16, -0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#fff6eb';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.52, -s * 0.10, s * 0.14, s * 0.11, -0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Dark fox socks/paws
+  ctx.fillStyle = '#2c2220';
+  for (const lx of [-s * 0.22, s * 0.22]) {
+    ctx.beginPath();
+    ctx.roundRect(lx - s * 0.06, -s * 0.26, s * 0.12, s * 0.28, s * 0.04);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Vivid russet body + cream chest
+  ctx.fillStyle = night ? '#b54c24' : '#e05d28';
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.38, s * 0.42, s * 0.22, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#fff3e2';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.22, -s * 0.36, s * 0.16, s * 0.14, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharp triangular fox head & pointed ears
+  ctx.fillStyle = night ? '#b54c24' : '#e05d28';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.42, -s * 0.62, s * 0.22, s * 0.16, 0.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  for (const ex of [s * 0.28, s * 0.44]) {
+    ctx.beginPath();
+    ctx.moveTo(ex - s * 0.07, -s * 0.72);
+    ctx.lineTo(ex, -s * 0.96);
+    ctx.lineTo(ex + s * 0.08, -s * 0.72);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.50, -s * 0.64, s * 0.04, 0, Math.PI * 2);
+  ctx.arc(s * 0.64, -s * 0.58, s * 0.045, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Graceful Snowy Creek Swan (Midsummer Firefly Gala) gliding on the water!
+ */
+export function drawSnowySwan(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, timeSec = 0, phase = 0, night = false } = opts;
+  const s = unit * 0.56;
+  const bob = Math.sin(timeSec * 2.6 + phase) * s * 0.07;
+  const ink = pal.ink;
+  const lw = Math.max(0.9, s * 0.10);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Soft water ripple wake
+  ctx.strokeStyle = night ? 'rgba(180, 224, 244, 0.45)' : 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = Math.max(1.0, s * 0.09);
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.05, s * 0.66, s * 0.24, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Plump feathered snowy body + raised folded wing
+  ctx.fillStyle = night ? '#ddeaf5' : '#ffffff';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.04, -s * 0.14, s * 0.44, s * 0.22, -0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.12, -s * 0.24, s * 0.30, s * 0.14, -0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Elegant S-curved swan neck & head
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 2.5;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.26, -s * 0.18);
+  ctx.bezierCurveTo(s * 0.42, -s * 0.36, s * 0.16, -s * 0.64, s * 0.36, -s * 0.72);
+  ctx.stroke();
+  ctx.strokeStyle = night ? '#ddeaf5' : '#ffffff';
+  ctx.lineWidth = lw * 1.45;
+  ctx.stroke();
+
+  // Head + warm orange bill
+  ctx.fillStyle = night ? '#ddeaf5' : '#ffffff';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(s * 0.38, -s * 0.72, s * 0.11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f28c28';
+  ctx.beginPath();
+  ctx.moveTo(s * 0.46, -s * 0.74);
+  ctx.lineTo(s * 0.62, -s * 0.68);
+  ctx.lineTo(s * 0.46, -s * 0.64);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Cheerful Winter Starlight Snowman with carrot nose, red wool scarf & jaunty top hat!
+ */
+export function drawSnowman(ctx, sx, sy, unit, pal, night = false) {
+  const s = unit * 0.85;
+  const ink = pal.ink;
+  const lw = Math.max(1.0, s * 0.08);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.48, s * 0.22, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+  const snowCol = night ? '#d0e4f5' : '#f7fbff';
+
+  // Twig arms
+  ctx.strokeStyle = '#5c3c24';
+  ctx.lineWidth = lw * 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.26, -s * 0.76);
+  ctx.lineTo(-s * 0.58, -s * 0.96);
+  ctx.moveTo(s * 0.26, -s * 0.76);
+  ctx.lineTo(s * 0.58, -s * 0.94);
+  ctx.stroke();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.fillStyle = snowCol;
+  // Bottom, middle, and head snowballs
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.30, s * 0.38, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.76, s * 0.28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cozy crimson wool scarf wrapped around neck + fluttering tail
+  ctx.fillStyle = '#d43535';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.24, -s * 1.02, s * 0.48, s * 0.13, s * 0.06);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(s * 0.08, -s * 0.96, s * 0.13, s * 0.34, s * 0.05);
+  ctx.fill();
+  ctx.stroke();
+
+  // Head
+  ctx.fillStyle = snowCol;
+  ctx.beginPath();
+  ctx.arc(0, -s * 1.18, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Coal buttons & eyes
+  ctx.fillStyle = '#1b2228';
+  for (const [cx, cy, cr] of [
+    [-0.08, -1.22, 0.035],
+    [0.08, -1.22, 0.035],
+    [0, -0.78, 0.04],
+    [0, -0.62, 0.04],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(cx * s, cy * s, cr * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Bright carrot nose!
+  ctx.fillStyle = '#f27c24';
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 1.18);
+  ctx.lineTo(s * 0.24, -s * 1.13);
+  ctx.lineTo(0, -s * 1.10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Jaunty black top hat with festive red ribbon
+  ctx.fillStyle = '#222833';
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 1.38, s * 0.30, s * 0.08, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.18, -s * 1.70, s * 0.36, s * 0.32, s * 0.04);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#d43535';
+  ctx.fillRect(-s * 0.18, -s * 1.46, s * 0.36, s * 0.07);
+
+  ctx.restore();
+}
+
+/**
+ * Glowing Carved Harvest Moon Jack-o'-Lantern Pumpkin!
+ */
+export function drawJackOLantern(ctx, sx, sy, unit, pal, timeSec = 0, phase = 0) {
+  const s = unit * 0.48;
+  const flicker = 0.85 + 0.15 * Math.sin(timeSec * 9.5 + phase * 3);
+  const ink = pal.ink;
+  const lw = Math.max(0.85, s * 0.12);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.44, s * 0.19, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  // Plump carved orange pumpkin
+  ctx.fillStyle = '#e86f1c';
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.26, s * 0.42, s * 0.32, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Twisted green stem
+  ctx.fillStyle = '#3b6e2e';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.07, -s * 0.68, s * 0.14, s * 0.18, s * 0.04);
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm glowing carved eyes & smile!
+  ctx.fillStyle = `rgba(255, 232, 118, ${flicker})`;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.18, -s * 0.34);
+  ctx.lineTo(-s * 0.06, -s * 0.34);
+  ctx.lineTo(-s * 0.12, -s * 0.46);
+  ctx.closePath();
+  ctx.moveTo(s * 0.06, -s * 0.34);
+  ctx.lineTo(s * 0.18, -s * 0.34);
+  ctx.lineTo(s * 0.12, -s * 0.46);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.22, s * 0.18, 0.15, Math.PI - 0.15);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Village Bell-Ringer (New Year's Dawn) in midnight-navy coat & ringing brass bell!
+ */
+export function drawBellRinger(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true, timeSec = 0 } = opts;
+  const s = unit * 0.78;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.12 : 0;
+  const ring = Math.sin(timeSec * 8.5) * 0.35;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Navy wool coat + gold scarf
+  ctx.fillStyle = '#25395c';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.27, -s * 0.98, s * 0.54, s * 0.84, s * 0.12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f2c44e';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.22, -s * 1.02, s * 0.44, s * 0.14, s * 0.06);
+  ctx.fill();
+  ctx.stroke();
+
+  // Swinging gleaming brass handbell!
+  ctx.save();
+  ctx.translate(s * 0.36, -s * 0.78);
+  ctx.rotate(ring);
+  ctx.fillStyle = '#ffd55a';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.08, 0);
+  ctx.lineTo(s * 0.08, 0);
+  ctx.lineTo(s * 0.16, s * 0.24);
+  ctx.lineTo(-s * 0.16, s * 0.24);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Head + festive tricorne cap
+  ctx.fillStyle = '#f5cfa8';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.20, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#1b2b47';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.02, -s * 1.39, s * 0.34, s * 0.11, -0.08, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffd55a';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.44, s * 0.07, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Tall Painted Storybook Maypole with crown wreath & fluttering pastel ribbons!
+ */
+export function drawMaypole(ctx, sx, sy, unit, pal, timeSec = 0) {
+  const s = unit * 0.95;
+  const ink = pal.ink;
+  const lw = Math.max(1.0, s * 0.075);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.65, s * 0.26, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tall birch pole with spiral pastel stripes
+  ctx.fillStyle = '#f8f0df';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.09, -s * 2.55, s * 0.18, s * 2.60, s * 0.05);
+  ctx.fill();
+  ctx.stroke();
+
+  // 6 Fluttering pastel satin ribbons streaming from the crown wreath!
+  const ribbonColors = ['#ff85a2', '#ffd166', '#67c8a6', '#8ecae6', '#c89bff', '#ff9e7d'];
+  for (let i = 0; i < 6; i++) {
+    const dir = i % 2 === 0 ? -1 : 1;
+    const spread = (0.45 + (i % 3) * 0.34) * dir;
+    const wave = Math.sin(timeSec * 3.0 + i * 1.15) * s * 0.22;
+    ctx.strokeStyle = ribbonColors[i];
+    ctx.lineWidth = Math.max(2.0, s * 0.11);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 2.38);
+    ctx.quadraticCurveTo(
+      spread * s * 0.72 + wave,
+      -s * 1.55,
+      spread * s * 1.18 - wave * 0.45,
+      -s * 0.42 - (i % 3) * s * 0.16
+    );
+    ctx.stroke();
+  }
+
+  // Crown floral ring + blossoms atop the pole
+  ctx.strokeStyle = '#3c8c4c';
+  ctx.lineWidth = Math.max(2.4, s * 0.13);
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 2.38, s * 0.42, s * 0.16, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const crownFlowers = [
+    [-0.36, -2.38, '#ff7ca8'],
+    [0.36, -2.38, '#ffe066'],
+    [0, -2.52, '#ffffff'],
+    [-0.18, -2.26, '#8ecae6'],
+    [0.20, -2.26, '#ff9e7d'],
+  ];
+  for (const [fx, fy, col] of crownFlowers) {
+    ctx.fillStyle = col;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.65;
+    ctx.beginPath();
+    ctx.arc(fx * s, fy * s, s * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Shy Bobbing Halloween Bedsheet Ghost with rosy cheeks & translucent hem!
+ */
+export function drawBedsheetGhost(ctx, sx, sy, unit, pal, timeSec = 0, phase = 0) {
+  const s = unit * 0.74;
+  const floatY = Math.sin(timeSec * 2.6 + phase) * s * 0.16;
+  const swayX = Math.cos(timeSec * 1.4 + phase) * s * 0.10;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx + swayX, sy);
+
+  // Soft ghostly hover shadow
+  ctx.fillStyle = 'rgba(20, 16, 36, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.34, s * 0.14, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.translate(0, -s * 0.24 + floatY);
+  // Subtle eerie moonlight aura
+  const aura = ctx.createRadialGradient(0, -s * 0.56, 1, 0, -s * 0.56, s * 0.95);
+  aura.addColorStop(0, 'rgba(220, 232, 255, 0.32)');
+  aura.addColorStop(1, 'rgba(220, 232, 255, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.56, s * 0.95, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Classic storybook draped bedsheet silhouette with scalloped hem
+  ctx.fillStyle = 'rgba(246, 248, 255, 0.93)';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.34, -s * 0.08);
+  ctx.lineTo(-s * 0.30, -s * 0.78);
+  ctx.arc(0, -s * 0.78, s * 0.30, Math.PI, 0, false);
+  ctx.lineTo(s * 0.34, -s * 0.08);
+  ctx.quadraticCurveTo(s * 0.22, s * 0.04, s * 0.12, -s * 0.08);
+  ctx.quadraticCurveTo(0, s * 0.06, -s * 0.12, -s * 0.08);
+  ctx.quadraticCurveTo(-s * 0.22, s * 0.04, -s * 0.34, -s * 0.08);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Expressive oval eye cutouts + cute tiny "o" mouth
+  ctx.fillStyle = '#201930';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.10, -s * 0.76, s * 0.055, s * 0.075, 0, 0, Math.PI * 2);
+  ctx.ellipse(s * 0.10, -s * 0.76, s * 0.055, s * 0.075, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.60, s * 0.042, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Patchwork Straw-Hat Scarecrow (Scarecrow & Cider Fair) with perched blackbird!
+ */
+export function drawScarecrow(ctx, sx, sy, unit, pal, timeSec = 0) {
+  const s = unit * 0.84;
+  const sway = Math.sin(timeSec * 1.8) * 0.05;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.08);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.44, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.rotate(sway);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Wooden post & crossbar
+  ctx.fillStyle = '#734b2b';
+  ctx.fillRect(-s * 0.06, -s * 1.25, s * 0.12, s * 1.30);
+  ctx.strokeRect(-s * 0.06, -s * 1.25, s * 0.12, s * 1.30);
+  ctx.fillRect(-s * 0.62, -s * 1.02, s * 1.24, s * 0.11);
+  ctx.strokeRect(-s * 0.62, -s * 1.02, s * 1.24, s * 0.11);
+
+  // Tufted golden straw cuffs
+  ctx.fillStyle = '#f2c852';
+  for (const ex of [-s * 0.62, s * 0.62]) {
+    ctx.beginPath();
+    ctx.arc(ex, -s * 0.96, s * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Plaid patchwork autumn flannel coat
+  ctx.fillStyle = '#c4492b';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.30, -s * 1.08, s * 0.60, s * 0.68, s * 0.08);
+  ctx.fill();
+  ctx.stroke();
+  // Cute patched square
+  ctx.fillStyle = '#4e7d63';
+  ctx.fillRect(s * 0.05, -s * 0.72, s * 0.16, s * 0.18);
+  ctx.strokeRect(s * 0.05, -s * 0.72, s * 0.16, s * 0.18);
+
+  // Burlap stitched head
+  ctx.fillStyle = '#e4c287';
+  ctx.beginPath();
+  ctx.arc(0, -s * 1.28, s * 0.23, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(-s * 0.08, -s * 1.30, s * 0.035, 0, Math.PI * 2);
+  ctx.arc(s * 0.08, -s * 1.30, s * 0.035, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Wide floppy woven straw hat!
+  ctx.fillStyle = '#e5b84b';
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 1.46, s * 0.44, s * 0.12, -0.06, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.22, -s * 1.46);
+  ctx.lineTo(s * 0.22, -s * 1.46);
+  ctx.lineTo(s * 0.04, -s * 1.84);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Cozy Harvest Supper Doorstep Cider & Pie Feast Table!
+ */
+export function drawHarvestFeastTable(ctx, sx, sy, unit, pal, timeSec = 0) {
+  const s = unit * 0.86;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.08);
+  const flicker = 0.8 + 0.2 * Math.sin(timeSec * 8.2);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.76, s * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Sturdy cedar legs
+  ctx.fillStyle = '#704526';
+  ctx.fillRect(-s * 0.50, -s * 0.36, s * 0.11, s * 0.40);
+  ctx.strokeRect(-s * 0.50, -s * 0.36, s * 0.11, s * 0.40);
+  ctx.fillRect(s * 0.39, -s * 0.36, s * 0.11, s * 0.40);
+  ctx.strokeRect(s * 0.39, -s * 0.36, s * 0.11, s * 0.40);
+
+  // Cream & autumn-crimson draped tablecloth
+  ctx.fillStyle = '#fff5e4';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.62, -s * 0.56, s * 1.24, s * 0.32, s * 0.07);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#c84b31';
+  ctx.fillRect(-s * 0.60, -s * 0.56, s * 1.20, s * 0.11);
+
+  // Golden pie, cider jug & glowing table candle!
+  ctx.fillStyle = '#e89d38';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.24, -s * 0.60, s * 0.22, s * 0.10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#b55233';
+  ctx.beginPath();
+  ctx.roundRect(s * 0.16, -s * 0.80, s * 0.18, s * 0.24, s * 0.06);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#fff8dc';
+  ctx.fillRect(-s * 0.03, -s * 0.78, s * 0.07, s * 0.20);
+  ctx.fillStyle = `rgba(255, 224, 96, ${flicker})`;
+  ctx.beginPath();
+  ctx.arc(s * 0.005, -s * 0.84, s * 0.075, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Snow-Dusted Decorated Yuletide Holiday Pine Tree with twinkling ornaments & gold star!
+ */
+export function drawHolidayPineTree(ctx, sx, sy, unit, pal, timeSec = 0) {
+  const s = unit * 1.05;
+  const ink = pal.ink;
+  const lw = Math.max(1.0, s * 0.07);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.74, s * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Trunk & wrapped presents at the base!
+  ctx.fillStyle = '#633f24';
+  ctx.fillRect(-s * 0.11, -s * 0.32, s * 0.22, s * 0.36);
+  ctx.strokeRect(-s * 0.11, -s * 0.32, s * 0.22, s * 0.36);
+
+  // Cute wrapped gift boxes under the tree
+  ctx.fillStyle = '#d93d4a';
+  ctx.fillRect(-s * 0.42, -s * 0.22, s * 0.24, s * 0.22);
+  ctx.strokeRect(-s * 0.42, -s * 0.22, s * 0.24, s * 0.22);
+  ctx.fillStyle = '#ffd55a';
+  ctx.fillRect(-s * 0.32, -s * 0.22, s * 0.05, s * 0.22);
+
+  ctx.fillStyle = '#3c8c68';
+  ctx.fillRect(s * 0.18, -s * 0.18, s * 0.22, s * 0.18);
+  ctx.strokeRect(s * 0.18, -s * 0.18, s * 0.22, s * 0.18);
+  ctx.fillStyle = '#ff7280';
+  ctx.fillRect(s * 0.27, -s * 0.18, s * 0.045, s * 0.18);
+
+  // 3 lush evergreen bough tiers with frost tips
+  const tiers = [
+    { y0: -0.24, y1: -1.16, w: 0.72 },
+    { y0: -0.78, y1: -1.68, w: 0.56 },
+    { y0: -1.32, y1: -2.14, w: 0.38 },
+  ];
+  for (const t of tiers) {
+    ctx.fillStyle = '#1f633e';
+    ctx.beginPath();
+    ctx.moveTo(0, t.y1 * s);
+    ctx.lineTo(-t.w * s, t.y0 * s);
+    ctx.quadraticCurveTo(0, (t.y0 + 0.12) * s, t.w * s, t.y0 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Soft winter snow dusting along tier peak
+    ctx.fillStyle = 'rgba(242, 249, 255, 0.85)';
+    ctx.beginPath();
+    ctx.moveTo(0, t.y1 * s);
+    ctx.lineTo(-t.w * 0.42 * s, (t.y1 + 0.34) * s);
+    ctx.lineTo(t.w * 0.42 * s, (t.y1 + 0.34) * s);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Twinkling jewel ornaments!
+  const ornaments = [
+    [-0.32, -0.52, '#ff595e'],
+    [0.28, -0.58, '#ffd452'],
+    [0.02, -0.76, '#62d9f5'],
+    [-0.22, -1.08, '#ffd452'],
+    [0.24, -1.14, '#ff595e'],
+    [-0.12, -1.52, '#7bf1a8'],
+    [0.14, -1.62, '#ffd452'],
+  ];
+  ornaments.forEach(([ox, oy, col], idx) => {
+    const twinkle = 0.72 + 0.28 * Math.sin(timeSec * 4.5 + idx * 1.4);
+    ctx.globalAlpha = twinkle;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(ox * s, oy * s, s * 0.085, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  // Glowing 5-point gold topper star!
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffe566';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? s * 0.21 : s * 0.09;
+    const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+    const px = Math.cos(ang) * rad;
+    const py = -s * 2.24 + Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Village Kite-Maker (First Thaw Kite Day) in breezy sky-blue vest holding wooden kite spool!
+ */
+export function drawKiteMaker(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = false, timeSec = 0 } = opts;
+  const s = unit * 0.76;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.13 : Math.sin(timeSec * 2.2) * s * 0.03;
+  const tug = Math.sin(timeSec * 2.4) * s * 0.04;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.40, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Sky-blue spring tunic + cream scarf
+  ctx.fillStyle = '#3f88b8';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.24, -s * 0.96, s * 0.48, s * 0.80, s * 0.12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.20, -s * 1.00, s * 0.40, s * 0.13, s * 0.06);
+  ctx.fill();
+  ctx.stroke();
+
+  // Wooden kite spool held proudly in raised hand (world-space twine anchors right here!)
+  ctx.fillStyle = '#c48141';
+  ctx.fillRect(s * 0.26, -s * 0.98 + tug, s * 0.16, s * 0.16);
+  ctx.strokeRect(s * 0.26, -s * 0.98 + tug, s * 0.16, s * 0.16);
+
+  // Head + bright coral flat cap
+  ctx.fillStyle = '#f5cfa8';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.20, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#e8685a';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.06, -s * 1.38, s * 0.30, s * 0.11, -0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Miniature cedar meadow kite-stake with wrapped cream twine!
+ */
+function drawKiteStake(ctx, sx, sy, unit, pal) {
+  const s = unit * 0.48;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.28, s * 0.12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#8c5a32';
+  ctx.strokeStyle = pal.ink;
+  ctx.lineWidth = Math.max(0.8, s * 0.10);
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.09, -s * 0.88, s * 0.18, s * 0.92, s * 0.04);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cream string coil wrapped near stake top
+  ctx.fillStyle = '#fff5dc';
+  ctx.fillRect(-s * 0.12, -s * 0.72, s * 0.24, s * 0.18);
+  ctx.strokeRect(-s * 0.12, -s * 0.72, s * 0.24, s * 0.18);
+  ctx.restore();
+}
+
+/**
+ * Village Postman in royal-blue peaked cap & overflowing leather mail satchel!
+ */
+export function drawVillagePostman(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true } = opts;
+  const s = unit * 0.78;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.14 : 0;
+  const stride = walking ? Math.sin(walkCycle) * s * 0.22 : 0;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Striding boots
+  ctx.fillStyle = '#382a22';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.12 - stride * 0.5, -s * 0.05, s * 0.12, s * 0.075, 0, 0, Math.PI * 2);
+  ctx.ellipse(s * 0.14 + stride * 0.5, -s * 0.05, s * 0.12, s * 0.075, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Royal-blue postal coat with brass buttons
+  ctx.fillStyle = '#2d5ea6';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.26, -s * 0.98, s * 0.52, s * 0.82, s * 0.12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f2cc52';
+  for (const by of [-0.80, -0.60, -0.40]) {
+    ctx.beginPath();
+    ctx.arc(s * 0.06, by * s, s * 0.04, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Leather mailbag overflowing with crisp wax-sealed parchment letters!
+  ctx.fillStyle = '#9c5a2c';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.46, -s * 0.72, s * 0.34, s * 0.38, s * 0.07);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#fff9ec';
+  ctx.fillRect(-s * 0.42, -s * 0.86, s * 0.24, s * 0.16);
+  ctx.strokeRect(-s * 0.42, -s * 0.86, s * 0.24, s * 0.16);
+  ctx.fillStyle = '#d93d42';
+  ctx.beginPath();
+  ctx.arc(-s * 0.30, -s * 0.78, s * 0.04, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Head & royal-blue peaked postal cap
+  ctx.fillStyle = '#f5cfa8';
+  ctx.beginPath();
+  ctx.arc(s * 0.03, -s * 1.22, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#234a85';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.05, -s * 1.40, s * 0.32, s * 0.12, -0.08, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#1b2840';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.24, -s * 1.35, s * 0.16, s * 0.05, 0.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Plein-Air Landscape Painter in crimson beret standing beside a miniature Tripod Easel!
+ */
+export function drawMeadowPainterAndEasel(ctx, sx, sy, unit, pal, timeSec = 0) {
+  const s = unit * 0.80;
+  const brush = Math.sin(timeSec * 3.2) * s * 0.08;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(s * 0.22, s * 0.08, s * 0.88, s * 0.28, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // ---- Painter standing on the left ----
+  ctx.save();
+  ctx.translate(-s * 0.34, 0);
+  // Cream artist smock with colorful paint dabs
+  ctx.fillStyle = '#f7efe0';
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.24, -s * 0.96, s * 0.48, s * 0.82, s * 0.12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#4c99d4';
+  ctx.beginPath();
+  ctx.arc(-s * 0.08, -s * 0.50, s * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#e8685a';
+  ctx.beginPath();
+  ctx.arc(s * 0.08, -s * 0.36, s * 0.045, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Painting arm + brush dabbing toward easel
+  ctx.strokeStyle = '#6e4526';
+  ctx.lineWidth = lw * 1.1;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.18, -s * 0.72);
+  ctx.lineTo(s * 0.56, -s * 0.86 + brush);
+  ctx.stroke();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+
+  // Head + jaunty crimson artist beret!
+  ctx.fillStyle = '#f5cfa8';
+  ctx.beginPath();
+  ctx.arc(s * 0.02, -s * 1.18, s * 0.21, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#c9384a';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.02, -s * 1.38, s * 0.31, s * 0.12, -0.20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // ---- Miniature Wooden Tripod Easel & Painted Canvas on the right ----
+  ctx.save();
+  ctx.translate(s * 0.56, 0);
+  ctx.strokeStyle = '#734824';
+  ctx.lineWidth = Math.max(1.6, lw * 1.35);
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 1.36);
+  ctx.lineTo(-s * 0.34, s * 0.02);
+  ctx.moveTo(0, -s * 1.36);
+  ctx.lineTo(s * 0.32, s * 0.02);
+  ctx.moveTo(0, -s * 1.36);
+  ctx.lineTo(s * 0.06, -s * 0.08);
+  ctx.stroke();
+
+  // Mini framed painting of sky & green hills!
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.fillStyle = '#bce6ff';
+  ctx.fillRect(-s * 0.34, -s * 1.18, s * 0.66, s * 0.50);
+  ctx.fillStyle = '#6db86a';
+  ctx.fillRect(-s * 0.34, -s * 0.90, s * 0.66, s * 0.22);
+  ctx.fillStyle = '#ffd55a';
+  ctx.beginPath();
+  ctx.arc(s * 0.14, -s * 1.04, s * 0.075, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeRect(-s * 0.34, -s * 1.18, s * 0.66, s * 0.50);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/**
+ * Woodland Herbalist in moss-green hooded cloak with walking staff & mushroom basket!
+ */
+export function drawWoodlandHerbalist(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true } = opts;
+  const s = unit * 0.78;
+  const bob = walking ? Math.abs(Math.sin(walkCycle)) * s * 0.12 : 0;
+  const ink = pal.ink;
+  const lw = Math.max(0.95, s * 0.085);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.ao;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Moss-green hooded woodland cloak
+  ctx.fillStyle = '#3b6b45';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.32, -s * 0.10);
+  ctx.lineTo(-s * 0.24, -s * 1.04);
+  ctx.lineTo(s * 0.24, -s * 1.04);
+  ctx.lineTo(s * 0.32, -s * 0.10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Woven herb & chanterelle mushroom basket!
+  ctx.fillStyle = '#c48d49';
+  ctx.beginPath();
+  ctx.roundRect(s * 0.20, -s * 0.62, s * 0.30, s * 0.26, s * 0.07);
+  ctx.fill();
+  ctx.stroke();
+  // Little lavender & golden chanterelle caps peeking out!
+  ctx.fillStyle = '#b478e6';
+  ctx.beginPath();
+  ctx.arc(s * 0.28, -s * 0.66, s * 0.07, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f2a438';
+  ctx.beginPath();
+  ctx.arc(s * 0.42, -s * 0.66, s * 0.075, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Gnarled wooden staff in back hand
+  ctx.strokeStyle = '#633d20';
+  ctx.lineWidth = lw * 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.34, -s * 1.34);
+  ctx.lineTo(-s * 0.38, -s * 0.02);
+  ctx.stroke();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+
+  // Pointed forest hood & warm face
+  ctx.fillStyle = '#f2cca6';
+  ctx.beginPath();
+  ctx.arc(s * 0.04, -s * 1.20, s * 0.20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#2f5938';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.34, -s * 1.10);
+  ctx.quadraticCurveTo(-s * 0.28, -s * 1.62, s * 0.16, -s * 1.44);
+  ctx.quadraticCurveTo(-s * 0.04, -s * 1.36, -s * 0.10, -s * 1.06);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Playful Swimming River Otter with bright cream muzzle & water splash ripples!
+ */
+export function drawRiverOtter(ctx, sx, sy, unit, pal, opts = {}) {
+  const { facing = 1, timeSec = 0, phase = 0, night = false } = opts;
+  const s = unit * 0.56;
+  const bob = Math.sin(timeSec * 3.8 + phase) * s * 0.09;
+  const ripple = 0.6 + 0.4 * Math.sin(timeSec * 3.8 + phase);
+  const ink = pal.ink;
+  const lw = Math.max(0.9, s * 0.10);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Expanding creek splash ring
+  ctx.strokeStyle = night ? 'rgba(180, 224, 244, 0.5)' : 'rgba(255, 255, 255, 0.72)';
+  ctx.lineWidth = Math.max(1.0, s * 0.09);
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * (0.62 + ripple * 0.18), s * (0.22 + ripple * 0.06), 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  // Sleek chestnut swimming body & curving otter tail
+  ctx.fillStyle = night ? '#593b29' : '#7a4f35';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.06, -s * 0.12, s * 0.46, s * 0.18, -0.06, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Sleek tail flicking behind
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.54, -s * 0.08, s * 0.22, s * 0.08, -0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Round playful head raised above water + cream muzzle & tiny ears!
+  ctx.beginPath();
+  ctx.arc(s * 0.34, -s * 0.34, s * 0.18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#e8d5bd';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.42, -s * 0.30, s * 0.10, s * 0.08, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.38, -s * 0.38, s * 0.036, 0, Math.PI * 2);
+  ctx.arc(s * 0.50, -s * 0.32, s * 0.036, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Festive glowing cottage holiday wreath & warm string fairy lights!
+ */
+function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter') {
+  const h = cottage.heading || 0;
+  const frontPts = [-2.2, -1.1, 0, 1.1, 2.2].map((lx) => {
+    const [wx, wy] = localToWorld2D(cottage.position, h, [lx, 2.38]);
+    return vp.project([wx, wy, 2.25 - Math.abs(lx) * 0.06]);
+  });
+
+  ctx.save();
+  // Dark cord draping gently across cottage eaves
+  ctx.strokeStyle = pal.ink;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  frontPts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.stroke();
+
+  const bulbColors =
+    mode === 'winter'
+      ? ['#ffe478', '#ff645e', '#76e8a4', '#ffe478', '#ff645e']
+      : mode === 'halloween'
+      ? ['#ff9838', '#b77aff', '#ff9838', '#b77aff', '#ff9838']
+      : mode === 'sweetheart'
+      ? ['#ff7ea5', '#ffd6e0', '#ff5478', '#ffd6e0', '#ff7ea5']
+      : ['#ffe57a', '#ffb866', '#fff2a6', '#ffb866', '#ffe57a'];
+
+  frontPts.forEach(([px, py], i) => {
+    const pulse = 0.78 + 0.22 * Math.sin(timeSec * 4.5 + i * 1.4);
+    ctx.fillStyle = bulbColors[i % bulbColors.length];
+    ctx.globalAlpha = pulse;
+    ctx.beginPath();
+    ctx.arc(px, py + 2.2, Math.max(2.2, vp.scale * 0.13), 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Evergreen holiday wreath with red bow above the cottage front door in Winter / Christmas!
+  if (mode === 'winter') {
+    const [wx, wy] = localToWorld2D(cottage.position, h, [0, 2.40]);
+    const [rx, ry] = vp.project([wx, wy, 1.65]);
+    const wr = Math.max(3.6, vp.scale * 0.26);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#226b3a';
+    ctx.lineWidth = Math.max(2.6, wr * 0.42);
+    ctx.beginPath();
+    ctx.arc(rx, ry, wr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#e03636';
+    ctx.beginPath();
+    ctx.arc(rx, ry + wr * 0.75, Math.max(1.8, wr * 0.36), 0, Math.PI * 2);
+    ctx.fill();
+  } else if (mode === 'sweetheart') {
+    // Crimson rose heart-wreath above the cottage front door on Sweetheart Rose Day!
+    const [wx, wy] = localToWorld2D(cottage.position, h, [0, 2.40]);
+    const [rx, ry] = vp.project([wx, wy, 1.65]);
+    const wr = Math.max(4.0, vp.scale * 0.28);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#e34268';
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry + wr * 0.72);
+    ctx.bezierCurveTo(rx - wr * 1.15, ry - wr * 0.10, rx - wr * 0.65, ry - wr * 1.02, rx, ry - wr * 0.35);
+    ctx.bezierCurveTo(rx + wr * 0.65, ry - wr * 1.02, rx + wr * 1.15, ry - wr * 0.10, rx, ry + wr * 0.72);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+const scatterCache = new WeakMap();
+
+function getKiteFieldAnchors(parcel) {
+  let cache = scatterCache.get(parcel);
+  if (!cache) {
+    cache = {};
+    scatterCache.set(parcel, cache);
+  }
+  if (cache.kiteAnchors) return cache.kiteAnchors;
+
+  // Prefer a bright, unobstructed central-upper meadow clearing well away from the bottom-right Almanac drawer!
+  const rng = createRng(`${parcel.seed}:kite-meadow-spot`);
+  const blockers = [];
+  for (const obj of parcel.objects) {
+    if (obj.assetId === 'wildflowers') continue;
+    const r =
+      obj.assetId.startsWith('cottage') || obj.assetId.startsWith('barn') || obj.assetId.startsWith('watermill')
+        ? 5.8
+        : obj.assetId.startsWith('greenhouse')
+        ? 4.8
+        : obj.assetId.startsWith('tree_')
+        ? 2.8
+        : obj.assetId.startsWith('bed_') || obj.assetId.startsWith('patch_') || obj.assetId.startsWith('trellis_')
+        ? 3.2
+        : 2.0;
+    blockers.push([obj.position[0], obj.position[1], r]);
+  }
+  for (const area of parcel.farmAreas || []) {
+    blockers.push([area.center[0], area.center[1], Math.max(area.w, area.d) * 0.56]);
+  }
+
+  let makerPos = null;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const x = rng.range(-18, 12);
+    const y = attempt < 80 ? rng.range(-10, 4) : rng.range(-12, 8);
+    if (isPointInWater(parcel.creek, [x, y], 2.5)) continue;
+    let clear = true;
+    for (const [bx, by, br] of blockers) {
+      if (Math.hypot(x - bx, y - by) < br) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) {
+      makerPos = [x, y];
+      break;
+    }
+  }
+  if (!makerPos) {
+    makerPos = findDryMeadowClearing(parcel, 'kite_field', parcel.mirrored ? 1 : -1);
+  }
+
+  const tryOffset = (dx, dy) => {
+    const pt = [makerPos[0] + dx, makerPos[1] + dy];
+    if (!isPointInWater(parcel.creek, pt, 1.3)) return pt;
+    const alt = [makerPos[0] - dx, makerPos[1] - dy];
+    return !isPointInWater(parcel.creek, alt, 1.3) ? alt : [makerPos[0] + 0.8, makerPos[1] + 0.6];
+  };
+  const stakeA = tryOffset(-2.2, 1.15);
+  const stakeB = tryOffset(2.15, 1.05);
+  cache.kiteAnchors = { makerPos, stakes: [stakeA, stakeB] };
+  return cache.kiteAnchors;
+}
+
+function getMeadowScatterSpots(parcel, tag, count, minSpacing = 1.35) {
+  let cache = scatterCache.get(parcel);
+  if (!cache) {
+    cache = {};
+    scatterCache.set(parcel, cache);
+  }
+  if (cache[tag]) return cache[tag];
+
+  const rng = createRng(`${parcel.seed}:scatter:${tag}`);
+  const b = parcel.bounds;
+  const blockers = [];
+  for (const obj of parcel.objects) {
+    if (obj.assetId === 'wildflowers' || obj.assetId === 'reeds_cluster') continue;
+    const r =
+      obj.assetId.startsWith('cottage') || obj.assetId.startsWith('barn') || obj.assetId.startsWith('watermill')
+        ? 4.2
+        : obj.assetId.startsWith('greenhouse')
+        ? 3.6
+        : obj.assetId.startsWith('bed_') || obj.assetId.startsWith('patch_') || obj.assetId.startsWith('trellis_')
+        ? 2.0
+        : obj.assetId.startsWith('tree_')
+        ? 0.95
+        : 0.9;
+    blockers.push([obj.position[0], obj.position[1], r]);
+  }
+
+  const spots = [];
+  let attempts = 0;
+  while (spots.length < count && attempts < count * 16) {
+    attempts++;
+    const x = rng.range(b.minX + 1.2, b.maxX - 1.2);
+    const y = rng.range(b.minY + 1.1, b.maxY - 1.1);
+    if (isPointInWater(parcel.creek, [x, y], 1.05)) continue;
+    let blocked = false;
+    for (const [bx, by, br] of blockers) {
+      if (Math.hypot(x - bx, y - by) < br) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    let crowded = false;
+    for (const sp of spots) {
+      if (Math.hypot(x - sp.x, y - sp.y) < minSpacing) {
+        crowded = true;
+        break;
+      }
+    }
+    if (crowded) continue;
+    spots.push({
+      x,
+      y,
+      variant: rng.int(0, 3),
+      scale: rng.range(0.86, 1.32),
+      rot: rng.range(-0.6, 0.6),
+    });
+  }
+  cache[tag] = spots;
+  return spots;
+}
+
+/**
+ * Ground-level Event Botanical Carpet (rendered cleanly on the grass before shadows & depth-sorted actors!):
+ *  - Sweetheart Rose Day: Lush crimson, rose-pink & ivory storybook roses blooming all over the meadow grass!
+ *  - Blossom Lantern Festival: Delicate sakura & apple blossoms + fallen pink-white petals blanketing the grass!
+ */
+export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal) {
+  if (!activeEvent || !parcel) return;
+  const id = activeEvent.id;
+  if (id !== 'sweetheart_day' && id !== 'blossom_festival') return;
+
+  const { canvasW: cssW, canvasH: cssH } = vp;
+  const margin = Math.max(48, vp.scale * 2.5);
+  const k = Math.max(0.75, vp.scale / 19);
+
+  ctx.save();
+  if (id === 'sweetheart_day') {
+    const spots = getMeadowScatterSpots(parcel, 'roses', 175, 1.35);
+    const roseCols = [
+      ['#8f112d', '#e0284d', '#ff94ad'], // deep crimson
+      ['#ab1d42', '#ff4778', '#ffbdd0'], // velvet rose
+      ['#c43c64', '#ff7aa2', '#ffe0eb'], // blush pink
+      ['#a3596d', '#fff0f4', '#ffffff'], // cream rose
+    ];
+    for (const sp of spots) {
+      const [sx, sy] = vp.projectGround([sp.x, sp.y]);
+      if (sx < -margin || sx > cssW + margin || sy < -margin || sy > cssH + margin) continue;
+      const r = 3.7 * k * sp.scale;
+      const [dark, mid, hi] = roseCols[sp.variant % roseCols.length];
+
+      // Lush emerald rose leaf cluster tucked beneath blooms
+      ctx.fillStyle = pal.snowy ? '#356b4c' : '#226336';
+      ctx.beginPath();
+      ctx.ellipse(sx - r * 1.05, sy + r * 0.36, r * 0.92, r * 0.45, -0.35, 0, Math.PI * 2);
+      ctx.ellipse(sx + r * 1.05, sy + r * 0.36, r * 0.92, r * 0.45, 0.35, 0, Math.PI * 2);
+      ctx.fill();
+
+      const drawRoseHead = (rx, ry, rad) => {
+        ctx.fillStyle = mid;
+        ctx.strokeStyle = dark;
+        ctx.lineWidth = Math.max(0.75, 0.85 * k);
+        ctx.beginPath();
+        ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.strokeStyle = hi;
+        ctx.lineWidth = Math.max(0.7, 0.8 * k);
+        ctx.beginPath();
+        ctx.arc(rx - rad * 0.14, ry - rad * 0.14, rad * 0.56, 0.4, Math.PI * 1.65);
+        ctx.stroke();
+        ctx.fillStyle = dark;
+        ctx.beginPath();
+        ctx.arc(rx, ry, rad * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+      };
+
+      drawRoseHead(sx, sy - r * 0.12, r);
+      drawRoseHead(sx + r * 1.08, sy + r * 0.42, r * 0.72);
+      if (sp.variant === 0 || sp.variant === 1) {
+        drawRoseHead(sx - r * 0.96, sy + r * 0.48, r * 0.62);
+      }
+    }
+  } else if (id === 'blossom_festival') {
+    const spots = getMeadowScatterSpots(parcel, 'blossoms', 220, 1.2);
+    const petalCols = ['#ffbfd4', '#ff9ec0', '#fff2f7', '#ff85b3'];
+    for (const sp of spots) {
+      const [sx, sy] = vp.projectGround([sp.x, sp.y]);
+      if (sx < -margin || sx > cssW + margin || sy < -margin || sy > cssH + margin) continue;
+      const r = 3.2 * k * sp.scale;
+      const col = petalCols[sp.variant % petalCols.length];
+
+      // Full delicate 5-petal cherry blossom resting on the meadow grass!
+      ctx.fillStyle = col;
+      ctx.strokeStyle = 'rgba(130, 50, 78, 0.56)';
+      ctx.lineWidth = Math.max(0.6, 0.72 * k);
+      for (let p = 0; p < 5; p++) {
+        const ang = sp.rot + (p * Math.PI * 2) / 5;
+        ctx.beginPath();
+        ctx.ellipse(
+          sx + Math.cos(ang) * r * 0.74,
+          sy + Math.sin(ang) * r * 0.50,
+          r * 0.66,
+          r * 0.45,
+          ang,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ffd95e';
+      ctx.beginPath();
+      ctx.arc(sx, sy, r * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 3 companion fallen loose cherry petals drifted nearby in the grass!
+      for (let d = 0; d < 3; d++) {
+        const da = sp.rot + d * 2.1 + 0.7;
+        const dist = (5.2 + d * 2.5) * k * sp.scale;
+        const px = sx + Math.cos(da) * dist;
+        const py = sy + Math.sin(da) * dist * 0.62;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(da);
+        ctx.fillStyle = petalCols[(sp.variant + d + 1) % petalCols.length];
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * 0.68, r * 0.38, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ==================== MAIN EVENT DRAWABLES & ATMOSPHERE ENTRYPOINTS ====================
+
+/**
+ * Collects depth-sorted 3D event guests, rare animals, holiday props & warm light points
+ * to merge seamlessly into the farm's camera-depth-sorted render pass.
+ */
+export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, night) {
+  if (!activeEvent || !parcel) return { drawables: [], lights: [] };
+  const id = activeEvent.id;
+  const drawables = [];
+  const lights = [];
+
+  const cottage = parcel.objects.find((o) => o.id === 'cottage_main');
+  const bridgeMidPt = [
+    lerp(parcel.bridge.landingWest[0], parcel.bridge.landingEast[0], 0.5),
+    lerp(parcel.bridge.landingWest[1], parcel.bridge.landingEast[1], 0.5),
+  ];
+  const bridgeMidDepth = cameraDepth([bridgeMidPt[0], bridgeMidPt[1], 0]);
+
+  const pushVisitor = (st, drawFn, addLight = false) => {
+    const [sx, sy] = vp.project(st.pos);
+    const depth = st.isBridge
+      ? bridgeMidDepth + 0.50 + Math.max(-0.34, Math.min(0.34, (cameraDepth([st.pos[0], st.pos[1], (st.pos[2] || 0) + 0.4]) - bridgeMidDepth) * 0.12))
+      : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
+    drawables.push({
+      kind: 'event',
+      depth,
+      draw: (ctx) => drawFn(ctx, sx, sy, st),
+    });
+    if (addLight) lights.push([sx + st.facing * vp.scale * 0.32, sy - vp.scale * 0.55]);
+  };
+
+  if (id === 'new_years_dawn') {
+    const ringer = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.94, phase: 0.24 });
+    pushVisitor(ringer, (ctx, sx, sy, st) =>
+      drawBellRinger(ctx, sx, sy, vp.scale, pal, { ...st, timeSec }), true
+    );
+    if (cottage) {
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer'),
+      });
+      const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
+      lights.push([lx, ly]);
+    }
+  } else if (id === 'sweetheart_day') {
+    if (cottage) {
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'sweetheart'),
+      });
+      const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
+      lights.push([lx, ly]);
+    }
+  } else if (id === 'kite_day') {
+    const { makerPos, stakes } = getKiteFieldAnchors(parcel);
+    const [mx, my] = vp.projectGround(makerPos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([makerPos[0], makerPos[1], 0]),
+      draw: (ctx) => drawKiteMaker(ctx, mx, my, vp.scale, pal, { facing: 1, walking: false, timeSec }),
+    });
+    for (const stPos of stakes) {
+      const [sx, sy] = vp.projectGround(stPos);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([stPos[0], stPos[1], 0]),
+        draw: (ctx) => drawKiteStake(ctx, sx, sy, vp.scale, pal),
+      });
+    }
+  } else if (id === 'maypole_day') {
+    const polePos = findDryMeadowClearing(parcel, 'maypole', parcel.mirrored ? -1 : 1);
+    const [mx, my] = vp.projectGround(polePos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([polePos[0], polePos[1], 0]),
+      draw: (ctx) => drawMaypole(ctx, mx, my, vp.scale, pal, timeSec),
+    });
+    const bard = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.94, phase: 0.31 });
+    pushVisitor(bard, (ctx, sx, sy, st) =>
+      drawLuteBard(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night })
+    );
+  } else if (id === 'traveling_merchant') {
+    const peddler = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.0, phase: 0.16 });
+    const pony = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.0, phase: 0.16, trailBehind: 1.65 });
+    pushVisitor(peddler, (ctx, sx, sy, st) =>
+      drawTravelingPeddler(ctx, sx, sy, vp.scale, pal, { ...st, night }), night
+    );
+    pushVisitor(pony, (ctx, sx, sy, st) =>
+      drawPackPony(ctx, sx, sy, vp.scale, pal, { ...st, night })
+    );
+  } else if (id === 'village_postman') {
+    const post = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.18, phase: 0.18 });
+    pushVisitor(post, (ctx, sx, sy, st) =>
+      drawVillagePostman(ctx, sx, sy, vp.scale, pal, st)
+    );
+  } else if (id === 'meadow_painter') {
+    const paintPos = findDryMeadowClearing(parcel, 'painter', parcel.mirrored ? 1 : -1);
+    const [px, py] = vp.projectGround(paintPos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([paintPos[0], paintPos[1], 0]),
+      draw: (ctx) => drawMeadowPainterAndEasel(ctx, px, py, vp.scale, pal, timeSec),
+    });
+  } else if (id === 'woodland_herbalist') {
+    const herb = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.27 });
+    pushVisitor(herb, (ctx, sx, sy, st) =>
+      drawWoodlandHerbalist(ctx, sx, sy, vp.scale, pal, st)
+    );
+  } else if (id === 'blossom_festival') {
+    const bard = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.92, phase: 0.28 });
+    pushVisitor(bard, (ctx, sx, sy, st) =>
+      drawLuteBard(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night }), night
+    );
+  } else if (id === 'harvest_moon') {
+    const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.96, phase: 0.22 });
+    pushVisitor(baker, (ctx, sx, sy, st) =>
+      drawPieBaker(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night }), true
+    );
+    // Patchwork Scarecrow standing proudly in a sunny meadow clearing!
+    const scarePos = findDryMeadowClearing(parcel, 'scarecrow', parcel.mirrored ? -1 : 1);
+    const [scx, scy] = vp.projectGround(scarePos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([scarePos[0], scarePos[1], 0]),
+      draw: (ctx) => drawScarecrow(ctx, scx, scy, vp.scale, pal, timeSec),
+    });
+    // Glowing carved jack-o'-lanterns flanking cottage stoop!
+    if (cottage) {
+      const h = cottage.heading || 0;
+      [localToWorld2D(cottage.position, h, [-1.65, 2.95]), localToWorld2D(cottage.position, h, [1.65, 2.95])].forEach(
+        (pt, idx) => {
+          const [px, py] = vp.projectGround(pt);
+          drawables.push({
+            kind: 'event',
+            depth: cameraDepth([pt[0], pt[1], 0]),
+            draw: (ctx) => drawJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7),
+          });
+          lights.push([px, py - vp.scale * 0.16]);
+        }
+      );
+    }
+  } else if (id === 'halloween') {
+    // Glowing carved jack-o'-lanterns flanking cottage stoop & bridge landings!
+    const pumpkinSpots = [];
+    if (cottage) {
+      const h = cottage.heading || 0;
+      pumpkinSpots.push(localToWorld2D(cottage.position, h, [-1.65, 2.95]));
+      pumpkinSpots.push(localToWorld2D(cottage.position, h, [1.65, 2.95]));
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'halloween'),
+      });
+      const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
+      lights.push([lx, ly]);
+    }
+    if (parcel.bridge) {
+      pumpkinSpots.push([parcel.bridge.landingWest[0], parcel.bridge.landingWest[1] + 1.5]);
+      pumpkinSpots.push([parcel.bridge.landingEast[0], parcel.bridge.landingEast[1] + 1.5]);
+    }
+    pumpkinSpots.forEach((pt, idx) => {
+      const [px, py] = vp.projectGround(pt);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([pt[0], pt[1], 0]),
+        draw: (ctx) => drawJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7),
+      });
+      lights.push([px, py - vp.scale * 0.16]);
+    });
+    // 2 Shy Bobbing Bedsheet Ghosts peeking playfully across the meadow!
+    const ghostA = findDryMeadowClearing(parcel, 'ghost_a', parcel.mirrored ? -1 : 1);
+    const ghostB = findDryMeadowClearing(parcel, 'ghost_b', parcel.mirrored ? 1 : -1);
+    [ghostA, ghostB].forEach((gp, idx) => {
+      const [gx, gy] = vp.projectGround(gp);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([gp[0], gp[1], 0]),
+        draw: (ctx) => drawBedsheetGhost(ctx, gx, gy, vp.scale, pal, timeSec, idx * 2.5),
+      });
+      lights.push([gx, gy - vp.scale * 0.45]);
+    });
+  } else if (id === 'harvest_supper') {
+    const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.30 });
+    pushVisitor(baker, (ctx, sx, sy, st) =>
+      drawPieBaker(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night }), true
+    );
+    if (cottage) {
+      const h = cottage.heading || 0;
+      const tblPos = localToWorld2D(cottage.position, h, [2.35, 3.25]);
+      if (!isPointInWater(parcel.creek, tblPos, 0.9)) {
+        const [tx, ty] = vp.projectGround(tblPos);
+        drawables.push({
+          kind: 'event',
+          depth: cameraDepth([tblPos[0], tblPos[1], 0]),
+          draw: (ctx) => drawHarvestFeastTable(ctx, tx, ty, vp.scale, pal, timeSec),
+        });
+        lights.push([tx, ty - vp.scale * 0.55]);
+      }
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer'),
+      });
+    }
+  } else if (id === 'christmas') {
+    if (cottage) {
+      const h = cottage.heading || 0;
+      const treePos = localToWorld2D(cottage.position, h, [-2.55, 3.15]);
+      if (!isPointInWater(parcel.creek, treePos, 0.9)) {
+        const [tx, ty] = vp.projectGround(treePos);
+        drawables.push({
+          kind: 'event',
+          depth: cameraDepth([treePos[0], treePos[1], 0]),
+          draw: (ctx) => drawHolidayPineTree(ctx, tx, ty, vp.scale, pal, timeSec),
+        });
+        lights.push([tx, ty - vp.scale * 1.1]);
+      }
+      const snowPos = localToWorld2D(cottage.position, h, [2.45, 3.25]);
+      if (!isPointInWater(parcel.creek, snowPos, 0.9)) {
+        const [sx, sy] = vp.projectGround(snowPos);
+        drawables.push({
+          kind: 'event',
+          depth: cameraDepth([snowPos[0], snowPos[1], 0]),
+          draw: (ctx) => drawSnowman(ctx, sx, sy, vp.scale, pal, night),
+        });
+      }
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter'),
+      });
+      const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
+      lights.push([lx, ly]);
+    }
+  } else if (id === 'stargazer_visit') {
+    const stargazer = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.88, phase: 0.34 });
+    pushVisitor(
+      stargazer,
+      (ctx, sx, sy, st) => drawStargazer(ctx, sx, sy, vp.scale, pal, { ...st, night }),
+      true
+    );
+  } else if (id === 'white_stag') {
+    const stagPos = findDryMeadowClearing(parcel, 'white_stag', parcel.mirrored ? -1 : 1);
+    const [sx, sy] = vp.projectGround(stagPos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([stagPos[0], stagPos[1], 0]),
+      draw: (ctx) =>
+        drawWhiteStag(ctx, sx, sy, vp.scale, pal, {
+          facing: parcel.mirrored ? 1 : -1,
+          timeSec,
+          snowy: !!pal.snowy,
+          night,
+        }),
+    });
+    // Two playful Red Foxes exploring near the opposite meadow glade!
+    const foxSpotA = findDryMeadowClearing(parcel, 'fox_a', parcel.mirrored ? 1 : -1);
+    const foxSpotB = [foxSpotA[0] + 2.4, foxSpotA[1] + 1.1];
+    [foxSpotA, foxSpotB].forEach((pt, idx) => {
+      if (isPointInWater(parcel.creek, pt, 1.0)) return;
+      const swayX = pt[0] + Math.sin(timeSec * (0.45 + idx * 0.12) + idx * 2.1) * 0.9;
+      const swayY = pt[1] + Math.cos(timeSec * (0.38 + idx * 0.1) + idx * 1.4) * 0.55;
+      const vx = Math.cos(timeSec * (0.45 + idx * 0.12) + idx * 2.1);
+      const [fx, fy] = vp.projectGround([swayX, swayY]);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([swayX, swayY, 0]),
+        draw: (ctx) =>
+          drawRedFox(ctx, fx, fy, vp.scale, pal, {
+            facing: vx >= 0 ? 1 : -1,
+            timeSec,
+            phase: idx * 2.4,
+            night,
+          }),
+      });
+    });
+  } else if (id === 'river_otters') {
+    // 3 Playful Chestnut River Otters swimming & splashing along the farm's creek!
+    const otterConfigs = [
+      { tMin: 0.14, tMax: 0.44, speed: 0.22, phase: 0.5, laneOffset: -0.20 },
+      { tMin: 0.36, tMax: 0.68, speed: 0.25, phase: 1.9, laneOffset: 0.22 },
+      { tMin: 0.58, tMax: 0.88, speed: 0.20, phase: 3.4, laneOffset: -0.10 },
+    ];
+    for (const ot of otterConfigs) {
+      const st = evaluateDuckState(parcel.creek, ot, timeSec);
+      const [ox, oy] = vp.projectGround(st.pos);
+      const screenVx = 0.866 * st.vel[0] - 0.5 * st.vel[1];
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([st.pos[0], st.pos[1], 0]) - 0.15,
+        draw: (ctx) =>
+          drawRiverOtter(ctx, ox, oy, vp.scale, pal, {
+            facing: screenVx >= 0 ? 1 : -1,
+            timeSec,
+            phase: ot.phase,
+            night,
+          }),
+      });
+    }
+  } else if (id === 'midsummer_solstice') {
+    // Pair of graceful Snowy Swans gliding along the creek!
+    const swanConfigs = [
+      { tMin: 0.18, tMax: 0.54, speed: 0.14, phase: 0.4, laneOffset: -0.22 },
+      { tMin: 0.48, tMax: 0.84, speed: 0.12, phase: 2.3, laneOffset: 0.24 },
+    ];
+    for (const sw of swanConfigs) {
+      const st = evaluateDuckState(parcel.creek, sw, timeSec);
+      const [wx, wy] = vp.projectGround(st.pos);
+      const screenVx = 0.866 * st.vel[0] - 0.5 * st.vel[1];
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([st.pos[0], st.pos[1], 0]) - 0.2,
+        draw: (ctx) =>
+          drawSnowySwan(ctx, wx, wy, vp.scale, pal, {
+            facing: screenVx >= 0 ? 1 : -1,
+            timeSec,
+            phase: sw.phase,
+            night,
+          }),
+      });
+    }
+    // Warm Midsummer fairy string lights on cottage front!
+    if (cottage) {
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer'),
+      });
+      const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
+      lights.push([lx, ly]);
+    }
+  } else if (id === 'winter_starlight') {
+    if (cottage) {
+      const h = cottage.heading || 0;
+      const snowPos = localToWorld2D(cottage.position, h, [2.45, 3.25]);
+      if (!isPointInWater(parcel.creek, snowPos, 1.0)) {
+        const [sx, sy] = vp.projectGround(snowPos);
+        drawables.push({
+          kind: 'event',
+          depth: cameraDepth([snowPos[0], snowPos[1], 0]),
+          draw: (ctx) => drawSnowman(ctx, sx, sy, vp.scale, pal, night),
+        });
+      }
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter'),
+      });
+      const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
+      lights.push([lx, ly]);
+    }
+  }
+
+  return { drawables, lights };
+}
+
+/**
+ * Overhead Magical Atmosphere Layer for Rare Events:
+ *  - Blossom Lantern Festival: floating glowing paper sky-lanterns
+ *  - Midsummer Firefly Gala: dancing golden-emerald firefly swirls
+ *  - Stargazer Visit: gliding Snowy Barn Owl + gentle Meteor Shower shooting stars
+ *  - Winter Starlight Eve: shimmering Northern Aurora Borealis curtains
+ *  - Harvest Moon Feast: warm drifting autumn hearth embers
+ */
+export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options = {}) {
+  if (!activeEvent) return;
+  const { lighting = 'day', timeSec = 0, pixelArt = false } = options;
+  const { canvasW: cssW, canvasH: cssH } = vp;
+  const id = activeEvent.id;
+
+  if (id === 'blossom_festival') {
+    // Warm glowing paper sky-lanterns rising serenely across the farm!
+    ctx.save();
+    const count = 18;
+    const lanternPalette = ['#ff8e72', '#ffb86c', '#ff9ebc', '#ffd46e'];
+    for (let i = 0; i < count; i++) {
+      const layer = i % 3;
+      const speedY = 16 + layer * 8;
+      const spanY = cssH + 140;
+      const sway = Math.sin(timeSec * (0.9 + layer * 0.25) + i * 2.1) * (16 + layer * 6);
+      const x = (((i * 93.7 + timeSec * (6 + layer * 3) + sway) % (cssW + 80)) + cssW + 80) % (cssW + 80) - 40;
+      const y = spanY - ((((i * 71.3 + timeSec * speedY) % spanY) + spanY) % spanY) - 60;
+      const w = (7.5 + layer * 2.5) * (pixelArt ? 1.05 : 1);
+      const h = w * 1.28;
+
+      // Soft warm lantern aura
+      const g = ctx.createRadialGradient(x, y, 1, x, y, w * 2.6);
+      g.addColorStop(0, lighting === 'day' ? 'rgba(255, 212, 130, 0.34)' : 'rgba(255, 198, 108, 0.52)');
+      g.addColorStop(1, 'rgba(255, 198, 108, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, w * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Paper lantern body + glowing flame core
+      ctx.fillStyle = lanternPalette[i % lanternPalette.length];
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      ctx.roundRect(x - w * 0.5, y - h * 0.5, w, h, w * 0.34);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff9d6';
+      ctx.beginPath();
+      ctx.ellipse(x, y + h * 0.12, w * 0.28, h * 0.24, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (id === 'midsummer_solstice') {
+    // Radiant Midsummer Firefly Gala — swirling golden-emerald light motes!
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 38; i++) {
+      const pulse = 0.35 + 0.65 * Math.sin(timeSec * (2.6 + (i % 5) * 0.45) + i * 1.7);
+      const wx = Math.sin(timeSec * (0.22 + (i % 4) * 0.05) + i * 1.9) * 26 + ((i * 7.3) % 12) - 6;
+      const wy = Math.cos(timeSec * (0.19 + (i % 3) * 0.06) + i * 2.3) * 16;
+      const wz = 1.2 + Math.abs(Math.sin(timeSec * 1.3 + i)) * 3.4;
+      const [fx, fy] = vp.project([wx, wy, wz]);
+      const rad = lighting === 'day' ? 7 : 12;
+      const g = ctx.createRadialGradient(fx, fy, 0.6, fx, fy, rad);
+      const isEmerald = i % 3 === 0;
+      g.addColorStop(
+        0,
+        isEmerald
+          ? `rgba(176, 255, 178, ${0.88 * pulse})`
+          : `rgba(255, 236, 128, ${0.92 * pulse})`
+      );
+      g.addColorStop(1, 'rgba(255, 224, 110, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(fx, fy, rad, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(255, 255, 230, ${0.95 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (id === 'stargazer_visit') {
+    // 1. Silent gliding Snowy Barn Owl sweeping wide graceful loops overhead!
+    ctx.save();
+    const ang = timeSec * 0.36;
+    const ox = Math.cos(ang) * 18;
+    const oy = Math.sin(ang * 1.25) * 11;
+    const oz = 6.2 + Math.sin(timeSec * 1.1) * 0.8;
+    const vx = -Math.sin(ang) * 18 * 0.36;
+    const vy = Math.cos(ang * 1.25) * 11 * 1.25 * 0.36;
+    const [sx, sy] = vp.project([ox, oy, oz]);
+    const [nx, ny] = vp.project([ox + vx, oy + vy, oz]);
+    const rot = Math.atan2(ny - sy, nx - sx);
+    const flap = Math.sin(timeSec * 4.8) * 5.2;
+
+    // Soft owl shadow on the meadow below
+    const [gx, gy] = vp.projectGround([ox + 1.8, oy + 1.2]);
+    ctx.fillStyle = 'rgba(18, 28, 48, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(gx, gy, 8.5, 3.6, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(sx, sy);
+    ctx.rotate(rot);
+    ctx.fillStyle = '#f4f7fc';
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.4;
+    // Spread snowy owl wings + body
+    ctx.beginPath();
+    ctx.moveTo(7, 0);
+    ctx.quadraticCurveTo(1, -5, -8, -11 + flap);
+    ctx.quadraticCurveTo(-5, -3, -9, 0);
+    ctx.quadraticCurveTo(-5, 3, -8, 11 - flap);
+    ctx.quadraticCurveTo(1, 5, 7, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Delicate Shooting Star / Meteor Shower streaks (glowing brightest at dusk & night!)
+    if (lighting !== 'day') {
+      ctx.save();
+      for (let i = 0; i < 4; i++) {
+        const period = 4.6 + i * 1.3;
+        const t = (timeSec + i * 1.9) % period;
+        if (t > 1.1) continue;
+        const f = t / 1.1;
+        const startX = cssW * (0.18 + i * 0.22);
+        const startY = cssH * (0.06 + (i % 2) * 0.14);
+        const curX = startX + f * 155;
+        const curY = startY + f * 72;
+        const alpha = Math.sin(f * Math.PI) * 0.92;
+        const grad = ctx.createLinearGradient(curX - 46, curY - 21, curX, curY);
+        grad.addColorStop(0, 'rgba(255, 252, 224, 0)');
+        grad.addColorStop(1, `rgba(255, 248, 200, ${alpha})`);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = pixelArt ? 2.4 : 2.0;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(curX - 46, curY - 21);
+        ctx.lineTo(curX, curY);
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(255, 255, 242, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(curX, curY, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  } else if (id === 'winter_starlight') {
+    // Shimmering Northern Aurora Borealis emerald & violet ribbon along the upper winter sky!
+    if (lighting !== 'day') {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const bands = [
+        { yBase: cssH * 0.08, amp: 20, colA: 'rgba(84, 240, 178, 0.28)', colB: 'rgba(84, 240, 178, 0)' },
+        { yBase: cssH * 0.13, amp: 26, colA: 'rgba(136, 152, 255, 0.22)', colB: 'rgba(136, 152, 255, 0)' },
+      ];
+      for (let b = 0; b < bands.length; b++) {
+        const band = bands[b];
+        const grad = ctx.createLinearGradient(0, 0, 0, band.yBase + 95);
+        grad.addColorStop(0, band.colA);
+        grad.addColorStop(1, band.colB);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        for (let x = 0; x <= cssW; x += 28) {
+          const wave =
+            Math.sin(x * 0.008 + timeSec * (0.45 + b * 0.15) + b * 2) * band.amp +
+            Math.cos(x * 0.017 - timeSec * 0.3) * (band.amp * 0.45);
+          ctx.lineTo(x, band.yBase + 62 + wave);
+        }
+        ctx.lineTo(cssW, 0);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  } else if (id === 'harvest_moon' || id === 'harvest_supper') {
+    // Cozy drifting golden-amber autumn hearth embers rising softly at Harvest festivals!
+    ctx.save();
+    for (let i = 0; i < 20; i++) {
+      const cyc = (timeSec * (0.18 + (i % 4) * 0.04) + i * 0.31) % 1;
+      const x = ((i * 89.3 + Math.sin(timeSec * 1.4 + i) * 24) % cssW + cssW) % cssW;
+      const y = cssH * (0.95 - cyc * 0.85);
+      const alpha = Math.sin(cyc * Math.PI) * 0.85;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255, 206, 92, ${alpha})` : `rgba(255, 134, 64, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(x, y, pixelArt ? 2.2 : 2.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (id === 'new_years_dawn') {
+    // Golden New Year Sky-Sparkler bursts & drifting celebratory confetti!
+    ctx.save();
+    const bursts = [
+      { cx: 0.24, cy: 0.19, period: 4.2, offset: 0.4, col: '#ffe270' },
+      { cx: 0.56, cy: 0.14, period: 4.8, offset: 1.9, col: '#ff96b2' },
+      { cx: 0.78, cy: 0.21, period: 3.9, offset: 3.0, col: '#8de9ff' },
+    ];
+    for (const b of bursts) {
+      const cyc = ((timeSec + b.offset) % b.period) / b.period;
+      if (cyc > 0.72) continue;
+      const f = cyc / 0.72;
+      const bx = cssW * b.cx;
+      const by = cssH * b.cy;
+      const alpha = Math.sin(f * Math.PI);
+      const radius = 14 + f * 48;
+      ctx.strokeStyle = b.col;
+      ctx.globalAlpha = alpha * (lighting === 'day' ? 0.65 : 0.92);
+      ctx.lineWidth = pixelArt ? 2.0 : 1.6;
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2 + f * 0.25;
+        ctx.beginPath();
+        ctx.moveTo(bx + Math.cos(ang) * radius * 0.45, by + Math.sin(ang) * radius * 0.45);
+        ctx.lineTo(bx + Math.cos(ang) * radius, by + Math.sin(ang) * radius + f * f * 12);
+        ctx.stroke();
+      }
+    }
+    // Gentle fluttering gold & cream confetti flakes
+    const confColors = ['#ffd55a', '#ff85a2', '#fff7e0', '#8ecae6'];
+    for (let i = 0; i < 24; i++) {
+      const cyc = (timeSec * (0.09 + (i % 4) * 0.02) + i * 0.19) % 1;
+      const x = ((i * 77.3 + Math.sin(timeSec * 2 + i) * 18) % cssW + cssW) % cssW;
+      const y = cyc * cssH;
+      ctx.globalAlpha = 0.8;
+      ctx.fillStyle = confColors[i % confColors.length];
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(timeSec * 3 + i);
+      ctx.fillRect(-2.4, -1.3, 4.8, 2.6);
+      ctx.restore();
+    }
+    ctx.restore();
+  } else if (id === 'sweetheart_day') {
+    // Drifting crimson & blush rose petals + pair of rosy Courting Lovebirds fluttering in gentle loops!
+    ctx.save();
+    const petalCols = ['#e63956', '#ff7597', '#ffb3c6', '#d62849'];
+    for (let i = 0; i < 26; i++) {
+      const cyc = (timeSec * (0.08 + (i % 4) * 0.018) + i * 0.17) % 1;
+      const x = (((i * 83.1 + timeSec * 14 + Math.sin(timeSec * 1.8 + i) * 20) % (cssW + 40)) + cssW + 40) % (cssW + 40) - 20;
+      const y = cyc * (cssH + 30) - 15;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(timeSec * 2.1 + i * 1.4);
+      ctx.fillStyle = petalCols[i % petalCols.length];
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 4.2, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // Twin rosy courting lovebirds tracing a soft figure-8 overhead!
+    for (let b = 0; b < 2; b++) {
+      const a = timeSec * 0.65 + b * 0.38;
+      const wx = Math.sin(a) * 14;
+      const wy = Math.sin(a * 2) * 7;
+      const wz = 4.6 + Math.cos(a * 1.5) * 0.6;
+      const [bx, by] = vp.project([wx, wy, wz]);
+      const flap = Math.sin(timeSec * 12 + b * 2) * 3.8;
+      ctx.fillStyle = b === 0 ? '#ff6f91' : '#ff96b2';
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(bx + 5, by);
+      ctx.quadraticCurveTo(bx, by - 4 - flap, bx - 6, by - 5 + flap);
+      ctx.lineTo(bx - 3, by);
+      ctx.lineTo(bx - 6, by + 5 - flap);
+      ctx.quadraticCurveTo(bx, by + 4 + flap, bx + 5, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (id === 'kite_day') {
+    // 3 World-Anchored Paper Diamond Kites tethered directly to the Kite-Maker & cedar meadow stakes!
+    // Staying in one true 3D spot so zooming in (2x / 3.5x) magnifies the kites, taut twine & bow tails cleanly!
+    const { makerPos, stakes } = getKiteFieldAnchors(parcel);
+    const kScaleUnit = vp.scale / 19;
+    const kites = [
+      {
+        anchor: [makerPos[0] + 0.32, makerPos[1], 0.92],
+        offset: [2.4, -1.8, 5.2],
+        colA: '#ff6b6b',
+        colB: '#ffd166',
+        phase: 0.2,
+        scale: 1.05,
+      },
+      {
+        anchor: [stakes[0][0], stakes[0][1], 0.36],
+        offset: [1.5, -2.5, 6.2],
+        colA: '#4ea8de',
+        colB: '#fff3b0',
+        phase: 1.9,
+        scale: 1.15,
+      },
+      {
+        anchor: [stakes[1][0], stakes[1][1], 0.36],
+        offset: [2.9, -1.1, 4.7],
+        colA: '#52b788',
+        colB: '#ff9ebb',
+        phase: 3.4,
+        scale: 0.96,
+      },
+    ];
+
+    ctx.save();
+    for (const k of kites) {
+      const swayX = Math.sin(timeSec * 0.95 + k.phase) * 0.42;
+      const swayY = Math.cos(timeSec * 1.15 + k.phase) * 0.28;
+      const bobZ = Math.sin(timeSec * 1.35 + k.phase) * 0.26;
+      const kiteW = [
+        k.anchor[0] + k.offset[0] + swayX,
+        k.anchor[1] + k.offset[1] + swayY,
+        k.offset[2] + bobZ,
+      ];
+      const [ax, ay] = vp.project(k.anchor);
+      const [kx, ky] = vp.project(kiteW);
+      const s = Math.max(9, vp.scale * 0.72 * k.scale);
+      const tilt = -0.24 + Math.sin(timeSec * 1.5 + k.phase) * 0.14;
+
+      // Soft diamond kite shadow cast onto the meadow grass below!
+      const [shX, shY] = vp.projectGround([kiteW[0] + 1.3, kiteW[1] + 0.8]);
+      ctx.fillStyle = 'rgba(18, 48, 30, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(shX, shY, s * 0.52, s * 0.24, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Real world-space taut curved kite twine connecting anchor straight up to the kite!
+      const midX = (ax + kx) * 0.5 + 8 * kScaleUnit;
+      const midY = (ay + ky) * 0.5 + 16 * kScaleUnit;
+      ctx.strokeStyle = 'rgba(255, 250, 232, 0.76)';
+      ctx.lineWidth = Math.max(0.95, 1.1 * kScaleUnit);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.quadraticCurveTo(midX, midY, kx, ky + s * 0.22);
+      ctx.stroke();
+
+      // Fluttering tail ribbon with colorful bow ties (scales cleanly with zoom!)
+      const t1x = kx - s * 0.95 + Math.sin(timeSec * 4.5 + k.phase) * s * 0.32;
+      const t1y = ky + s * 1.35;
+      const t2x = kx - s * 1.85 + Math.cos(timeSec * 4.5 + k.phase) * s * 0.42;
+      const t2y = ky + s * 2.35;
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = Math.max(1.1, 1.3 * kScaleUnit);
+      ctx.beginPath();
+      ctx.moveTo(kx, ky + s * 0.95);
+      ctx.quadraticCurveTo(t1x, t1y, t2x, t2y);
+      ctx.stroke();
+
+      for (const [bx, by] of [[t1x, t1y], [t2x, t2y]]) {
+        ctx.fillStyle = k.colB;
+        ctx.strokeStyle = pal.ink;
+        ctx.lineWidth = Math.max(0.7, 0.85 * kScaleUnit);
+        ctx.beginPath();
+        ctx.arc(bx, by, Math.max(2.2, s * 0.20), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Crisp 2-tone paper diamond kite scaled cleanly in world space!
+      ctx.save();
+      ctx.translate(kx, ky);
+      ctx.rotate(tilt);
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = Math.max(1.15, 1.45 * kScaleUnit);
+      ctx.fillStyle = k.colA;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(s * 0.72, 0);
+      ctx.lineTo(0, s);
+      ctx.lineTo(-s * 0.72, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = k.colB;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(s * 0.72, 0);
+      ctx.lineTo(0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, s);
+      ctx.lineTo(-s * 0.72, 0);
+      ctx.lineTo(0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(s * 0.72, 0);
+      ctx.lineTo(0, s);
+      ctx.lineTo(-s * 0.72, 0);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  } else if (id === 'rainbow_day') {
+    // Luminous Translucent Storybook Rainbow arching serenely over the farm + golden dragonflies!
+    ctx.save();
+    const cx = cssW * 0.50;
+    const cy = cssH * 0.62;
+    const baseR = Math.min(cssW * 0.44, cssH * 0.54);
+    const bandW = Math.max(5.5, baseR * 0.036);
+    const spectral = [
+      'rgba(255, 102, 102, 0.22)',
+      'rgba(255, 178, 84, 0.22)',
+      'rgba(255, 236, 110, 0.22)',
+      'rgba(116, 224, 148, 0.22)',
+      'rgba(104, 198, 255, 0.22)',
+      'rgba(176, 138, 255, 0.20)',
+    ];
+    ctx.lineCap = 'round';
+    spectral.forEach((col, idx) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = bandW;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR - idx * bandW * 0.85, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+    });
+    // Shimmering golden dragonflies zipping gently above the meadow & creek
+    for (let i = 0; i < 10; i++) {
+      const a = timeSec * (0.75 + (i % 3) * 0.2) + i * 1.7;
+      const wx = Math.cos(a) * (10 + (i % 4) * 3.5);
+      const wy = Math.sin(a * 1.4) * (8 + (i % 3) * 2.5);
+      const [dx, dy] = vp.project([wx, wy, 2.2 + Math.sin(a * 2) * 0.4]);
+      ctx.fillStyle = '#ffe97d';
+      ctx.beginPath();
+      ctx.ellipse(dx, dy, 4.2, 1.4, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(215, 245, 255, 0.82)';
+      ctx.beginPath();
+      ctx.ellipse(dx - 1, dy - 2.4, 3.6, 1.3, 0.5, 0, Math.PI * 2);
+      ctx.ellipse(dx + 1, dy + 2.4, 3.6, 1.3, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (id === 'halloween') {
+    // 1. Fluttering Twilight Bats looping above the trees
+    ctx.save();
+    for (let i = 0; i < 6; i++) {
+      const ang = timeSec * (0.52 + (i % 3) * 0.14) + i * 1.25;
+      const wx = Math.cos(ang) * (13 + (i % 3) * 4.5);
+      const wy = Math.sin(ang * 1.35) * (9 + (i % 2) * 4);
+      const [bx, by] = vp.project([wx, wy, 5.2 + Math.sin(timeSec * 2 + i) * 0.7]);
+      const flap = Math.sin(timeSec * 11 + i * 1.7) * 3.6;
+      ctx.fillStyle = '#251a33';
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.quadraticCurveTo(bx - 5, by - 5 - flap, bx - 9, by + flap * 0.5);
+      ctx.quadraticCurveTo(bx - 4, by + 2, bx, by + 2.5);
+      ctx.quadraticCurveTo(bx + 4, by + 2, bx + 9, by + flap * 0.5);
+      ctx.quadraticCurveTo(bx + 5, by - 5 - flap, bx, by);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 2. Charming Storybook Witch on a Broomstick gliding across the upper autumn sky with stardust trail!
+    const cycle = (timeSec * 0.065) % 1;
+    const wx = cssW * (1.12 - cycle * 1.24);
+    const wy = cssH * (0.14 + Math.sin(cycle * Math.PI * 2) * 0.045);
+
+    // Trailing golden-violet stardust sparkles behind broomstick
+    for (let s = 1; s <= 10; s++) {
+      const sx = wx + s * 14;
+      const sy = wy + Math.sin(timeSec * 5 + s) * 3.5;
+      const a = Math.max(0, 1 - s / 11) * 0.85;
+      ctx.fillStyle = s % 2 === 0 ? `rgba(255, 224, 118, ${a})` : `rgba(205, 160, 255, ${a})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 2.3 - s * 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.save();
+    ctx.translate(wx, wy);
+    // Broomstick handle & straw bristles
+    ctx.strokeStyle = '#6b4222';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-22, 4);
+    ctx.lineTo(18, -1);
+    ctx.stroke();
+    ctx.fillStyle = '#e5b24c';
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(14, -1);
+    ctx.lineTo(28, -6);
+    ctx.lineTo(27, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Tiny witch cloak & pointed hat!
+    ctx.fillStyle = '#2d1c42';
+    ctx.beginPath();
+    ctx.moveTo(-6, 1);
+    ctx.lineTo(10, 0);
+    ctx.lineTo(4, -14);
+    ctx.lineTo(-4, -13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Pointed hat
+    ctx.beginPath();
+    ctx.ellipse(-1, -17, 10, 2.8, -0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-6, -17);
+    ctx.lineTo(4, -17);
+    ctx.lineTo(3, -30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  } else if (id === 'christmas') {
+    // Tiny Glowing Santa Sleigh & Reindeer gliding serenely across the Yuletide winter sky!
+    ctx.save();
+    const cycle = (timeSec * 0.055) % 1;
+    const sx = cssW * (-0.12 + cycle * 1.24);
+    const sy = cssH * (0.13 + Math.sin(cycle * Math.PI * 2) * 0.035);
+
+    // Sparkling silver-gold sleigh starlight trail
+    for (let k = 1; k <= 14; k++) {
+      const tx = sx - k * 12;
+      const ty = sy + Math.sin(timeSec * 4 + k) * 3.2;
+      const a = Math.max(0, 1 - k / 15) * 0.88;
+      ctx.fillStyle = k % 2 === 0 ? `rgba(255, 240, 168, ${a})` : `rgba(220, 245, 255, ${a})`;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 2.4 - k * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    // Crisp ruby sleigh with gold runners
+    ctx.strokeStyle = '#ffd55a';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-16, 7);
+    ctx.quadraticCurveTo(-2, 8, 12, 5);
+    ctx.stroke();
+    ctx.fillStyle = '#d62f3b';
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    ctx.moveTo(-16, -2);
+    ctx.lineTo(8, -2);
+    ctx.lineTo(11, 5);
+    ctx.lineTo(-14, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Santa silhouette in red cap
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(-4, -7, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#d62f3b';
+    ctx.beginPath();
+    ctx.moveTo(-7, -8);
+    ctx.lineTo(-1, -8);
+    ctx.lineTo(-5, -14);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glowing reins to 3 prancing tiny reindeer ahead (with glowing red nose on leader!)
+    ctx.strokeStyle = 'rgba(255, 232, 148, 0.72)';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(8, -2);
+    ctx.lineTo(56, -4);
+    ctx.stroke();
+
+    for (let r = 0; r < 3; r++) {
+      const rx = 24 + r * 16;
+      const ry = -2 + Math.sin(timeSec * 8 + r * 1.4) * 2.2;
+      ctx.fillStyle = '#7a4b2a';
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 5.2, 2.6, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rx + 4.8, ry - 3.2, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      // Glowing Rudolph nose on lead reindeer!
+      if (r === 2) {
+        ctx.fillStyle = '#ff4242';
+        ctx.beginPath();
+        ctx.arc(rx + 7.5, ry - 3.2, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+    ctx.restore();
+  } else if (id === 'hot_air_balloon') {
+    // Vintage Striped Patchwork Hot-Air Balloon drifting serenely across the farm with ground shadow!
+    ctx.save();
+    const cycle = (timeSec * 0.032 + 0.35) % 1;
+    const bx = cssW * (-0.10 + cycle * 1.20);
+    const by = cssH * (0.23 + Math.sin(timeSec * 0.55) * 0.045);
+
+    // Soft oval cloud-like shadow gliding far below over the farm
+    ctx.fillStyle = 'rgba(20, 32, 24, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(bx + 26, Math.min(cssH * 0.86, by + 235), 26, 11, -0.12, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(bx, by);
+    const R = 28;
+    // Braided suspension ropes + woven wicker basket
+    ctx.strokeStyle = '#5c4128';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(-8, R * 0.92);
+    ctx.lineTo(-6, R * 1.38);
+    ctx.moveTo(8, R * 0.92);
+    ctx.lineTo(6, R * 1.38);
+    ctx.stroke();
+
+    // Warm flickering burner glow inside envelope throat!
+    const flame = 0.72 + 0.28 * Math.sin(timeSec * 7.5);
+    ctx.fillStyle = `rgba(255, 206, 92, ${flame})`;
+    ctx.beginPath();
+    ctx.arc(0, R * 0.98, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Wicker gondola basket
+    ctx.fillStyle = '#c48a47';
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    ctx.roundRect(-8.5, R * 1.34, 17, 12, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Iconic bulbous balloon envelope with vertical vintage patchwork gores!
+    const buildEnvelopePath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-9, R * 0.95);
+      ctx.bezierCurveTo(-R * 1.15, R * 0.25, -R * 1.05, -R * 1.05, 0, -R * 1.08);
+      ctx.bezierCurveTo(R * 1.05, -R * 1.05, R * 1.15, R * 0.25, 9, R * 0.95);
+      ctx.closePath();
+    };
+    ctx.save();
+    buildEnvelopePath();
+    ctx.clip();
+    // Base cream linen
+    ctx.fillStyle = '#fff5e0';
+    ctx.fillRect(-R * 1.2, -R * 1.2, R * 2.4, R * 2.4);
+    // Bold crimson & teal vertical panels
+    ctx.fillStyle = '#d64545';
+    ctx.beginPath();
+    ctx.ellipse(-R * 0.58, -R * 0.08, R * 0.34, R * 1.08, 0, 0, Math.PI * 2);
+    ctx.ellipse(R * 0.58, -R * 0.08, R * 0.34, R * 1.08, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#338a85';
+    ctx.beginPath();
+    ctx.ellipse(0, -R * 0.08, R * 0.34, R * 1.08, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Golden equatorial decorative band
+    ctx.fillStyle = '#f2c14e';
+    ctx.fillRect(-R * 1.2, -R * 0.16, R * 2.4, R * 0.22);
+    ctx.restore();
+
+    // Crisp storybook ink outline around envelope
+    buildEnvelopePath();
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.65;
+    ctx.stroke();
+    ctx.restore();
+  } else if (id === 'monarch_migration') {
+    // Glittering diagonal river of 28 vibrant orange-and-black Monarch butterflies sweeping across the farm!
+    ctx.save();
+    for (let i = 0; i < 28; i++) {
+      const speed = 26 + (i % 5) * 6;
+      const x = (((i * 63.7 + timeSec * speed) % (cssW + 100)) + cssW + 100) % (cssW + 100) - 50;
+      const y = (((i * 49.3 + timeSec * (speed * 0.36) + Math.sin(timeSec * 2.5 + i) * 18) % (cssH + 80)) + cssH + 80) % (cssH + 80) - 40;
+      const wing = 0.25 + 0.75 * Math.abs(Math.sin(timeSec * (8.5 + (i % 4) * 1.1) + i * 1.3));
+      const sz = 4.6 + (i % 3) * 1.1;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(0.28 + Math.sin(timeSec * 3 + i) * 0.2);
+      ctx.fillStyle = '#ff7b1c';
+      ctx.strokeStyle = '#1f1612';
+      ctx.lineWidth = 1.0;
+      // Upper & lower butterfly wings flapping crisply
+      ctx.beginPath();
+      ctx.ellipse(-sz * 0.45 * wing, -sz * 0.22, sz * 0.65 * wing, sz * 0.46, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(sz * 0.45 * wing, -sz * 0.22, sz * 0.65 * wing, sz * 0.46, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  } else if (id === 'wild_geese') {
+    // Crisp V-Formation Flock of 9 Migrating Wild Geese gliding across the autumn sky with ground shadows!
+    ctx.save();
+    const cycle = (timeSec * 0.048 + 0.25) % 1;
+    const leadX = cssW * (-0.14 + cycle * 1.28);
+    const leadY = cssH * (0.20 + Math.sin(cycle * Math.PI) * 0.06);
+
+    for (let i = 0; i < 9; i++) {
+      const rank = Math.ceil(i / 2);
+      const side = i === 0 ? 0 : i % 2 === 1 ? -1 : 1;
+      const gx = leadX - rank * 22 + Math.sin(timeSec * 1.5 + i) * 2.5;
+      const gy = leadY + side * rank * 14 + Math.cos(timeSec * 1.8 + i) * 2.0;
+      const flap = Math.sin(timeSec * 6.5 + i * 0.6) * 5.2;
+
+      // Tiny V-shadow gliding smoothly across the meadow below
+      ctx.fillStyle = 'rgba(20, 26, 22, 0.14)';
+      ctx.beginPath();
+      ctx.ellipse(gx + 14, Math.min(cssH * 0.90, gy + 165), 6.5, 2.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Goose silhouette with dark wingtips & crisp white neck collar
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = 1.1;
+      ctx.fillStyle = '#5c4b3d';
+      ctx.beginPath();
+      ctx.moveTo(gx + 8, gy);
+      ctx.quadraticCurveTo(gx + 1, gy - 4, gx - 5, gy - 9 + flap);
+      ctx.lineTo(gx - 2, gy);
+      ctx.lineTo(gx - 5, gy + 9 - flap);
+      ctx.quadraticCurveTo(gx + 1, gy + 4, gx + 8, gy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // White cheek patch
+      ctx.fillStyle = '#f8f5ef';
+      ctx.beginPath();
+      ctx.arc(gx + 5.5, gy, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}

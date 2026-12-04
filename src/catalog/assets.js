@@ -1,0 +1,705 @@
+import { localToWorld, localToWorld2D, obbCorners } from '../core/geometry.js';
+
+/**
+ * Starter asset catalog — shared between the world-space generator,
+ * the overhead blueprint, and the illustrated renderer.
+ *
+ * Every asset uses meters on the z=0 ground plane.
+ * Optional `spriteUrl` allows dropping in hand-painted/baked sprites
+ * without modifying generator or layout code.
+ */
+export const ASSETS = {
+  cottage_timber: {
+    id: 'cottage_timber',
+    kind: 'structure',
+    label: 'Timber Cottage',
+    footprint: { w: 6.4, d: 4.8 },
+    height: 5.4,
+    groundAnchor: [0.5, 0.84],
+    connections: {
+      doorway: [0, 2.75, 0],
+      approach: [0, 4.4, 0],
+    },
+    spriteUrl: null,
+  },
+  watermill_stone: {
+    id: 'watermill_stone',
+    kind: 'structure',
+    label: 'Creekside Watermill',
+    footprint: { w: 4.6, d: 3.8 },
+    height: 5.3,
+    groundAnchor: [0.5, 0.84],
+    connections: {
+      doorway: [0, 2.35, 0],
+      wheel: [2.86, 0, 0],
+    },
+    spriteUrl: null,
+  },
+  greenhouse_glass: {
+    id: 'greenhouse_glass',
+    kind: 'structure',
+    label: 'Small Glass Greenhouse',
+    footprint: { w: 4.8, d: 3.4 },
+    height: 3.6,
+    groundAnchor: [0.5, 0.84],
+    connections: {
+      doorway: [0, 1.95, 0],
+    },
+    spriteUrl: null,
+  },
+  greenhouse_large: {
+    id: 'greenhouse_large',
+    kind: 'structure',
+    label: 'Large Botanical Conservatory',
+    footprint: { w: 6.4, d: 4.0 },
+    height: 4.1,
+    groundAnchor: [0.5, 0.84],
+    connections: {
+      doorway: [0, 2.25, 0],
+    },
+    spriteUrl: null,
+  },
+  barn_timber: {
+    id: 'barn_timber',
+    kind: 'structure',
+    label: 'Gambrel Timber Barn',
+    footprint: { w: 5.4, d: 6.6 },
+    height: 5.5,
+    groundAnchor: [0.5, 0.84],
+    connections: {
+      doorway: [0, 3.45, 0],
+      approach: [0, 4.75, 0],
+    },
+    spriteUrl: null,
+  },
+  hive_cedar: {
+    id: 'hive_cedar',
+    kind: 'structure',
+    label: 'Cedar Beehive',
+    footprint: { w: 1.25, d: 1.05 },
+    height: 1.35,
+    groundAnchor: [0.5, 0.88],
+    connections: {
+      front: [0, 0.85, 0],
+    },
+    spriteUrl: null,
+  },
+  bridge_stone: {
+    id: 'bridge_stone',
+    kind: 'bridge',
+    label: 'Arched Stone Bridge',
+    footprint: { w: 7.5, d: 2.6 }, // w overridden per crossing span
+    height: 1.9,
+    groundAnchor: [0.5, 0.82],
+    connections: {
+      landingStart: [0, 0, 0],
+      landingEnd: [1, 0, 0], // scaled by span
+    },
+    spriteUrl: null,
+  },
+  bridge_timber: {
+    id: 'bridge_timber',
+    kind: 'bridge',
+    label: 'Arched Cedar Footbridge',
+    footprint: { w: 7.5, d: 2.5 },
+    height: 2.0,
+    groundAnchor: [0.5, 0.82],
+    connections: {
+      landingStart: [0, 0, 0],
+      landingEnd: [1, 0, 0],
+    },
+    spriteUrl: null,
+  },
+  well_stone: {
+    id: 'well_stone',
+    kind: 'landmark',
+    label: 'Stone Wishing Well',
+    footprint: { w: 2.2, d: 2.2 },
+    height: 3.1,
+    groundAnchor: [0.5, 0.86],
+    connections: {
+      front: [0, 1.35, 0],
+    },
+    spriteUrl: null,
+  },
+  cart_wooden: {
+    id: 'cart_wooden',
+    kind: 'landmark',
+    label: 'Wooden Harvest Cart',
+    footprint: { w: 2.6, d: 1.5 },
+    height: 1.45,
+    groundAnchor: [0.5, 0.85],
+    connections: {},
+    spriteUrl: null,
+  },
+  dock_creek: {
+    id: 'dock_creek',
+    kind: 'landmark',
+    label: 'Creekside Timber Bench',
+    footprint: { w: 2.8, d: 1.8 },
+    height: 1.25,
+    groundAnchor: [0.5, 0.85],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmstand_timber: {
+    id: 'farmstand_timber',
+    kind: 'landmark',
+    label: 'Roadside Farmstand',
+    footprint: { w: 3.2, d: 2.1 },
+    height: 2.95,
+    groundAnchor: [0.5, 0.85],
+    connections: {
+      front: [0, 1.35, 0],
+    },
+    spriteUrl: null,
+  },
+  wall_stone: {
+    id: 'wall_stone',
+    kind: 'wall',
+    label: 'Dry-Stone Wall Segment',
+    footprint: { w: 1.8, d: 0.72 },
+    height: 1.05,
+    groundAnchor: [0.5, 0.86],
+    connections: {},
+    spriteUrl: null,
+  },
+  fence_timber: {
+    id: 'fence_timber',
+    kind: 'wall',
+    label: 'Split-Rail Cedar Fence',
+    footprint: { w: 2.0, d: 0.42 },
+    height: 1.05,
+    groundAnchor: [0.5, 0.86],
+    connections: {},
+    spriteUrl: null,
+  },
+  gate_orchard: {
+    id: 'gate_orchard',
+    kind: 'gate',
+    label: 'Slate-Blue Orchard Gate',
+    footprint: { w: 2.6, d: 0.75 },
+    height: 1.35,
+    groundAnchor: [0.5, 0.86],
+    connections: {
+      inside: [0, -1.2, 0],
+      outside: [0, 1.2, 0],
+    },
+    spriteUrl: null,
+  },
+  gate_timber: {
+    id: 'gate_timber',
+    kind: 'gate',
+    label: 'Cedar Farm Gate',
+    footprint: { w: 2.6, d: 0.55 },
+    height: 1.3,
+    groundAnchor: [0.5, 0.86],
+    connections: {
+      inside: [0, -1.2, 0],
+      outside: [0, 1.2, 0],
+    },
+    spriteUrl: null,
+  },
+  bed_vegetable: {
+    id: 'bed_vegetable',
+    kind: 'crop-bed',
+    label: 'Raised Vegetable Bed',
+    footprint: { w: 3.6, d: 2.2 },
+    height: 0.95,
+    groundAnchor: [0.5, 0.8],
+    connections: {},
+    spriteUrl: null,
+  },
+  bed_flowers: {
+    id: 'bed_flowers',
+    kind: 'crop-bed',
+    label: 'Blooming Flower Bed',
+    footprint: { w: 3.8, d: 1.9 },
+    height: 0.85,
+    groundAnchor: [0.5, 0.8],
+    connections: {},
+    spriteUrl: null,
+  },
+  trellis_vine: {
+    id: 'trellis_vine',
+    kind: 'crop-bed',
+    label: 'Grapevine Trellis Row',
+    footprint: { w: 4.6, d: 1.05 },
+    height: 1.65,
+    groundAnchor: [0.5, 0.84],
+    connections: {},
+    spriteUrl: null,
+  },
+  crate_apples: {
+    id: 'crate_apples',
+    kind: 'prop',
+    label: 'Harvest Crate',
+    footprint: { w: 1.25, d: 0.9 },
+    height: 0.72,
+    groundAnchor: [0.5, 0.85],
+    connections: {},
+    spriteUrl: null,
+  },
+  tree_apple: {
+    id: 'tree_apple',
+    kind: 'tree',
+    label: 'Apple Tree',
+    footprint: { w: 2.6, d: 2.6 },
+    height: 3.9,
+    groundAnchor: [0.5, 0.92],
+    connections: {},
+    spriteUrl: null,
+  },
+  tree_oak: {
+    id: 'tree_oak',
+    kind: 'tree',
+    label: 'Woodland Oak',
+    footprint: { w: 4.2, d: 4.2 },
+    height: 6.2,
+    groundAnchor: [0.5, 0.93],
+    connections: {},
+    spriteUrl: null,
+  },
+  tree_willow: {
+    id: 'tree_willow',
+    kind: 'tree',
+    label: 'Weeping Willow',
+    footprint: { w: 3.8, d: 3.8 },
+    height: 5.5,
+    groundAnchor: [0.5, 0.92],
+    connections: {},
+    spriteUrl: null,
+  },
+  tree_pine: {
+    id: 'tree_pine',
+    kind: 'tree',
+    label: 'Meadow Pine',
+    footprint: { w: 3.0, d: 3.0 },
+    height: 6.4,
+    groundAnchor: [0.5, 0.93],
+    connections: {},
+    spriteUrl: null,
+  },
+  shrub_meadow: {
+    id: 'shrub_meadow',
+    kind: 'foliage',
+    label: 'Meadow Shrub',
+    footprint: { w: 1.7, d: 1.4 },
+    height: 1.2,
+    groundAnchor: [0.5, 0.9],
+    connections: {},
+    spriteUrl: null,
+  },
+  rock_mossy: {
+    id: 'rock_mossy',
+    kind: 'rock',
+    label: 'Mossy Creek Stone',
+    footprint: { w: 1.3, d: 1.0 },
+    height: 0.85,
+    groundAnchor: [0.5, 0.88],
+    connections: {},
+    spriteUrl: null,
+  },
+  reeds_cluster: {
+    id: 'reeds_cluster',
+    kind: 'foliage',
+    label: 'Bank Reeds',
+    footprint: { w: 0.9, d: 0.9 },
+    height: 1.1,
+    groundAnchor: [0.5, 0.92],
+    connections: {},
+    spriteUrl: null,
+  },
+  wildflowers: {
+    id: 'wildflowers',
+    kind: 'ground-detail',
+    label: 'Wildflower Patch',
+    footprint: { w: 1.4, d: 1.4 },
+    height: 0.3,
+    groundAnchor: [0.5, 0.5],
+    connections: {},
+    spriteUrl: null,
+  },
+  duck_mallard: {
+    id: 'duck_mallard',
+    kind: 'fauna',
+    label: 'Creek Duck',
+    footprint: { w: 0.75, d: 0.55 },
+    height: 0.45,
+    groundAnchor: [0.5, 0.8],
+    connections: {},
+    spriteUrl: null,
+  },
+  sheep_meadow: {
+    id: 'sheep_meadow',
+    kind: 'fauna',
+    label: 'Woolly Meadow Sheep',
+    footprint: { w: 1.15, d: 0.75 },
+    height: 0.95,
+    groundAnchor: [0.5, 0.9],
+    connections: {},
+    spriteUrl: null,
+  },
+  hen_barnyard: {
+    id: 'hen_barnyard',
+    kind: 'fauna',
+    label: 'Barnyard Hen',
+    footprint: { w: 0.55, d: 0.45 },
+    height: 0.48,
+    groundAnchor: [0.5, 0.92],
+    connections: {},
+    spriteUrl: null,
+  },
+  cow_dairy: {
+    id: 'cow_dairy',
+    kind: 'fauna',
+    label: 'Meadow Dairy Cow',
+    footprint: { w: 1.75, d: 1.05 },
+    height: 1.38,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  pig_meadow: {
+    id: 'pig_meadow',
+    kind: 'fauna',
+    label: 'Rosy Meadow Pig',
+    footprint: { w: 1.15, d: 0.72 },
+    height: 0.82,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  goose_white: {
+    id: 'goose_white',
+    kind: 'fauna',
+    label: 'Snowy Farm Goose',
+    footprint: { w: 0.85, d: 0.58 },
+    height: 0.72,
+    groundAnchor: [0.5, 0.84],
+    connections: {},
+    spriteUrl: null,
+  },
+  rabbit_cottontail: {
+    id: 'rabbit_cottontail',
+    kind: 'fauna',
+    label: 'Cottontail Bunny',
+    footprint: { w: 0.55, d: 0.45 },
+    height: 0.46,
+    groundAnchor: [0.5, 0.92],
+    connections: {},
+    spriteUrl: null,
+  },
+  dog_farm: {
+    id: 'dog_farm',
+    kind: 'fauna',
+    label: 'Farm Dog',
+    footprint: { w: 0.92, d: 0.56 },
+    height: 0.72,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  cat_farm: {
+    id: 'cat_farm',
+    kind: 'fauna',
+    label: 'Barn Cat',
+    footprint: { w: 0.68, d: 0.42 },
+    height: 0.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  bed_mushroom: {
+    id: 'bed_mushroom',
+    kind: 'farm-prop',
+    label: 'Mossy Mushroom Bed',
+    footprint: { w: 3.4, d: 2.1 },
+    height: 0.85,
+    groundAnchor: [0.5, 0.88],
+    connections: {},
+    spriteUrl: null,
+  },
+  patch_pumpkin: {
+    id: 'patch_pumpkin',
+    kind: 'farm-prop',
+    label: 'Pumpkin & Berry Bed',
+    footprint: { w: 3.6, d: 2.3 },
+    height: 0.95,
+    groundAnchor: [0.5, 0.88],
+    connections: {},
+    spriteUrl: null,
+  },
+  trough_water: {
+    id: 'trough_water',
+    kind: 'farm-prop',
+    label: 'Pasture Water Trough',
+    footprint: { w: 2.4, d: 1.05 },
+    height: 0.78,
+    groundAnchor: [0.5, 0.88],
+    connections: {},
+    spriteUrl: null,
+  },
+  hay_bale: {
+    id: 'hay_bale',
+    kind: 'farm-prop',
+    label: 'Stacked Hay Bales',
+    footprint: { w: 2.1, d: 1.5 },
+    height: 1.35,
+    groundAnchor: [0.5, 0.88],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_flora_green: {
+    id: 'farmer_flora_green',
+    kind: 'character',
+    label: 'Flora Green',
+    specialty: 'Herb & Orchard',
+    farms: ['orchard', 'mushroom', 'flower', 'vineyard'],
+    defaultTool: 'herb_basket',
+    toolLabel: 'Herb & Flower Basket',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_milo_meadows: {
+    id: 'farmer_milo_meadows',
+    kind: 'character',
+    label: 'Milo Meadows',
+    specialty: 'Goat & Chicken',
+    farms: ['dairy', 'pumpkin', 'orchard'],
+    defaultTool: 'baby_lamb',
+    toolLabel: 'Fluffy Baby Lamb',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_corro_creamer: {
+    id: 'farmer_corro_creamer',
+    kind: 'character',
+    label: 'Corro Creamer',
+    specialty: 'Goat & Dairy',
+    farms: ['dairy', 'vegetable', 'orchard'],
+    defaultTool: 'milk_pail',
+    toolLabel: 'Steel Milk Churn',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_sunny_vale: {
+    id: 'farmer_sunny_vale',
+    kind: 'character',
+    label: 'Sunny Vale',
+    specialty: 'Flower & Honey',
+    farms: ['flower', 'honey', 'orchard'],
+    defaultTool: 'sunflower_bouquet',
+    toolLabel: 'Sunflower Bouquet',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_rowan_appleby: {
+    id: 'farmer_rowan_appleby',
+    kind: 'character',
+    label: 'Rowan Appleby',
+    specialty: 'Orchard & Vegetable',
+    farms: ['orchard', 'vegetable', 'vineyard', 'pumpkin'],
+    defaultTool: 'apple_crate',
+    toolLabel: 'Apple & Pear Crate',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.52,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_sage_bell: {
+    id: 'farmer_sage_bell',
+    kind: 'character',
+    label: 'Sage Bell',
+    specialty: 'Herb & Flower',
+    farms: ['flower', 'mushroom', 'vineyard', 'vegetable'],
+    defaultTool: 'lavender_bundle',
+    toolLabel: 'Lavender & Sage Sheaf',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_tess_maker: {
+    id: 'farmer_tess_maker',
+    kind: 'character',
+    label: 'Tess Maker',
+    specialty: 'Craft & Market',
+    farms: ['orchard', 'vineyard', 'pumpkin', 'dairy'],
+    defaultTool: 'birdhouse_mallet',
+    toolLabel: 'Birdhouse & Mallet',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_clover_reed: {
+    id: 'farmer_clover_reed',
+    kind: 'character',
+    label: 'Clover Reed',
+    specialty: 'Flower & Orchard',
+    farms: ['flower', 'orchard', 'vegetable'],
+    defaultTool: 'watering_can',
+    toolLabel: 'Watering Can',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_bea_honeywell: {
+    id: 'farmer_bea_honeywell',
+    kind: 'character',
+    label: 'Bea Honeywell',
+    specialty: 'Honey & Craft',
+    farms: ['honey', 'flower', 'orchard', 'vineyard'],
+    defaultTool: 'honey_jar',
+    toolLabel: 'Golden Honey Jar',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_june_berry: {
+    id: 'farmer_june_berry',
+    kind: 'character',
+    label: 'June Berry',
+    specialty: 'Orchard & Market',
+    farms: ['orchard', 'pumpkin', 'flower', 'vineyard'],
+    defaultTool: 'berry_basket',
+    toolLabel: 'Berry Harvest Basket',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_poppy_lane: {
+    id: 'farmer_poppy_lane',
+    kind: 'character',
+    label: 'Poppy Lane',
+    specialty: 'Vegetable & Chicken',
+    farms: ['vegetable', 'pumpkin', 'dairy', 'flower'],
+    defaultTool: 'egg_veg_basket',
+    toolLabel: 'Eggs & Garden Basket',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+  farmer_wren_fields: {
+    id: 'farmer_wren_fields',
+    kind: 'character',
+    label: 'Wren Fields',
+    specialty: 'Any Farm',
+    farms: ['orchard', 'vegetable', 'flower', 'vineyard', 'mushroom', 'dairy', 'pumpkin', 'honey'],
+    defaultTool: 'shoulder_shovel',
+    toolLabel: 'Garden Shovel',
+    footprint: { w: 0.65, d: 0.55 },
+    height: 1.50,
+    groundAnchor: [0.5, 0.90],
+    connections: {},
+    spriteUrl: null,
+  },
+};
+
+export const ARTAZEN_FARMER_IDS = [
+  'farmer_flora_green',
+  'farmer_milo_meadows',
+  'farmer_corro_creamer',
+  'farmer_sunny_vale',
+  'farmer_rowan_appleby',
+  'farmer_sage_bell',
+  'farmer_tess_maker',
+  'farmer_clover_reed',
+  'farmer_bea_honeywell',
+  'farmer_june_berry',
+  'farmer_poppy_lane',
+  'farmer_wren_fields',
+];
+
+export const ARTAZEN_FARMER_ROSTER = ARTAZEN_FARMER_IDS.map((id) => ({
+  id,
+  name: ASSETS[id].label,
+  shortName: ASSETS[id].label.split(' ')[0],
+  specialty: ASSETS[id].specialty,
+  farms: ASSETS[id].farms,
+  defaultTool: ASSETS[id].defaultTool,
+  toolLabel: ASSETS[id].toolLabel,
+}));
+
+export function getAsset(assetId) {
+  const def = ASSETS[assetId];
+  if (!def) throw new Error(`Unknown asset ID: ${assetId}`);
+  return def;
+}
+
+/**
+ * Returns the world-space OBB corners for a placed object record.
+ */
+export function objectFootprint(obj, pad = 0) {
+  const def = getAsset(obj.assetId);
+  const scale = obj.scale ?? 1;
+  const w = (obj.width ?? def.footprint.w) * scale;
+  const d = (obj.depth ?? def.footprint.d) * scale;
+  return obbCorners(obj.position, obj.heading ?? 0, w, d, pad);
+}
+
+/**
+ * Resolves a named connection point on a placed object into world coordinates.
+ */
+export function resolveConnection(obj, name) {
+  const def = getAsset(obj.assetId);
+  const local = def.connections?.[name];
+  if (!local) return null;
+  if ((obj.assetId === 'bridge_stone' || obj.assetId === 'bridge_timber') && name === 'landingEnd') {
+    const span = obj.span ?? def.footprint.w;
+    return localToWorld(obj.position, obj.heading ?? 0, [span, 0, 0]);
+  }
+  const scale = obj.scale ?? 1;
+  return localToWorld(obj.position, obj.heading ?? 0, [
+    local[0] * scale,
+    local[1] * scale,
+    (local[2] ?? 0) * scale,
+  ]);
+}
+
+export function resolveConnection2D(obj, name) {
+  const pt = resolveConnection(obj, name);
+  return pt ? [pt[0], pt[1]] : null;
+}
+
+/**
+ * Computes heading (radians) so local +Y (front face) points from `origin` toward `target`.
+ * Because local +Y maps to (-sin(h), cos(h)), pointing toward (dx, dy) requires
+ * heading = atan2(-dx, dy).
+ */
+export function headingFacingPoint(origin, target) {
+  const dx = target[0] - origin[0];
+  const dy = target[1] - origin[1];
+  return Math.atan2(-dx, dy);
+}
+
+/**
+ * Computes world-space axis-aligned check of local front vector for testing.
+ */
+export function frontVector(heading) {
+  return localToWorld2D([0, 0], heading, [0, 1]);
+}

@@ -1,0 +1,728 @@
+import { cameraDepth, createIllustratedViewport } from '../core/camera.js';
+import { lerp } from '../core/geometry.js';
+import { getSeasonalPalette } from './palette.js?v=21';
+import { getTerrainLayer } from './terrain.js?v=22';
+import { renderCreekWater } from './water.js?v=35';
+import { renderAtmosphere } from './atmosphere.js?v=26';
+import {
+  collectEventDrawables,
+  renderEventAtmosphere,
+  renderEventGroundScatter,
+} from './events.js?v=29';
+import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
+import {
+  drawAppleTree,
+  drawMossyRock,
+  drawOakTree,
+  drawPineTree,
+  drawReeds,
+  drawShrub,
+  drawWildflowers,
+  drawWillowTree,
+} from './sprites.js?v=25';
+import {
+  buildBarnMesh,
+  buildBridgeMesh,
+  buildCartMesh,
+  buildCottageMesh,
+  buildCrateMesh,
+  buildDockMesh,
+  buildFarmstandMesh,
+  buildGateMesh,
+  buildGreenhouseMesh,
+  buildHayBaleMesh,
+  buildHiveMesh,
+  buildMushroomBedMesh,
+  buildRaisedBedMesh,
+  buildTimberBridgeMesh,
+  buildTimberFenceMesh,
+  buildTimberGateMesh,
+  buildTrellisVineMesh,
+  buildWallMesh,
+  buildWatermillMesh,
+  buildWaterTroughMesh,
+  buildWellMesh,
+  drawProjectedMesh,
+  finalizeMesh,
+} from './projection3d.js?v=27';
+import { drawBedCrops } from './crops.js?v=25';
+import {
+  drawCat,
+  drawCow,
+  drawDog,
+  drawGoose,
+  drawHen,
+  drawPig,
+  drawRabbit,
+  drawSheep,
+  evaluatePetState,
+  renderWaterFauna,
+} from './fauna.js?v=39';
+import { drawFarmer, evaluateParcelFarmers } from './farmers.js?v=44';
+import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
+import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
+import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=4';
+import {
+  drawLowPolyTerrainFacets,
+  drawLowPolyPaths,
+  drawLowPolyRiver,
+  drawLowPolyBedCrops,
+  drawLowPolyTree,
+  drawLowPolyNature,
+  drawLowPolyCreature,
+  drawLowPolyFarmer,
+} from './lowPolyWorld.js?v=9';
+
+/**
+ * Clean Illustrated View orchestrator.
+ * Composes modular terrain, living water, unified shadows, depth-sorted
+ * structures, landmarks, crops & foliage, and atmospheric lighting passes.
+ */
+
+const rawStructureCache = new WeakMap();
+
+let farmPixelHiCanvas = null;
+let farmPixelOutCanvas = null;
+let farmPixelCacheKey = '';
+
+function getFarmOffscreen(existing, w, h) {
+  const c = existing || document.createElement('canvas');
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  return c;
+}
+
+function getRawStructures(parcel) {
+  let cached = rawStructureCache.get(parcel);
+  if (cached) return cached;
+  cached = new Map();
+  for (const obj of parcel.objects) {
+    let raw = null;
+    if (obj.assetId === 'cottage_timber') raw = buildCottageMesh(obj);
+    else if (obj.assetId === 'watermill_stone') raw = buildWatermillMesh(obj);
+    else if (obj.assetId === 'greenhouse_glass' || obj.assetId === 'greenhouse_large') raw = buildGreenhouseMesh(obj);
+    else if (obj.assetId === 'barn_timber') raw = buildBarnMesh(obj);
+    else if (obj.assetId === 'hive_cedar') raw = buildHiveMesh(obj);
+    else if (obj.assetId === 'wall_stone') raw = buildWallMesh(obj);
+    else if (obj.assetId === 'fence_timber') raw = buildTimberFenceMesh(obj);
+    else if (obj.assetId === 'gate_orchard') raw = buildGateMesh(obj);
+    else if (obj.assetId === 'gate_timber') raw = buildTimberGateMesh(obj);
+    else if (obj.assetId === 'bed_vegetable' || obj.assetId === 'bed_flowers' || obj.assetId === 'patch_pumpkin') {
+      raw = buildRaisedBedMesh(obj);
+    } else if (obj.assetId === 'bed_mushroom') raw = buildMushroomBedMesh(obj);
+    else if (obj.assetId === 'trough_water') raw = buildWaterTroughMesh(obj);
+    else if (obj.assetId === 'hay_bale') raw = buildHayBaleMesh(obj);
+    else if (obj.assetId === 'trellis_vine') raw = buildTrellisVineMesh(obj);
+    else if (obj.assetId === 'crate_apples') raw = buildCrateMesh(obj);
+    else if (obj.assetId === 'bridge_stone') {
+      raw = buildBridgeMesh(obj, 'base');
+      cached.set(`${obj.id}__front`, buildBridgeMesh(obj, 'front'));
+    } else if (obj.assetId === 'bridge_timber') {
+      raw = buildTimberBridgeMesh(obj, 'base');
+      cached.set(`${obj.id}__front`, buildTimberBridgeMesh(obj, 'front'));
+    } else if (obj.assetId === 'well_stone') raw = buildWellMesh(obj);
+    else if (obj.assetId === 'cart_wooden') raw = buildCartMesh(obj);
+    else if (obj.assetId === 'dock_creek') raw = buildDockMesh(obj);
+    else if (obj.assetId === 'farmstand_timber') raw = buildFarmstandMesh(obj);
+    if (raw) cached.set(obj.id, raw);
+  }
+  rawStructureCache.set(parcel, cached);
+  return cached;
+}
+
+function buildFinalizedStructures(parcel, vp, isObjVisible) {
+  const rawMeshes = getRawStructures(parcel);
+  const meshes = new Map();
+  for (const obj of parcel.objects) {
+    const raw = rawMeshes.get(obj.id);
+    if (!raw) continue;
+    if (isObjVisible && !isObjVisible(obj)) continue;
+    meshes.set(obj.id, finalizeMesh(raw, vp));
+    const frontKey = `${obj.id}__front`;
+    const rawFront = rawMeshes.get(frontKey);
+    if (rawFront) meshes.set(frontKey, finalizeMesh(rawFront, vp));
+  }
+  return meshes;
+}
+
+export function renderIllustratedView(canvas, parcel, options = {}) {
+  const {
+    lighting = 'day',
+    season = 'summer',
+    weather = 'clear',
+    phenology = null,
+    activeEvent = null,
+    timeSec = 0,
+    zoom = 1,
+    panU = 0,
+    panV = 0,
+    pixelArt = false,
+    lowPoly3D = false,
+    floraTrial = false,
+    width: overrideW,
+    height: overrideH,
+    dpr: overrideDpr,
+  } = options;
+  const night = lighting === 'moonlit';
+  const pal = getSeasonalPalette(lighting, season, phenology);
+  const phenoKey = `${phenology ? (phenology.blossomActive ? 1 : 0) : 'm'}${
+    phenology && phenology.snowOnRoofs ? 1 : 0
+  }${phenology && phenology.seasonProgress !== undefined ? `p${Math.round(phenology.seasonProgress * 8)}` : ''}${
+    activeEvent ? `:${activeEvent.id}` : ''
+  }`;
+
+  const displayCtx = canvas.getContext('2d');
+  const dpr = overrideDpr ?? (window.devicePixelRatio || 1);
+  const cssW = overrideW ?? (canvas.clientWidth || 1200);
+  const cssH = overrideH ?? (canvas.clientHeight || 675);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  displayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  displayCtx.globalAlpha = 1;
+  displayCtx.globalCompositeOperation = 'source-over';
+
+  const clampedZoom = Math.max(1, Math.min(4.5, zoom));
+  const isExport = overrideW !== undefined || overrideH !== undefined;
+
+  const baseVp = createIllustratedViewport(parcel.bounds, cssW, cssH, 1, 0, 0);
+  const vp =
+    clampedZoom === 1 && panU === 0 && panV === 0
+      ? baseVp
+      : createIllustratedViewport(parcel.bounds, cssW, cssH, clampedZoom, panU, panV);
+
+  // In Pixel Art mode: step animation cleanly at 5fps so characters, water & trees click
+  // like authentic sprite animation instead of shimmering across pixel boundaries at 60fps.
+  const animTick = pixelArt ? Math.floor(timeSec * 5) : 0;
+  const renderTimeSec = pixelArt ? animTick / 5 : timeSec;
+
+  let ctx = displayCtx;
+  let pixSize = 1;
+  let pixW = 0;
+  let pixH = 0;
+  let hiW = 0;
+  let hiH = 0;
+  let phaseX = 0;
+  let phaseY = 0;
+
+  if (pixelArt) {
+    // True crisp Stardew-grade ~19 px/m native world pixel density across ALL zooms:
+    // 1× overview -> crisp 1:1 cel-shaded 16-bit map (ZERO outline crunch!)
+    // 2× gameplay -> 2px crisp Stardew pixels; 3.5× close-up -> 3px razor-sharp detailed pixels!
+    pixSize = clampedZoom <= 1.25 && !isExport ? 1 : Math.max(2, Math.round(vp.scale / 19.5));
+    hiW = Math.max(64, Math.ceil(cssW));
+    hiH = Math.max(48, Math.ceil(cssH));
+    if (pixSize <= 1) {
+      pixW = hiW;
+      pixH = hiH;
+      phaseX = 0;
+      phaseY = 0;
+    } else {
+      phaseX = ((vp.originX % pixSize) + pixSize) % pixSize;
+      phaseY = ((vp.originY % pixSize) + pixSize) % pixSize;
+      pixW = Math.ceil(hiW / pixSize) + 2;
+      pixH = Math.ceil(hiH / pixSize) + 2;
+    }
+
+    const cacheKey = `${parcel.seed}|${lighting}|${season}|${weather}|${phenoKey}|${cssW}|${cssH}|${pixSize}|${clampedZoom.toFixed(4)}|${panU.toFixed(4)}|${panV.toFixed(4)}|${animTick}|${floraTrial || ''}|${lowPoly3D ? 'lp' : ''}`;
+    if (!isExport && farmPixelOutCanvas && farmPixelCacheKey === cacheKey) {
+      displayCtx.save();
+      displayCtx.imageSmoothingEnabled = false;
+      const drawX = pixSize <= 1 ? 0 : phaseX - pixSize;
+      const drawY = pixSize <= 1 ? 0 : phaseY - pixSize;
+      displayCtx.drawImage(
+        farmPixelOutCanvas,
+        0,
+        0,
+        pixW,
+        pixH,
+        drawX,
+        drawY,
+        pixW * pixSize,
+        pixH * pixSize
+      );
+      displayCtx.restore();
+      return;
+    }
+
+    farmPixelHiCanvas = getFarmOffscreen(farmPixelHiCanvas, hiW, hiH);
+    ctx = farmPixelHiCanvas.getContext('2d', { willReadFrequently: true });
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // 1. Cached meadow + paths layer (crisp high-res nearest-neighbor in Pixel Art — zero zoom blur!)
+  const terrainDpr = pixelArt
+    ? Math.min(3.5, Math.max(2, Math.ceil(clampedZoom)))
+    : Math.min(Math.max(dpr, 2), 2.5);
+  const ground = getTerrainLayer(parcel, cssW, cssH, terrainDpr, lighting, pixelArt, season, lowPoly3D);
+  if (pixelArt) ctx.imageSmoothingEnabled = false;
+  if (clampedZoom === 1 && panU === 0 && panV === 0) {
+    ctx.drawImage(ground, 0, 0, cssW, cssH);
+  } else {
+    ctx.fillStyle = pal.meadowDeep;
+    ctx.fillRect(0, 0, cssW, cssH);
+    const dx = vp.originX - baseVp.originX * clampedZoom;
+    const dy = vp.originY - baseVp.originY * clampedZoom;
+    const scaleX = ground.width / cssW;
+    const scaleY = ground.height / cssH;
+    // Compute exact visible intersection in ground-CSS coordinates [0..cssW, 0..cssH],
+    // clamped strictly inside backing bitmap bounds so Safari/WebKit never drops a frame on 1e-13 overshoot.
+    const visLeft = Math.max(0, -dx / clampedZoom);
+    const visTop = Math.max(0, -dy / clampedZoom);
+    const visRight = Math.min(cssW, (cssW - dx) / clampedZoom);
+    const visBottom = Math.min(cssH, (cssH - dy) / clampedZoom);
+    const sx = Math.max(0, Math.min(ground.width - 1, visLeft * scaleX));
+    const sy = Math.max(0, Math.min(ground.height - 1, visTop * scaleY));
+    const sw = Math.max(0, Math.min(ground.width - sx, (visRight - visLeft) * scaleX));
+    const sh = Math.max(0, Math.min(ground.height - sy, (visBottom - visTop) * scaleY));
+    if (sw > 0.5 && sh > 0.5) {
+      ctx.drawImage(
+        ground,
+        sx,
+        sy,
+        sw,
+        sh,
+        dx + (sx / scaleX) * clampedZoom,
+        dy + (sy / scaleY) * clampedZoom,
+        (sw / scaleX) * clampedZoom,
+        (sh / scaleY) * clampedZoom
+      );
+    }
+  }
+  if (pixelArt) ctx.imageSmoothingEnabled = true;
+
+  // 1b & 2. Low-Poly 3D rolling meadow + grass tufts + faceted paths + chiseled river (OR Classic smooth creek!)
+  if (lowPoly3D) {
+    drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, renderTimeSec);
+    drawLowPolyPaths(ctx, parcel, vp, pal, lighting);
+    drawLowPolyRiver(ctx, parcel, vp, pal, renderTimeSec, lighting);
+  } else {
+    renderCreekWater(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, activeEvent });
+    renderWaterFauna(ctx, parcel, vp, pal, renderTimeSec, night);
+  }
+
+  // Generous viewport cull bounds so zoomed-in frames never rasterize hundreds of huge off-screen
+  // curves/shadows (prevents GPU canvas tile/path drops while keeping every visible edge 100% seamless)
+  const isZoomed = clampedZoom > 1.02;
+  const objMargin = Math.max(320, vp.scale * 11);
+  const flowerMargin = Math.max(110, vp.scale * 3.2);
+  const bridgeMidPt = [
+    lerp(parcel.bridge.landingWest[0], parcel.bridge.landingEast[0], 0.5),
+    lerp(parcel.bridge.landingWest[1], parcel.bridge.landingEast[1], 0.5),
+  ];
+  const inScreen = (sx, sy, m = objMargin) =>
+    !isZoomed || (sx >= -m && sx <= cssW + m && sy >= -m && sy <= cssH + m);
+  const isObjVisible = (obj) => {
+    if (!isZoomed) return true;
+    const pt =
+      obj.assetId === 'bridge_stone' || obj.assetId === 'bridge_timber' ? bridgeMidPt : obj.position;
+    const [sx, sy] = vp.projectGround(pt);
+    return sx >= -objMargin && sx <= cssW + objMargin && sy >= -objMargin && sy <= cssH + objMargin;
+  };
+
+  // 3. Project all visible 3D constructed structures & signature landmarks
+  const meshes = buildFinalizedStructures(parcel, vp, isObjVisible);
+
+  // 4. Flat ground wildflowers + seasonal holiday meadow carpets (Rose Day roses, Blossom Fest petals!)
+  for (const obj of parcel.objects) {
+    if (obj.assetId !== 'wildflowers') continue;
+    const [sx, sy] = vp.projectGround(obj.position);
+    if (!inScreen(sx, sy, flowerMargin)) continue;
+    if (lowPoly3D) {
+      drawLowPolyNature(ctx, sx, sy, vp.scale, pal, obj, renderTimeSec, lighting);
+    } else {
+      drawWildflowers(ctx, sx, sy, vp.scale * (obj.scale ?? 1), pal, obj.id);
+    }
+  }
+  if (activeEvent) {
+    renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal);
+  }
+
+  // 5. Unified directional ground shadows
+  ctx.save();
+  ctx.fillStyle = pal.shadow;
+  for (const obj of parcel.objects) {
+    const mesh = meshes.get(obj.id);
+    if (mesh && mesh.shadowHull.length >= 3) {
+      ctx.beginPath();
+      mesh.shadowHull.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+      ctx.closePath();
+      ctx.fill();
+      continue;
+    }
+    if (
+      obj.assetId === 'tree_oak' ||
+      obj.assetId === 'tree_apple' ||
+      obj.assetId === 'tree_willow' ||
+      obj.assetId === 'tree_pine'
+    ) {
+      const s = vp.scale * (obj.scale ?? 1);
+      const r = obj.assetId === 'tree_apple' ? 1.25 : obj.assetId === 'tree_pine' ? 1.55 : 1.85;
+      const [sx, sy] = vp.projectGround([obj.position[0] + r * 0.72, obj.position[1] + r * 0.34]);
+      if (!inScreen(sx, sy, objMargin)) continue;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, r * s * 1.12, r * s * 0.56, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (obj.assetId === 'shrub_meadow') {
+      const s = vp.scale * (obj.scale ?? 1);
+      const [sx, sy] = vp.projectGround([obj.position[0] + 0.45, obj.position[1] + 0.22]);
+      if (!inScreen(sx, sy, flowerMargin)) continue;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, s * 0.88, s * 0.42, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // 6. Camera-depth-sorted render pass (back-to-front: structures, foliage & land fauna)
+  const bridgeMidDepth = cameraDepth([bridgeMidPt[0], bridgeMidPt[1], 0]);
+  const bridgeFrontRailDepth = bridgeMidDepth + 0.95;
+  // Keeps anyone walking on the bridge deck cleanly between the deck/back-rail and the front railing!
+  const bridgeDeckSlotDepth = (pos) => {
+    const rel = cameraDepth([pos[0], pos[1], (pos[2] || 0) + 0.4]) - bridgeMidDepth;
+    return bridgeMidDepth + 0.50 + Math.max(-0.34, Math.min(0.34, rel * 0.12));
+  };
+
+  const drawables = [];
+  for (const obj of parcel.objects) {
+    if (obj.assetId === 'wildflowers') continue;
+    if (!isObjVisible(obj)) continue;
+    let sortPt = [obj.position[0], obj.position[1], 0];
+    if (obj.assetId === 'bridge_stone' || obj.assetId === 'bridge_timber') {
+      sortPt = [bridgeMidPt[0], bridgeMidPt[1], 0];
+      drawables.push({ kind: 'object', obj, depth: bridgeMidDepth });
+      const frontKey = `${obj.id}__front`;
+      if (meshes.has(frontKey)) {
+        drawables.push({ kind: 'bridgeFront', obj, meshKey: frontKey, depth: bridgeFrontRailDepth });
+      }
+      continue;
+    }
+    drawables.push({ kind: 'object', obj, depth: cameraDepth(sortPt) });
+  }
+  for (const aObj of parcel.fauna?.livestock || []) {
+    const [ax, ay] = vp.projectGround(aObj.position);
+    if (!inScreen(ax, ay, flowerMargin)) continue;
+    drawables.push({
+      kind: 'fauna',
+      obj: aObj,
+      depth: cameraDepth([aObj.position[0], aObj.position[1], 0]),
+    });
+  }
+  for (const pet of parcel.fauna?.pets || []) {
+    const st = evaluatePetState(pet, renderTimeSec);
+    const [px, py] = vp.project(st.pos);
+    if (!inScreen(px, py, flowerMargin)) continue;
+    const pDepth = st.isBridge
+      ? bridgeDeckSlotDepth(st.pos)
+      : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
+    drawables.push({
+      kind: 'pet',
+      obj: pet,
+      state: st,
+      depth: pDepth,
+    });
+  }
+  let farmerIndoors = false;
+  const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec);
+  (parcel.farmers || []).forEach((fObj, idx) => {
+    const st = farmerStates[idx];
+    if (!st) return;
+    if (st.state === 'indoors') farmerIndoors = true;
+    if (!st.visible || st.opacity <= 0.01) return;
+    const [fx, fy] = vp.project(st.pos);
+    if (!inScreen(fx, fy, objMargin)) return;
+    const fDepth = st.isBridge
+      ? bridgeDeckSlotDepth(st.pos)
+      : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
+    drawables.push({
+      kind: 'farmer',
+      obj: fObj,
+      state: st,
+      depth: fDepth,
+    });
+  });
+  const eventBundle = activeEvent
+    ? collectEventDrawables(parcel, activeEvent, vp, pal, renderTimeSec, night)
+    : { drawables: [], lights: [] };
+  for (const evItem of eventBundle.drawables) {
+    drawables.push(evItem);
+  }
+  drawables.sort((a, b) => a.depth - b.depth);
+
+  const emissiveLights = [...eventBundle.lights];
+  for (const item of drawables) {
+    if (item.kind === 'event') {
+      item.draw(ctx);
+      continue;
+    }
+    if (item.kind === 'farmer') {
+      const f = item.obj;
+      const st = item.state;
+      const [sx, sy] = vp.project(st.pos);
+      if (lowPoly3D && !floraTrial) {
+        const res = drawLowPolyFarmer(ctx, sx, sy, vp.scale, pal, f, st, {
+          lighting,
+          timeSec: renderTimeSec,
+        });
+        if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {
+          emissiveLights.push(res.flame);
+        }
+        continue;
+      }
+      if (floraTrial && f.assetId === 'farmer_flora_green') {
+        const prof = st.profileAmt ?? 0.5;
+        const headingDeg = st.backView ? 180 : prof > 0.42 ? (st.facing >= 0 ? 270 : 90) : 0;
+        const res =
+          floraTrial === 'flora-code'
+            ? drawFloraPainterlyCode(ctx, sx, sy, vp.scale, pal, {
+                headingDeg,
+                variant: st.state === 'walking' ? 'walking' : 'idle',
+                proportions: 'artazen',
+                timeSec: renderTimeSec,
+                lighting,
+                walking: st.state === 'walking',
+                walkCycle: st.walkCycle,
+                strideAmp: st.strideAmp ?? 1,
+                opacity: st.opacity,
+                heightFactor: 1.54,
+              })
+            : floraTrial === 'flora-stack'
+            ? (() => {
+                const [baseSx, baseSy] = baseVp.project(st.pos);
+                return drawFloraSpriteStack(ctx, sx, sy, vp.scale, pal, {
+                  headingRad: st.screenHeading ?? ((headingDeg + 90) * Math.PI) / 180,
+                  mode: 'stack',
+                  lighting,
+                  walking: st.state === 'walking',
+                  walkCycle: st.walkCycle,
+                  timeSec: renderTimeSec,
+                  opacity: st.opacity,
+                  heightFactor: 1.54,
+                  outline: true,
+                  walkerKey: isExport ? null : `${parcel.seed}:${f.id}:${pixelArt ? 'px' : 'il'}`,
+                  worldScreenPos: [baseSx * (vp.scale / baseVp.scale), baseSy * (vp.scale / baseVp.scale)],
+                });
+              })()
+            : floraTrial === 'flora-lowpoly'
+            ? drawFloraLowPoly3D(ctx, sx, sy, vp.scale, pal, {
+                headingRad: st.screenHeading ?? ((headingDeg + 90) * Math.PI) / 180,
+                lighting,
+                walking: st.state === 'walking',
+                walkCycle: st.walkCycle,
+                timeSec: renderTimeSec,
+                opacity: st.opacity,
+                bouncy: false,
+                edged: false,
+                heightFactor: 1.56,
+              })
+            : drawFloraPaintedTrial(ctx, sx, sy, vp.scale, pal, {
+                headingDeg,
+                variant: 'cardinal',
+                timeSec: renderTimeSec,
+                lighting,
+                walking: st.state === 'walking',
+                walkCycle: st.walkCycle,
+                strideAmp: st.strideAmp ?? 1,
+                opacity: st.opacity,
+                heightFactor: 1.62,
+              });
+        if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {
+          emissiveLights.push(res.flame);
+        }
+        continue;
+      }
+      drawFarmer(ctx, sx, sy, vp.scale, pal, {
+        assetId: f.assetId,
+        facing: st.facing,
+        backView: st.backView,
+        profileAmt: st.profileAmt ?? 0.5,
+        strideAmp: st.strideAmp ?? 1,
+        variant: f.variant,
+        tool: f.tool,
+        crateKind: f.crateKind,
+        walkCycle: st.walkCycle,
+        state: st.state,
+        timeSec: renderTimeSec,
+        phase: f.phase,
+        night,
+        opacity: st.opacity,
+      });
+      if (night && pal.emissiveStrength > 0 && st.opacity > 0.35) {
+        emissiveLights.push([sx + st.facing * vp.scale * 0.28, sy - vp.scale * 0.42]);
+      }
+      continue;
+    }
+    if (item.kind === 'pet') {
+      const pet = item.obj;
+      const st = item.state;
+      const [sx, sy] = vp.project(st.pos);
+      const opts = {
+        facing: st.facing,
+        view: st.view || 'side',
+        strideAmp: st.strideAmp ?? 1,
+        variant: pet.variant,
+        walkCycle: st.walkCycle,
+        state: st.state,
+        timeSec: renderTimeSec,
+        phase: pet.phase,
+        night,
+      };
+      if (lowPoly3D) {
+        drawLowPolyCreature(ctx, sx, sy, vp.scale, pal, pet.assetId, { ...opts, lighting });
+      } else if (pet.assetId === 'dog_farm') drawDog(ctx, sx, sy, vp.scale, pal, opts);
+      else if (pet.assetId === 'cat_farm') drawCat(ctx, sx, sy, vp.scale, pal, opts);
+      continue;
+    }
+    if (item.kind === 'fauna') {
+      const a = item.obj;
+      const [sx, sy] = vp.projectGround(a.position);
+      const dirRoll = ((a.phase * 1.61803) % 1 + 1) % 1;
+      const view = a.view || (dirRoll < 0.24 ? 'front' : dirRoll < 0.42 ? 'back' : 'side');
+      const opts = {
+        facing: a.facing,
+        view,
+        variant: a.variant,
+        timeSec: renderTimeSec,
+        phase: a.phase,
+        night,
+      };
+      if (lowPoly3D) {
+        drawLowPolyCreature(ctx, sx, sy, vp.scale, pal, a.assetId, { ...opts, lighting });
+      } else if (a.assetId === 'sheep_meadow') drawSheep(ctx, sx, sy, vp.scale, pal, opts);
+      else if (a.assetId === 'hen_barnyard') drawHen(ctx, sx, sy, vp.scale, pal, opts);
+      else if (a.assetId === 'cow_dairy') drawCow(ctx, sx, sy, vp.scale, pal, opts);
+      else if (a.assetId === 'pig_meadow') drawPig(ctx, sx, sy, vp.scale, pal, opts);
+      else if (a.assetId === 'goose_white') drawGoose(ctx, sx, sy, vp.scale, pal, opts);
+      else if (a.assetId === 'rabbit_cottontail') drawRabbit(ctx, sx, sy, vp.scale, pal, opts);
+      continue;
+    }
+
+    if (item.kind === 'bridgeFront') {
+      const frontMesh = meshes.get(item.meshKey);
+      if (frontMesh) {
+        drawProjectedMesh(ctx, frontMesh, vp, pal, night, renderTimeSec, false, lowPoly3D);
+        if (pal.emissiveStrength > 0 && frontMesh.lights.length) {
+          for (const l of frontMesh.lights) emissiveLights.push(vp.project(l));
+        }
+      }
+      continue;
+    }
+
+    const obj = item.obj;
+    const mesh = meshes.get(obj.id);
+    if (mesh) {
+      drawProjectedMesh(ctx, mesh, vp, pal, night, renderTimeSec, obj.id === 'cottage_main' && farmerIndoors, lowPoly3D);
+      if (
+        obj.assetId === 'bed_vegetable' ||
+        obj.assetId === 'bed_flowers' ||
+        obj.assetId === 'trellis_vine' ||
+        obj.assetId === 'bed_mushroom' ||
+        obj.assetId === 'patch_pumpkin'
+      ) {
+        if (lowPoly3D) {
+          drawLowPolyBedCrops(ctx, obj, vp, pal, renderTimeSec, lighting);
+        } else {
+          drawBedCrops(ctx, obj, vp, pal, renderTimeSec, phenology);
+        }
+      }
+      if (pal.emissiveStrength > 0 && mesh.lights.length) {
+        for (const l of mesh.lights) emissiveLights.push(vp.project(l));
+      }
+      continue;
+    }
+
+    const [sx, sy] = vp.projectGround(obj.position);
+    const s = vp.scale * (obj.scale ?? 1);
+    if (lowPoly3D) {
+      if (
+        obj.assetId === 'tree_oak' ||
+        obj.assetId === 'tree_pine' ||
+        obj.assetId === 'tree_apple' ||
+        obj.assetId === 'tree_willow'
+      ) {
+        drawLowPolyTree(ctx, sx, sy, vp.scale, pal, obj, renderTimeSec, lighting);
+      } else if (
+        obj.assetId === 'shrub_meadow' ||
+        obj.assetId === 'rock_mossy' ||
+        obj.assetId === 'reeds_cluster'
+      ) {
+        drawLowPolyNature(ctx, sx, sy, vp.scale, pal, obj, renderTimeSec, lighting);
+      }
+    } else if (obj.assetId === 'tree_oak') {
+      drawOakTree(ctx, sx, sy, s * 1.38, pal, `${parcel.seed}:${obj.id}`, obj.variant);
+    } else if (obj.assetId === 'tree_pine') {
+      drawPineTree(ctx, sx, sy, s * 1.35, pal, `${parcel.seed}:${obj.id}`, obj.variant);
+    } else if (obj.assetId === 'tree_apple') {
+      drawAppleTree(ctx, sx, sy, s * 1.18, pal, `${parcel.seed}:${obj.id}`, obj.variant);
+    } else if (obj.assetId === 'tree_willow') {
+      drawWillowTree(ctx, sx, sy, s * 1.32, pal, `${parcel.seed}:${obj.id}`);
+    } else if (obj.assetId === 'shrub_meadow') {
+      drawShrub(ctx, sx, sy, s * 0.92, pal, obj.variant);
+    } else if (obj.assetId === 'rock_mossy') {
+      drawMossyRock(ctx, sx, sy, s * 0.95, pal, obj.variant);
+    } else if (obj.assetId === 'reeds_cluster') {
+      drawReeds(ctx, sx, sy, s * 1.05, pal, renderTimeSec, obj.position[0] + obj.position[1]);
+    }
+  }
+
+  // 7. Atmosphere, drifting cloud shadows, pollinators, weather, rare events, emissives & vignette
+  renderAtmosphere(ctx, parcel, vp, pal, {
+    lighting,
+    season,
+    weather,
+    timeSec: renderTimeSec,
+    emissiveLights,
+    pixelArt,
+  });
+  if (activeEvent) {
+    renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, {
+      lighting,
+      timeSec: renderTimeSec,
+      pixelArt,
+    });
+  }
+
+  // 8. World-locked Stardew Pixel Art blit (zero AA blur, zero outline crunch at 1×, zero pan swim!)
+  if (pixelArt) {
+    const outCanvas = isExport
+      ? getFarmOffscreen(null, pixW, pixH)
+      : (farmPixelOutCanvas = getFarmOffscreen(farmPixelOutCanvas, pixW, pixH));
+    const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+    const samplePhaseX = pixSize <= 1 ? 0 : phaseX - pixSize;
+    const samplePhaseY = pixSize <= 1 ? 0 : phaseY - pixSize;
+    const worldCellOffsetX = -Math.floor(vp.originX / pixSize);
+    const worldCellOffsetY = -Math.floor(vp.originY / pixSize);
+    renderStardewPixelBuffer(ctx, hiW, hiH, outCtx, pixW, pixH, {
+      cellPx: pixSize,
+      phaseX: samplePhaseX,
+      phaseY: samplePhaseY,
+      worldCellOffsetX,
+      worldCellOffsetY,
+      lighting,
+      season,
+    });
+    if (!isExport) {
+      farmPixelCacheKey = `${parcel.seed}|${lighting}|${season}|${weather}|${phenoKey}|${cssW}|${cssH}|${pixSize}|${clampedZoom.toFixed(4)}|${panU.toFixed(4)}|${panV.toFixed(4)}|${animTick}|${floraTrial || ''}|${lowPoly3D ? 'lp' : ''}`;
+    }
+    displayCtx.save();
+    displayCtx.imageSmoothingEnabled = false;
+    displayCtx.drawImage(
+      outCanvas,
+      0,
+      0,
+      pixW,
+      pixH,
+      samplePhaseX,
+      samplePhaseY,
+      pixW * pixSize,
+      pixH * pixSize
+    );
+    displayCtx.restore();
+  }
+}

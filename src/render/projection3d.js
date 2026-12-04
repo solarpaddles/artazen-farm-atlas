@@ -1,0 +1,2541 @@
+import { SUN_DIR, TOWARD_CAMERA } from '../core/camera.js';
+import { createRng } from '../core/prng.js';
+import { localToWorld } from '../core/geometry.js';
+import { shadeHex } from './palette.js';
+
+/**
+ * Clean, crisp stylized 3D structure projector using the shared orthographic camera.
+ * Keeps silhouettes bold and interior surface detail tidy and storybook-readable
+ * at any ground heading (4-heading verified).
+ */
+
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function normalOf(a, b, c) {
+  const ux = b[0] - a[0];
+  const uy = b[1] - a[1];
+  const uz = b[2] - a[2];
+  const vx = c[0] - a[0];
+  const vy = c[1] - a[1];
+  const vz = c[2] - a[2];
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  return [nx / len, ny / len, nz / len];
+}
+
+function convexHull2D(pts) {
+  if (pts.length <= 3) return pts;
+  const sorted = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  return [...lower.slice(0, -1), ...upper.slice(0, -1)];
+}
+
+export function createMesh(origin, heading, seed, extra = {}) {
+  return {
+    origin,
+    heading,
+    seed,
+    roofStyle: extra.roofStyle || 'slate',
+    barnStyle: extra.barnStyle || 'red',
+    awningStyle: extra.awningStyle || 'red',
+    put: (u, v, z = 0) => localToWorld(origin, heading, [u, v, z]),
+    faces: [],
+    lights: [],
+    apples: [],
+    cargoItems: [],
+    interiorPlants: [],
+    wheels: [],
+    waterwheel: null,
+    smokeOrigin: null,
+  };
+}
+
+function addFace(mesh, localVerts, material, flipNormal = false, detail = null) {
+  const world = localVerts.map((v) => mesh.put(v[0], v[1], v[2]));
+  let normal = normalOf(world[0], world[1], world[world.length - 1]);
+  if (flipNormal) normal = [-normal[0], -normal[1], -normal[2]];
+  const facing = dot3(normal, TOWARD_CAMERA);
+  const depth = world.reduce((acc, p) => acc + dot3(p, TOWARD_CAMERA), 0) / world.length;
+  mesh.faces.push({
+    world,
+    material,
+    normal,
+    facing,
+    depth,
+    detail,
+    seed: `${mesh.seed}:f${mesh.faces.length}`,
+  });
+}
+
+function addBox(mesh, x, y, z, w, d, h, material, details = {}) {
+  const a = [x, y, z];
+  const b = [x + w, y, z];
+  const c = [x + w, y + d, z];
+  const d0 = [x, y + d, z];
+  const A = [x, y, z + h];
+  const B = [x + w, y, z + h];
+  const C = [x + w, y + d, z + h];
+  const D = [x, y + d, z + h];
+
+  addFace(mesh, [a, b, B, A], material, false, details.back || null);
+  addFace(mesh, [b, c, C, B], material, false, details.right || null);
+  addFace(mesh, [d0, c, C, D], material, true, details.front || null);
+  addFace(mesh, [a, d0, D, A], material, true, details.left || null);
+  if (details.top !== false) {
+    addFace(mesh, [A, B, C, D], details.top || material, false, details.topDetail || null);
+  }
+}
+
+export function finalizeMesh(mesh, viewport) {
+  const visibleFaces = mesh.faces
+    .filter((f) => f.facing > 1e-5)
+    .sort((a, b) => a.depth - b.depth)
+    .map((f) => ({
+      ...f,
+      points: f.world.map((p) => viewport.project(p)),
+    }));
+
+  const shadowPts = mesh.faces.flatMap((f) =>
+    f.world.map((p) => viewport.project(viewport.shadowGroundPoint(p)))
+  );
+
+  return {
+    ...mesh,
+    visibleFaces,
+    shadowHull: convexHull2D(shadowPts),
+  };
+}
+
+function drawQuad(ctx, pts, fill, stroke = null, lineW = 1) {
+  ctx.beginPath();
+  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineW;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+}
+
+function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = 'red', awningStyle = 'red', lowPoly = false) {
+  const { points, world, material, normal, detail, seed } = face;
+  const rng = createRng(seed);
+  const sunAmt = Math.max(0, dot3(normal, SUN_DIR));
+  // Clean 2-3 step storybook lighting (stronger crisp flat-shaded facet contrast in Low-Poly 3D mode!)
+  const light = lowPoly
+    ? 0.68 + 0.44 * sunAmt + 0.14 * Math.max(0, normal[2])
+    : 0.80 + 0.28 * sunAmt + 0.08 * Math.max(0, normal[2]);
+
+  const roofPal = (palette.roofStyles && palette.roofStyles[roofStyle]) || palette.roof;
+  const barnPal = (palette.barnStyles && palette.barnStyles[barnStyle]) || palette.wood;
+  const matColors =
+    material === 'roof' || material === 'gate'
+      ? roofPal
+      : material === 'barn-wall'
+      ? barnPal
+      : material === 'stone'
+      ? palette.stone
+      : material === 'soil'
+      ? palette.soil
+      : material === 'fence'
+      ? palette.fence
+      : material === 'hive'
+      ? palette.hive
+      : material === 'awning'
+      ? palette.oak
+      : material === 'water-well'
+      ? [palette.ink, palette.waterDeep, palette.waterMid, palette.waterShallow]
+      : material === 'hay'
+      ? palette.crops?.hay || ['#6b4c18', '#c79734', '#ebd06b', '#faea9e']
+      : material === 'awning-stripe'
+      ? [palette.ink, palette.roofTrim, palette.roofTrim, palette.roofTrim]
+      : material === 'welcome-mat'
+      ? [palette.ink, '#7d2022', '#b83230', '#d44c44']
+      : material === 'flour-sack'
+      ? [palette.ink, '#c9ba9b', '#ede2c8', '#faf3e1']
+      : material === 'lantern-glass'
+      ? [palette.ink, '#e8b948', night ? '#fff3a8' : '#fae078', '#fffce0']
+      : material === 'firewood'
+      ? palette.wood
+      : palette.wood;
+
+  const ink = material === 'glass-wall' || material === 'glass-roof' ? palette.ink : matColors[0];
+
+  // Translucent Victorian conservatory glass walls & roof (bilinear UV + crisp structural glazing bars!)
+  if (material === 'glass-wall' || material === 'glass-roof') {
+    const fill =
+      material === 'glass-roof'
+        ? (night ? 'rgba(118, 168, 210, 0.46)' : 'rgba(146, 206, 228, 0.56)')
+        : (night ? 'rgba(104, 152, 196, 0.42)' : 'rgba(134, 198, 222, 0.50)');
+    drawQuad(ctx, points, fill, null);
+    // Cozy warm amber botanical glow visible inside the conservatory at dusk/moonlit!
+    if (night) {
+      drawQuad(ctx, points, 'rgba(255, 224, 140, 0.24)', null);
+    }
+    if (points.length === 4) {
+      const [a, b, c, d] = points;
+      const uv = (u, v) => [
+        (1 - v) * ((1 - u) * a[0] + u * b[0]) + v * ((1 - u) * d[0] + u * c[0]),
+        (1 - v) * ((1 - u) * a[1] + u * b[1]) + v * ((1 - u) * d[1] + u * c[1]),
+      ];
+      // Twin crisp diagonal glass reflection glints
+      ctx.save();
+      ctx.strokeStyle = night ? 'rgba(255, 245, 200, 0.30)' : 'rgba(255, 255, 255, 0.58)';
+      ctx.lineWidth = 2.6;
+      const [s0x, s0y] = uv(0.16, 0.84);
+      const [s1x, s1y] = uv(0.44, 0.20);
+      ctx.beginPath();
+      ctx.moveTo(s0x, s0y);
+      ctx.lineTo(s1x, s1y);
+      ctx.stroke();
+
+      ctx.strokeStyle = night ? 'rgba(255, 245, 200, 0.20)' : 'rgba(255, 255, 255, 0.42)';
+      ctx.lineWidth = 1.4;
+      const [t0x, t0y] = uv(0.54, 0.80);
+      const [t1x, t1y] = uv(0.74, 0.34);
+      ctx.beginPath();
+      ctx.moveTo(t0x, t0y);
+      ctx.lineTo(t1x, t1y);
+      ctx.stroke();
+
+      // Bold structural Victorian glazing bars (solid dark backing + bright ivory frame so panes never wash out in Pixel Art!)
+      const cols = material === 'glass-roof' ? 4 : 3;
+      const traceMuntins = () => {
+        ctx.beginPath();
+        for (let i = 1; i < cols; i++) {
+          const [p0x, p0y] = uv(i / cols, 0);
+          const [p1x, p1y] = uv(i / cols, 1);
+          ctx.moveTo(p0x, p0y);
+          ctx.lineTo(p1x, p1y);
+        }
+        const [m0x, m0y] = uv(0, 0.5);
+        const [m1x, m1y] = uv(1, 0.5);
+        ctx.moveTo(m0x, m0y);
+        ctx.lineTo(m1x, m1y);
+        ctx.stroke();
+      };
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 3.2;
+      traceMuntins();
+      ctx.strokeStyle = palette.glassFrame || '#f5f2e4';
+      ctx.lineWidth = 1.5;
+      traceMuntins();
+      ctx.restore();
+    } else if (points.length === 3) {
+      // Victorian gable mullion vertical bar
+      const [l, r, t] = points;
+      const mid = [(l[0] + r[0]) * 0.5, (l[1] + r[1]) * 0.5];
+      ctx.save();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.moveTo(mid[0], mid[1]);
+      ctx.lineTo(t[0], t[1]);
+      ctx.stroke();
+      ctx.strokeStyle = palette.glassFrame || '#f5f2e4';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+    drawQuad(ctx, points, null, ink, 2.2);
+    drawQuad(ctx, points, null, palette.glassFrame || '#f5f2e4', 1.15);
+    return;
+  }
+
+  const baseIdx = material === 'roof' || material === 'beam' ? 2 : 2;
+  const baseFill = shadeHex(matColors[Math.min(baseIdx, matColors.length - 1)], light);
+
+  drawQuad(ctx, points, baseFill, null);
+
+  if (points.length === 4) {
+    const [a, b, c, d] = points;
+    const uv = (u, v) => [
+      (1 - v) * ((1 - u) * a[0] + u * b[0]) + v * ((1 - u) * d[0] + u * c[0]),
+      (1 - v) * ((1 - u) * a[1] + u * b[1]) + v * ((1 - u) * d[1] + u * c[1]),
+    ];
+    const subQuad = (u0, v0, u1, v1, fill, stroke = null, lw = 0.8) =>
+      drawQuad(ctx, [uv(u0, v0), uv(u1, v0), uv(u1, v1), uv(u0, v1)], fill, stroke, lw);
+
+    const span = Math.hypot(
+      world[1][0] - world[0][0],
+      world[1][1] - world[0][1],
+      world[1][2] - world[0][2]
+    );
+    const rise = Math.hypot(
+      world[3][0] - world[0][0],
+      world[3][1] - world[0][1],
+      world[3][2] - world[0][2]
+    );
+
+    // Clean handcrafted architectural surface treatments (skipped in Low-Poly 3D mode for crisp flat facets!)
+    if (!lowPoly) {
+    if (material === 'firewood' && normal[2] < 0.6) {
+      // Stardew-inspired neatly stacked cut firewood cord with round log end-grain & bark rings!
+      subQuad(0, 0, 1, 1, shadeHex(matColors[0], light * 0.92), ink, 0.9);
+      const logCols = Math.max(4, Math.min(7, Math.round(span * 4.2)));
+      const logRows = Math.max(4, Math.min(6, Math.round(rise * 4.0)));
+      const isFrontCut = Math.abs(normal[1]) >= Math.abs(normal[0]);
+      if (isFrontCut) {
+        // Cut circular log end-grain stacked in cozy staggered rows
+        for (let r = 0; r < logRows; r++) {
+          const stagger = (r % 2) * 0.35;
+          const v = (r + 0.5) / logRows;
+          for (let c = 0; c < logCols; c++) {
+            const u = (c + 0.5 + stagger * 0.5) / (logCols + 0.3);
+            if (u < 0.08 || u > 0.92) continue;
+            const [lx, ly] = uv(u, v);
+            const [ux, uy] = uv(u + 0.44 / logCols, v);
+            const [vx, vy] = uv(u, v + 0.44 / logRows);
+            const rad = Math.max(1.8, Math.min(Math.hypot(ux - lx, uy - ly), Math.hypot(vx - lx, vy - ly)));
+            ctx.fillStyle = shadeHex(matColors[1], light * rng.range(0.86, 1.05));
+            ctx.strokeStyle = ink;
+            ctx.lineWidth = 0.85;
+            ctx.beginPath();
+            ctx.arc(lx, ly, rad, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            // Warm sunlit cut sapwood core
+            ctx.fillStyle = shadeHex(palette.roofTrim, light * rng.range(0.84, 0.98));
+            ctx.beginPath();
+            ctx.arc(lx, ly, rad * 0.62, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else {
+        // Side bark lengths of stacked logs
+        for (let r = 0; r < logRows; r++) {
+          const v0 = r / logRows;
+          const v1 = (r + 1) / logRows;
+          subQuad(0, v0, 1, v1, shadeHex(matColors[1], light * rng.range(0.88, 1.08)), ink, 0.75);
+        }
+      }
+      // Sturdy timber rack frame posts on left & right
+      subQuad(0, 0, 0.07, 1, shadeHex(matColors[1], light * 0.9), ink, 0.8);
+      subQuad(0.93, 0, 1, 1, shadeHex(matColors[1], light * 0.9), ink, 0.8);
+    } else if (material === 'welcome-mat') {
+      subQuad(0.08, 0.14, 0.92, 0.86, shadeHex(matColors[2], light), shadeHex(matColors[1], light), 0.75);
+    } else if (material === 'flour-sack') {
+      // Cozy tied canvas grain/flour sack with dark twine cinch band & stitched seam
+      subQuad(0, 0, 1, 1, shadeHex(matColors[2], light), ink, 0.85);
+      if (normal[2] < 0.6) {
+        subQuad(0, 0.68, 1, 0.78, shadeHex(palette.wood[1], light * 0.95), ink, 0.7);
+      } else {
+        subQuad(0.28, 0.28, 0.72, 0.72, shadeHex(matColors[1], light), ink, 0.7);
+      }
+    } else if (material === 'water-well') {
+      // Deep luminous well water with crisp pale shimmer crescent
+      subQuad(0.04, 0.04, 0.96, 0.96, shadeHex(matColors[1], 1.0));
+      subQuad(0.14, 0.16, 0.82, 0.80, shadeHex(matColors[2], 1.05));
+      subQuad(0.22, 0.54, 0.62, 0.72, palette.rippleBright);
+    } else if (material === 'lantern-glass') {
+      // Warm glowing wrought-iron lantern pane with dark corner muntin frame
+      subQuad(0, 0, 1, 1, matColors[2], ink, 1.0);
+      subQuad(0.22, 0.22, 0.78, 0.78, night ? '#fffbe0' : '#fff4b8');
+    } else if (material === 'fence' && detail === 'deck-plank') {
+      // Crisp crosswise cedar bridge deck planks with board seams
+      const planks = 3;
+      for (let i = 0; i < planks; i++) {
+        const u0 = i / planks;
+        const u1 = (i + 1) / planks;
+        subQuad(u0, 0, u1, 1, shadeHex(matColors[2], light * rng.range(0.93, 1.07)), shadeHex(matColors[1], light * 0.82), 0.8);
+      }
+    } else if (material === 'fence' && detail === 'well-roller') {
+      // Rope-wound cedar crank drum with dark hemp coil lines
+      subQuad(0, 0, 1, 1, shadeHex(matColors[2], light), ink, 0.85);
+      for (let i = 1; i <= 5; i++) {
+        const u = 0.26 + (i * 0.48) / 6;
+        const [r0x, r0y] = uv(u, 0.05);
+        const [r1x, r1y] = uv(u, 0.95);
+        ctx.strokeStyle = shadeHex('#d9c292', light);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(r0x, r0y);
+        ctx.lineTo(r1x, r1y);
+        ctx.stroke();
+      }
+    } else if (material === 'fence' && detail === 'well-bucket') {
+      // Iron-hooped cedar well bucket
+      subQuad(0, 0, 1, 1, shadeHex(matColors[2], light), ink, 0.85);
+      if (normal[2] < 0.6) {
+        subQuad(0, 0.18, 1, 0.30, ink);
+        subQuad(0, 0.72, 1, 0.84, ink);
+      } else {
+        subQuad(0.18, 0.18, 0.82, 0.82, palette.waterMid, ink, 0.75);
+      }
+    } else if (material === 'timber' && normal[2] < 0.6) {
+      // Rich vertical cedar plank siding (skip ground stone plinth on elevated mill lofts & wooden market counters!)
+      const hasPlinth = detail !== 'upper-timber' && detail !== 'farmstand-counter' && detail !== 'timber-plain';
+      const vStart = hasPlinth ? 0.15 : 0;
+      const planks = Math.max(7, Math.min(14, Math.round(span * 2.15)));
+      for (let i = 0; i < planks; i++) {
+        const u0 = i / planks;
+        const u1 = (i + 1) / planks;
+        const alt = i % 2 === 0 ? 1.025 : 0.965;
+        const shade = shadeHex(matColors[2], light * alt * rng.range(0.96, 1.04));
+        subQuad(u0, vStart, u1, 1, shade, shadeHex(matColors[1], light * 0.82), 0.82);
+      }
+      // Corner half-timber beams for cozy storybook framing
+      subQuad(0, vStart, 0.065, 1, shadeHex(matColors[1], light * 0.94), ink, 0.88);
+      subQuad(0.935, vStart, 1, 1, shadeHex(matColors[1], light * 0.94), ink, 0.88);
+      if (hasPlinth) {
+        // Dressed individual stone plinth blocks along foundation base
+        const baseBlocks = Math.max(4, Math.min(9, Math.round(span * 1.45)));
+        for (let i = 0; i < baseBlocks; i++) {
+          const u0 = i / baseBlocks;
+          const u1 = (i + 1) / baseBlocks;
+          subQuad(u0, 0, u1, 0.15, shadeHex(palette.stone[2], light * rng.range(0.92, 1.08)), ink, 0.85);
+        }
+      }
+      // Crisp under-eave cast shadow band + dark timber frieze beam along top of wall
+      ctx.save();
+      ctx.globalAlpha = 0.34;
+      subQuad(0, 0.83, 1, 1.0, ink);
+      ctx.restore();
+      subQuad(0, 0.93, 1, 1.0, shadeHex(matColors[1], light * 0.85), ink, 0.75);
+    } else if (material === 'hive' && normal[2] < 0.6) {
+      // 3 crisp stacked cedar super boxes + landing ledge
+      for (let i = 0; i < 3; i++) {
+        const v0 = i / 3;
+        const v1 = (i + 1) / 3;
+        subQuad(0, v0, 1, v1, shadeHex(matColors[2], light * (0.94 + i * 0.045)), ink, 0.82);
+      }
+      subQuad(0.28, 0.04, 0.72, 0.14, ink);
+      subQuad(0.24, 0.0, 0.76, 0.06, shadeHex(matColors[3], light), ink, 0.65);
+    } else if (material === 'roof') {
+      const cols = Math.max(5, Math.min(11, Math.round(span * 1.45)));
+      const rows = Math.max(4, Math.min(7, Math.round(rise * 1.45)));
+      for (let r = 0; r < rows; r++) {
+        const v0 = r / rows;
+        const v1 = (r + 1) / rows;
+        const stagger = (r % 2) * 0.5;
+        for (let c = -1; c <= cols; c++) {
+          const u0 = Math.max(0, (c + stagger) / cols);
+          const u1 = Math.min(1, (c + stagger + 1) / cols);
+          if (u1 - u0 < 0.045) continue;
+          const tileShade = shadeHex(matColors[2], light * rng.range(0.90, 1.10));
+          subQuad(u0, v0, u1, v1, tileShade, shadeHex(matColors[1], light * 0.76), 0.85);
+          // Crisp dark cast-shadow lip along bottom of each shingle course for layered depth
+          if (r > 0) {
+            subQuad(u0, v0, u1, v0 + (v1 - v0) * 0.14, shadeHex(matColors[1], light * 0.74));
+          }
+        }
+      }
+      // Crisp cream-timber bargeboard fascia trim along lower eave edge (suppressed on upper gambrel slopes)
+      if (detail !== 'roof-upper') {
+        subQuad(0, 0, 1, 0.088, shadeHex(palette.roofTrim, light), ink, 0.95);
+      }
+      // Winter snow-blanketed shingle drift caps resting across upper roof courses!
+      if (palette.snowy || palette.roofSnow) {
+        const snowLight = night ? '#b4cce0' : '#f2f8fc';
+        const snowShade = night ? '#82a2be' : '#cbe0f0';
+        const drifts = 5;
+        for (let i = 0; i < drifts; i++) {
+          const u0 = i / drifts;
+          const u1 = (i + 1) / drifts;
+          const dip = 0.28 + rng.range(0, 0.16);
+          subQuad(u0, dip, u1, 1.0, snowLight, snowShade, 0.75);
+          subQuad(u0, dip - 0.06, u1, dip + 0.03, snowShade);
+        }
+      }
+    } else if (material === 'stone') {
+      const courses = Math.max(2, Math.min(4, Math.round(rise * 1.5)));
+      const blocks = Math.max(2, Math.min(5, Math.round(span * 1.15)));
+      for (let r = 0; r < courses; r++) {
+        const v0 = r / courses;
+        const v1 = (r + 1) / courses;
+        const stagger = (r % 2) * 0.45 + rng.range(-0.07, 0.07);
+        for (let c = -1; c <= blocks; c++) {
+          const u0 = Math.max(0, (c + stagger) / blocks);
+          const u1 = Math.min(1, (c + stagger + 1) / blocks);
+          if (u1 - u0 < 0.08) continue;
+          const stoneShade = shadeHex(matColors[2], light * rng.range(0.90, 1.09));
+          subQuad(u0, v0, u1, v1, stoneShade, shadeHex(matColors[0], 0.85), 0.72);
+        }
+      }
+      // Occasional bright velvety moss accent on top stone faces
+      if (normal[2] > 0.75 && rng.chance(0.42)) {
+        const mu = rng.range(0.12, 0.58);
+        const mv = rng.range(0.15, 0.55);
+        subQuad(mu, mv, mu + rng.range(0.18, 0.30), mv + rng.range(0.18, 0.30), palette.stoneMoss);
+      }
+    } else if (material === 'soil' && normal[2] > 0.7) {
+      // Soft tilled garden furrows across raised bed top
+      for (let r = 0; r < 4; r++) {
+        const v0 = 0.08 + r * 0.22;
+        subQuad(0.05, v0, 0.95, v0 + 0.09, shadeHex(matColors[1], light * 0.96));
+      }
+    } else if (material === 'awning-stripe') {
+      // Cheerful striped canvas awning for roadside farmstands (4 distinct colorways!)
+      const awningColors = {
+        red: palette.farmstandStripe || '#d95345',
+        honey: '#dda136',
+        sage: '#5a8f63',
+        slate: '#4f7396',
+      };
+      const stripeCol = awningColors[awningStyle] || awningColors.red;
+      const stripes = 6;
+      for (let i = 0; i < stripes; i++) {
+        const col = i % 2 === 0 ? stripeCol : palette.roofTrim;
+        subQuad(i / stripes, 0, (i + 1) / stripes, 1, shadeHex(col, light), ink, 0.65);
+      }
+    } else if (material === 'hay') {
+      // Textured golden straw bale with two dark twine binding straps
+      for (let r = 0; r < 4; r++) {
+        const v0 = r / 4;
+        const v1 = (r + 1) / 4;
+        subQuad(0, v0, 1, v1, shadeHex(matColors[2], light * rng.range(0.92, 1.08)), shadeHex(matColors[1], light * 0.85), 0.55);
+      }
+      subQuad(0.24, 0, 0.30, 1, shadeHex(matColors[0], light * 0.9));
+      subQuad(0.70, 0, 0.76, 1, shadeHex(matColors[0], light * 0.9));
+    }
+    }
+    if (lowPoly && material === 'awning-stripe') {
+      const stripes = Math.max(4, Math.min(7, Math.round(span * 2.2)));
+      const aCol = awningStyle === 'blue' ? '#3d6b8e' : awningStyle === 'green' ? '#427345' : awningStyle === 'gold' ? '#c99028' : '#b83c32';
+      for (let i = 0; i < stripes; i++) {
+        if (i % 2 === 0) subQuad(i / stripes, 0, (i + 1) / stripes, 1, shadeHex(aCol, light));
+      }
+    }
+
+    // Cottage windows with painted timber shutters, crisp mullions & overflowing flower boxes
+    const drawWindow = (u, v, w, h, withBox = false, withShutters = false) => {
+      if (withShutters) {
+        // Painted louvered shutters harmonizing with roof style (sage green on terracotta/slate, slate blue on moss)
+        const shutterBase = roofStyle === 'moss' ? '#4a6b8a' : '#4f854d';
+        const shutterCol = shadeHex(shutterBase, light);
+        const sw = w * 0.28;
+        for (const [su0, su1] of [
+          [u - w * 0.5 - sw, u - w * 0.5],
+          [u + w * 0.5, u + w * 0.5 + sw],
+        ]) {
+          subQuad(su0, v - h * 0.48, su1, v + h * 0.48, shutterCol, ink, 0.95);
+          // Crisp horizontal shutter louver slats
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = 0.75;
+          for (let lv = 1; lv <= 3; lv++) {
+            const yy = v - h * 0.48 + (h * 0.96 * lv) / 4;
+            const [lx0, ly0] = uv(su0 + sw * 0.14, yy);
+            const [lx1, ly1] = uv(su1 - sw * 0.14, yy);
+            ctx.beginPath();
+            ctx.moveTo(lx0, ly0);
+            ctx.lineTo(lx1, ly1);
+            ctx.stroke();
+          }
+        }
+      }
+      // Outer timber frame + warm cream inner sash + glowing glass pane
+      subQuad(u - w * 0.5, v - h * 0.5, u + w * 0.5, v + h * 0.5, shadeHex(palette.wood[1], light), ink, 1.05);
+      subQuad(u - w * 0.42, v - h * 0.42, u + w * 0.42, v + h * 0.42, shadeHex(palette.roofTrim, light * (night ? 0.8 : 0.96)), ink, 0.7);
+      subQuad(u - w * 0.34, v - h * 0.34, u + w * 0.34, v + h * 0.34, palette.glass, ink, 0.75);
+      // Subtle daytime sky glint or night hearth core inside glass
+      if (!night) {
+        subQuad(u - w * 0.30, v + h * 0.04, u - w * 0.04, v + h * 0.28, 'rgba(240, 250, 255, 0.35)');
+      } else {
+        subQuad(u - w * 0.24, v - h * 0.22, u + w * 0.24, v + h * 0.20, 'rgba(255, 244, 184, 0.48)');
+      }
+      // Clean cross mullion
+      ctx.strokeStyle = shadeHex(palette.wood[3], night ? 0.78 : 1.0);
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      const [mx0, my0] = uv(u, v - h * 0.34);
+      const [mx1, my1] = uv(u, v + h * 0.34);
+      const [hx0, hy0] = uv(u - w * 0.34, v);
+      const [hx1, hy1] = uv(u + w * 0.34, v);
+      ctx.moveTo(mx0, my0);
+      ctx.lineTo(mx1, my1);
+      ctx.moveTo(hx0, hy0);
+      ctx.lineTo(hx1, hy1);
+      ctx.stroke();
+
+      if (withBox) {
+        // Cozy timber planter box + lush foliage + colorful flower dots beneath window sill
+        subQuad(u - w * 0.58, v - h * 0.66, u + w * 0.58, v - h * 0.46, shadeHex(palette.wood[1], light), ink, 0.88);
+        for (let i = -1; i <= 1; i++) {
+          const [fx, fy] = uv(u + i * w * 0.30, v - h * 0.44);
+          ctx.fillStyle = palette.oak[2];
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = 0.65;
+          ctx.beginPath();
+          ctx.arc(fx, fy, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = palette.flowers[(i + 2) % palette.flowers.length];
+          ctx.beginPath();
+          ctx.arc(fx, fy - 0.9, 1.55, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    };
+
+    if (detail === 'cottage-front') {
+      // Cozy handcrafted front door with dark timber header lintel, upper glass pane & wood planks
+      subQuad(0.36, 0.68, 0.64, 0.74, shadeHex(palette.wood[1], light * 0.9), ink, 0.95);
+      subQuad(0.38, 0.03, 0.62, 0.68, shadeHex(palette.wood[1], light), ink, 1.15);
+      subQuad(0.41, 0.05, 0.59, 0.64, shadeHex(roofPal[2], light), ink, 0.95);
+      // Recessed upper cottage door window pane (glows warm at dusk/night!)
+      subQuad(0.445, 0.42, 0.555, 0.59, shadeHex(palette.roofTrim, light * 0.95), ink, 0.75);
+      subQuad(0.46, 0.44, 0.54, 0.57, palette.glass, ink, 0.65);
+      // Recessed lower door wood panel
+      subQuad(0.445, 0.11, 0.555, 0.35, shadeHex(roofPal[1], light * 1.05), ink, 0.75);
+      // Brass doorknob
+      const [kx, ky] = uv(0.555, 0.34);
+      ctx.fillStyle = '#f2d06b';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.arc(kx, ky, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Shuttered cottage windows with flower boxes (keep right window clear of firewood awning!)
+      drawWindow(0.20, 0.48, 0.16, 0.27, true, true);
+      drawWindow(0.80, 0.48, 0.15, 0.25, true, true);
+    } else if (detail === 'cottage-side') {
+      drawWindow(0.50, 0.49, 0.20, 0.27, true, true);
+    } else if (detail === 'mill-front') {
+      // Heavy stone-lintel arched-feel oak millhouse door with wrought-iron straps & glowing brass lantern
+      subQuad(0.18, 0.72, 0.50, 0.80, shadeHex(palette.stone[1], light * 0.96), ink, 0.95);
+      subQuad(0.20, 0.03, 0.48, 0.72, shadeHex(palette.wood[1], light), ink, 1.15);
+      subQuad(0.23, 0.05, 0.45, 0.68, shadeHex(palette.wood[2], light), ink, 0.9);
+      // Vertical oak door plank seams
+      for (const du of [0.29, 0.34, 0.39]) {
+        const [d0x, d0y] = uv(du, 0.06);
+        const [d1x, d1y] = uv(du, 0.67);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(d0x, d0y);
+        ctx.lineTo(d1x, d1y);
+        ctx.stroke();
+      }
+      // Wrought-iron hinge straps & brass door ring
+      subQuad(0.23, 0.18, 0.34, 0.23, ink);
+      subQuad(0.23, 0.52, 0.34, 0.57, ink);
+      const [rx, ry] = uv(0.41, 0.36);
+      ctx.fillStyle = '#f2d06b';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Glowing brass mill lantern mounted beside the doorway
+      const [lx, ly] = uv(0.55, 0.62);
+      ctx.fillStyle = ink;
+      ctx.fillRect(lx - 2.4, ly - 3.4, 4.8, 5.8);
+      ctx.fillStyle = night ? '#fff098' : '#f2c852';
+      ctx.fillRect(lx - 1.5, ly - 2.1, 3.0, 3.4);
+      // Shuttered warm millhouse window
+      drawWindow(0.75, 0.50, 0.18, 0.32, false, true);
+    } else if (detail === 'farmstand-counter') {
+      // Hand-painted wooden chalkboard menu sign framed right on the front market counter!
+      subQuad(0.22, 0.22, 0.78, 0.80, shadeHex(palette.wood[1], light), ink, 1.0);
+      subQuad(0.26, 0.27, 0.74, 0.75, '#2b3830', ink, 0.8);
+      // Crisp cream chalk lettering strokes across the board
+      ctx.strokeStyle = '#f5f0d8';
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = 'round';
+      for (const [vRow, uEnd] of [[0.61, 0.68], [0.47, 0.62], [0.35, 0.55]]) {
+        const [c0x, c0y] = uv(0.32, vRow);
+        const [c1x, c1y] = uv(uEnd, vRow);
+        ctx.beginPath();
+        ctx.moveTo(c0x, c0y);
+        ctx.lineTo(c1x, c1y);
+        ctx.stroke();
+      }
+    } else if (material === 'barn-wall' && normal[2] < 0.6 && detail !== 'barn-loft-window') {
+      // Crisp vertical board-and-batten barn siding across ALL barn walls (front, sides, back & gambrel gables!)
+      const isGable = detail === 'barn-gable';
+      const isCupola = detail === 'barn-cupola';
+      const trim = shadeHex(palette.roofTrim, light);
+
+      if (isCupola) {
+        // Cream-trimmed barn cupola with dark horizontal louver vents
+        subQuad(0, 0, 1, 1, shadeHex(barnPal[2], light), ink, 0.9);
+        subQuad(0.14, 0.16, 0.86, 0.84, trim, ink, 0.85);
+        subQuad(0.22, 0.24, 0.78, 0.76, shadeHex(barnPal[0], light * 0.9), ink, 0.75);
+        ctx.strokeStyle = trim;
+        ctx.lineWidth = 0.85;
+        for (let lv = 1; lv <= 3; lv++) {
+          const yy = 0.24 + (0.52 * lv) / 4;
+          const [lx0, ly0] = uv(0.24, yy);
+          const [lx1, ly1] = uv(0.76, yy);
+          ctx.beginPath();
+          ctx.moveTo(lx0, ly0);
+          ctx.lineTo(lx1, ly1);
+          ctx.stroke();
+        }
+      } else if (isGable) {
+        // Plumb vertical board-and-batten planks cleanly clipped to the gambrel gable trapezoid!
+        const [p0, p1, p2, p3] = points;
+        // Identify bottom (wider) edge vs top (narrower) edge regardless of flip order
+        const d01 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        const d32 = Math.hypot(p2[0] - p3[0], p2[1] - p3[1]);
+        const botA = d01 >= d32 ? p0 : p3;
+        const botB = d01 >= d32 ? p1 : p2;
+        const topMid = d01 >= d32
+          ? [(p2[0] + p3[0]) * 0.5, (p2[1] + p3[1]) * 0.5]
+          : [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
+        const botMid = [(botA[0] + botB[0]) * 0.5, (botA[1] + botB[1]) * 0.5];
+        const upX = topMid[0] - botMid[0];
+        const upY = topMid[1] - botMid[1];
+        const boards = 10;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(points[0][0], points[0][1]);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
+        ctx.closePath();
+        ctx.clip();
+        for (let i = 0; i < boards; i++) {
+          const t0 = i / boards;
+          const t1 = (i + 1) / boards;
+          const bx0 = botA[0] + (botB[0] - botA[0]) * t0;
+          const by0 = botA[1] + (botB[1] - botA[1]) * t0;
+          const bx1 = botA[0] + (botB[0] - botA[0]) * t1;
+          const by1 = botA[1] + (botB[1] - botA[1]) * t1;
+          const alt = i % 2 === 0 ? 1.03 : 0.96;
+          drawQuad(
+            ctx,
+            [
+              [bx0, by0],
+              [bx1, by1],
+              [bx1 + upX * 1.15, by1 + upY * 1.15],
+              [bx0 + upX * 1.15, by0 + upY * 1.15],
+            ],
+            shadeHex(barnPal[2], light * alt * rng.range(0.96, 1.04)),
+            shadeHex(barnPal[1], light * 0.78),
+            0.78
+          );
+        }
+        ctx.restore();
+      } else {
+        const boards = Math.max(7, Math.min(13, Math.round(span * 1.9)));
+        for (let i = 0; i < boards; i++) {
+          const alt = i % 2 === 0 ? 1.03 : 0.96;
+          subQuad(
+            i / boards,
+            0.10,
+            (i + 1) / boards,
+            1,
+            shadeHex(barnPal[2], light * alt * rng.range(0.96, 1.04)),
+            shadeHex(barnPal[1], light * 0.80),
+            0.78
+          );
+        }
+
+        // Dressed stone plinth foundation along barn base
+        const blocks = Math.max(5, Math.min(9, Math.round(span * 1.4)));
+        for (let i = 0; i < blocks; i++) {
+          subQuad(i / blocks, 0, (i + 1) / blocks, 0.10, shadeHex(palette.stone[2], light * rng.range(0.92, 1.08)), ink, 0.82);
+        }
+        // Under-eave cast shadow band
+        ctx.save();
+        ctx.globalAlpha = 0.28;
+        subQuad(0, 0.85, 1, 1.0, ink);
+        ctx.restore();
+        // Crisp cream corner trim pilasters
+        subQuad(0.0, 0.10, 0.065, 1.0, trim, ink, 0.9);
+        subQuad(0.935, 0.10, 1.0, 1.0, trim, ink, 0.9);
+
+        if (detail === 'barn-front') {
+          // Iconic cream-trimmed double barn doors with bold solid-polygon X cross-braces & wrought-iron hardware
+          subQuad(0.24, 0.02, 0.76, 0.76, trim, ink, 1.15);
+          subQuad(0.28, 0.05, 0.49, 0.72, shadeHex(barnPal[1], light), ink, 0.95);
+          subQuad(0.51, 0.05, 0.72, 0.72, shadeHex(barnPal[1], light), ink, 0.95);
+          // Subtle vertical plank seams inside barn doors
+          for (const du of [0.35, 0.42, 0.58, 0.65]) {
+            const [p0x, p0y] = uv(du, 0.06);
+            const [p1x, p1y] = uv(du, 0.71);
+            ctx.strokeStyle = ink;
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.moveTo(p0x, p0y);
+            ctx.lineTo(p1x, p1y);
+            ctx.stroke();
+          }
+          // Bold solid cream diagonal X cross-braces (drawn as crisp filled beams so they stay 100% solid in Pixel Art!)
+          const bw = 0.024;
+          for (const [u0, u1] of [
+            [0.29, 0.48],
+            [0.52, 0.71],
+          ]) {
+            drawQuad(
+              ctx,
+              [uv(u0, 0.075), uv(u0 + bw, 0.06), uv(u1, 0.695), uv(u1 - bw, 0.71)],
+              trim,
+              ink,
+              0.8
+            );
+            drawQuad(
+              ctx,
+              [uv(u1 - bw, 0.06), uv(u1, 0.075), uv(u0 + bw, 0.71), uv(u0, 0.695)],
+              trim,
+              ink,
+              0.8
+            );
+          }
+          // Wrought-iron strap hinges & warm barn lantern mounted over doors
+          for (const hv of [0.20, 0.56]) {
+            subQuad(0.28, hv, 0.34, hv + 0.045, ink);
+            subQuad(0.66, hv, 0.72, hv + 0.045, ink);
+          }
+          // Glowing brass barn lantern centered above double doors
+          const [lx, ly] = uv(0.50, 0.86);
+          ctx.fillStyle = ink;
+          ctx.fillRect(lx - 2.6, ly - 3.6, 5.2, 6.2);
+          ctx.fillStyle = night ? '#fff098' : '#f2c852';
+          ctx.fillRect(lx - 1.6, ly - 2.2, 3.2, 3.6);
+        } else if (detail === 'barn-side') {
+          drawWindow(0.22, 0.56, 0.14, 0.25, false, false);
+          drawWindow(0.50, 0.56, 0.14, 0.25, false, false);
+          drawWindow(0.78, 0.56, 0.14, 0.25, false, false);
+        }
+      }
+    } else if (detail === 'barn-loft-window') {
+      // Plumb, square-framed cream-trimmed hayloft window on barn gable
+      const trim = shadeHex(palette.roofTrim, light);
+      subQuad(0.0, 0.0, 1.0, 1.0, trim, ink, 1.05);
+      subQuad(0.12, 0.12, 0.88, 0.88, palette.glass, ink, 0.8);
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      const [mx0, my0] = uv(0.5, 0.12);
+      const [mx1, my1] = uv(0.5, 0.88);
+      const [hx0, hy0] = uv(0.12, 0.5);
+      const [hx1, hy1] = uv(0.88, 0.5);
+      ctx.moveTo(mx0, my0);
+      ctx.lineTo(mx1, my1);
+      ctx.moveTo(hx0, hy0);
+      ctx.lineTo(hx1, hy1);
+      ctx.stroke();
+    }
+  } else if (points.length === 3 && (detail === 'cottage-gable' || detail === 'mill-gable' || detail === 'barn-gable-top')) {
+    // Vertical cedar / barn planks clipped cleanly inside the gable triangle!
+    const [l, r, t] = points;
+    const mid = [(l[0] + r[0]) * 0.5, (l[1] + r[1]) * 0.5];
+    const triPt = (u, v) => [
+      mid[0] + (r[0] - l[0]) * u + (t[0] - mid[0]) * v,
+      mid[1] + (r[1] - l[1]) * u + (t[1] - mid[1]) * v,
+    ];
+
+    if (detail === 'cottage-gable' || detail === 'mill-gable' || detail === 'barn-gable-top') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(l[0], l[1]);
+      ctx.lineTo(r[0], r[1]);
+      ctx.lineTo(t[0], t[1]);
+      ctx.closePath();
+      ctx.clip();
+      const cols = detail === 'cottage-gable' ? 10 : detail === 'mill-gable' ? 9 : 7;
+      for (let i = 0; i < cols; i++) {
+        const u0 = -0.5 + i / cols;
+        const u1 = -0.5 + (i + 1) / cols;
+        const alt = i % 2 === 0 ? 1.03 : 0.96;
+        const plankPoly = [triPt(u0, 0), triPt(u1, 0), triPt(u1, 1.05), triPt(u0, 1.05)];
+        drawQuad(ctx, plankPoly, shadeHex(matColors[2], light * alt), shadeHex(matColors[1], light * 0.82), 0.78);
+      }
+      ctx.restore();
+    }
+
+    if (detail === 'cottage-gable' || detail === 'mill-gable') {
+      // True 3D perspective-aligned timber attic loft window projected right onto the gable triangle!
+      const isMill = detail === 'mill-gable';
+      const hw = isMill ? 0.13 : 0.095;
+      const v0 = isMill ? 0.14 : 0.22;
+      const v1 = isMill ? 0.56 : 0.58;
+      const framePoly = [triPt(-hw, v0), triPt(hw, v0), triPt(hw, v1), triPt(-hw, v1)];
+      const sashPoly = [
+        triPt(-hw * 0.82, v0 + (v1 - v0) * 0.10),
+        triPt(hw * 0.82, v0 + (v1 - v0) * 0.10),
+        triPt(hw * 0.82, v1 - (v1 - v0) * 0.10),
+        triPt(-hw * 0.82, v1 - (v1 - v0) * 0.10),
+      ];
+      const panePoly = [
+        triPt(-hw * 0.68, v0 + (v1 - v0) * 0.17),
+        triPt(hw * 0.68, v0 + (v1 - v0) * 0.17),
+        triPt(hw * 0.68, v1 - (v1 - v0) * 0.17),
+        triPt(-hw * 0.68, v1 - (v1 - v0) * 0.17),
+      ];
+      drawQuad(ctx, framePoly, shadeHex(palette.wood[1], light), ink, 1.1);
+      drawQuad(ctx, sashPoly, shadeHex(palette.roofTrim, light * 0.94), ink, 0.7);
+      drawQuad(ctx, panePoly, palette.glass, ink, 0.8);
+      // Warm timber cross-mullions + subtle windowsill bar
+      const vm = (v0 + v1) * 0.5;
+      const mTop = triPt(0, v1 - (v1 - v0) * 0.17);
+      const mBot = triPt(0, v0 + (v1 - v0) * 0.17);
+      const mL = triPt(-hw * 0.68, vm);
+      const mR = triPt(hw * 0.68, vm);
+      ctx.strokeStyle = shadeHex(palette.wood[2], light * 1.12);
+      ctx.lineWidth = isMill ? 1.3 : 1.05;
+      ctx.beginPath();
+      ctx.moveTo(mTop[0], mTop[1]);
+      ctx.lineTo(mBot[0], mBot[1]);
+      ctx.moveTo(mL[0], mL[1]);
+      ctx.lineTo(mR[0], mR[1]);
+      ctx.stroke();
+      const sillPoly = [
+        triPt(-hw * 1.18, v0 - 0.045),
+        triPt(hw * 1.18, v0 - 0.045),
+        triPt(hw * 1.18, v0 + 0.015),
+        triPt(-hw * 1.18, v0 + 0.015),
+      ];
+      drawQuad(ctx, sillPoly, shadeHex(palette.wood[2], light), ink, 0.9);
+    }
+  }
+
+  // Crisp outer silhouette stroke for storybook readability (warm Artazen facet edge in Low-Poly 3D!)
+  if (lowPoly) {
+    drawQuad(ctx, points, null, 'rgba(43, 22, 13, 0.56)', material === 'roof' ? 1.25 : 0.95);
+  } else {
+    drawQuad(ctx, points, null, ink, material === 'roof' ? 1.45 : 1.08);
+  }
+}
+
+/* ==================== STRUCTURE MODEL BUILDERS (METERS) ==================== */
+
+export function buildCottageMesh(obj) {
+  const roofStyle = obj.roofStyle || ['slate', 'terracotta', 'moss'][(obj.variant ?? 0) % 3] || 'slate';
+  const mesh = createMesh(obj.position, obj.heading, obj.id, { roofStyle });
+  const w = 5.6;
+  const d = 4.2;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const eave = 2.65;
+  const peak = 4.75;
+
+  // Main timber walls
+  addBox(mesh, -hw, -hd, 0, w, d, eave, 'timber', {
+    front: 'cottage-front',
+    left: 'cottage-side',
+    right: 'cottage-side',
+    top: false,
+  });
+
+  // Cozy 2-step front stone stoop + cheerful warm red welcome mat at local +Y doorway
+  addBox(mesh, -1.02, hd, 0, 2.04, 0.62, 0.28, 'stone');
+  addBox(mesh, -0.86, hd + 0.60, 0, 1.72, 0.34, 0.14, 'stone');
+  addFace(
+    mesh,
+    [
+      [-0.48, hd + 0.08, 0.29],
+      [0.48, hd + 0.08, 0.29],
+      [0.48, hd + 0.54, 0.29],
+      [-0.48, hd + 0.54, 0.29],
+    ],
+    'welcome-mat',
+    false
+  );
+
+  // Cute potted doorstep planter barrel tucked beside left stoop edge
+  addBox(mesh, -1.52, hd + 0.06, 0, 0.44, 0.44, 0.42, 'fence', { top: 'soil' });
+  mesh.crateKind = 'flowers';
+  mesh.frontApplesOnly = true;
+  mesh.apples.push(
+    mesh.put(-1.38, hd + 0.22, 0.48),
+    mesh.put(-1.24, hd + 0.30, 0.52),
+    mesh.put(-1.32, hd + 0.34, 0.46)
+  );
+
+  // Charming small side awning, timber porch posts & neatly stacked firewood cord on front-right!
+  const awL = hw * 0.44;
+  const awR = hw * 0.96;
+  addBox(mesh, awL + 0.08, hd + 0.02, 0, awR - awL - 0.18, 0.54, 1.16, 'firewood');
+  addBox(mesh, awL + 0.06, hd + 0.78, 0, 0.16, 0.16, 1.92, 'beam');
+  addBox(mesh, awR - 0.22, hd + 0.78, 0, 0.16, 0.16, 1.92, 'beam');
+  addFace(
+    mesh,
+    [
+      [awL, hd, 2.28],
+      [awR, hd, 2.28],
+      [awR, hd + 1.05, 1.85],
+      [awL, hd + 1.05, 1.85],
+    ],
+    'awning',
+    false
+  );
+
+  // Gable triangles (front +Y with attic window, back -Y)
+  addFace(mesh, [[-hw, hd, eave], [hw, hd, eave], [0, hd, peak]], 'timber', true, 'cottage-gable');
+  addFace(mesh, [[-hw, -hd, eave], [hw, -hd, eave], [0, -hd, peak]], 'timber', false, 'cottage-gable');
+
+  // Overhanging slate-blue pitched roof
+  const ovX = 0.52;
+  const ovY = 0.46;
+  const lip = eave - 0.22;
+  addFace(
+    mesh,
+    [
+      [-hw - ovX, -hd - ovY, lip],
+      [-hw - ovX, hd + ovY, lip],
+      [0, hd + ovY, peak + 0.14],
+      [0, -hd - ovY, peak + 0.14],
+    ],
+    'roof',
+    true
+  );
+  addFace(
+    mesh,
+    [
+      [hw + ovX, hd + ovY, lip],
+      [hw + ovX, -hd - ovY, lip],
+      [0, -hd - ovY, peak + 0.14],
+      [0, hd + ovY, peak + 0.14],
+    ],
+    'roof',
+    true
+  );
+  // Roof ridge beam
+  addBox(mesh, -0.14, -hd - ovY, peak + 0.04, 0.28, d + ovY * 2, 0.22, 'beam');
+
+  // Stone chimney
+  const chX = -hw * 0.55;
+  const chY = -hd * 0.35;
+  addBox(mesh, chX, chY, eave + 0.4, 0.92, 0.92, 2.55, 'stone');
+  addBox(mesh, chX - 0.1, chY - 0.1, eave + 2.9, 1.12, 1.12, 0.24, 'stone');
+  mesh.smokeOrigin = mesh.put(chX + 0.46, chY + 0.46, eave + 3.25);
+
+  // Warm window light anchors for Moonlit bloom
+  mesh.lights.push(mesh.put(-hw * 0.58, hd + 0.1, 1.25));
+  mesh.lights.push(mesh.put(hw * 0.58, hd + 0.1, 1.25));
+  mesh.lights.push(mesh.put(hw + 0.1, 0, 1.25));
+  mesh.lights.push(mesh.put(-hw - 0.1, 0, 1.25));
+
+  return mesh;
+}
+
+export function buildHiveMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  const w = 1.15;
+  const d = 0.95;
+  // Legs
+  for (const lx of [-0.44, 0.34]) {
+    for (const ly of [-0.36, 0.26]) {
+      addBox(mesh, lx, ly, 0, 0.1, 0.1, 0.28, 'beam');
+    }
+  }
+  // Slatted hive body
+  addBox(mesh, -w * 0.5, -d * 0.5, 0.26, w, d, 0.88, 'hive', { top: false });
+  // Pitched slate-blue cap
+  const rw = w * 0.5 + 0.12;
+  const rd = d * 0.5 + 0.12;
+  addBox(mesh, -rw, -rd, 1.12, rw * 2, rd * 2, 0.16, 'roof');
+  return mesh;
+}
+
+export function buildWallMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  const w = obj.width ?? 1.9;
+  const d = obj.depth ?? 0.72;
+  const h = 0.92 + ((obj.variant ?? 0) % 2) * 0.08;
+  addBox(mesh, -w * 0.5, -d * 0.5, 0, w, d, h, 'stone');
+  return mesh;
+}
+
+export function buildTimberFenceMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  const w = obj.width ?? 2.05;
+  const hw = w * 0.5;
+  // End cedar fence posts
+  addBox(mesh, -hw - 0.1, -0.14, 0, 0.22, 0.28, 1.02, 'fence');
+  addBox(mesh, hw - 0.12, -0.14, 0, 0.22, 0.28, 1.02, 'fence');
+  // Two horizontal split cedar rails
+  addBox(mesh, -hw, -0.07, 0.30, w, 0.14, 0.16, 'fence');
+  addBox(mesh, -hw, -0.07, 0.70, w, 0.14, 0.16, 'fence');
+  return mesh;
+}
+
+export function buildTimberGateMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  const span = obj.width ?? 2.8;
+  const half = span * 0.5;
+  // Sturdy cedar gateposts
+  addBox(mesh, -half - 0.20, -0.22, 0, 0.40, 0.44, 1.28, 'fence');
+  addBox(mesh, half - 0.20, -0.22, 0, 0.40, 0.44, 1.28, 'fence');
+  // Double swing gate rails & center stile
+  const inner = span - 0.55;
+  addBox(mesh, -inner * 0.5, -0.08, 0.26, inner, 0.16, 0.14, 'gate');
+  addBox(mesh, -inner * 0.5, -0.08, 0.72, inner, 0.16, 0.14, 'gate');
+  addBox(mesh, -0.10, -0.09, 0.18, 0.20, 0.18, 0.80, 'gate');
+  // Vertical pickets
+  for (const fx of [-0.36, -0.18, 0.18, 0.36]) {
+    addBox(mesh, inner * fx - 0.07, -0.07, 0.20, 0.14, 0.14, 0.76, 'gate');
+  }
+  return mesh;
+}
+
+export function buildRaisedBedMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const w = obj.width ?? 3.5;
+  const d = obj.depth ?? 2.2;
+  const h = obj.assetId === 'bed_flowers' ? 0.28 : 0.42;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  // Timber planter frame + rich dark tilled soil top
+  addBox(mesh, -hw, -hd, 0, w, d, h, 'fence', { top: 'soil' });
+  // Corner timber pegs
+  for (const cx of [-hw - 0.05, hw - 0.13]) {
+    for (const cy of [-hd - 0.05, hd - 0.13]) {
+      addBox(mesh, cx, cy, 0, 0.18, 0.18, h + 0.08, 'beam');
+    }
+  }
+  return mesh;
+}
+
+export function buildGateMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  const span = obj.width ?? 2.8;
+  const half = span * 0.5;
+  // Two sturdy stone gateposts
+  addBox(mesh, -half - 0.35, -0.42, 0, 0.7, 0.84, 1.32, 'stone');
+  addBox(mesh, half - 0.35, -0.42, 0, 0.7, 0.84, 1.32, 'stone');
+  // Slate-blue wooden pickets
+  const count = 7;
+  const inner = span - 0.8;
+  for (let i = 0; i < count; i++) {
+    const px = -inner * 0.5 + (inner * i) / (count - 1) - 0.09;
+    const archH = 0.86 + 0.24 * Math.sin(((i + 0.5) / count) * Math.PI);
+    addBox(mesh, px, -0.08, 0.08, 0.18, 0.16, archH, 'gate');
+  }
+  // Cross rails
+  addBox(mesh, -inner * 0.5 - 0.08, -0.11, 0.28, inner + 0.16, 0.22, 0.12, 'gate');
+  addBox(mesh, -inner * 0.5 - 0.08, -0.11, 0.74, inner + 0.16, 0.22, 0.12, 'gate');
+  return mesh;
+}
+
+export function buildCrateMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  mesh.crateKind = obj.crateKind || 'apples';
+  addBox(mesh, -0.58, -0.42, 0, 1.16, 0.84, 0.62, 'timber');
+  const rng = createRng(obj.id);
+  for (let i = 0; i < 8; i++) {
+    mesh.apples.push(
+      mesh.put(rng.range(-0.42, 0.42), rng.range(-0.28, 0.28), rng.range(0.62, 0.76))
+    );
+  }
+  return mesh;
+}
+
+export function buildBridgeMesh(obj, part = 'all') {
+  const mesh = createMesh(obj.position, obj.heading, obj.id);
+  const span = obj.span ?? 7.5;
+  const width = obj.depth ?? 2.55;
+  const halfW = width * 0.5;
+  const steps = 10;
+
+  const pNeg = mesh.put(span * 0.5, -halfW, 0.5);
+  const pPos = mesh.put(span * 0.5, halfW, 0.5);
+  const frontSide = dot3(pPos, TOWARD_CAMERA) >= dot3(pNeg, TOWARD_CAMERA) ? 1 : -1;
+  const includeBase = part === 'all' || part === 'base';
+  const includeSide = (side) =>
+    part === 'all' || (part === 'front' ? side === frontSide : side !== frontSide);
+
+  const deckZ = (t) => 0.18 + 1.05 * Math.sin(t * Math.PI);
+  const archZ = (t) => Math.max(0, 0.85 * Math.sin(Math.max(0, Math.min(1, (t - 0.12) / 0.76)) * Math.PI));
+
+  for (let i = 0; i < steps; i++) {
+    const t0 = i / steps;
+    const t1 = (i + 1) / steps;
+    const u0 = t0 * span;
+    const u1 = t1 * span;
+    const d0 = deckZ(t0);
+    const d1 = deckZ(t1);
+    const a0 = archZ(t0);
+    const a1 = archZ(t1);
+    const p0 = d0 + 0.58;
+    const p1 = d1 + 0.58;
+
+    // Deck top paving
+    if (includeBase) {
+      addFace(
+        mesh,
+        [
+          [u0, -halfW + 0.26, d0],
+          [u1, -halfW + 0.26, d1],
+          [u1, halfW - 0.26, d1],
+          [u0, halfW - 0.26, d0],
+        ],
+        'stone',
+        false
+      );
+    }
+
+    // Both arched stone parapets & side spandrels
+    for (const side of [-1, 1]) {
+      if (!includeSide(side)) continue;
+      const outer = side * halfW;
+      const inner = outer - side * 0.28;
+      // Outer arch face
+      addFace(
+        mesh,
+        [
+          [u0, outer, a0],
+          [u1, outer, a1],
+          [u1, outer, p1],
+          [u0, outer, p0],
+        ],
+        'stone',
+        side > 0
+      );
+      // Inner parapet wall
+      addFace(
+        mesh,
+        [
+          [u0, inner, d0],
+          [u1, inner, d1],
+          [u1, inner, p1],
+          [u0, inner, p0],
+        ],
+        'stone',
+        side < 0
+      );
+      // Parapet coping top
+      const yLo = Math.min(outer, inner);
+      const yHi = Math.max(outer, inner);
+      addFace(
+        mesh,
+        [
+          [u0, yLo, p0],
+          [u1, yLo, p1],
+          [u1, yHi, p1],
+          [u0, yHi, p0],
+        ],
+        'stone',
+        false
+      );
+    }
+  }
+
+  // Four dressed stone corner end-posts with overhanging flat capstone coping
+  for (const ux of [0, span - 0.44]) {
+    for (const side of [-1, 1]) {
+      if (!includeSide(side)) continue;
+      const py = side * halfW - (side > 0 ? 0.36 : 0);
+      addBox(mesh, ux, py, 0, 0.44, 0.36, 1.02, 'stone');
+      addBox(mesh, ux - 0.05, py - 0.05, 1.02, 0.54, 0.46, 0.14, 'stone');
+    }
+  }
+
+  // Handcrafted wrought-iron post lantern with glowing glass lantern box & peaked cap (sits on side = -1)
+  if (includeSide(-1)) {
+    const lx = span - 0.24;
+    const ly = -halfW - 0.15;
+    addBox(mesh, lx - 0.11, ly - 0.11, 0, 0.22, 0.22, 0.22, 'stone');
+    addBox(mesh, lx - 0.06, ly - 0.06, 0.22, 0.12, 0.12, 1.56, 'beam');
+    addBox(mesh, lx - 0.14, ly - 0.14, 1.76, 0.28, 0.28, 0.08, 'beam');
+    addBox(mesh, lx - 0.14, ly - 0.14, 1.84, 0.28, 0.28, 0.32, 'lantern-glass');
+    addBox(mesh, lx - 0.21, ly - 0.21, 2.16, 0.42, 0.42, 0.14, 'roof');
+    mesh.lights.push(mesh.put(lx, ly, 2.02));
+  }
+
+  return mesh;
+}
+
+export function buildTimberBridgeMesh(obj, part = 'all') {
+  const mesh = createMesh(obj.position, obj.heading, obj.id, { roofStyle: obj.roofStyle || 'slate' });
+  const span = obj.span ?? 7.5;
+  const width = obj.depth ?? 2.45;
+  const halfW = width * 0.5;
+  const steps = 10;
+  const deckZ = (t) => 0.22 + 0.92 * Math.sin(t * Math.PI);
+
+  const pNeg = mesh.put(span * 0.5, -halfW, 0.5);
+  const pPos = mesh.put(span * 0.5, halfW, 0.5);
+  const frontSide = dot3(pPos, TOWARD_CAMERA) >= dot3(pNeg, TOWARD_CAMERA) ? 1 : -1;
+  const includeBase = part === 'all' || part === 'base';
+  const includeSide = (side) =>
+    part === 'all' || (part === 'front' ? side === frontSide : side !== frontSide);
+
+  // Stone bank abutments at both ends
+  if (includeBase) {
+    addBox(mesh, -0.15, -halfW - 0.12, 0, 0.65, width + 0.24, 0.42, 'stone');
+    addBox(mesh, span - 0.50, -halfW - 0.12, 0, 0.65, width + 0.24, 0.42, 'stone');
+  }
+
+  for (let i = 0; i < steps; i++) {
+    const t0 = i / steps;
+    const t1 = (i + 1) / steps;
+    const u0 = t0 * span;
+    const u1 = t1 * span;
+    const d0 = deckZ(t0);
+    const d1 = deckZ(t1);
+    const r0 = d0 + 0.92;
+    const r1 = d1 + 0.92;
+
+    // Arched transverse plank deck top
+    if (includeBase) {
+      addFace(
+        mesh,
+        [
+          [u0, -halfW + 0.12, d0],
+          [u1, -halfW + 0.12, d1],
+          [u1, halfW - 0.12, d1],
+          [u0, halfW - 0.12, d0],
+        ],
+        'fence',
+        false,
+        'deck-plank'
+      );
+    }
+
+    for (const side of [-1, 1]) {
+      if (!includeSide(side)) continue;
+      const yOut = side * halfW;
+      // Side curved beam skirt
+      addFace(
+        mesh,
+        [
+          [u0, yOut, Math.max(0, d0 - 0.30)],
+          [u1, yOut, Math.max(0, d1 - 0.30)],
+          [u1, yOut, d1 + 0.08],
+          [u0, yOut, d0 + 0.08],
+        ],
+        'beam',
+        side > 0
+      );
+      // Top cedar handrail
+      addFace(
+        mesh,
+        [
+          [u0, yOut, r0 - 0.10],
+          [u1, yOut, r1 - 0.10],
+          [u1, yOut, r1 + 0.05],
+          [u0, yOut, r0 + 0.05],
+        ],
+        'fence',
+        side > 0
+      );
+      // Mid safety rail
+      const m0 = d0 + 0.46;
+      const m1 = d1 + 0.46;
+      addFace(
+        mesh,
+        [
+          [u0, yOut, m0 - 0.06],
+          [u1, yOut, m1 - 0.06],
+          [u1, yOut, m1 + 0.06],
+          [u0, yOut, m0 + 0.06],
+        ],
+        'fence',
+        side > 0
+      );
+    }
+  }
+
+  // Timber handrail posts with carved cap finials along both sides
+  for (let i = 0; i <= 4; i++) {
+    const t = i / 4;
+    const ux = t * (span - 0.22);
+    const dz = deckZ(t);
+    for (const side of [-1, 1]) {
+      if (!includeSide(side)) continue;
+      const py = side * (halfW - 0.08) - 0.11;
+      addBox(mesh, ux, py, dz - 0.12, 0.22, 0.22, 1.12, 'beam');
+      addBox(mesh, ux - 0.03, py - 0.03, dz + 1.00, 0.28, 0.28, 0.10, 'fence');
+    }
+  }
+
+  // Handcrafted glowing post lantern at far end (sits on side = -1)
+  if (includeSide(-1)) {
+    const lx = span - 0.22;
+    const ly = -halfW - 0.16;
+    addBox(mesh, lx - 0.10, ly - 0.10, 0, 0.20, 0.20, 0.22, 'stone');
+    addBox(mesh, lx - 0.06, ly - 0.06, 0.22, 0.12, 0.12, 1.56, 'beam');
+    addBox(mesh, lx - 0.14, ly - 0.14, 1.78, 0.28, 0.28, 0.32, 'lantern-glass');
+    addBox(mesh, lx - 0.21, ly - 0.21, 2.10, 0.42, 0.42, 0.14, 'roof');
+    mesh.lights.push(mesh.put(lx, ly, 1.98));
+  }
+
+  return mesh;
+}
+
+export function buildWellMesh(obj) {
+  const roofStyle = obj.roofStyle || ['slate', 'terracotta', 'moss'][(obj.variant ?? 0) % 3] || 'slate';
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id, { roofStyle });
+  // Dry-stone well curb + overhanging dressed stone coping rim + shimmering inner well water
+  addBox(mesh, -0.78, -0.78, 0, 1.56, 1.56, 0.88, 'stone', { top: 'stone' });
+  addBox(mesh, -0.84, -0.84, 0.86, 1.68, 1.68, 0.14, 'stone', { top: 'stone' });
+  addFace(
+    mesh,
+    [
+      [-0.56, -0.56, 1.02],
+      [0.56, -0.56, 1.02],
+      [0.56, 0.56, 1.02],
+      [-0.56, 0.56, 1.02],
+    ],
+    'water-well',
+    false
+  );
+  // Twin cedar posts + rope-wound crank roller + wrought-iron side crank handle
+  addBox(mesh, -0.86, -0.10, 0.94, 0.18, 0.20, 1.36, 'beam');
+  addBox(mesh, 0.68, -0.10, 0.94, 0.18, 0.20, 1.36, 'beam');
+  addBox(mesh, -0.76, -0.09, 1.52, 1.52, 0.18, 0.18, 'fence', {
+    front: 'well-roller',
+    back: 'well-roller',
+    topDetail: 'well-roller',
+  });
+  // L-shaped iron hand crank on right post (+X)
+  addBox(mesh, 0.84, -0.04, 1.57, 0.22, 0.08, 0.08, 'beam');
+  addBox(mesh, 0.98, -0.04, 1.34, 0.08, 0.08, 0.28, 'beam');
+  addBox(mesh, 1.02, -0.04, 1.34, 0.16, 0.08, 0.08, 'fence');
+  // Rope line dropping down to an iron-banded cedar water bucket
+  addBox(mesh, -0.03, -0.03, 1.36, 0.06, 0.06, 0.22, 'flour-sack');
+  addBox(mesh, -0.19, -0.19, 1.06, 0.38, 0.38, 0.36, 'fence', {
+    front: 'well-bucket',
+    back: 'well-bucket',
+    left: 'well-bucket',
+    right: 'well-bucket',
+    topDetail: 'well-bucket',
+  });
+
+  // Mini pitched shingle canopy roof with ridge beam
+  const eave = 2.15;
+  const peak = 2.96;
+  addFace(
+    mesh,
+    [
+      [-1.14, -0.98, eave],
+      [1.14, -0.98, eave],
+      [1.14, 0, peak],
+      [-1.14, 0, peak],
+    ],
+    'roof',
+    false
+  );
+  addFace(
+    mesh,
+    [
+      [1.14, 0.98, eave],
+      [-1.14, 0.98, eave],
+      [-1.14, 0, peak],
+      [1.14, 0, peak],
+    ],
+    'roof',
+    false
+  );
+  addBox(mesh, -1.12, -0.08, peak - 0.04, 2.24, 0.16, 0.15, 'beam');
+  return mesh;
+}
+
+export function buildCartMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const cartKinds = ['apples', 'pumpkins', 'flowers', 'hay_milk', 'mushrooms'];
+  const kind = obj.crateKind && cartKinds.includes(obj.crateKind)
+    ? obj.crateKind
+    : cartKinds[(obj.variant ?? 0) % cartKinds.length];
+  mesh.crateKind = kind;
+
+  // Recessed timber wagon bed + 4 sturdy side walls so cargo sits snugly inside!
+  addBox(mesh, -0.92, -0.54, 0.42, 1.84, 1.08, 0.30, 'fence', { top: 'timber' });
+  addBox(mesh, -0.96, -0.58, 0.68, 1.92, 0.10, 0.36, 'fence'); // back rail (-Y)
+  addBox(mesh, -0.96, 0.48, 0.68, 1.92, 0.10, 0.36, 'fence');  // front rail (+Y)
+  addBox(mesh, -0.96, -0.54, 0.68, 0.10, 1.08, 0.36, 'fence'); // left end (-X)
+  addBox(mesh, 0.86, -0.54, 0.68, 0.10, 1.08, 0.36, 'fence');  // right end (+X)
+  // Top cedar cap rails
+  addBox(mesh, -1.0, -0.60, 1.02, 2.0, 0.12, 0.08, 'beam');
+  addBox(mesh, -1.0, 0.48, 1.02, 2.0, 0.12, 0.08, 'beam');
+  // Twin pull handles extending forward (+X) + support rest legs
+  addBox(mesh, 0.92, -0.44, 0.44, 0.85, 0.10, 0.10, 'beam');
+  addBox(mesh, 0.92, 0.34, 0.44, 0.85, 0.10, 0.10, 'beam');
+  addBox(mesh, 0.76, -0.44, 0, 0.10, 0.10, 0.44, 'beam');
+  addBox(mesh, 0.76, 0.34, 0, 0.10, 0.10, 0.44, 'beam');
+
+  // Wooden spoke wheel anchors on both sides (depth-sorted cleanly relative to cart body!)
+  mesh.wheels.push(mesh.put(-0.14, -0.66, 0.42));
+  mesh.wheels.push(mesh.put(-0.14, 0.66, 0.42));
+
+  // Rich variant-specific cargo nested snugly inside the wagon bed!
+  const rng = createRng(`${obj.id}:${kind}`);
+  if (kind === 'hay_milk') {
+    // Tied golden straw bale + twin gleaming tin milk churns!
+    addBox(mesh, -0.78, -0.42, 0.72, 0.92, 0.84, 0.56, 'hay');
+    mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(0.42, -0.20, 0.74), r: 0.20 });
+    mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(0.46, 0.22, 0.74), r: 0.20 });
+  } else if (kind === 'pumpkins') {
+    const spots = [
+      [-0.50, -0.18, 0.94, 0.26, 0],
+      [0.02, 0.16, 0.96, 0.28, 1],
+      [0.48, -0.14, 0.92, 0.24, 0],
+      [-0.22, 0.22, 0.90, 0.22, 2],
+      [0.24, -0.22, 0.88, 0.21, 1],
+    ];
+    for (const [ux, vy, uz, r, v] of spots) {
+      mesh.cargoItems.push({ kind: 'pumpkin', pt: mesh.put(ux, vy, uz), r, variant: v });
+    }
+  } else if (kind === 'flowers') {
+    for (let i = 0; i < 14; i++) {
+      mesh.cargoItems.push({
+        kind: 'flower_bunch',
+        pt: mesh.put(rng.range(-0.68, 0.68), rng.range(-0.34, 0.34), rng.range(0.86, 1.12)),
+        r: rng.range(0.15, 0.21),
+        variant: i % 4,
+      });
+    }
+  } else if (kind === 'mushrooms') {
+    for (let i = 0; i < 10; i++) {
+      mesh.cargoItems.push({
+        kind: 'mushroom',
+        pt: mesh.put(rng.range(-0.66, 0.66), rng.range(-0.34, 0.34), rng.range(0.84, 1.04)),
+        r: rng.range(0.14, 0.19),
+        variant: i % 3,
+      });
+    }
+  } else {
+    // Classic overflowing crisp red & golden orchard apples snugly piled in the center!
+    for (let i = 0; i < 14; i++) {
+      const layer = i < 9 ? 0 : 1;
+      const spreadX = layer === 0 ? 0.66 : 0.42;
+      const spreadY = layer === 0 ? 0.33 : 0.22;
+      mesh.cargoItems.push({
+        kind: 'apple',
+        pt: mesh.put(
+          rng.range(-spreadX, spreadX),
+          rng.range(-spreadY, spreadY),
+          layer === 0 ? rng.range(0.84, 0.96) : rng.range(1.00, 1.12)
+        ),
+        r: 0.14,
+        variant: i % 3,
+      });
+    }
+  }
+  return mesh;
+}
+
+export function buildDockMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  // Cedar deck platform on short corner pilings
+  for (const px of [-1.25, 1.07]) {
+    for (const py of [-0.72, 0.54]) {
+      addBox(mesh, px, py, 0, 0.18, 0.18, 0.34, 'beam');
+    }
+  }
+  addBox(mesh, -1.35, -0.82, 0.24, 2.70, 1.64, 0.16, 'fence');
+  // Cozy cedar park bench facing forward (+Y)
+  addBox(mesh, -0.82, -0.42, 0.38, 0.14, 0.52, 0.38, 'beam');
+  addBox(mesh, 0.68, -0.42, 0.38, 0.14, 0.52, 0.38, 'beam');
+  addBox(mesh, -0.92, -0.44, 0.72, 1.84, 0.54, 0.12, 'fence');
+  addBox(mesh, -0.92, -0.46, 0.84, 1.84, 0.12, 0.48, 'fence');
+  return mesh;
+}
+
+export function buildFarmstandMesh(obj) {
+  const awningPalette = ['red', 'honey', 'sage', 'slate'];
+  const standKinds = ['apples', 'honey_flowers', 'pumpkins', 'dairy_mushrooms'];
+  const vIdx = (obj.variant ?? 0) % 4;
+  // Match awning & stock colorway cleanly to parcel crateKind when placed on a farm!
+  const kindIdx =
+    obj.variant != null
+      ? vIdx
+      : obj.crateKind === 'flowers' || obj.crateKind === 'honey'
+      ? 1
+      : obj.crateKind === 'pumpkins' || obj.crateKind === 'produce'
+      ? 2
+      : obj.crateKind === 'milk' || obj.crateKind === 'mushrooms'
+      ? 3
+      : 0;
+  const awningStyle = awningPalette[kindIdx];
+  const standKind = standKinds[kindIdx];
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id, { awningStyle });
+  mesh.crateKind = standKind;
+
+  // Timber market counter with hand-painted chalkboard sign + front cedar overhang shelf
+  addBox(mesh, -1.35, -0.55, 0, 2.70, 1.15, 0.96, 'timber', {
+    front: 'farmstand-counter',
+    back: 'timber-plain',
+    left: 'timber-plain',
+    right: 'timber-plain',
+  });
+  addBox(mesh, -1.48, -0.62, 0.94, 2.96, 1.32, 0.12, 'fence');
+
+  // 4 corner canopy posts sized cleanly to the sloping awning underside
+  // Awning slopes from y=-0.78 (z=2.92) to y=+0.96 (z=2.42)
+  for (const px of [-1.32, 1.16]) {
+    addBox(mesh, px, -0.52, 0.96, 0.16, 0.16, 1.82, 'beam');
+    addBox(mesh, px, 0.46, 0.96, 0.16, 0.16, 1.48, 'beam');
+  }
+  // Cozy warm hanging market lantern tucked beneath the front-right canopy corner
+  addBox(mesh, 1.12, 0.62, 2.16, 0.22, 0.22, 0.26, 'lantern-glass');
+  mesh.lights.push(mesh.put(1.23, 0.73, 2.28));
+
+  // Twin recessed wooden display trays shifted toward the bright sunlit counter front
+  for (const bx of [-0.62, 0.62]) {
+    addBox(mesh, bx - 0.46, -0.14, 1.06, 0.92, 0.66, 0.22, 'fence');
+  }
+
+  // Variant-specific stocked goods tucked neatly inside the trays (drawn BEFORE the striped awning!)
+  const rng = createRng(`${obj.id}:${standKind}`);
+  if (standKind === 'honey_flowers') {
+    // Left tray: golden honey jars; Right tray: fresh cut meadow bouquets!
+    for (const dx of [-0.26, 0, 0.26]) {
+      mesh.cargoItems.push({ kind: 'honey_jar', pt: mesh.put(-0.62 + dx, 0.18, 1.32), r: 0.16 });
+    }
+    for (let i = 0; i < 7; i++) {
+      mesh.cargoItems.push({
+        kind: 'flower_bunch',
+        pt: mesh.put(0.62 + rng.range(-0.30, 0.30), rng.range(0.02, 0.36), 1.38),
+        r: 0.16,
+        variant: i % 4,
+      });
+    }
+  } else if (standKind === 'pumpkins') {
+    // Left tray: heirloom pumpkins; Right tray: glossy indigo berry baskets!
+    for (const [dx, dy, v] of [[-0.22, 0.14, 0], [0.20, 0.24, 1], [-0.02, 0.04, 2]]) {
+      mesh.cargoItems.push({ kind: 'pumpkin', pt: mesh.put(-0.62 + dx, dy, 1.36), r: 0.22, variant: v });
+    }
+    for (let i = 0; i < 8; i++) {
+      mesh.cargoItems.push({
+        kind: 'berry',
+        pt: mesh.put(0.62 + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
+        r: 0.12,
+      });
+    }
+  } else if (standKind === 'dairy_mushrooms') {
+    // Left tray: gleaming milk churns; Right tray: crimson & golden woodland mushrooms!
+    for (const dx of [-0.22, 0.20]) {
+      mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(-0.62 + dx, 0.18, 1.32), r: 0.19 });
+    }
+    for (let i = 0; i < 6; i++) {
+      mesh.cargoItems.push({
+        kind: 'mushroom',
+        pt: mesh.put(0.62 + rng.range(-0.28, 0.28), rng.range(0.04, 0.34), 1.34),
+        r: 0.15,
+        variant: i % 3,
+      });
+    }
+  } else {
+    // Orchard Stand: red & golden apples in both trays!
+    for (const bx of [-0.62, 0.62]) {
+      for (let i = 0; i < 7; i++) {
+        mesh.cargoItems.push({
+          kind: 'apple',
+          pt: mesh.put(bx + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
+          r: 0.125,
+          variant: i % 3,
+        });
+      }
+    }
+  }
+
+  // Striped market canvas awning sloping toward front (+Y) + drooping scalloped front valance flap!
+  addFace(
+    mesh,
+    [
+      [-1.58, -0.78, 2.92],
+      [1.58, -0.78, 2.92],
+      [1.58, 0.96, 2.42],
+      [-1.58, 0.96, 2.42],
+    ],
+    'awning-stripe',
+    false
+  );
+  addFace(
+    mesh,
+    [
+      [-1.58, 0.96, 2.18],
+      [1.58, 0.96, 2.18],
+      [1.58, 0.96, 2.42],
+      [-1.58, 0.96, 2.42],
+    ],
+    'awning-stripe',
+    true
+  );
+  mesh.cargoUnderAwning = true;
+  return mesh;
+}
+
+export function buildWatermillMesh(obj) {
+  const roofStyle = obj.roofStyle || ['slate', 'terracotta', 'moss'][(obj.variant ?? 0) % 3] || 'slate';
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id, { roofStyle });
+  const w = 4.6;
+  const d = 3.8;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const stoneH = 1.95;
+  const eave = 3.05;
+  const peak = 4.85;
+
+  // Solid dry-stone lower millhouse (door & window on both front + back so east-bank 180° N also reads richly!)
+  addBox(mesh, -hw, -hd, 0, w, d, stoneH, 'stone', {
+    front: 'mill-front',
+    back: 'mill-front',
+    top: false,
+  });
+  // Dressed stone threshold step + two cozy tied flour sacks stacked beside front door
+  addBox(mesh, -1.50, hd, 0, 1.42, 0.52, 0.16, 'stone');
+  addBox(mesh, -2.06, hd + 0.04, 0, 0.48, 0.44, 0.54, 'flour-sack');
+  addBox(mesh, -1.96, hd + 0.06, 0.54, 0.42, 0.38, 0.42, 'flour-sack');
+
+  // Heavy dark timber belt-course sill ledge supporting the overhanging granary loft
+  addBox(mesh, -hw - 0.12, -hd - 0.12, stoneH - 0.10, w + 0.24, d + 0.24, 0.14, 'beam');
+
+  // Clean warm half-timber upper granary loft (sits cleanly atop belt course with no stone plinth!)
+  addBox(mesh, -hw - 0.08, -hd - 0.08, stoneH, w + 0.16, d + 0.16, eave - stoneH, 'timber', {
+    front: 'upper-timber',
+    back: 'upper-timber',
+    left: 'upper-timber',
+    right: 'upper-timber',
+    top: false,
+  });
+  // Gable triangles with vertical cedar planks & crisp attic loft windows on both front & back!
+  addFace(mesh, [[-hw - 0.08, hd + 0.08, eave], [hw + 0.08, hd + 0.08, eave], [0, hd + 0.08, peak]], 'timber', true, 'mill-gable');
+  addFace(mesh, [[-hw - 0.08, -hd - 0.08, eave], [hw + 0.08, -hd - 0.08, eave], [0, -hd - 0.08, peak]], 'timber', false, 'mill-gable');
+  // Protruding grain-sack hoist pulley beam jutting above front attic window
+  addBox(mesh, -0.10, hd + 0.06, peak - 0.52, 0.20, 0.68, 0.16, 'beam');
+
+  // Overhanging pitched shingle roof
+  const ovX = 0.48;
+  const ovY = 0.44;
+  const lip = eave - 0.18;
+  addFace(
+    mesh,
+    [
+      [-hw - ovX, -hd - ovY, lip],
+      [-hw - ovX, hd + ovY, lip],
+      [0, hd + ovY, peak + 0.14],
+      [0, -hd - ovY, peak + 0.14],
+    ],
+    'roof',
+    true
+  );
+  addFace(
+    mesh,
+    [
+      [hw + ovX, hd + ovY, lip],
+      [hw + ovX, -hd - ovY, lip],
+      [0, -hd - ovY, peak + 0.14],
+      [0, hd + ovY, peak + 0.14],
+    ],
+    'roof',
+    true
+  );
+  // Crisp flush cedar ridge beam spanning cleanly across roof peak
+  addBox(mesh, -0.13, -hd - ovY, peak + 0.06, 0.26, d + ovY * 2, 0.16, 'beam');
+
+  // Stone chimney with overhanging coping cap on opposite side from wheel (-X)
+  addBox(mesh, -hw * 0.65, -hd * 0.3, eave + 0.35, 0.82, 0.82, 2.20, 'stone');
+  addBox(mesh, -hw * 0.65 - 0.07, -hd * 0.3 - 0.07, eave + 2.52, 0.96, 0.96, 0.14, 'stone');
+  mesh.smokeOrigin = mesh.put(-hw * 0.65 + 0.41, -hd * 0.3 + 0.41, eave + 2.82);
+
+  // Sturdy oak axle & wheel housing beam + live animated waterwheel on +X wall (dips cleanly into creek below roof eave!)
+  addBox(mesh, hw - 0.05, -0.15, 1.04, 0.72, 0.30, 0.28, 'beam');
+  mesh.waterwheel = {
+    origin: obj.position,
+    heading: obj.heading ?? 0,
+    u: hw + 0.56,
+    v: 0,
+    z: 1.18,
+    radius: 1.22,
+  };
+
+  mesh.lights.push(mesh.put(hw * 0.48, hd + 0.12, 1.15));
+  mesh.lights.push(mesh.put(0, hd + 0.14, eave + 0.48));
+  mesh.lights.push(mesh.put(-hw * 0.48, -hd - 0.12, 1.15));
+  return mesh;
+}
+
+export function buildGreenhouseMesh(obj) {
+  const isLarge = obj.assetId === 'greenhouse_large' || obj.size === 'large';
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const w = isLarge ? 6.0 : 4.4;
+  const d = isLarge ? 3.7 : 3.1;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const knee = 0.70;
+  const eave = isLarge ? 2.38 : 2.18;
+  const peak = isLarge ? 3.78 : 3.35;
+
+  // Interior botanical theme: 0 = Herbs & Seedlings, 1 = Heirloom Tomatoes, 2 = Orchid Blooms, 3 = Citrus Saplings
+  const plantThemes = ['herbs', 'tomatoes', 'orchids', 'citrus'];
+  const theme = plantThemes[(obj.variant ?? 0) % plantThemes.length];
+
+  // Low dry-stone conservatory knee-wall foundation split cleanly around the front (+Y) doorway opening!
+  addBox(mesh, -hw, -hd, 0, w, d - 0.26, knee, 'stone', { top: 'soil' });
+  // Front-left & front-right stone knee-wall wings framing the cedar entrance door (x in [-0.52, +0.52])
+  addBox(mesh, -hw, hd - 0.26, 0, hw - 0.52, 0.26, knee, 'stone');
+  addBox(mesh, 0.52, hd - 0.26, 0, hw - 0.52, 0.26, knee, 'stone');
+  // Stone entrance threshold step flush with front doorway
+  addBox(mesh, -0.56, hd - 0.22, 0, 1.12, 0.32, 0.14, 'stone');
+
+  // Lush interior cedar potting benches visible inside through the glass!
+  const benchW = w - 0.85;
+  const benchD = isLarge ? 0.88 : 0.72;
+  addBox(mesh, -benchW * 0.5, -hd + 0.32, knee, benchW, benchD, 0.34, 'fence', { top: 'soil' });
+  addBox(mesh, -benchW * 0.5, hd - 0.32 - benchD, knee, benchW * 0.38, benchD, 0.34, 'fence', { top: 'soil' });
+  addBox(mesh, benchW * 0.12, hd - 0.32 - benchD, knee, benchW * 0.38, benchD, 0.34, 'fence', { top: 'soil' });
+  if (isLarge) {
+    // Grand Large Conservatory gets an extra central botanical display table!
+    addBox(mesh, -1.75, -0.34, knee, 3.5, 0.68, 0.38, 'fence', { top: 'soil' });
+  }
+
+  // Populate lush terracotta pots & living botanicals on every bench (drawn INSIDE the glass panes!)
+  const addPlantRow = (uMin, uMax, vCenter, zBase, count) => {
+    for (let i = 0; i < count; i++) {
+      const t = count === 1 ? 0.5 : i / (count - 1);
+      const u = uMin + (uMax - uMin) * t;
+      mesh.interiorPlants.push({
+        pt: mesh.put(u, vCenter, zBase),
+        theme,
+        variant: (i + Math.round(vCenter * 3)) % 3,
+        scale: isLarge ? 1.05 : 0.94,
+      });
+    }
+  };
+  addPlantRow(-benchW * 0.42, benchW * 0.42, -hd + 0.32 + benchD * 0.5, knee + 0.36, isLarge ? 6 : 4);
+  addPlantRow(-benchW * 0.44, -benchW * 0.18, hd - 0.32 - benchD * 0.5, knee + 0.36, isLarge ? 3 : 2);
+  addPlantRow(benchW * 0.18, benchW * 0.44, hd - 0.32 - benchD * 0.5, knee + 0.36, isLarge ? 3 : 2);
+  if (isLarge) {
+    addPlantRow(-1.4, 1.4, 0, knee + 0.40, 4);
+  }
+
+  // Flush cedar-framed Victorian glass conservatory door + flanking potted entryway blooms!
+  addBox(mesh, -0.52, hd - 0.12, 0.14, 0.10, 0.14, 1.82, 'fence');
+  addBox(mesh, 0.42, hd - 0.12, 0.14, 0.10, 0.14, 1.82, 'fence');
+  addBox(mesh, -0.52, hd - 0.12, 1.88, 1.04, 0.14, 0.10, 'fence');
+  addBox(mesh, -0.42, hd - 0.10, 0.14, 0.84, 0.08, 0.56, 'timber');
+  // Twin terracotta flower pots flanking the front conservatory steps (depth-tested via frontApplesOnly!)
+  addBox(mesh, -0.98, hd + 0.04, 0, 0.36, 0.36, 0.36, 'fence', { top: 'soil' });
+  addBox(mesh, 0.62, hd + 0.04, 0, 0.36, 0.36, 0.36, 'fence', { top: 'soil' });
+  mesh.crateKind = 'flowers';
+  mesh.frontApplesOnly = true;
+  mesh.apples.push(
+    mesh.put(-0.84, hd + 0.22, 0.44),
+    mesh.put(-0.74, hd + 0.26, 0.40),
+    mesh.put(0.76, hd + 0.22, 0.44),
+    mesh.put(0.86, hd + 0.26, 0.40)
+  );
+
+  // Translucent Victorian glass side walls
+  addBox(mesh, -hw + 0.04, -hd + 0.04, knee, w - 0.08, d - 0.08, eave - knee, 'glass-wall', {
+    top: false,
+  });
+
+  // Glass gable triangles
+  addFace(mesh, [[-hw + 0.04, hd - 0.04, eave], [hw - 0.04, hd - 0.04, eave], [0, hd - 0.04, peak]], 'glass-wall', true);
+  addFace(mesh, [[-hw + 0.04, -hd + 0.04, eave], [hw - 0.04, -hd + 0.04, eave], [0, -hd + 0.04, peak]], 'glass-wall', false);
+
+  // Pitched glass conservatory roof slopes
+  const ovX = 0.16;
+  const ovY = 0.14;
+  addFace(
+    mesh,
+    [
+      [-hw - ovX, -hd - ovY, eave - 0.04],
+      [-hw - ovX, hd + ovY, eave - 0.04],
+      [0, hd + ovY, peak + 0.06],
+      [0, -hd - ovY, peak + 0.06],
+    ],
+    'glass-roof',
+    true
+  );
+  addFace(
+    mesh,
+    [
+      [hw + ovX, hd + ovY, eave - 0.04],
+      [hw + ovX, -hd - ovY, eave - 0.04],
+      [0, -hd - ovY, peak + 0.06],
+      [0, hd + ovY, peak + 0.06],
+    ],
+    'glass-roof',
+    true
+  );
+  // Crisp Victorian roof crest ridge bar + ornamental front/back spire finials
+  addBox(mesh, -0.09, -hd - ovY, peak, 0.18, d + ovY * 2, 0.16, 'fence');
+  addBox(mesh, -0.05, hd + ovY - 0.12, peak + 0.16, 0.10, 0.10, 0.34, 'beam');
+  addBox(mesh, -0.05, -hd - ovY + 0.02, peak + 0.16, 0.10, 0.10, 0.34, 'beam');
+
+  // Warm interior botanical lantern glow for dusk/moonlit
+  mesh.lights.push(mesh.put(-w * 0.22, 0, 1.55));
+  mesh.lights.push(mesh.put(w * 0.22, 0, 1.55));
+  return mesh;
+}
+
+export function buildBarnMesh(obj) {
+  const barnStyle = obj.barnStyle || ['red', 'cedar', 'sage'][(obj.variant ?? 0) % 3] || 'red';
+  const roofStyle = obj.roofStyle || 'slate';
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id, { roofStyle, barnStyle });
+  // Classic longer storybook Gambrel Barn proportions (longer front-to-back along ridge!)
+  const w = 4.9;
+  const d = 6.2;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const eave = 2.55;
+  const midZ = 3.98;
+  const midX = hw * 0.58;
+  const peak = 4.86;
+
+  // Barn timber walls with double X-braced doors on front (+Y) & 3 windows per long flank
+  addBox(mesh, -hw, -hd, 0, w, d, eave, 'barn-wall', {
+    front: 'barn-front',
+    left: 'barn-side',
+    right: 'barn-side',
+    top: false,
+  });
+
+  // Gambrel gable end polygons + true plumb rectangular hayloft windows on front & back
+  for (const [yVal, flip, winOffset] of [[hd, true, 0.03], [-hd, false, -0.03]]) {
+    addFace(
+      mesh,
+      [
+        [-hw, yVal, eave],
+        [hw, yVal, eave],
+        [midX, yVal, midZ],
+        [-midX, yVal, midZ],
+      ],
+      'barn-wall',
+      flip,
+      'barn-gable'
+    );
+    addFace(mesh, [[-midX, yVal, midZ], [midX, yVal, midZ], [0, yVal, peak]], 'barn-wall', flip, 'barn-gable-top');
+
+    // True orthogonal rectangular hayloft window (never skewed by trapezoid UV!)
+    const wy = yVal + winOffset;
+    const winW = 0.56;
+    const winZ0 = eave + 0.28;
+    const winZ1 = eave + 1.24;
+    addFace(
+      mesh,
+      [
+        [-winW, wy, winZ0],
+        [winW, wy, winZ0],
+        [winW, wy, winZ1],
+        [-winW, wy, winZ1],
+      ],
+      'barn-wall',
+      flip,
+      'barn-loft-window'
+    );
+  }
+
+  // 4-slope iconic Gambrel barn roof — split front/back bays for crisp Painter's sort at all 4 headings
+  // Upper slopes use 'roof-upper' detail so no stray white eave trim cuts across the mid-roof bend!
+  const ovX = 0.28;
+  const ovY = 0.24;
+  const lip = eave - 0.14;
+  for (const [ya, yb] of [[-hd - ovY, 0], [0, hd + ovY]]) {
+    // Left steep lower + gentle upper slopes
+    addFace(
+      mesh,
+      [
+        [-hw - ovX, ya, lip],
+        [-hw - ovX, yb, lip],
+        [-midX - 0.05, yb, midZ + 0.06],
+        [-midX - 0.05, ya, midZ + 0.06],
+      ],
+      'roof',
+      true
+    );
+    addFace(
+      mesh,
+      [
+        [-midX - 0.05, ya, midZ + 0.06],
+        [-midX - 0.05, yb, midZ + 0.06],
+        [0, yb, peak + 0.10],
+        [0, ya, peak + 0.10],
+      ],
+      'roof',
+      true,
+      'roof-upper'
+    );
+    // Right steep lower + gentle upper slopes
+    addFace(
+      mesh,
+      [
+        [hw + ovX, yb, lip],
+        [hw + ovX, ya, lip],
+        [midX + 0.05, ya, midZ + 0.06],
+        [midX + 0.05, yb, midZ + 0.06],
+      ],
+      'roof',
+      true
+    );
+    addFace(
+      mesh,
+      [
+        [midX + 0.05, yb, midZ + 0.06],
+        [midX + 0.05, ya, midZ + 0.06],
+        [0, ya, peak + 0.10],
+        [0, yb, peak + 0.10],
+      ],
+      'roof',
+      true,
+      'roof-upper'
+    );
+  }
+
+  // Split cedar ridge cap cleanly into back & front halves so it never hides behind the front roof bay
+  addBox(mesh, -0.14, -hd - ovY, peak + 0.06, 0.28, hd + ovY, 0.20, 'beam');
+  addBox(mesh, -0.14, 0, peak + 0.06, 0.28, hd + ovY, 0.20, 'beam');
+
+  // Protruding timber hay-hoist beam above front hayloft window
+  addBox(mesh, -0.11, hd, peak - 0.50, 0.22, 0.68, 0.18, 'beam');
+
+  // Charming barn cupola with louvered vents & rooftop weathervane spire centered right on the ridge peak
+  addBox(mesh, -0.46, -0.50, peak + 0.14, 0.92, 1.00, 0.68, 'barn-wall', {
+    front: 'barn-cupola',
+    back: 'barn-cupola',
+    left: 'barn-cupola',
+    right: 'barn-cupola',
+    top: false,
+  });
+  addBox(mesh, -0.60, -0.64, peak + 0.80, 1.20, 1.28, 0.24, 'roof', {
+    front: 'roof-upper',
+    back: 'roof-upper',
+    left: 'roof-upper',
+    right: 'roof-upper',
+    topDetail: 'roof-upper',
+  });
+  // Delicate rooftop cupola spire & weathervane crossbar
+  addBox(mesh, -0.05, -0.05, peak + 1.04, 0.10, 0.10, 0.54, 'beam');
+  addBox(mesh, -0.34, -0.04, peak + 1.44, 0.68, 0.08, 0.08, 'beam');
+
+  // Soft warm lantern glow above front double doors
+  mesh.lights.push(mesh.put(0, hd + 0.22, 2.35));
+  return mesh;
+}
+
+export function buildTrellisVineMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const w = obj.width ?? 4.6;
+  const d = obj.depth ?? 0.95;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+
+  // Low tilled vineyard soil mound
+  addBox(mesh, -hw, -hd, 0, w, d, 0.16, 'soil');
+  // 3 sturdy cedar trellis stakes along the row
+  for (const ux of [-hw + 0.18, 0, hw - 0.18]) {
+    addBox(mesh, ux - 0.09, -0.09, 0.10, 0.18, 0.18, 1.48, 'beam');
+  }
+  // Top cedar crossbar wire rail
+  addBox(mesh, -hw + 0.18, -0.05, 1.32, w - 0.36, 0.10, 0.10, 'fence');
+  return mesh;
+}
+
+export function buildMushroomBedMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const w = obj.width ?? 3.4;
+  const d = obj.depth ?? 2.1;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+
+  // Low mossy stone-edged shaded forest mulch bed
+  addBox(mesh, -hw, -hd, 0, w, d, 0.30, 'stone', { top: 'soil' });
+  // Two dark oak mushroom-inoculated nurse logs resting across the mulch
+  addBox(mesh, -hw + 0.32, -hd * 0.58, 0.26, w - 0.64, 0.36, 0.26, 'beam');
+  addBox(mesh, -hw + 0.42, hd * 0.20, 0.26, w - 0.84, 0.34, 0.24, 'beam');
+  return mesh;
+}
+
+export function buildWaterTroughMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const w = obj.width ?? 2.3;
+  const d = obj.depth ?? 1.0;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+
+  // Sturdy cedar trough feet + plank basin with bright blue water surface
+  addBox(mesh, -hw + 0.18, -hd + 0.08, 0, 0.24, d - 0.16, 0.18, 'beam');
+  addBox(mesh, hw - 0.42, -hd + 0.08, 0, 0.24, d - 0.16, 0.18, 'beam');
+  addBox(mesh, -hw, -hd, 0.14, w, d, 0.62, 'timber', { top: 'water-well' });
+  addBox(mesh, -hw - 0.04, -hd - 0.04, 0.70, w + 0.08, 0.12, 0.09, 'fence');
+  addBox(mesh, -hw - 0.04, hd - 0.08, 0.70, w + 0.08, 0.12, 0.09, 'fence');
+  return mesh;
+}
+
+export function buildHayBaleMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  // Three tied golden hay bales stacked in a cozy pyramid
+  addBox(mesh, -1.02, -0.58, 0, 0.96, 1.16, 0.62, 'hay');
+  addBox(mesh, 0.06, -0.54, 0, 0.96, 1.16, 0.62, 'hay');
+  addBox(mesh, -0.46, -0.56, 0.62, 0.96, 1.12, 0.62, 'hay');
+  return mesh;
+}
+
+function drawWaterwheel(ctx, ww, viewport, palette, timeSec) {
+  const spin = timeSec * 1.15;
+  const projectRim = (ang, rad, uOff = 0) =>
+    viewport.project(
+      localToWorld(ww.origin, ww.heading, [
+        ww.u + uOff,
+        ww.v + Math.cos(ang) * rad,
+        ww.z + Math.sin(ang) * rad,
+      ])
+    );
+  const hubIn = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u - 0.18, ww.v, ww.z]));
+  const hubOut = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u + 0.20, ww.v, ww.z]));
+
+  ctx.save();
+  // Animated white water-splash foam & droplets right where paddles dip into the creek!
+  const splashBase = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u + 0.04, ww.v, 0.04]));
+  ctx.fillStyle = palette.rippleBright;
+  ctx.globalAlpha = 0.42;
+  ctx.beginPath();
+  ctx.ellipse(splashBase[0], splashBase[1] + 2, Math.max(7, viewport.scale * 0.55), Math.max(3, viewport.scale * 0.22), 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // Draw inner wooden rim first
+  for (const uOff of [-0.18]) {
+    ctx.beginPath();
+    for (let s = 0; s <= 24; s++) {
+      const a = (s / 24) * Math.PI * 2;
+      const [rx, ry] = projectRim(a, ww.radius * 0.88, uOff);
+      if (s === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = palette.wood[0];
+    ctx.lineWidth = Math.max(3.4, viewport.scale * 0.20);
+    ctx.stroke();
+    ctx.strokeStyle = palette.wood[1];
+    ctx.lineWidth = Math.max(1.8, viewport.scale * 0.11);
+    ctx.stroke();
+  }
+
+  // Draw 8 rotating timber paddles & crisp spokes
+  for (let i = 0; i < 8; i++) {
+    const a = spin + (i / 8) * Math.PI * 2;
+    const pIn = projectRim(a, ww.radius, -0.18);
+    const pOut = projectRim(a, ww.radius, 0.20);
+    // Outlined dark-edged spokes so they read clearly at every scale
+    ctx.strokeStyle = palette.wood[0];
+    ctx.lineWidth = Math.max(2.6, viewport.scale * 0.15);
+    ctx.beginPath();
+    ctx.moveTo(hubIn[0], hubIn[1]);
+    ctx.lineTo(pIn[0], pIn[1]);
+    ctx.moveTo(hubOut[0], hubOut[1]);
+    ctx.lineTo(pOut[0], pOut[1]);
+    ctx.stroke();
+    ctx.strokeStyle = palette.wood[2];
+    ctx.lineWidth = Math.max(1.3, viewport.scale * 0.075);
+    ctx.stroke();
+
+    // Paddle board spanning inner & outer rims
+    const pIn2 = projectRim(a, ww.radius * 0.74, -0.18);
+    const pOut2 = projectRim(a, ww.radius * 0.74, 0.20);
+    drawQuad(ctx, [pIn2, pIn, pOut, pOut2], palette.wood[2], palette.wood[0], 1.15);
+  }
+
+  // Outer wooden wheel rim
+  ctx.beginPath();
+  for (let s = 0; s <= 24; s++) {
+    const a = (s / 24) * Math.PI * 2;
+    const [rx, ry] = projectRim(a, ww.radius * 0.88, 0.20);
+    if (s === 0) ctx.moveTo(rx, ry);
+    else ctx.lineTo(rx, ry);
+  }
+  ctx.closePath();
+  ctx.strokeStyle = palette.wood[0];
+  ctx.lineWidth = Math.max(3.6, viewport.scale * 0.22);
+  ctx.stroke();
+  ctx.strokeStyle = palette.wood[2];
+  ctx.lineWidth = Math.max(2.0, viewport.scale * 0.12);
+  ctx.stroke();
+
+  // Iron-banded wooden center hub cap
+  ctx.fillStyle = palette.wood[1];
+  ctx.strokeStyle = palette.wood[0];
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(hubOut[0], hubOut[1], Math.max(3.6, viewport.scale * 0.22), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = palette.wood[3];
+  ctx.beginPath();
+  ctx.arc(hubOut[0] - 0.8, hubOut[1] - 0.8, Math.max(1.3, viewport.scale * 0.075), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Flying white water-splash droplets kicked up by the spinning paddles
+  for (let k = 0; k < 4; k++) {
+    const cyc = (timeSec * 2.2 + k * 0.25) % 1;
+    const sx = splashBase[0] + (k - 1.5) * 4.0 + Math.sin(cyc * 4 + k) * 1.8;
+    const sy = splashBase[1] - Math.sin(cyc * Math.PI) * 5.8;
+    ctx.fillStyle = palette.rippleBright;
+    ctx.globalAlpha = Math.sin(cyc * Math.PI) * 0.85;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 1.8 + (1 - cyc) * 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSpokedWheel(ctx, pt, viewport, palette) {
+  const r = Math.max(4.5, viewport.scale * 0.42);
+  const [wx, wy] = viewport.project(pt);
+  ctx.save();
+  ctx.strokeStyle = palette.wood[0];
+  ctx.lineWidth = Math.max(2.2, r * 0.28);
+  ctx.beginPath();
+  ctx.ellipse(wx, wy, r * 0.88, r, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = palette.wood[2];
+  ctx.lineWidth = Math.max(1.2, r * 0.15);
+  ctx.stroke();
+  for (let a = 0; a < 4; a++) {
+    const ang = (a / 4) * Math.PI;
+    ctx.beginPath();
+    ctx.moveTo(wx - Math.cos(ang) * r * 0.78, wy - Math.sin(ang) * r * 0.88);
+    ctx.lineTo(wx + Math.cos(ang) * r * 0.78, wy + Math.sin(ang) * r * 0.88);
+    ctx.stroke();
+  }
+  ctx.fillStyle = palette.wood[1];
+  ctx.beginPath();
+  ctx.arc(wx, wy, r * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawInteriorPlant(ctx, item, viewport, palette) {
+  const [sx, sy] = viewport.project(item.pt);
+  const s = viewport.scale * (item.scale || 1);
+  const ink = palette.ink;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Warm terracotta clay planter pot
+  const pw = Math.max(3.6, s * 0.22);
+  const ph = Math.max(3.2, s * 0.20);
+  ctx.fillStyle = '#c86842';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(-pw, -ph);
+  ctx.lineTo(pw, -ph);
+  ctx.lineTo(pw * 0.72, 0);
+  ctx.lineTo(-pw * 0.72, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Terracotta rim lip
+  ctx.fillStyle = '#de8057';
+  ctx.fillRect(-pw * 1.12, -ph * 1.18, pw * 2.24, ph * 0.32);
+
+  if (item.theme === 'tomatoes') {
+    // Tall bamboo stake + lush green vine + bright crimson & gold tomatoes!
+    ctx.strokeStyle = '#9c7847';
+    ctx.lineWidth = Math.max(1.1, s * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(0, -ph);
+    ctx.lineTo(0, -ph - s * 0.76);
+    ctx.stroke();
+    ctx.fillStyle = '#4f9c4d';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 0.85;
+    for (const [lx, ly, lr] of [[-s * 0.14, -ph - s * 0.28, s * 0.18], [s * 0.14, -ph - s * 0.44, s * 0.17], [0, -ph - s * 0.62, s * 0.16]]) {
+      ctx.beginPath();
+      ctx.arc(lx, ly, Math.max(2.6, lr), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = item.variant === 2 ? '#ebb634' : '#e04238';
+    for (const [tx, ty] of [[-s * 0.12, -ph - s * 0.22], [s * 0.12, -ph - s * 0.40], [-s * 0.04, -ph - s * 0.56]]) {
+      ctx.beginPath();
+      ctx.arc(tx, ty, Math.max(1.8, s * 0.085), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (item.theme === 'orchids') {
+    // Broad emerald orchid leaves + delicate arched pink/lavender/buttercup blooms!
+    ctx.fillStyle = '#3d8754';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.14, -ph - s * 0.10, s * 0.20, s * 0.09, -0.45, 0, Math.PI * 2);
+    ctx.ellipse(s * 0.14, -ph - s * 0.10, s * 0.20, s * 0.09, 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    const bloomCols = ['#f27ca6', '#b885eb', '#ffd966'];
+    ctx.fillStyle = bloomCols[item.variant % bloomCols.length];
+    for (const [bx, by] of [[-s * 0.12, -ph - s * 0.34], [0, -ph - s * 0.48], [s * 0.13, -ph - s * 0.36]]) {
+      ctx.beginPath();
+      ctx.arc(bx, by, Math.max(2.2, s * 0.11), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (item.theme === 'citrus') {
+    // Mini potted citrus sapling with sturdy trunk, round glossy crown & bright oranges/lemons!
+    ctx.strokeStyle = '#6b4728';
+    ctx.lineWidth = Math.max(1.8, s * 0.09);
+    ctx.beginPath();
+    ctx.moveTo(0, -ph);
+    ctx.lineTo(0, -ph - s * 0.36);
+    ctx.stroke();
+    ctx.fillStyle = '#479447';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.arc(0, -ph - s * 0.56, Math.max(4.5, s * 0.28), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = item.variant % 2 === 0 ? '#f2952c' : '#f7d84a';
+    for (const [fx, fy] of [[-s * 0.12, -ph - s * 0.50], [s * 0.11, -ph - s * 0.62], [s * 0.02, -ph - s * 0.44]]) {
+      ctx.beginPath();
+      ctx.arc(fx, fy, Math.max(1.6, s * 0.075), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Lush rosemary, basil & leafy green herb mounds!
+    const herbCols = ['#52a650', '#69ba59', '#418f58'];
+    ctx.fillStyle = herbCols[item.variant % herbCols.length];
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 0.85;
+    for (const [hx, hy, hr] of [[-s * 0.12, -ph - s * 0.14, s * 0.16], [s * 0.12, -ph - s * 0.15, s * 0.15], [0, -ph - s * 0.26, s * 0.17]]) {
+      ctx.beginPath();
+      ctx.arc(hx, hy, Math.max(2.6, hr), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawCargoItem(ctx, item, viewport, palette) {
+  const [sx, sy] = viewport.project(item.pt);
+  const r = Math.max(2.1, viewport.scale * (item.r || 0.14));
+  const ink = palette.ink;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 0.85;
+
+  if (item.kind === 'pumpkin') {
+    const pCols = ['#e87d2c', '#f2e0bd', '#88a878'];
+    ctx.fillStyle = pCols[(item.variant || 0) % pCols.length];
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.15, r * 0.90, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Little curved green stem
+    ctx.strokeStyle = '#3b6633';
+    ctx.lineWidth = Math.max(1.2, r * 0.25);
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.72);
+    ctx.lineTo(r * 0.24, -r * 1.18);
+    ctx.stroke();
+  } else if (item.kind === 'milk_churn') {
+    // Gleaming tin dairy churn with rounded shoulders & lid
+    ctx.fillStyle = '#d4e0e6';
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.75, -r * 1.25, r * 1.5, r * 1.55, r * 0.35);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f5fafc';
+    ctx.fillRect(-r * 0.45, -r * 1.05, r * 0.32, r * 1.15);
+    ctx.fillStyle = '#fff9e6';
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 1.25, r * 0.65, r * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (item.kind === 'honey_jar') {
+    // Golden glass honey pot with cream cloth cap
+    ctx.fillStyle = '#ebb038';
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.78, -r * 1.0, r * 1.56, r * 1.25, r * 0.42);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#faf0d7';
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 1.02, r * 0.82, r * 0.36, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (item.kind === 'flower_bunch') {
+    const fCols = [palette.crops.sunflower[1], palette.crops.lavender[1], palette.crops.poppy[1], '#f48ab0'];
+    ctx.fillStyle = '#4c944c';
+    ctx.beginPath();
+    ctx.arc(0, r * 0.25, r * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = fCols[(item.variant || 0) % fCols.length];
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.15, r * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (item.kind === 'mushroom') {
+    const mCols = [palette.crops.mushroomRed[1], palette.crops.mushroomGold[1], palette.crops.mushroomGlow[1]];
+    ctx.fillStyle = '#f2e8d5';
+    ctx.fillRect(-r * 0.35, -r * 0.2, r * 0.7, r * 0.65);
+    ctx.fillStyle = mCols[(item.variant || 0) % mCols.length];
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 0.22, r * 1.05, r * 0.65, 0, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (item.kind === 'berry') {
+    ctx.fillStyle = palette.crops.berry[1];
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = palette.apples[(item.variant || 0) % palette.apples.length];
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function drawProjectedMesh(
+  ctx,
+  finalizedMesh,
+  viewport,
+  palette,
+  night,
+  timeSec = 0,
+  extraSmoke = false,
+  lowPoly = false
+) {
+  const ww = finalizedMesh.waterwheel;
+  const wheelNormal = ww ? [Math.cos(ww.heading), Math.sin(ww.heading), 0] : null;
+  const wheelInFront = ww ? dot3(wheelNormal, TOWARD_CAMERA) >= -0.02 : false;
+
+  // When the waterwheel sits on the far/back side of the mill (e.g. 180° N), draw it BEHIND the millhouse!
+  if (ww && !wheelInFront) {
+    drawWaterwheel(ctx, ww, viewport, palette, timeSec);
+  }
+
+  // Split cart spoked wheels by camera depth so the far-side wheel NEVER draws through the wooden wagon!
+  const farWheels = [];
+  const nearWheels = [];
+  if (finalizedMesh.wheels && finalizedMesh.wheels.length) {
+    const centerDepth = dot3([finalizedMesh.origin[0], finalizedMesh.origin[1], 0.42], TOWARD_CAMERA);
+    for (const pt of finalizedMesh.wheels) {
+      if (dot3(pt, TOWARD_CAMERA) < centerDepth) farWheels.push(pt);
+      else nearWheels.push(pt);
+    }
+  }
+  for (const pt of farWheels) drawSpokedWheel(ctx, pt, viewport, palette);
+
+  const roofStyle = finalizedMesh.roofStyle || 'slate';
+  const barnStyle = finalizedMesh.barnStyle || 'red';
+  const awningStyle = finalizedMesh.awningStyle || 'red';
+
+  const hasInteriorPlants = finalizedMesh.interiorPlants && finalizedMesh.interiorPlants.length > 0;
+  const hasUnderAwningCargo = finalizedMesh.cargoUnderAwning && finalizedMesh.cargoItems?.length > 0;
+  let drewInteriorPlants = false;
+  let drewAwningCargo = false;
+
+  const drawSortedCargo = () => {
+    const sorted = finalizedMesh.cargoItems
+      .slice()
+      .sort((a, b) => dot3(a.pt, TOWARD_CAMERA) - dot3(b.pt, TOWARD_CAMERA));
+    for (const item of sorted) drawCargoItem(ctx, item, viewport, palette);
+  };
+
+  // Defer overhead market canopy faces (`awning-stripe`) to draw cleanly ABOVE all posts & counter goods!
+  const canopyFaces = [];
+
+  for (const face of finalizedMesh.visibleFaces) {
+    if (face.material === 'awning-stripe') {
+      canopyFaces.push(face);
+      continue;
+    }
+
+    // Draw potted greenhouse botanicals right AFTER opaque benches and BEFORE translucent glass panes!
+    if (
+      hasInteriorPlants &&
+      !drewInteriorPlants &&
+      (face.material === 'glass-wall' || face.material === 'glass-roof')
+    ) {
+      const sortedPlants = finalizedMesh.interiorPlants
+        .slice()
+        .sort((a, b) => dot3(a.pt, TOWARD_CAMERA) - dot3(b.pt, TOWARD_CAMERA));
+      for (const pl of sortedPlants) drawInteriorPlant(ctx, pl, viewport, palette);
+      drewInteriorPlants = true;
+    }
+
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly);
+  }
+
+  if (hasInteriorPlants && !drewInteriorPlants) {
+    for (const pl of finalizedMesh.interiorPlants) drawInteriorPlant(ctx, pl, viewport, palette);
+  }
+
+  // Draw cart / farmstand cargo BEFORE the overhead striped canopy so awning cleanly shades display goods!
+  if (finalizedMesh.cargoItems && finalizedMesh.cargoItems.length) {
+    drawSortedCargo();
+    drewAwningCargo = true;
+  }
+
+  for (const face of canopyFaces) {
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly);
+  }
+
+  // When the waterwheel sits on the camera-facing side of the mill (e.g. 0° S / 90° W), draw it IN FRONT!
+  if (ww && wheelInFront) {
+    drawWaterwheel(ctx, ww, viewport, palette, timeSec);
+  }
+  // Near-side spoked cart wheels
+  for (const pt of nearWheels) drawSpokedWheel(ctx, pt, viewport, palette);
+  // Harvest contents inside crate, cart, or farmstand (apples, produce, or cut flower blooms)
+  if (finalizedMesh.apples.length) {
+    const r = Math.max(2.1, viewport.scale * 0.14);
+    const kind = finalizedMesh.crateKind || 'apples';
+    const colors =
+      kind === 'flowers'
+        ? [palette.crops.sunflower[1], palette.crops.lavender[1], palette.crops.poppy[1], palette.crops.daisy[1]]
+        : kind === 'produce'
+        ? [palette.crops.pumpkin[1], palette.crops.cabbage[1], palette.crops.carrotOrange]
+        : kind === 'grapes'
+        ? [palette.crops.grape[1], palette.crops.grape[2], palette.crops.cabbage[1]]
+        : kind === 'mushrooms'
+        ? [palette.crops.mushroomRed[1], palette.crops.mushroomGold[1], palette.crops.mushroomGlow[1]]
+        : kind === 'milk'
+        ? ['#fffcf2', '#dcecf2', '#f7e5b4']
+        : kind === 'pumpkins'
+        ? [palette.crops.pumpkin[1], palette.crops.pumpkin[2], palette.crops.berry[1]]
+        : palette.apples;
+    const originDepth = finalizedMesh.frontApplesOnly
+      ? dot3([finalizedMesh.origin[0], finalizedMesh.origin[1], 0.5], TOWARD_CAMERA)
+      : -Infinity;
+    finalizedMesh.apples.forEach((pt, idx) => {
+      if (finalizedMesh.frontApplesOnly && dot3(pt, TOWARD_CAMERA) < originDepth) return;
+      const [sx, sy] = viewport.project(pt);
+      ctx.fillStyle = colors[idx % colors.length];
+      ctx.strokeStyle = palette.ink;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+  }
+  // Soft drifting chimney smoke puffs (warmer & fuller when a farmer is cozily indoors OR in crisp winter cold!)
+  if (finalizedMesh.smokeOrigin) {
+    const [sx, sy] = viewport.project(finalizedMesh.smokeOrigin);
+    const cozyFire = extraSmoke || !!palette.snowy || !!palette.roofSnow;
+    const puffCount = cozyFire ? 7 : 4;
+    ctx.save();
+    for (let i = 0; i < puffCount; i++) {
+      const cycle = ((timeSec * (cozyFire ? 0.24 : 0.22) + i / puffCount) % 1);
+      const px = sx + Math.sin(cycle * 5 + i) * 6 + cycle * 16;
+      const py = sy - cycle * (cozyFire ? 56 : 44);
+      const rad = (cozyFire ? 5.6 : 4.5) + cycle * (cozyFire ? 11.5 : 10.5);
+      ctx.globalAlpha = Math.sin(cycle * Math.PI) * (night ? (cozyFire ? 0.48 : 0.35) : (cozyFire ? 0.72 : 0.55));
+      ctx.fillStyle = cozyFire ? '#fbf6eb' : '#f5faf5';
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}

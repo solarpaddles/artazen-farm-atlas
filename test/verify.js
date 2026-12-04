@@ -1,0 +1,485 @@
+import assert from 'node:assert/strict';
+import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
+import { validateParcel, isPointInWater } from '../src/generator/validate.js';
+import { evaluateDuckState, evaluatePetState } from '../src/render/fauna.js';
+import { evaluateFarmerState, evaluateParcelFarmers } from '../src/render/farmers.js';
+import { pointInConvexPoly } from '../src/core/geometry.js';
+import {
+  ASSETS,
+  frontVector,
+  headingFacingPoint,
+  objectFootprint,
+  resolveConnection2D,
+} from '../src/catalog/assets.js';
+import {
+  buildBarnMesh,
+  buildBridgeMesh,
+  buildCottageMesh,
+  buildGreenhouseMesh,
+  buildHiveMesh,
+  buildTimberBridgeMesh,
+  buildWatermillMesh,
+  buildWellMesh,
+} from '../src/render/projection3d.js';
+import { createIllustratedViewport } from '../src/core/camera.js';
+import {
+  evaluateLightingAtHour,
+  evaluateWeatherAtHour,
+  generateFarmAlmanac,
+  isWeatherAllowedInSeason,
+} from '../src/core/almanac.js';
+import { extractParcelTraits } from '../src/studio/traits.js';
+import { WORKBENCH_ITEMS } from '../src/studio/workbench.js';
+
+function runChecks() {
+  // 1. Seed replay determinism
+  const p1 = generateParcel('WILLOW-07');
+  const p2 = generateParcel('WILLOW-07');
+  assert.deepStrictEqual(p1, p2, 'Two independent generations of WILLOW-07 must be deeply equal');
+  assert.equal(p1.archetype, 'center-creek');
+  assert.equal(p1.title, 'Alder Meadow');
+  assert.equal(p1.validation.ok, true, `WILLOW-07 validation failed: ${p1.validation.issues.join('; ')}`);
+  console.log('✓ Check 1: Seed replay determinism (WILLOW-07)');
+
+  // 2. Layout, watershed, farm-recipe & hero building variety across all 8 showcase fixtures
+  const fixtures = Object.keys(SHOWCASE_SEEDS).map((seed) => generateParcel(seed));
+  const archetypes = new Set(fixtures.map((p) => p.archetype));
+  const primaryFarms = new Set(fixtures.map((p) => p.primaryFarmId));
+  const bridgeTypes = new Set(fixtures.map((p) => p.bridge.assetId));
+  const roofStyles = new Set(fixtures.map((p) => p.style.roofStyle));
+  const pathStyles = new Set(fixtures.map((p) => p.style.pathStyle));
+  const heroBuildings = new Set(fixtures.map((p) => p.style.heroBuilding).filter(Boolean));
+  assert.ok(archetypes.size >= 6, 'Showcase fixtures must span all 6 watershed archetypes');
+  assert.equal(primaryFarms.size, 7, 'Showcase fixtures must cover all 7 primary farm types (orchard, vegetable, flower, vineyard, mushroom, dairy, pumpkin)');
+  assert.equal(bridgeTypes.size, 2, 'Showcase fixtures must cover stone and cedar timber bridges');
+  assert.equal(roofStyles.size, 3, 'Showcase fixtures must cover slate, terracotta, and moss roofs');
+  assert.equal(pathStyles.size, 4, 'Showcase fixtures must cover all 4 gravel & path surface styles');
+  assert.equal(heroBuildings.size, 3, 'Showcase fixtures must cover watermill, greenhouse, and barn hero buildings');
+
+  for (const parcel of fixtures) {
+    const res = validateParcel(parcel);
+    assert.equal(res.ok, true, `${parcel.seed} (${parcel.archetype}) failed validation: ${res.issues.join('; ')}`);
+    const ids = new Set(parcel.objects.map((o) => o.assetId));
+    assert.ok(ids.has('cottage_timber') && ids.has('hive_cedar'));
+    assert.ok(ids.has('bridge_stone') || ids.has('bridge_timber'), `${parcel.seed} missing bridge`);
+    if (parcel.primaryFarmId === 'orchard') {
+      assert.ok(ids.has('wall_stone') && ids.has('gate_orchard') && ids.has('tree_apple'));
+    } else if (parcel.primaryFarmId === 'vegetable') {
+      assert.ok(ids.has('fence_timber') && ids.has('gate_timber') && ids.has('bed_vegetable'));
+    } else if (parcel.primaryFarmId === 'flower') {
+      assert.ok(ids.has('fence_timber') && ids.has('gate_timber') && ids.has('bed_flowers'));
+    } else if (parcel.primaryFarmId === 'vineyard') {
+      assert.ok(ids.has('wall_stone') && ids.has('gate_orchard') && ids.has('trellis_vine'));
+    } else if (parcel.primaryFarmId === 'mushroom') {
+      assert.ok(ids.has('wall_stone') && ids.has('bed_mushroom'));
+    } else if (parcel.primaryFarmId === 'dairy') {
+      assert.ok(ids.has('fence_timber') && ids.has('trough_water') && ids.has('hay_bale'));
+    } else if (parcel.primaryFarmId === 'pumpkin') {
+      assert.ok(ids.has('fence_timber') && ids.has('patch_pumpkin'));
+    }
+  }
+  console.log(
+    `✓ Check 2: Showcase variety (${fixtures.length} fixtures, ${archetypes.size}/6 watersheds, 7/7 farms, 3/3 hero buildings, 4/4 path gravels)`
+  );
+
+  // 3. Batch placement verification across 120 random seeds covering ALL 6 watersheds, 4 farms & 3 hero buildings
+  const batchSeeds = Array.from({ length: 120 }, (_, i) => `ATLAS-${String(i + 1).padStart(3, '0')}`);
+  const batchArchetypes = new Set();
+  const batchFarms = new Set();
+  const batchBridges = new Set();
+  const batchRoofs = new Set();
+  const batchPaths = new Set();
+  const batchMirrored = new Set();
+  const batchLandmarks = new Set();
+  const batchHeroes = new Set();
+  const failures = [];
+
+  for (const seed of batchSeeds) {
+    const parcel = generateParcel(seed);
+    batchArchetypes.add(parcel.archetype);
+    batchFarms.add(parcel.primaryFarmId);
+    batchBridges.add(parcel.bridge.assetId);
+    batchRoofs.add(parcel.style.roofStyle);
+    batchPaths.add(parcel.style.pathStyle);
+    batchMirrored.add(parcel.mirrored);
+    if (parcel.style.heroBuilding) batchHeroes.add(parcel.style.heroBuilding);
+    for (const lm of parcel.landmarks || []) batchLandmarks.add(lm);
+    const res = validateParcel(parcel);
+    if (!res.ok) failures.push(`${seed} (${parcel.archetype}/${parcel.primaryFarmId}): ${res.issues.join(', ')}`);
+  }
+  assert.equal(failures.length, 0, `Batch placement failures:\n${failures.join('\n')}`);
+  assert.equal(batchArchetypes.size, ARCHETYPES.length, `120-seed batch must exercise all ${ARCHETYPES.length} watersheds`);
+  assert.equal(batchFarms.size, 7, '120-seed batch must exercise all 7 primary farm recipes');
+  assert.equal(batchBridges.size, 2, '120-seed batch must exercise both stone and cedar bridges');
+  assert.equal(batchRoofs.size, 3, '120-seed batch must exercise all 3 cottage roof styles');
+  assert.equal(batchPaths.size, 4, '120-seed batch must exercise all 4 gravel & path surface styles');
+  assert.equal(batchMirrored.size, 2, '120-seed batch must exercise both west-bank and east-bank mirrored layouts');
+  assert.equal(batchHeroes.size, 4, '120-seed batch must place all 4 hero buildings (watermill, small greenhouse, large conservatory, barn)');
+  assert.ok(batchLandmarks.size >= 4, '120-seed batch must place all 4 signature landmark types');
+  console.log(
+    `✓ Check 3: 120-seed placement batch (0 failures, ${batchArchetypes.size}/6 watersheds, 7/7 farms, ${batchHeroes.size}/4 hero buildings, 4/4 path gravels, 2/2 bridges, 3/3 roofs, ${batchLandmarks.size}/4 landmarks)`
+  );
+
+  // 4. Orientation checks (4 headings for cottage, hive, well + both bridge styles)
+  const headings = [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5];
+  const vp = createIllustratedViewport(p1.bounds, 1280, 720);
+  for (const h of headings) {
+    const cot = { id: `cot_${h}`, assetId: 'cottage_timber', roofStyle: 'terracotta', position: [10, -4], heading: h, scale: 1 };
+    const door = resolveConnection2D(cot, 'doorway');
+    const fwd = frontVector(h);
+    const dx = door[0] - cot.position[0];
+    const dy = door[1] - cot.position[1];
+    const align = (dx * fwd[0] + dy * fwd[1]) / Math.hypot(dx, dy);
+    assert.ok(align > 0.999, `Cottage doorway must align with heading ${h}`);
+
+    const mesh = buildCottageMesh(cot);
+    assert.ok(mesh.faces.length >= 8 && mesh.roofStyle === 'terracotta');
+
+    const hive = { id: `hive_${h}`, assetId: 'hive_cedar', position: [8, 6], heading: h, scale: 1 };
+    assert.equal(objectFootprint(hive).length, 4);
+    assert.ok(buildHiveMesh(hive).faces.length >= 6);
+
+    const well = { id: `well_${h}`, assetId: 'well_stone', roofStyle: 'moss', position: [4, -4], heading: h, scale: 1 };
+    assert.ok(buildWellMesh(well).faces.length >= 10);
+
+    const mill = { id: `mill_${h}`, assetId: 'watermill_stone', roofStyle: 'slate', position: [-5, 4], heading: h, scale: 1 };
+    const millMesh = buildWatermillMesh(mill);
+    assert.ok(millMesh.faces.length >= 12 && millMesh.waterwheel, 'Watermill must include rotating 3D waterwheel');
+
+    const gh = { id: `gh_${h}`, assetId: 'greenhouse_glass', position: [6, 5], heading: h, scale: 1, variant: 1 };
+    const ghMesh = buildGreenhouseMesh(gh);
+    assert.ok(ghMesh.faces.length >= 12 && ghMesh.interiorPlants.length >= 6, 'Small greenhouse must have glass panels & botanical interior plants');
+
+    const ghLarge = { id: `ghl_${h}`, assetId: 'greenhouse_large', position: [6, 5], heading: h, scale: 1, variant: 2 };
+    const ghLargeMesh = buildGreenhouseMesh(ghLarge);
+    assert.ok(ghLargeMesh.faces.length > ghMesh.faces.length && ghLargeMesh.interiorPlants.length > ghMesh.interiorPlants.length, 'Large conservatory must be wider with richer interior beds');
+
+    const barn = { id: `barn_${h}`, assetId: 'barn_timber', barnStyle: 'red', position: [12, 2], heading: h, scale: 1 };
+    assert.ok(buildBarnMesh(barn).faces.length >= 12, 'Gambrel barn must have multi-slope roof & cupola');
+  }
+
+  for (const parcel of fixtures) {
+    const brMesh =
+      parcel.bridge.assetId === 'bridge_timber'
+        ? buildTimberBridgeMesh(parcel.bridge)
+        : buildBridgeMesh(parcel.bridge);
+    assert.ok(brMesh.faces.length > 20, `Bridge mesh for ${parcel.seed} must have arched geometry`);
+    const pStart = vp.project([parcel.bridge.landingWest[0], parcel.bridge.landingWest[1], 0]);
+    const pEnd = vp.project([parcel.bridge.landingEast[0], parcel.bridge.landingEast[1], 0]);
+    assert.ok(Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1]) > 20, 'Bridge spans visible pixels');
+  }
+
+  const target = [0, 6];
+  const origin = [14, -4];
+  const hAim = headingFacingPoint(origin, target);
+  const aimedCot = { id: 'aimed', assetId: 'cottage_timber', position: origin, heading: hAim, scale: 1 };
+  const doorAim = resolveConnection2D(aimedCot, 'doorway');
+  assert.ok(
+    Math.hypot(target[0] - doorAim[0], target[1] - doorAim[1]) <
+      Math.hypot(target[0] - origin[0], target[1] - origin[1]) - 2.5
+  );
+  console.log('✓ Check 4: 4-heading orientation, landmarks & stone/cedar bridge geometry');
+
+  // 5. Camera & lighting independence
+  const serialized = JSON.stringify(p1);
+  assert.ok(!serialized.includes('moonlit') && !serialized.includes('golden'));
+  const vpSmall = createIllustratedViewport(p1.bounds, 640, 360);
+  const vpLarge = createIllustratedViewport(p1.bounds, 1920, 1080);
+  assert.ok(Math.abs(vpLarge.scale / vpSmall.scale - 3) < 0.01);
+  console.log('✓ Check 5: Camera/lighting independence & responsive scale invariance');
+
+  // 6. Studio Polish: Atlas Traits & Asset Workbench catalog completeness
+  for (const parcel of fixtures) {
+    const before = JSON.stringify(parcel);
+    const traits = extractParcelTraits(parcel, 'golden');
+    assert.equal(JSON.stringify(parcel), before, 'extractParcelTraits must be pure & read-only');
+    assert.equal(traits.seed, parcel.seed);
+    assert.equal(traits.rows.length, 8);
+    assert.ok(traits.primaryYield.length > 0 && traits.bridge.includes('m'));
+  }
+  for (const item of WORKBENCH_ITEMS) {
+    assert.ok(ASSETS[item.id], `Workbench item ${item.id} must exist in ASSETS catalog`);
+  }
+  assert.equal(WORKBENCH_ITEMS.length, Object.keys(ASSETS).length, 'Workbench must cover every asset in ASSETS');
+  console.log(`✓ Check 6: Atlas Traits & Asset Workbench catalog (${WORKBENCH_ITEMS.length}/${Object.keys(ASSETS).length} assets)`);
+
+  // 7. Curated Living Fauna & Ambient Bug Ecosystem (unique species per farm, dry-land & water checks)
+  const speciesSeen = new Set();
+  const bugLayersSeen = new Set();
+  let totalWaterfowl = 0;
+  let totalLandCritters = 0;
+  for (const parcel of fixtures) {
+    assert.ok(parcel.fauna && parcel.fauna.birds.length >= 1, `${parcel.seed} must spawn gliding swallows`);
+    for (const d of parcel.fauna.ducks) {
+      const st = evaluateDuckState(parcel.creek, d, 1.5);
+      assert.ok(
+        isPointInWater(parcel.creek, st.pos, 0.25),
+        `${parcel.seed} waterfowl ${d.id} must swim inside water channel`
+      );
+      speciesSeen.add(d.assetId);
+      totalWaterfowl++;
+    }
+    for (const a of parcel.fauna.livestock) {
+      assert.ok(!isPointInWater(parcel.creek, a.position, 0.5), `${parcel.seed} critter ${a.id} must stay on dry land`);
+      speciesSeen.add(a.assetId);
+      totalLandCritters++;
+    }
+    if (parcel.fauna.bugs?.dragonflies?.length) bugLayersSeen.add('dragonflies');
+    if (parcel.fauna.bugs?.ladybugs?.length) bugLayersSeen.add('ladybugs');
+    if (parcel.fauna.bugs?.spores?.length) bugLayersSeen.add('spores');
+  }
+  assert.equal(speciesSeen.size, 7, 'Showcase fixtures must span all 7 distinct farm & meadow animal species');
+  assert.equal(bugLayersSeen.size, 3, 'Showcase fixtures must exercise dragonflies, ladybugs, and mushroom spores');
+  console.log(
+    `✓ Check 7: Curated Fauna & Bugs (${speciesSeen.size}/7 unique animal species, ${bugLayersSeen.size}/3 new bug layers, ${totalWaterfowl} waterfowl, ${totalLandCritters} land animals across ${fixtures.length} showcases)`
+  );
+
+  // 8. Official 12 Artazen Farmers (1–4 unique named farmers per farm, dry lanes, arched bridges, cottage visits & polite yielding)
+  const farmerTypesSeen = new Set();
+  const farmerToolsSeen = new Set();
+  const crewSizesSeen = new Set();
+  let bridgeCrossers = 0;
+  let houseVisitors = 0;
+  let totalFarmers = 0;
+  for (const parcel of fixtures) {
+    assert.ok(
+      parcel.farmers && parcel.farmers.length >= 1 && parcel.farmers.length <= 4,
+      `${parcel.seed} must spawn 1–4 unique Artazen farmers (got ${parcel.farmers?.length})`
+    );
+    crewSizesSeen.add(parcel.farmers.length);
+    const localIds = new Set(parcel.farmers.map((f) => f.assetId));
+    assert.equal(localIds.size, parcel.farmers.length, `${parcel.seed} must not spawn duplicate farmers`);
+    for (const f of parcel.farmers) {
+      totalFarmers++;
+      farmerTypesSeen.add(f.assetId);
+      farmerToolsSeen.add(f.tool);
+      assert.ok(f.name && f.name.length > 0, `${parcel.seed} farmer ${f.id} must carry their official Artazen name`);
+      assert.ok(f.waypoints && f.waypoints.length >= 2, `${parcel.seed} farmer ${f.id} must have a walking route`);
+      if (f.waypoints.some((w) => w[3] === 1)) bridgeCrossers++;
+      let sawIndoors = false;
+      for (let sampleT = 0; sampleT < 90; sampleT += 2.0) {
+        const st = evaluateFarmerState(f, sampleT);
+        if (st.state === 'indoors') {
+          assert.equal(st.visible, false, 'Farmer indoors must be hidden inside the cottage');
+          sawIndoors = true;
+        }
+        if (st.visible && !st.isBridge) {
+          assert.ok(
+            !isPointInWater(parcel.creek, [st.pos[0], st.pos[1]], -0.1),
+            `${parcel.seed} farmer ${f.id} at t=${sampleT} stepped into water off-bridge`
+          );
+        }
+      }
+      if (f.entersHouse) {
+        assert.ok(sawIndoors, `${parcel.seed} farmer ${f.id} with entersHouse must visit indoors during cycle`);
+        houseVisitors++;
+      }
+    }
+  }
+  // Verify polite passing / yielding simulation never deadlocks & triggers cleanly when two farmers meet
+  let yieldEvents = 0;
+  const simParcel = generateParcel('WILLOW-07');
+  for (let t = 0; t <= 120; t += 0.1) {
+    const sts = evaluateParcelFarmers(simParcel, t);
+    assert.equal(sts.length, simParcel.farmers.length);
+    const yieldingCount = sts.filter((s) => s.state === 'yielding').length;
+    assert.ok(yieldingCount < sts.length, `Farmers must never deadlock (both yielding at t=${t.toFixed(1)})`);
+    yieldEvents += yieldingCount;
+  }
+  assert.ok(yieldEvents > 0 && yieldEvents < 1600, `Expected polite temporary yields without stalling (got ${yieldEvents})`);
+  assert.equal(
+    farmerTypesSeen.size,
+    12,
+    `Showcases must feature all 12 official Artazen Farmers (saw ${farmerTypesSeen.size})`
+  );
+  assert.equal(crewSizesSeen.size, 4, 'Showcases must span 1, 2, 3, and 4 farmer crew counts');
+  assert.equal(farmerToolsSeen.size, 12, 'Showcases must showcase all 12 signature farmer props');
+  assert.ok(bridgeCrossers >= 10, 'Stewards and roaming farmers must walk smoothly across the arched creek bridge');
+  assert.equal(houseVisitors, fixtures.length, 'Every showcase lead farmer must visit inside the cottage');
+  console.log(
+    `✓ Check 8: Official 12 Artazen Farmers (${totalFarmers} farmers across ${fixtures.length} showcases, 12/12 characters, crews 1–4, ${bridgeCrossers} bridge routes, ${houseVisitors} cottage visitors, ${yieldEvents} polite-yield frames)`
+  );
+
+  // Check 9: Deterministic 365-Day Microclimate, Holidays & Plot-Unique Guests/Wildlife
+  const almA = generateFarmAlmanac(generateParcel('WILLOW-07'));
+  const almB = generateFarmAlmanac(generateParcel('WILLOW-07'));
+  assert.deepEqual(almA, almB, '365-day Farmer Almanac must be 100% deterministic for identical seed');
+  assert.equal(almA.days.length, 365, 'Almanac must contain exactly 365 days');
+  const climatesSeen = new Set();
+  const guestsSeen = new Set();
+  const wildlifeSeen = new Set();
+  const rosterSignatures = new Set();
+  let rareSeen = 0;
+  for (const seed of Object.keys(SHOWCASE_SEEDS)) {
+    const p = generateParcel(seed);
+    const alm = generateFarmAlmanac(p);
+    climatesSeen.add(alm.climateId);
+    if (alm.isRare) rareSeen++;
+    const totalDays =
+      alm.seasonCounts.spring +
+      alm.seasonCounts.summer +
+      alm.seasonCounts.autumn +
+      alm.seasonCounts.winter;
+    assert.equal(totalDays, 365, `${seed} season counts must sum to 365`);
+    assert.ok(alm.maxDaylight > alm.minDaylight + 2.0, `${seed} must show true seasonal day-length variation`);
+    assert.ok(alm.milestones.length >= 4, `${seed} must include annual almanac milestones`);
+
+    const holidays = alm.events.filter((e) => e.kind === 'holiday');
+    const guests = alm.events.filter((e) => e.kind === 'guest');
+    const wildlife = alm.events.filter((e) => e.kind === 'wildlife');
+    assert.equal(holidays.length, 12, `${seed} must schedule all 12 Classic & Folk Holidays`);
+    assert.ok(guests.length >= 3 && guests.length <= 4, `${seed} must roll 3-4 plot-unique travelers (got ${guests.length})`);
+    assert.ok(wildlife.length >= 2 && wildlife.length <= 3, `${seed} must roll 2-3 plot-unique wildlife (got ${wildlife.length})`);
+
+    // Exact classic holiday dates must never drift!
+    assert.equal(alm.days[0].event?.id, 'new_years_dawn', `${seed} Jan 1 must be New Year's Dawn`);
+    assert.equal(alm.days[44].event?.id, 'sweetheart_day', `${seed} Feb 14 must be Sweetheart Rose Day`);
+    assert.equal(alm.days[120].event?.id, 'maypole_day', `${seed} May 1 must be Maypole Ribbon Day`);
+    assert.equal(alm.days[303].event?.id, 'halloween', `${seed} Oct 31 must be All Hallows' Eve`);
+    assert.equal(alm.days[327].event?.id, 'harvest_supper', `${seed} Nov 24 must be Harvest Supper`);
+    assert.equal(alm.days[358].event?.id, 'christmas', `${seed} Dec 25 must be Yuletide`);
+
+    const evDays = new Set(alm.events.map((e) => e.dayOfYear));
+    assert.equal(evDays.size, alm.events.length, `${seed} all events must land on distinct non-overlapping days`);
+    guests.forEach((g) => guestsSeen.add(g.id));
+    wildlife.forEach((w) => wildlifeSeen.add(w.id));
+    rosterSignatures.add([...guests.map((g) => g.id), ...wildlife.map((w) => w.id)].sort().join('|'));
+
+    let intradayTransitions = 0;
+    for (const d of alm.days) {
+      assert.ok(d.sunriseHour < d.sunsetHour, `${seed} day ${d.dayOfYear} sunrise must precede sunset`);
+      assert.ok(['spring', 'summer', 'autumn', 'winter'].includes(d.season));
+      assert.ok(
+        isWeatherAllowedInSeason(d.season, d.weather),
+        `${seed} day ${d.dayOfYear} headline weather "${d.weather}" invalid for ${d.season}`
+      );
+      assert.equal(d.hourlyWeather.length, 24, `${seed} day ${d.dayOfYear} must include 24-hour forecast`);
+      const distinct = new Set();
+      for (let h = 0; h < 24; h++) {
+        const hw = evaluateWeatherAtHour(d, h + 0.5);
+        assert.ok(
+          isWeatherAllowedInSeason(d.season, hw),
+          `${seed} day ${d.dayOfYear} h=${h} weather "${hw}" invalid for ${d.season}`
+        );
+        if (d.season !== 'winter') assert.notEqual(hw, 'snow', 'Snow must only occur in Winter');
+        if (d.season === 'winter') assert.notEqual(hw, 'rain', 'Winter precipitation must be snow, not rain');
+        distinct.add(hw);
+      }
+      if (distinct.size >= 2) intradayTransitions++;
+    }
+    assert.ok(
+      intradayTransitions >= 12,
+      `${seed} should feature dynamic intraday weather transitions across the year (saw ${intradayTransitions})`
+    );
+    const midday = evaluateLightingAtHour(alm.days[171], 13.0);
+    const midnight = evaluateLightingAtHour(alm.days[354], 1.0);
+    assert.equal(midday.lighting, 'day', `${seed} Summer Solstice midday must be sunlit day`);
+    assert.equal(midnight.lighting, 'moonlit', `${seed} Winter Solstice 1 AM must be moonlit`);
+  }
+  assert.equal(guestsSeen.size, 6, 'Showcases must span all 6 rare Traveling Visitors');
+  assert.equal(wildlifeSeen.size, 4, 'Showcases must span all 4 rare Wildlife Sightings');
+  assert.ok(rosterSignatures.size >= 5, `Plots should exhibit distinct Plot-Unique visitor/wildlife rosters (saw ${rosterSignatures.size})`);
+
+  const alpineAlm = generateFarmAlmanac(generateParcel('DAISY-88'));
+  const coastAlm = generateFarmAlmanac(generateParcel('VERDANT-64'));
+  assert.ok(
+    alpineAlm.seasonCounts.winter > coastAlm.seasonCounts.winter + 40,
+    'Alpine Highland plots must have significantly longer winters than Sunlit Coast plots'
+  );
+  assert.ok(
+    alpineAlm.maxDaylight - alpineAlm.minDaylight > coastAlm.maxDaylight - coastAlm.minDaylight + 2.0,
+    'Higher-latitude Alpine plots must show wider annual daylight swings than lower-latitude Coast plots'
+  );
+  assert.ok(climatesSeen.size >= 5, `Showcases should span diverse microclimates (saw ${climatesSeen.size})`);
+  assert.ok(rareSeen >= 2, 'Showcases should showcase rare collector climates (Blossom Hollow, Amber Vale)');
+  console.log(
+    `✓ Check 9: 365-Day Almanac & Plot-Unique Events (${climatesSeen.size} climates, 12 Holidays + ${guestsSeen.size}/6 Guests + ${wildlifeSeen.size}/4 Wildlife across ${rosterSignatures.size} unique plot rosters)`
+  );
+
+  // Check 10: Collector-Rare Pet Counts (1 common, 2 rare, 3 ultra-rare) & Obstacle-Free Wandering!
+  let totalDogs = 0;
+  let totalCats = 0;
+  let singlePetFarms = 0;
+  let doublePetFarms = 0;
+  let triplePetFarms = 0;
+  let petBridgeCrossers = 0;
+  let totalPetSamples = 0;
+  for (const parcel of fixtures) {
+    const pets = parcel.fauna?.pets || [];
+    assert.ok(pets.length >= 1 && pets.length <= 3, `${parcel.seed} must spawn 1–3 companion pets (got ${pets.length})`);
+    if (pets.length === 1) singlePetFarms++;
+    else if (pets.length === 2) doublePetFarms++;
+    else if (pets.length === 3) triplePetFarms++;
+    const dogs = pets.filter((p) => p.assetId === 'dog_farm');
+    const cats = pets.filter((p) => p.assetId === 'cat_farm');
+    totalDogs += dogs.length;
+    totalCats += cats.length;
+
+    const solidPolys = [];
+    const solidCircles = [];
+    for (const area of parcel.farmAreas) {
+      if (area.role === 'primary' && area.outline?.length >= 3) solidPolys.push(area.outline);
+    }
+    for (const obj of parcel.objects) {
+      const id = obj.assetId;
+      if (id === 'bridge_stone' || id === 'bridge_timber' || id === 'wildflowers') continue;
+      if (id === 'tree_oak' || id === 'tree_willow' || id === 'tree_pine') {
+        solidCircles.push([obj.position[0], obj.position[1], 0.95 * (obj.scale ?? 1), id]);
+      } else if (id === 'tree_apple') {
+        solidCircles.push([obj.position[0], obj.position[1], 0.85 * (obj.scale ?? 1), id]);
+      } else if (id === 'shrub_meadow' || id === 'rock_mossy') {
+        solidCircles.push([obj.position[0], obj.position[1], 0.65 * (obj.scale ?? 1), id]);
+      } else if (id === 'reeds_cluster') {
+        solidCircles.push([obj.position[0], obj.position[1], 0.45 * (obj.scale ?? 1), id]);
+      } else {
+        solidPolys.push(objectFootprint(obj, 0.25));
+      }
+    }
+
+    for (const pet of pets) {
+      assert.ok(pet.waypoints && pet.waypoints.length >= 3, `${parcel.seed} pet ${pet.id} must have a closed roaming loop`);
+      if (pet.waypoints.some((w) => w[3] === 1)) petBridgeCrossers++;
+      let loopLen = 0;
+      for (let k = 0; k < pet.waypoints.length; k++) {
+        const a = pet.waypoints[k];
+        const b = pet.waypoints[(k + 1) % pet.waypoints.length];
+        loopLen += Math.hypot(b[0] - a[0], b[1] - a[1]);
+      }
+      assert.ok(loopLen >= 18, `${parcel.seed} pet ${pet.id} must wander across the grounds (loopLen=${loopLen.toFixed(1)}m)`);
+
+      for (let t = 0; t < 120; t += 1.0) {
+        const st = evaluatePetState(pet, t);
+        totalPetSamples++;
+        if (st.isBridge) continue;
+        const pt = [st.pos[0], st.pos[1]];
+        assert.ok(
+          !isPointInWater(parcel.creek, pt, 0.05),
+          `${parcel.seed} pet ${pet.id} stepped into water off-bridge at t=${t}`
+        );
+        for (const poly of solidPolys) {
+          assert.ok(
+            !pointInConvexPoly(pt, poly),
+            `${parcel.seed} pet ${pet.id} crossed a building/wall/fence/bed at t=${t}`
+          );
+        }
+        for (const [cx, cy, r, kind] of solidCircles) {
+          assert.ok(
+            Math.hypot(pt[0] - cx, pt[1] - cy) >= r,
+            `${parcel.seed} pet ${pet.id} clipped into ${kind} at t=${t}`
+          );
+        }
+      }
+    }
+  }
+  assert.ok(totalDogs >= 5 && totalCats >= 5, 'Showcases must include both Farm Dogs and Barn Cats');
+  assert.ok(singlePetFarms > doublePetFarms + triplePetFarms, 'Most showcase farms should have 1 pet');
+  assert.ok(doublePetFarms >= 1 && triplePetFarms >= 1, 'Showcases must feature rare 2-pet and ultra-rare 3-pet farms');
+  assert.ok(petBridgeCrossers >= 6, `Wandering pets should cross the creek bridge cleanly (saw ${petBridgeCrossers})`);
+  console.log(
+    `✓ Check 10: Collector-Rare Obstacle-Free Pets (${singlePetFarms}×1-pet, ${doublePetFarms}×2-pet, ${triplePetFarms}×3-pet; ${totalDogs} dogs, ${totalCats} cats, ${petBridgeCrossers} bridge crossers, ${totalPetSamples} collision-free frames)`
+  );
+
+  console.log('\nAll Artazen Farm Atlas verification checks passed!');
+}
+
+runChecks();

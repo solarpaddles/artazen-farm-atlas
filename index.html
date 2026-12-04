@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Artazen Farm Atlas</title>
+  <link rel="stylesheet" href="css/atlas.css?v=33" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">ATLAS</span>
+      <div>
+        <h1 id="farm-title">Alder Meadow</h1>
+        <p id="farm-meta" class="meta">WILLOW-07 · center-creek · 64m × 42m</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <form id="seed-form" class="control-group">
+        <label for="seed-input" class="sr-only">Farm seed</label>
+        <input id="seed-input" type="text" maxlength="24" value="WILLOW-07" spellcheck="false" autocomplete="off" aria-label="Farm seed" />
+        <button type="submit" id="btn-load" class="btn btn-primary">Load</button>
+        <button type="button" id="btn-new" class="btn">New farm</button>
+      </form>
+
+      <div class="control-group segmented" role="group" aria-label="Lighting">
+        <button type="button" id="btn-day" class="seg is-active">Day</button>
+        <button type="button" id="btn-golden" class="seg">Golden</button>
+        <button type="button" id="btn-moonlit" class="seg">Moonlit</button>
+      </div>
+
+      <div class="control-group">
+        <button type="button" id="btn-pixel-art" class="btn btn-toggle" aria-pressed="false" title="Toggle crisp Pixel Art style across the farm & workbench">Pixel Art</button>
+        <button type="button" id="btn-lowpoly-3d" class="btn btn-toggle" aria-pressed="false" title="Toggle Low-Poly 3D (Artazen Edged) diorama style across the entire farm">Low-Poly 3D</button>
+      </div>
+
+      <div class="control-group segmented" role="group" aria-label="View mode">
+        <button type="button" id="btn-view-illustrated" class="seg is-active">Illustrated</button>
+        <button type="button" id="btn-view-split" class="seg">Split</button>
+        <button type="button" id="btn-view-plan" class="seg">Plan</button>
+        <button type="button" id="btn-view-workbench" class="seg">Workbench</button>
+      </div>
+
+      <div class="control-group">
+        <button type="button" id="btn-traits" class="btn btn-toggle is-active" aria-pressed="true" title="Toggle Atlas Traits collector plaque">Traits</button>
+        <div class="export-wrap">
+          <button type="button" id="btn-export-menu" class="btn btn-accent-outline" aria-haspopup="menu" aria-expanded="false">Export 4K ▾</button>
+          <div id="export-menu" class="export-menu" role="menu" hidden>
+            <button type="button" class="menu-item" id="btn-export-clean" role="menuitem">
+              <span class="menu-title">4K Clean Art</span>
+              <span class="menu-sub">3840 × 2160 borderless PNG</span>
+            </button>
+            <button type="button" class="menu-item" id="btn-export-print" role="menuitem">
+              <span class="menu-title">4K Collector Print</span>
+              <span class="menu-sub">3840 × 2160 matted + Atlas Traits plaque</span>
+            </button>
+            <button type="button" class="menu-item" id="btn-export-plan" role="menuitem">
+              <span class="menu-title">2K Overhead Blueprint</span>
+              <span class="menu-sub">2400 × 1600 architectural plan PNG</span>
+            </button>
+            <button type="button" class="menu-item" id="btn-export-asset" role="menuitem">
+              <span class="menu-title">Workbench Asset PNG</span>
+              <span class="menu-sub">2048 × 1536 close-up specimen</span>
+            </button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-item" id="btn-copy-link" role="menuitem">
+              <span class="menu-title">Copy Share Link</span>
+              <span class="menu-sub">Current seed, lighting &amp; view</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <nav class="fixture-bar" aria-label="Showcase parcel layouts">
+    <span class="fixture-label">Showcase:</span>
+    <button type="button" class="chip" data-seed="WILLOW-07">WILLOW-07 · Orchard</button>
+    <button type="button" class="chip" data-seed="CLOVER-19">CLOVER-19 · Vegetables</button>
+    <button type="button" class="chip" data-seed="POPPY-08">POPPY-08 · Flowers</button>
+    <button type="button" class="chip" data-seed="VERDANT-64">VERDANT-64 · Vineyard</button>
+    <button type="button" class="chip" data-seed="MOREL-52">MOREL-52 · Mushrooms</button>
+    <button type="button" class="chip" data-seed="DAISY-88">DAISY-88 · Dairy</button>
+    <button type="button" class="chip" data-seed="HARVEST-95">HARVEST-95 · Pumpkins</button>
+    <button type="button" class="chip" data-seed="LILY-44">LILY-44 · Pond</button>
+    <button type="button" class="chip" data-seed="CEDAR-14">CEDAR-14 · East Bank</button>
+    <span id="validation-pill" class="pill pill-ok">Placement OK</span>
+  </nav>
+
+  <main id="stage" class="stage mode-illustrated">
+    <section class="panel panel-illustrated" aria-label="Illustrated view">
+      <canvas id="canvas-illustrated"></canvas>
+
+      <div class="env-hud" role="group" aria-label="Season and weather controls">
+        <button type="button" id="btn-almanac" class="almanac-btn" aria-pressed="false" title="Open this plot's 365-Day Farmer's Almanac & Solar Calendar">365d Almanac</button>
+        <span class="env-sep" aria-hidden="true"></span>
+        <div class="segmented cam-seg" id="env-season-group" role="group" aria-label="Season">
+          <button type="button" class="seg" data-season="spring">Spring</button>
+          <button type="button" class="seg is-active" data-season="summer">Summer</button>
+          <button type="button" class="seg" data-season="autumn">Autumn</button>
+          <button type="button" class="seg" data-season="winter">Winter</button>
+        </div>
+        <span class="env-sep" aria-hidden="true"></span>
+        <div class="segmented cam-seg" id="env-weather-group" role="group" aria-label="Weather">
+          <button type="button" class="seg is-active" data-weather="clear">Clear</button>
+          <button type="button" class="seg" data-weather="rain">Rain</button>
+          <button type="button" class="seg" data-weather="blossoms" id="btn-weather-blossoms">Petals</button>
+          <button type="button" class="seg" data-weather="snow">Snow</button>
+        </div>
+      </div>
+
+      <section id="almanac-drawer" class="almanac-drawer" aria-label="365-Day Farmer's Almanac" hidden>
+        <div class="alm-head">
+          <div class="alm-title-wrap">
+            <span id="alm-climate-badge" class="alm-badge">Temperate Valley · 45°N</span>
+            <div class="alm-season-pills" id="alm-season-pills"></div>
+          </div>
+          <div class="alm-actions">
+            <button type="button" id="btn-alm-today" class="alm-act-btn" title="Jump to today's date & time">Today</button>
+            <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play Year</button>
+            <button type="button" id="btn-alm-close" class="plaque-close" aria-label="Close Almanac">×</button>
+          </div>
+        </div>
+
+        <div class="alm-grid-wrap">
+          <canvas id="canvas-almanac" class="alm-canvas" aria-label="Interactive 365-day season and weather calendar"></canvas>
+        </div>
+
+        <div class="alm-events-section">
+          <div class="alm-ev-tabs" id="alm-ev-tabs" role="tablist" aria-label="Filter almanac events">
+            <button type="button" class="alm-ev-tab is-active" data-ev-filter="all">All</button>
+            <button type="button" class="alm-ev-tab" data-ev-filter="holiday">Holidays</button>
+            <button type="button" class="alm-ev-tab is-unique" data-ev-filter="guest">★ Visitors</button>
+            <button type="button" class="alm-ev-tab is-unique" data-ev-filter="wildlife">★ Wildlife</button>
+          </div>
+          <div class="alm-events-bar" id="alm-events-bar" role="group" aria-label="Rare holidays, plot visitors, and wildlife"></div>
+        </div>
+
+        <div class="alm-foot">
+          <div class="alm-readout">
+            <strong id="alm-date-title">Dec 3 · Day 337/365</strong>
+            <span id="alm-date-sub">Early Winter · Snowfall · 29°F</span>
+          </div>
+          <div class="alm-solar-wrap">
+            <canvas id="canvas-solar-weather" class="alm-weather-strip" aria-hidden="true" title="24-hour intraday weather windows (rain, snow, petals/leaves)"></canvas>
+            <div class="alm-solar-bar-wrap">
+              <div id="alm-solar-track" class="alm-solar-track"></div>
+              <input id="alm-hour-slider" class="alm-hour-slider" type="range" min="0" max="23.75" step="0.25" value="13.5" aria-label="Time of day" />
+            </div>
+            <div id="alm-solar-meta" class="alm-solar-meta">1:30 PM · Clear Skies · Afternoon (9h 23m sun)</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="cam-hud" role="group" aria-label="Illustrated farm zoom controls">
+        <div class="segmented cam-seg" id="cam-zoom-group">
+          <button type="button" class="seg is-active" data-cam-zoom="1">1×</button>
+          <button type="button" class="seg" data-cam-zoom="2">2×</button>
+          <button type="button" class="seg" data-cam-zoom="3.5">3.5×</button>
+        </div>
+        <button type="button" id="btn-cam-follow" class="cam-follow" aria-pressed="false" title="Zoom in and gently follow the farmer">Follow Farmer</button>
+      </div>
+
+      <aside id="traits-plaque" class="traits-plaque" aria-label="Atlas Traits collector card">
+        <div class="plaque-head">
+          <div>
+            <span class="plaque-kicker">ATLAS EDITION · <span id="plaque-seed">WILLOW-07</span></span>
+            <h2 id="plaque-title" class="plaque-title">Alder Meadow</h2>
+          </div>
+          <button type="button" id="btn-plaque-close" class="plaque-close" aria-label="Hide Atlas Traits">×</button>
+        </div>
+        <dl id="plaque-grid" class="plaque-grid"></dl>
+        <div class="plaque-foot">
+          <span id="plaque-dims">64m × 42m · Pure-Code v1.1.0</span>
+          <button type="button" id="btn-plaque-export" class="plaque-link">Save 4K Print →</button>
+        </div>
+      </aside>
+
+      <button
+        type="button"
+        id="almanac-date-pill"
+        class="almanac-date-pill"
+        title="Open this date in the 365-Day Farmer's Almanac"
+        aria-label="Open current date in the 365-Day Almanac"
+      >
+        <span id="date-pill-seal" class="date-pill-seal" aria-hidden="true">☀</span>
+        <span class="date-pill-body">
+          <span id="date-pill-kicker" class="date-pill-kicker">SUMMER · CLEAR</span>
+          <strong id="date-pill-main" class="date-pill-main">Jun 18 · 2:15 PM</strong>
+          <span id="date-pill-sub" class="date-pill-sub">Almanac · Day 169 →</span>
+        </span>
+      </button>
+    </section>
+
+    <section class="panel panel-plan" aria-label="Overhead blueprint plan">
+      <canvas id="canvas-plan"></canvas>
+    </section>
+
+    <section class="panel panel-workbench" aria-label="Pure-code Asset Workbench">
+      <aside class="wb-sidebar" aria-label="Asset catalog">
+        <div class="wb-sidebar-head">
+          <h2>Asset Workbench</h2>
+          <p>Inspect pure-code models at 40°/30°</p>
+        </div>
+        <div id="wb-catalog" class="wb-catalog"></div>
+      </aside>
+
+      <div class="wb-main">
+        <div class="wb-toolbar">
+          <div class="wb-toolgroup">
+            <span class="wb-label">Heading</span>
+            <div class="segmented wb-seg" id="wb-heading-group">
+              <button type="button" class="seg is-active" data-deg="0">0° S</button>
+              <button type="button" class="seg" data-deg="90">90° W</button>
+              <button type="button" class="seg" data-deg="180">180° N</button>
+              <button type="button" class="seg" data-deg="270">270° E</button>
+              <button type="button" class="seg" id="wb-btn-spin">Spin</button>
+            </div>
+          </div>
+
+          <div class="wb-toolgroup" id="wb-variant-wrap">
+            <span class="wb-label">Variant</span>
+            <div class="segmented wb-seg" id="wb-variant-group"></div>
+          </div>
+
+          <div class="wb-toolgroup">
+            <span class="wb-label">Zoom</span>
+            <div class="segmented wb-seg" id="wb-zoom-group">
+              <button type="button" class="seg is-active" data-zoom="1">1×</button>
+              <button type="button" class="seg" data-zoom="1.6">1.6×</button>
+              <button type="button" class="seg" data-zoom="2.5">2.5×</button>
+              <button type="button" class="seg" data-zoom="4">4×</button>
+            </div>
+          </div>
+
+          <div class="wb-toolgroup">
+            <span class="wb-label">Season</span>
+            <div class="segmented wb-seg" id="wb-season-group">
+              <button type="button" class="seg" data-season="spring">Spring</button>
+              <button type="button" class="seg is-active" data-season="summer">Summer</button>
+              <button type="button" class="seg" data-season="autumn">Autumn</button>
+              <button type="button" class="seg" data-season="winter">Winter</button>
+            </div>
+          </div>
+
+          <div class="wb-toolgroup wb-toggles">
+            <button type="button" id="wb-btn-pixel" class="btn btn-sm" aria-pressed="false" title="Preview this specimen in crisp 16-bit pixel art">Pixel Art</button>
+            <button type="button" id="wb-btn-lowpoly" class="btn btn-sm" aria-pressed="false" title="Preview this specimen in Low-Poly 3D Artazen Edged">Low-Poly 3D</button>
+            <button type="button" id="wb-btn-grid" class="btn btn-sm is-active">Grid</button>
+            <button type="button" id="wb-btn-guides" class="btn btn-sm is-active">Guides</button>
+          </div>
+        </div>
+
+        <div class="wb-canvas-wrap">
+          <canvas id="canvas-workbench"></canvas>
+          <div class="wb-spec-bar" id="wb-spec-bar"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script type="module" src="src/app.js?v=71"></script>
+</body>
+</html>

@@ -1,0 +1,3056 @@
+/**
+ * Pure-Code Storybook Fauna Renderer:
+ * - Creek & Pond Ducks (emerald drakes, warm fawn ducks, trailing golden ducklings + animated water wakes)
+ * - Grazing Meadow Sheep (fluffy scalloped wool fleece, dark faces, floppy ears, grazing head dip)
+ * - Speckled Barnyard Hens (russet, cream & speckled hens with red combs & rhythmic pecking)
+ *
+ * All sprites scale cleanly with `unit` (vp.scale) so they read crisply both at full
+ * 64m×42m parcel scale AND zoomed-in inside the pure-code Asset Workbench.
+ */
+
+import { lerp } from '../core/geometry.js';
+
+function mixHex(a, b, t) {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  const r = Math.round(((pa >> 16) & 255) * (1 - t) + ((pb >> 16) & 255) * t);
+  const g = Math.round(((pa >> 8) & 255) * (1 - t) + ((pb >> 8) & 255) * t);
+  const bl = Math.round((pa & 255) * (1 - t) + (pb & 255) * t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+/**
+ * Evaluates a duck's deterministic smooth world-space swim position & direction along the creek.
+ */
+export function evaluateDuckState(creek, duck, timeSec) {
+  const samples = creek.centerline;
+  if (!samples || samples.length < 2) {
+    return { pos: [0, 0], vel: [1, 0], phase: duck.phase || 0 };
+  }
+
+  const ping = 0.5 - 0.5 * Math.cos(timeSec * duck.speed + duck.phase);
+  const t = Math.max(0.02, Math.min(0.98, duck.tMin + (duck.tMax - duck.tMin) * ping));
+  const dt = 0.0025 * (Math.sin(timeSec * duck.speed + duck.phase) >= 0 ? 1 : -1);
+  const tNext = Math.max(0.01, Math.min(0.99, t + dt));
+
+  const sampleAt = (u) => {
+    const f = u * (samples.length - 1);
+    const i0 = Math.floor(f);
+    const i1 = Math.min(samples.length - 1, i0 + 1);
+    const frac = f - i0;
+    const s0 = samples[i0];
+    const s1 = samples[i1];
+    const cx = lerp(s0.x, s1.x, frac);
+    const cy = lerp(s0.y, s1.y, frac);
+    const hw = lerp(s0.halfWidth, s1.halfWidth, frac);
+    // Gentle sinusoidal meander across the safe middle third of the channel
+    const sway = Math.sin(timeSec * duck.speed * 1.6 + duck.phase * 2.1) * 0.14;
+    const off = (duck.laneOffset + sway) * Math.max(0.4, hw - 0.9);
+    if (creek.orientation === 'ew') {
+      return [cx, cy + off];
+    }
+    return [cx + off, cy];
+  };
+
+  const pos = sampleAt(t);
+  const next = sampleAt(tNext);
+  return {
+    pos,
+    vel: [next[0] - pos[0], next[1] - pos[1]],
+    t,
+    sampleAt,
+  };
+}
+
+/**
+ * Draws a single storybook Creek Duck (+ optional trailing golden ducklings & water ripples).
+ */
+export function drawDuck(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Emerald Drake, 1 = Warm Meadow Duck, 2 = Mother Duck + Ducklings
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    showWake = true,
+    ducklings = 0,
+  } = options;
+
+  const s = unit * 0.44;
+  const bob = Math.sin(timeSec * 3.4 + phase) * s * 0.09;
+  const isDrake = variant === 0;
+  const numDucklings = ducklings || (variant === 2 ? 2 : 0);
+
+  const ink = pal.ink;
+  const lineW = Math.max(0.85, Math.min(3.0, s * 0.088));
+  const tint = night ? 0.42 : 0;
+
+  const bodyBase = isDrake ? '#e8e5dc' : '#c99b66';
+  const bodyShade = isDrake ? '#a69e90' : '#9c6e42';
+  const chestColor = isDrake ? '#8f4c34' : '#b88552';
+  const headColor = isDrake ? '#1f7a53' : '#b88754';
+  const billColor = isDrake ? '#f0b637' : '#e0892b';
+
+  // Helper to draw a single adorable golden duckling in matching directional view!
+  const drawOneDuckling = (dx, dy) => {
+    const ds = s * 0.52;
+    ctx.save();
+    ctx.translate(dx, dy);
+
+    // Tiny water ripple
+    ctx.strokeStyle = night ? 'rgba(170, 212, 232, 0.28)' : 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = Math.max(0.6, Math.min(2.0, ds * 0.11));
+    ctx.beginPath();
+    ctx.ellipse(0, ds * 0.2, ds * (view === 'side' ? 0.85 : 0.68), ds * 0.3, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const dlw = Math.max(0.7, Math.min(2.2, ds * 0.13));
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = dlw;
+    ctx.lineJoin = 'round';
+
+    if (view === 'front') {
+      // Plump golden front chest
+      ctx.fillStyle = mixHex('#f7d556', '#3d5870', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, ds * 0.04, ds * 0.48, ds * 0.38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Centered tiny round head + two eyes + tiny orange bill
+      ctx.fillStyle = mixHex('#ffe473', '#496780', tint);
+      ctx.beginPath();
+      ctx.arc(0, -ds * 0.34, ds * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mixHex('#eb8c2c', '#5e4c4a', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, -ds * 0.22, ds * 0.16, ds * 0.09, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ink;
+      for (const ex of [-ds * 0.13, ds * 0.13]) {
+        ctx.beginPath();
+        ctx.arc(ex, -ds * 0.38, Math.max(0.6, ds * 0.075), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (view === 'back') {
+      // Round back of head peeking over golden duckling rump
+      ctx.fillStyle = mixHex('#ffe473', '#496780', tint);
+      ctx.beginPath();
+      ctx.arc(0, -ds * 0.34, ds * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mixHex('#f7d556', '#3d5870', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, ds * 0.04, ds * 0.48, ds * 0.38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Tiny upturned fluff tail
+      ctx.beginPath();
+      ctx.moveTo(-ds * 0.16, -ds * 0.04);
+      ctx.lineTo(0, -ds * 0.24);
+      ctx.lineTo(ds * 0.16, -ds * 0.04);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.scale(facing, 1);
+      // Plump golden fluff body
+      ctx.fillStyle = mixHex('#f7d556', '#3d5870', tint);
+      ctx.beginPath();
+      ctx.ellipse(-ds * 0.05, 0, ds * 0.62, ds * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Tiny round head + orange bill
+      ctx.fillStyle = mixHex('#ffe473', '#496780', tint);
+      ctx.beginPath();
+      ctx.arc(ds * 0.36, -ds * 0.36, ds * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mixHex('#eb8c2c', '#5e4c4a', tint);
+      ctx.beginPath();
+      ctx.ellipse(ds * 0.70, -ds * 0.32, ds * 0.22, ds * 0.11, 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(ds * 0.46, -ds * 0.42, Math.max(0.65, ds * 0.08), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  // 1. Animated directional V-shaped water wake ripples trailing behind the duck
+  if (showWake) {
+    ctx.save();
+    const wakeColor = night ? 'rgba(170, 212, 232, 0.34)' : 'rgba(255, 255, 255, 0.52)';
+    ctx.strokeStyle = wakeColor;
+    ctx.lineCap = 'round';
+    const pulse = (timeSec * 1.15 + phase) % 1;
+    // Soft oval water ring right around hull
+    ctx.lineWidth = Math.max(0.8, Math.min(2.6, s * 0.09));
+    ctx.beginPath();
+    ctx.ellipse(
+      sx,
+      sy + s * 0.18,
+      s * ((view === 'side' ? 0.95 : 0.78) + pulse * 0.30),
+      s * (0.36 + pulse * 0.12),
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.stroke();
+
+    // Directional trailing V-wake behind tail!
+    ctx.lineWidth = Math.max(0.75, Math.min(2.2, s * 0.08));
+    ctx.beginPath();
+    if (view === 'front') {
+      // Swimming toward camera -> V-wake trails UPWARD behind duck!
+      ctx.moveTo(sx - s * 0.26, sy - s * 0.02);
+      ctx.quadraticCurveTo(sx - s * 0.72, sy - s * 0.48, sx - s * 1.05, sy - s * 0.92);
+      ctx.moveTo(sx + s * 0.26, sy - s * 0.02);
+      ctx.quadraticCurveTo(sx + s * 0.72, sy - s * 0.48, sx + s * 1.05, sy - s * 0.92);
+    } else if (view === 'back') {
+      // Swimming away from camera -> V-wake trails DOWNWARD behind duck!
+      ctx.moveTo(sx - s * 0.26, sy + s * 0.28);
+      ctx.quadraticCurveTo(sx - s * 0.78, sy + s * 0.68, sx - s * 1.15, sy + s * 1.08);
+      ctx.moveTo(sx + s * 0.26, sy + s * 0.28);
+      ctx.quadraticCurveTo(sx + s * 0.78, sy + s * 0.68, sx + s * 1.15, sy + s * 1.08);
+    } else {
+      // Classic horizontal V-wake behind side profile
+      ctx.moveTo(sx - facing * s * 0.45, sy + s * 0.14);
+      ctx.quadraticCurveTo(
+        sx - facing * s * 1.15,
+        sy + s * 0.38,
+        sx - facing * s * 1.85,
+        sy + s * 0.56
+      );
+      ctx.moveTo(sx - facing * s * 0.45, sy + s * 0.06);
+      ctx.quadraticCurveTo(
+        sx - facing * s * 1.1,
+        sy - s * 0.18,
+        sx - facing * s * 1.75,
+        sy - s * 0.28
+      );
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. Trailing golden ducklings (drawn BEFORE mother in front/side views so depth is accurate!)
+  if (numDucklings > 0 && view !== 'back') {
+    for (let i = numDucklings; i >= 1; i--) {
+      const ds = s * 0.52;
+      const dBob = Math.sin(timeSec * 4.2 + phase - i * 0.9) * ds * 0.14;
+      if (view === 'front') {
+        const dx = sx + (i % 2 === 1 ? -1 : 1) * s * 0.34;
+        const dy = sy - s * (0.58 + i * 0.48) + dBob;
+        drawOneDuckling(dx, dy);
+      } else {
+        const dx = sx - facing * s * (1.05 + i * 0.78);
+        const dy = sy + s * (0.14 + (i % 2 === 1 ? 0.12 : -0.06)) + dBob;
+        drawOneDuckling(dx, dy);
+      }
+    }
+  }
+
+  // 3. Adult Creek Duck body
+  ctx.save();
+  ctx.translate(sx, sy + bob);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Submerged soft shadow under hull
+  ctx.fillStyle = night ? 'rgba(12, 28, 44, 0.42)' : 'rgba(24, 72, 98, 0.26)';
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.24, s * (view === 'side' ? 0.86 : 0.64), s * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (view === 'front') {
+    // ---- FRONT VIEW (swimming cheerfully toward camera!) ----
+    ctx.fillStyle = mixHex(bodyBase, '#2d4660', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.02, s * 0.58, s * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Tucked wing curves framing sides + warm chestnut breast
+    ctx.fillStyle = mixHex(bodyShade, '#23384d', tint);
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(side * s * 0.42, -s * 0.02, s * 0.16, s * 0.24, side * -0.18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = mixHex(chestColor, '#2b3c54', tint);
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.04, s * 0.36, s * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp white collar ring for Emerald Drake
+    if (isDrake) {
+      ctx.strokeStyle = mixHex('#fffcf2', '#64819c', tint);
+      ctx.lineWidth = Math.max(1.0, Math.min(3.2, s * 0.14));
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.32, s * 0.26, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.stroke();
+    }
+
+    // Centered round head
+    const headY = -s * 0.50;
+    ctx.fillStyle = mixHex(headColor, '#1f3e4f', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.arc(0, headY, s * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Two bright expressive eyes + tiny white glints
+    for (const ex of [-s * 0.14, s * 0.14]) {
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(ex, headY - s * 0.06, Math.max(0.8, s * 0.068), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ex + s * 0.02, headY - s * 0.085, Math.max(0.35, s * 0.026), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Adorable centered golden-orange duck bill!
+    ctx.fillStyle = mixHex(billColor, '#5d4b3f', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW * 0.88;
+    ctx.beginPath();
+    ctx.ellipse(0, headY + s * 0.14, s * 0.21, s * 0.12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (view === 'back') {
+    // ---- BACK VIEW (swimming gracefully away from camera!) ----
+    // Round head visible above shoulders
+    const headY = -s * 0.52;
+    ctx.fillStyle = mixHex(headColor, '#1f3e4f', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.arc(0, headY, s * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (isDrake) {
+      ctx.strokeStyle = mixHex('#fffcf2', '#64819c', tint);
+      ctx.lineWidth = Math.max(1.0, Math.min(3.0, s * 0.13));
+      ctx.beginPath();
+      ctx.arc(0, headY + s * 0.14, s * 0.24, Math.PI * 0.18, Math.PI * 0.82);
+      ctx.stroke();
+    }
+
+    // Plump rounded duck back & wing contours
+    ctx.fillStyle = mixHex(bodyBase, '#2d4660', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.0, s * 0.58, s * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = mixHex(bodyShade, '#23384d', tint);
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(side * s * 0.24, -s * 0.04, s * 0.22, s * 0.26, side * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Cute centered upturned duck tail tip!
+    ctx.fillStyle = mixHex(isDrake ? '#3c454a' : bodyShade, '#1d2d3d', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.22, s * 0.06);
+    ctx.quadraticCurveTo(0, -s * 0.30, s * 0.22, s * 0.06);
+    ctx.quadraticCurveTo(0, s * 0.22, -s * 0.22, s * 0.06);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // ---- SIDE / 3/4 PROFILE VIEW ----
+    ctx.scale(facing, 1);
+
+    ctx.fillStyle = mixHex(bodyBase, '#2d4660', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.86, -s * 0.08);
+    ctx.quadraticCurveTo(-s * 0.65, -s * 0.44, s * 0.15, -s * 0.34);
+    ctx.quadraticCurveTo(s * 0.78, -s * 0.26, s * 0.76, s * 0.06);
+    ctx.quadraticCurveTo(s * 0.66, s * 0.32, -s * 0.05, s * 0.30);
+    ctx.quadraticCurveTo(-s * 0.76, s * 0.28, -s * 0.86, -s * 0.08);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Warm chestnut breast + tucked wing feather highlight
+    ctx.fillStyle = mixHex(chestColor, '#2b3c54', tint);
+    ctx.beginPath();
+    ctx.ellipse(s * 0.42, s * 0.02, s * 0.28, s * 0.24, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = mixHex(bodyShade, '#23384d', tint);
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.12, -s * 0.06, s * 0.46, s * 0.20, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // White collar ring for emerald drake
+    if (isDrake) {
+      ctx.strokeStyle = mixHex('#fffcf2', '#64819c', tint);
+      ctx.lineWidth = Math.max(1.0, Math.min(3.2, s * 0.14));
+      ctx.beginPath();
+      ctx.moveTo(s * 0.34, -s * 0.25);
+      ctx.lineTo(s * 0.64, -s * 0.22);
+      ctx.stroke();
+    }
+
+    // Head + bill
+    const headX = s * 0.50;
+    const headY = -s * 0.54;
+    ctx.fillStyle = mixHex(headColor, '#1f3e4f', tint);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.arc(headX, headY, s * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Golden-orange duck bill
+    ctx.fillStyle = mixHex(billColor, '#5d4b3f', tint);
+    ctx.beginPath();
+    ctx.ellipse(headX + s * 0.36, headY + s * 0.05, s * 0.25, s * 0.11, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Expressive eye + tiny glint
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(headX + s * 0.11, headY - s * 0.05, Math.max(0.8, s * 0.075), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(headX + s * 0.13, headY - s * 0.08, Math.max(0.35, s * 0.03), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+
+  // Trailing ducklings drawn AFTER mother duck when swimming away (`back` view) so they trail behind her tail!
+  if (numDucklings > 0 && view === 'back') {
+    for (let i = 1; i <= numDucklings; i++) {
+      const ds = s * 0.52;
+      const dBob = Math.sin(timeSec * 4.2 + phase - i * 0.9) * ds * 0.14;
+      const dx = sx + (i % 2 === 1 ? -1 : 1) * s * 0.34;
+      const dy = sy + s * (0.52 + i * 0.46) + dBob;
+      drawOneDuckling(dx, dy);
+    }
+  }
+}
+
+/**
+ * Draws a fluffy Woolly Meadow Sheep with gentle grazing head-bob animation.
+ */
+export function drawSheep(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Cream Fleece, 1 = Oatmeal Wool, 2 = Grazing Down
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.54;
+  const ink = pal.ink;
+  const lineW = Math.max(0.95, Math.min(3.1, s * 0.082));
+  const tint = night ? 0.44 : 0;
+
+  // Periodic peaceful grazing dip
+  const grazeWave = Math.sin(timeSec * 0.65 + phase);
+  const graze = variant === 2 ? 0.92 : Math.max(0, grazeWave * 0.85);
+  const breath = Math.sin(timeSec * 2.1 + phase) * s * 0.025;
+
+  const woolLight = variant === 1 ? '#f2e8d5' : '#fcf8ee';
+  const woolMid = variant === 1 ? '#ded0b6' : '#eae2cf';
+  const woolShade = variant === 1 ? '#bfb096' : '#c9bfa8';
+  const faceColor = '#403833';
+
+  const drawFleeceCloud = (puffs) => {
+    ctx.fillStyle = ink;
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py, pr + lineW * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = mixHex(woolShade, '#2c4057', tint);
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = mixHex(woolMid, '#3f5770', tint);
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px - s * 0.02, py - s * 0.05, pr * 0.90, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = mixHex(woolLight, '#56708a', tint);
+    for (let i = 0; i < Math.min(4, puffs.length); i++) {
+      const [px, py, pr] = puffs[i];
+      ctx.beginPath();
+      ctx.arc(px - s * 0.04, py - s * 0.10, pr * 0.68, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Soft meadow contact shadow
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  ctx.ellipse(s * 0.04, s * 0.06, s * (view === 'side' ? 0.92 : 0.68), s * 0.34, 0.04, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (view === 'front' || view === 'back') {
+    // 4 cute dark hooves/legs arranged symmetrically in front/back depth
+    ctx.strokeStyle = mixHex(faceColor, '#1d2738', tint);
+    ctx.lineWidth = Math.max(1.2, Math.min(4.2, s * 0.13));
+    for (const [x0, y0, x1, y1] of [
+      [-s * 0.30, -s * 0.34, -s * 0.32, s * 0.03],
+      [s * 0.30, -s * 0.34, s * 0.32, s * 0.03],
+      [-s * 0.17, -s * 0.32, -s * 0.17, s * 0.08],
+      [s * 0.17, -s * 0.32, s * 0.17, s * 0.08],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+
+    if (view === 'back') {
+      // Floppy dark ears peeking just behind the upper fleece cloud
+      ctx.fillStyle = mixHex(faceColor, '#1d2738', tint);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW * 0.85;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.36, -s * 0.90 + breath, s * 0.16, s * 0.09, side * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Symmetrical scalloped fleece cloud
+    drawFleeceCloud([
+      [-s * 0.34, -s * 0.72 + breath, s * 0.34],
+      [0, -s * 0.84 + breath, s * 0.38],
+      [s * 0.34, -s * 0.72 + breath, s * 0.34],
+      [-s * 0.36, -s * 0.46 + breath, s * 0.30],
+      [s * 0.36, -s * 0.46 + breath, s * 0.30],
+      [0, -s * 0.56 + breath, s * 0.42],
+    ]);
+
+    if (view === 'back') {
+      // Adorable centered fluffy bobtail!
+      ctx.fillStyle = mixHex(woolLight, '#4c657e', tint);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW * 0.9;
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.48 + breath, s * 0.19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Centered adorable sheep face (dips gently down toward grass when grazing!)
+      const hy = -s * 0.62 + graze * s * 0.38 + breath;
+      ctx.save();
+      ctx.translate(0, hy);
+
+      // Symmetrical floppy espresso ears
+      ctx.fillStyle = mixHex(faceColor, '#1d2738', tint);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW * 0.85;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.34, -s * 0.04, s * 0.17, s * 0.09, side * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Cute espresso face oval
+      ctx.beginPath();
+      ctx.ellipse(0, s * 0.05, s * 0.28, s * 0.25, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Fluffy wool topknot tuft
+      ctx.fillStyle = mixHex(woolLight, '#56708a', tint);
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.17, s * 0.17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Two bright eyes
+      for (const ex of [-s * 0.11, s * 0.11]) {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex, -s * 0.01, Math.max(0.85, s * 0.062), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = ink;
+        ctx.beginPath();
+        ctx.arc(ex, -s * 0.01, Math.max(0.45, s * 0.034), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  ctx.scale(facing, 1);
+
+  // 4 cute dark hooves/legs
+  ctx.strokeStyle = mixHex(faceColor, '#1d2738', tint);
+  ctx.lineWidth = Math.max(1.2, Math.min(4.2, s * 0.13));
+  const legs = [
+    [-s * 0.44, -s * 0.36, -s * 0.48, s * 0.04],
+    [-s * 0.22, -s * 0.34, -s * 0.22, s * 0.08],
+    [s * 0.24, -s * 0.34, s * 0.24, s * 0.08],
+    [s * 0.44, -s * 0.36, s * 0.48, s * 0.04],
+  ];
+  for (const [x0, y0, x1, y1] of legs) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+
+  // Fluffy scalloped cloud-like fleece body
+  drawFleeceCloud([
+    [-s * 0.56, -s * 0.58 + breath, s * 0.34],
+    [-s * 0.26, -s * 0.78 + breath, s * 0.42],
+    [s * 0.14, -s * 0.78 + breath, s * 0.42],
+    [s * 0.48, -s * 0.58 + breath, s * 0.34],
+    [-s * 0.32, -s * 0.44 + breath, s * 0.34],
+    [s * 0.18, -s * 0.44 + breath, s * 0.34],
+    [-s * 0.06, -s * 0.58 + breath, s * 0.44],
+  ]);
+
+  // Tiny fluffy bobtail at back
+  ctx.fillStyle = mixHex(woolLight, '#4c657e', tint);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW * 0.85;
+  ctx.beginPath();
+  ctx.arc(-s * 0.82, -s * 0.52 + breath, s * 0.16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Head + floppy ears (dips smoothly toward grass when grazing!)
+  const hx = s * 0.72 + graze * s * 0.14;
+  const hy = -s * 0.66 + graze * s * 0.44 + breath;
+  ctx.save();
+  ctx.translate(hx, hy);
+  ctx.rotate(graze * 0.48);
+
+  // Floppy ears
+  ctx.fillStyle = mixHex(faceColor, '#1d2738', tint);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW * 0.85;
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.16, -s * 0.06, s * 0.18, s * 0.09, -0.55, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Storybook espresso oval head
+  ctx.beginPath();
+  ctx.ellipse(s * 0.06, s * 0.04, s * 0.28, s * 0.22, 0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Fluffy cream wool forelock tuft on top of head
+  ctx.fillStyle = mixHex(woolLight, '#56708a', tint);
+  ctx.beginPath();
+  ctx.arc(-s * 0.04, -s * 0.14, s * 0.16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bright little eye
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(s * 0.14, -s * 0.02, Math.max(0.85, s * 0.065), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.16, -s * 0.02, Math.max(0.45, s * 0.036), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Draws a plump Speckled Barnyard Hen with rhythmic pecking animation.
+ */
+export function drawHen(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Russet Red, 1 = Warm Cream, 2 = Speckled Amber
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.34;
+  const ink = pal.ink;
+  const lineW = Math.max(0.85, Math.min(2.8, s * 0.095));
+  const tint = night ? 0.42 : 0;
+
+  // Quick cute rhythmic pecks every ~2.6 seconds
+  const cycle = (timeSec * 0.8 + phase) % 2.6;
+  const peck = cycle < 0.45 ? Math.sin((cycle / 0.45) * Math.PI) : 0;
+
+  const bodyColors = [
+    ['#c95e36', '#9e3e22', '#e88b58'], // Russet
+    ['#faf2df', '#d9ccb2', '#ffffff'], // Cream
+    ['#d99748', '#a86927', '#f5c476'], // Speckled Amber
+  ][variant % 3];
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Soft contact shadow
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * (view === 'side' ? 0.72 : 0.56), s * 0.28, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (view === 'front' || view === 'back') {
+    // Tiny golden legs
+    ctx.strokeStyle = mixHex('#e09b2d', '#544638', tint);
+    ctx.lineWidth = Math.max(1.0, Math.min(3.4, s * 0.12));
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.16, -s * 0.32);
+    ctx.lineTo(-s * 0.18, s * 0.05);
+    ctx.moveTo(s * 0.16, -s * 0.32);
+    ctx.lineTo(s * 0.18, s * 0.05);
+    ctx.stroke();
+
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+
+    if (view === 'front') {
+      // Subtle tail tuft peeking behind upper body
+      ctx.fillStyle = mixHex(bodyColors[1], '#2b394d', tint);
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.22, -s * 0.54);
+      ctx.lineTo(0, -s * 0.94);
+      ctx.lineTo(s * 0.22, -s * 0.54);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Plump front rounded hen body + wing shoulders
+      ctx.fillStyle = mixHex(bodyColors[0], '#35485e', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.46, s * 0.52, s * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mixHex(bodyColors[2], '#4b637c', tint);
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.34, -s * 0.44, s * 0.14, s * 0.24, side * -0.18, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Centered head nodding smoothly on peck
+      const hy = -s * 0.84 + peck * s * 0.24;
+      ctx.fillStyle = mixHex(bodyColors[0], '#35485e', tint);
+      ctx.beginPath();
+      ctx.arc(0, hy, s * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Bright crimson comb on top
+      ctx.fillStyle = mixHex('#d93829', '#572830', tint);
+      ctx.beginPath();
+      ctx.arc(-s * 0.06, hy - s * 0.32, s * 0.12, 0, Math.PI * 2);
+      ctx.arc(s * 0.07, hy - s * 0.30, s * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny red wattle + centered golden beak
+      ctx.fillStyle = mixHex('#d93829', '#572830', tint);
+      ctx.beginPath();
+      ctx.arc(0, hy + s * 0.22, s * 0.085, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = mixHex('#f5bc38', '#68553b', tint);
+      ctx.lineWidth = lineW * 0.68;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.12, hy + s * 0.04);
+      ctx.lineTo(0, hy + s * 0.22);
+      ctx.lineTo(s * 0.12, hy + s * 0.04);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Two bright tiny eyes
+      ctx.fillStyle = ink;
+      for (const ex of [-s * 0.13, s * 0.13]) {
+        ctx.beginPath();
+        ctx.arc(ex, hy - s * 0.04, Math.max(0.7, s * 0.072), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // BACK VIEW: head + comb peeking over shoulders, plump back, centered fanned tail!
+      const hy = -s * 0.84 + peck * s * 0.16;
+      ctx.fillStyle = mixHex('#d93829', '#572830', tint);
+      ctx.beginPath();
+      ctx.arc(0, hy - s * 0.32, s * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = mixHex(bodyColors[0], '#35485e', tint);
+      ctx.beginPath();
+      ctx.arc(0, hy, s * 0.30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Plump rounded hen back
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.46, s * 0.54, s * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Centered fanned tail feathers!
+      ctx.fillStyle = mixHex(bodyColors[1], '#2b394d', tint);
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.26, -s * 0.44);
+      ctx.lineTo(-s * 0.34, -s * 0.86);
+      ctx.lineTo(0, -s * 0.96);
+      ctx.lineTo(s * 0.34, -s * 0.86);
+      ctx.lineTo(s * 0.26, -s * 0.44);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  ctx.scale(facing, 1);
+
+  // Tiny golden legs
+  ctx.strokeStyle = mixHex('#e09b2d', '#544638', tint);
+  ctx.lineWidth = Math.max(1.0, Math.min(3.4, s * 0.12));
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.14, -s * 0.32);
+  ctx.lineTo(-s * 0.16, s * 0.05);
+  ctx.moveTo(s * 0.14, -s * 0.32);
+  ctx.lineTo(s * 0.16, s * 0.05);
+  ctx.stroke();
+
+  // Body pivots gently forward when pecking
+  ctx.save();
+  ctx.translate(0, -s * 0.32);
+  ctx.rotate(peck * 0.48);
+
+  // Perky fanned tail feathers
+  ctx.fillStyle = mixHex(bodyColors[1], '#2b394d', tint);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.45, -s * 0.18);
+  ctx.lineTo(-s * 0.92, -s * 0.62);
+  ctx.lineTo(-s * 0.68, -s * 0.04);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Plump rounded hen body
+  ctx.fillStyle = mixHex(bodyColors[0], '#35485e', tint);
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.16, s * 0.66, s * 0.46, -0.08, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Wing feather highlight
+  ctx.fillStyle = mixHex(bodyColors[2], '#4b637c', tint);
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.06, -s * 0.14, s * 0.38, s * 0.22, -0.12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Neck & head
+  const hx = s * 0.50;
+  const hy = -s * 0.56;
+  ctx.fillStyle = mixHex(bodyColors[0], '#35485e', tint);
+  ctx.beginPath();
+  ctx.arc(hx, hy, s * 0.32, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bright crimson comb on top of head
+  ctx.fillStyle = mixHex('#d93829', '#572830', tint);
+  ctx.beginPath();
+  ctx.arc(hx - s * 0.04, hy - s * 0.32, s * 0.13, 0, Math.PI * 2);
+  ctx.arc(hx + s * 0.10, hy - s * 0.28, s * 0.12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Cute red wattle + golden triangular beak
+  ctx.fillStyle = mixHex('#d93829', '#572830', tint);
+  ctx.beginPath();
+  ctx.arc(hx + s * 0.24, hy + s * 0.14, s * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = mixHex('#f5bc38', '#68553b', tint);
+  ctx.lineWidth = lineW * 0.62;
+  ctx.beginPath();
+  ctx.moveTo(hx + s * 0.24, hy - s * 0.09);
+  ctx.lineTo(hx + s * 0.62, hy + s * 0.03);
+  ctx.lineTo(hx + s * 0.24, hy + s * 0.15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Tiny eye
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(hx + s * 0.10, hy - s * 0.06, Math.max(0.7, s * 0.08), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Draws a plump Storybook Dairy Cow (Holstein spotted, Warm Jersey, or Belted Galloway).
+ */
+export function drawCow(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Holstein Black & White, 1 = Warm Jersey, 2 = Belted Galloway
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.68;
+  const ink = pal.ink;
+  const lineW = Math.max(0.95, Math.min(3.2, s * 0.075));
+  const tint = night ? 0.44 : 0;
+
+  const graze = Math.max(0, Math.sin(timeSec * 0.55 + phase) * 0.72);
+  const tailWag = Math.sin(timeSec * 2.8 + phase) * 0.35;
+
+  const coat = variant === 1 ? '#c78b4e' : variant === 2 ? '#3b322c' : '#fcf9f0';
+  const patch = variant === 1 ? '#faf4e6' : variant === 2 ? '#f7f3e8' : '#2e2b2a';
+  const coatC = mixHex(coat, '#3e546b', tint);
+  const patchC = mixHex(patch, '#233548', tint);
+  const legC = mixHex(variant === 2 ? '#2e2722' : '#4a423c', '#1a2433', tint);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Soft meadow shadow
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  ctx.ellipse(s * 0.04, s * 0.06, s * (view === 'side' ? 1.05 : 0.72), s * 0.38, 0.04, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (view === 'front' || view === 'back') {
+    // 4 sturdy legs arranged symmetrically
+    ctx.strokeStyle = legC;
+    ctx.lineWidth = Math.max(1.5, Math.min(4.8, s * 0.135));
+    for (const [x0, y0, x1, y1] of [
+      [-s * 0.36, -s * 0.40, -s * 0.38, s * 0.03],
+      [s * 0.36, -s * 0.40, s * 0.38, s * 0.03],
+      [-s * 0.21, -s * 0.38, -s * 0.21, s * 0.08],
+      [s * 0.21, -s * 0.38, s * 0.21, s * 0.08],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+
+    if (view === 'back') {
+      // Ivory horns & floppy ears peeking above shoulders
+      ctx.strokeStyle = mixHex('#ebe0c3', '#637a8c', tint);
+      ctx.lineWidth = Math.max(1.2, Math.min(3.4, s * 0.10));
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.16, -s * 0.96);
+      ctx.lineTo(-s * 0.28, -s * 1.14);
+      ctx.moveTo(s * 0.16, -s * 0.96);
+      ctx.lineTo(s * 0.28, -s * 1.14);
+      ctx.stroke();
+
+      ctx.fillStyle = coatC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW * 0.9;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.38, -s * 0.94, s * 0.16, s * 0.08, side * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Pale pink udder peeking subtly between hind legs
+      ctx.fillStyle = mixHex('#f5b8bd', '#5d4d5e', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.32, s * 0.19, s * 0.12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Rounded barrel torso
+    ctx.fillStyle = coatC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.roundRect(-s * 0.50, -s * 1.02, s * 1.00, s * 0.70, s * 0.34);
+    ctx.fill();
+    ctx.stroke();
+
+    // Breed spots / white belt
+    ctx.fillStyle = patchC;
+    if (variant === 2) {
+      ctx.fillRect(-s * 0.46, -s * 0.78, s * 0.92, s * 0.22);
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.22, -s * 0.78, s * 0.20, s * 0.16, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(s * 0.20, -s * 0.56, s * 0.18, s * 0.14, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (view === 'back') {
+      // Centered swishing cow tail with fluffy tip!
+      ctx.strokeStyle = mixHex('#4a423c', '#1d2838', tint);
+      ctx.lineWidth = Math.max(1.1, Math.min(3.2, s * 0.085));
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.76);
+      ctx.quadraticCurveTo(tailWag * s * 0.18, -s * 0.50, tailWag * s * 0.32, -s * 0.22);
+      ctx.stroke();
+      ctx.fillStyle = mixHex('#4a423c', '#1d2838', tint);
+      ctx.beginPath();
+      ctx.ellipse(tailWag * s * 0.32, -s * 0.20, s * 0.08, s * 0.10, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Centered adorable cow head dipping gently to graze!
+      const hy = -s * 0.80 + graze * s * 0.36;
+      ctx.save();
+      ctx.translate(0, hy);
+
+      // Symmetrical ivory horns
+      ctx.strokeStyle = mixHex('#ebe0c3', '#637a8c', tint);
+      ctx.lineWidth = Math.max(1.2, Math.min(3.4, s * 0.105));
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.16, -s * 0.22);
+      ctx.lineTo(-s * 0.30, -s * 0.40);
+      ctx.moveTo(s * 0.16, -s * 0.22);
+      ctx.lineTo(s * 0.30, -s * 0.40);
+      ctx.stroke();
+
+      // Symmetrical floppy ears
+      ctx.fillStyle = coatC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW * 0.9;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.36, -s * 0.10, s * 0.18, s * 0.09, side * 0.30, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Head oval
+      ctx.beginPath();
+      ctx.ellipse(0, 0, s * 0.32, s * 0.29, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Wide warm pink muzzle snout + cute nostrils
+      ctx.fillStyle = mixHex('#f2b3b8', '#685263', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, s * 0.16, s * 0.26, s * 0.17, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mixHex('#854c54', '#382a34', tint);
+      for (const nx of [-s * 0.09, s * 0.09]) {
+        ctx.beginPath();
+        ctx.arc(nx, s * 0.15, Math.max(0.6, s * 0.036), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Two gentle dark eyes
+      ctx.fillStyle = ink;
+      for (const ex of [-s * 0.13, s * 0.13]) {
+        ctx.beginPath();
+        ctx.arc(ex, -s * 0.07, Math.max(0.85, s * 0.062), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  ctx.scale(facing, 1);
+
+  // 4 sturdy legs with dark hooves
+  ctx.strokeStyle = legC;
+  ctx.lineWidth = Math.max(1.5, Math.min(4.8, s * 0.135));
+  for (const [x0, y0, x1, y1] of [
+    [-s * 0.56, -s * 0.44, -s * 0.58, s * 0.05],
+    [-s * 0.30, -s * 0.42, -s * 0.28, s * 0.08],
+    [s * 0.28, -s * 0.42, s * 0.28, s * 0.08],
+    [s * 0.54, -s * 0.44, s * 0.58, s * 0.05],
+  ]) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+
+  // Gently swishing tail
+  ctx.strokeStyle = mixHex('#4a423c', '#1d2838', tint);
+  ctx.lineWidth = Math.max(1.0, Math.min(3.0, s * 0.085));
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.78, -s * 0.78);
+  ctx.quadraticCurveTo(-s * 1.02, -s * 0.52, -s * 0.90 + tailWag * s * 0.22, -s * 0.26);
+  ctx.stroke();
+
+  // Plump rounded barrel body
+  ctx.fillStyle = coatC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW;
+  ctx.beginPath();
+  ctx.roundRect(-s * 0.82, -s * 1.02, s * 1.56, s * 0.70, s * 0.32);
+  ctx.fill();
+  ctx.stroke();
+
+  // Signature dairy patches / white belt
+  ctx.fillStyle = patchC;
+  if (variant === 2) {
+    ctx.fillRect(-s * 0.24, -s * 1.00, s * 0.48, s * 0.66);
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.34, -s * 0.76, s * 0.30, s * 0.22, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(s * 0.22, -s * 0.58, s * 0.26, s * 0.18, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Cute pale pink udder underneath
+  ctx.fillStyle = mixHex('#f5b8bd', '#5d4d5e', tint);
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.16, -s * 0.31, s * 0.22, s * 0.12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Head + little golden horns + rosy muzzle (dips gently to graze!)
+  const hx = s * 0.76 + graze * s * 0.12;
+  const hy = -s * 0.84 + graze * s * 0.44;
+  ctx.save();
+  ctx.translate(hx, hy);
+  ctx.rotate(graze * 0.42);
+
+  // Little ivory horns + floppy ears
+  ctx.strokeStyle = mixHex('#ebe0c3', '#637a8c', tint);
+  ctx.lineWidth = Math.max(1.2, Math.min(3.4, s * 0.105));
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.06, -s * 0.24);
+  ctx.lineTo(-s * 0.16, -s * 0.42);
+  ctx.moveTo(s * 0.10, -s * 0.24);
+  ctx.lineTo(s * 0.20, -s * 0.42);
+  ctx.stroke();
+
+  ctx.fillStyle = coatC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW * 0.9;
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.22, -s * 0.10, s * 0.18, s * 0.09, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Head oval
+  ctx.beginPath();
+  ctx.ellipse(s * 0.08, 0, s * 0.34, s * 0.28, 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm pink muzzle snout
+  ctx.fillStyle = mixHex('#f2b3b8', '#685263', tint);
+  ctx.beginPath();
+  ctx.ellipse(s * 0.30, s * 0.12, s * 0.20, s * 0.16, 0.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Expressive eye
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.14, -s * 0.08, Math.max(0.9, s * 0.07), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Draws a cheerful Rosy Meadow Pig with curly corkscrew tail & snout-rooting bob.
+ */
+export function drawPig(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Rosy Pink, 1 = Spotted Heritage, 2 = Warm Ginger
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.50;
+  const ink = pal.ink;
+  const lineW = Math.max(0.9, Math.min(3.0, s * 0.085));
+  const tint = night ? 0.44 : 0;
+
+  const rootBob = Math.sin(timeSec * 1.9 + phase) * 0.12;
+  const bodyCol = variant === 2 ? '#dba079' : '#f5b3ba';
+  const shadeCol = variant === 2 ? '#b3754f' : '#d68995';
+  const snoutCol = variant === 2 ? '#ebae8a' : '#f79aa8';
+  const bodyC = mixHex(bodyCol, '#485a70', tint);
+  const shadeC = mixHex(shadeCol, '#3a4b60', tint);
+  const snoutC = mixHex(snoutCol, '#536073', tint);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, s * (view === 'side' ? 0.86 : 0.64), s * 0.32, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (view === 'front' || view === 'back') {
+    // 4 cute trotters arranged symmetrically
+    ctx.strokeStyle = mixHex('#594446', '#212d3d', tint);
+    ctx.lineWidth = Math.max(1.3, Math.min(4.2, s * 0.14));
+    for (const [lx, by] of [
+      [-s * 0.30, s * 0.03],
+      [s * 0.30, s * 0.03],
+      [-s * 0.17, s * 0.07],
+      [s * 0.17, s * 0.07],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(lx, -s * 0.28);
+      ctx.lineTo(lx, by);
+      ctx.stroke();
+    }
+
+    if (view === 'back') {
+      // Floppy ears peeking over upper shoulders
+      ctx.fillStyle = shadeC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.28, -s * 0.86, s * 0.16, s * 0.10, side * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Plump oval pig body
+    ctx.fillStyle = bodyC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lineW;
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.48, s * 0.54, s * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (variant === 1) {
+      ctx.fillStyle = mixHex('#54484b', '#223142', tint);
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.18, -s * 0.56, s * 0.22, s * 0.18, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (view === 'back') {
+      // Adorable centered curly corkscrew pig tail!
+      ctx.strokeStyle = shadeC;
+      ctx.lineWidth = Math.max(1.2, Math.min(3.4, s * 0.11));
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.52, s * 0.14, -Math.PI * 0.35, Math.PI * 1.45);
+      ctx.stroke();
+    } else {
+      // Centered adorable pig head + symmetrical ears + oval snout!
+      ctx.save();
+      ctx.translate(0, -s * 0.50 + rootBob * s * 0.35);
+
+      // Symmetrical floppy triangular ears
+      ctx.fillStyle = shadeC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(side * s * 0.26, -s * 0.26, s * 0.17, s * 0.10, side * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = bodyC;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Cute centered pig snout + two tiny nostrils
+      ctx.fillStyle = snoutC;
+      ctx.beginPath();
+      ctx.ellipse(0, s * 0.11, s * 0.19, s * 0.14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mixHex('#78454e', '#32252e', tint);
+      for (const nx of [-s * 0.06, s * 0.06]) {
+        ctx.beginPath();
+        ctx.arc(nx, s * 0.11, Math.max(0.55, s * 0.036), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Two bright eyes
+      ctx.fillStyle = ink;
+      for (const ex of [-s * 0.14, s * 0.14]) {
+        ctx.beginPath();
+        ctx.arc(ex, -s * 0.08, Math.max(0.8, s * 0.068), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  ctx.scale(facing, 1);
+
+  // Cute trotters
+  ctx.strokeStyle = mixHex('#594446', '#212d3d', tint);
+  ctx.lineWidth = Math.max(1.3, Math.min(4.2, s * 0.14));
+  for (const lx of [-s * 0.44, -s * 0.20, s * 0.22, s * 0.44]) {
+    ctx.beginPath();
+    ctx.moveTo(lx, -s * 0.28);
+    ctx.lineTo(lx, s * 0.06);
+    ctx.stroke();
+  }
+
+  // Curly corkscrew tail
+  ctx.strokeStyle = shadeC;
+  ctx.lineWidth = Math.max(1.1, Math.min(3.2, s * 0.11));
+  ctx.beginPath();
+  ctx.arc(-s * 0.78, -s * 0.48, s * 0.14, -Math.PI * 0.3, Math.PI * 1.4);
+  ctx.stroke();
+
+  // Plump oval pig body
+  ctx.fillStyle = bodyC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW;
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.48, s * 0.78, s * 0.46, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (variant === 1) {
+    ctx.fillStyle = mixHex('#54484b', '#223142', tint);
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.18, -s * 0.54, s * 0.26, s * 0.20, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Head + floppy pink ear + upturned snout
+  ctx.save();
+  ctx.translate(s * 0.62, -s * 0.48);
+  ctx.rotate(rootBob);
+
+  ctx.fillStyle = bodyC;
+  ctx.beginPath();
+  ctx.arc(0, 0, s * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Floppy triangular ear
+  ctx.fillStyle = shadeC;
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.08, -s * 0.28, s * 0.18, s * 0.11, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Round pig snout
+  ctx.fillStyle = snoutC;
+  ctx.beginPath();
+  ctx.ellipse(s * 0.32, s * 0.04, s * 0.16, s * 0.13, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Eye
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.12, -s * 0.08, Math.max(0.85, s * 0.075), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Draws a graceful Snowy Farm Goose (glides on water with V-wake OR waddles on land).
+ */
+export function drawGoose(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Snowy White, 1 = Grey-Backed Embden, 2 = Swimming w/ Wake
+    timeSec = 0,
+    phase = 0,
+    night = false,
+    showWake = false,
+  } = options;
+
+  const s = unit * 0.48;
+  const ink = pal.ink;
+  const lineW = Math.max(0.85, Math.min(3.0, s * 0.082));
+  const tint = night ? 0.42 : 0;
+  const bob = Math.sin(timeSec * 3.0 + phase) * s * 0.08;
+  const onWater = showWake || variant === 2;
+  const whiteC = mixHex('#fdfbf4', '#506b82', tint);
+  const greyC = mixHex('#b8bdb8', '#3c5368', tint);
+  const billC = mixHex('#f08c26', '#664a38', tint);
+
+  if (onWater) {
+    ctx.save();
+    ctx.strokeStyle = night ? 'rgba(170, 212, 232, 0.34)' : 'rgba(255, 255, 255, 0.54)';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(0.8, Math.min(2.4, s * 0.088));
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + s * 0.18, s * (view === 'side' ? 1.05 : 0.80), s * 0.36, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (view === 'front' || view === 'back') {
+      const dir = view === 'front' ? -1 : 1;
+      ctx.lineWidth = Math.max(0.75, Math.min(2.1, s * 0.075));
+      ctx.beginPath();
+      ctx.moveTo(sx - s * 0.28, sy + dir * s * 0.16);
+      ctx.quadraticCurveTo(sx - s * 0.78, sy + dir * s * 0.58, sx - s * 1.12, sy + dir * s * 0.98);
+      ctx.moveTo(sx + s * 0.28, sy + dir * s * 0.16);
+      ctx.quadraticCurveTo(sx + s * 0.78, sy + dir * s * 0.58, sx + s * 1.12, sy + dir * s * 0.98);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.translate(sx, sy + (onWater ? bob : 0));
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  if (!onWater) {
+    ctx.fillStyle = pal.shadow;
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.06, s * (view === 'side' ? 0.78 : 0.58), s * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const baseY = onWater ? 0 : -s * 0.32;
+
+  if (view === 'front' || view === 'back') {
+    if (!onWater) {
+      ctx.strokeStyle = mixHex('#eb8826', '#614a39', tint);
+      ctx.lineWidth = Math.max(1.1, Math.min(3.6, s * 0.12));
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.16, -s * 0.30);
+      ctx.lineTo(-s * 0.18, s * 0.05);
+      ctx.moveTo(s * 0.16, -s * 0.30);
+      ctx.lineTo(s * 0.18, s * 0.05);
+      ctx.stroke();
+    }
+
+    if (view === 'back') {
+      // Tall white neck & back of head rising ahead of plump snowy rump
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = s * 0.22 + lineW * 1.65;
+      ctx.beginPath();
+      ctx.moveTo(0, baseY - s * 0.12);
+      ctx.lineTo(0, baseY - s * 0.90);
+      ctx.stroke();
+      ctx.strokeStyle = whiteC;
+      ctx.lineWidth = s * 0.22;
+      ctx.stroke();
+
+      ctx.fillStyle = whiteC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      ctx.arc(0, baseY - s * 0.94, s * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Plump snowy back & wing curves
+      ctx.beginPath();
+      ctx.ellipse(0, baseY, s * 0.52, s * 0.38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (variant === 1) {
+        ctx.fillStyle = greyC;
+        ctx.beginPath();
+        ctx.ellipse(0, baseY - s * 0.04, s * 0.36, s * 0.24, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Upturned white tail tip
+      ctx.fillStyle = whiteC;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.20, baseY + s * 0.04);
+      ctx.lineTo(0, baseY - s * 0.24);
+      ctx.lineTo(s * 0.20, baseY + s * 0.04);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // FRONT VIEW: plump white chest + tall centered neck + head + orange bill!
+      ctx.fillStyle = whiteC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      ctx.ellipse(0, baseY, s * 0.52, s * 0.38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (variant === 1) {
+        ctx.fillStyle = greyC;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.ellipse(side * s * 0.36, baseY - s * 0.02, s * 0.14, s * 0.24, side * -0.18, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Tall graceful white neck
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = s * 0.22 + lineW * 1.65;
+      ctx.beginPath();
+      ctx.moveTo(0, baseY - s * 0.14);
+      ctx.lineTo(0, baseY - s * 0.90);
+      ctx.stroke();
+      ctx.strokeStyle = whiteC;
+      ctx.lineWidth = s * 0.22;
+      ctx.stroke();
+
+      // Round head
+      ctx.fillStyle = whiteC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      ctx.arc(0, baseY - s * 0.94, s * 0.23, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Two bright eyes + centered bright orange goose bill
+      ctx.fillStyle = ink;
+      for (const ex of [-s * 0.10, s * 0.10]) {
+        ctx.beginPath();
+        ctx.arc(ex, baseY - s * 0.98, Math.max(0.7, s * 0.055), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = billC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW * 0.82;
+      ctx.beginPath();
+      ctx.ellipse(0, baseY - s * 0.84, s * 0.15, s * 0.095, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  ctx.scale(facing, 1);
+
+  if (!onWater) {
+    ctx.strokeStyle = mixHex('#eb8826', '#614a39', tint);
+    ctx.lineWidth = Math.max(1.1, Math.min(3.6, s * 0.12));
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.12, -s * 0.30);
+    ctx.lineTo(-s * 0.14, s * 0.05);
+    ctx.moveTo(s * 0.14, -s * 0.30);
+    ctx.lineTo(s * 0.16, s * 0.05);
+    ctx.stroke();
+  }
+
+  // Plump white goose body
+  ctx.fillStyle = whiteC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW;
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.06, baseY, s * 0.74, s * 0.38, -0.06, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (variant === 1) {
+    ctx.fillStyle = greyC;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.18, baseY - s * 0.04, s * 0.46, s * 0.22, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Graceful tall curved neck + head
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = s * 0.22 + lineW * 1.65;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.42, baseY - s * 0.12);
+  ctx.quadraticCurveTo(s * 0.56, baseY - s * 0.68, s * 0.46, baseY - s * 0.94);
+  ctx.stroke();
+
+  ctx.strokeStyle = whiteC;
+  ctx.lineWidth = s * 0.22;
+  ctx.stroke();
+
+  ctx.fillStyle = whiteC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW;
+  ctx.beginPath();
+  ctx.arc(s * 0.48, baseY - s * 0.96, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bright orange goose bill
+  ctx.fillStyle = billC;
+  ctx.beginPath();
+  ctx.ellipse(s * 0.76, baseY - s * 0.93, s * 0.22, s * 0.09, 0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.54, baseY - s * 1.00, Math.max(0.7, s * 0.06), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Draws an adorable Cottontail Meadow Bunny with long upright ears & periodic little hop.
+ */
+export function drawRabbit(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Cinnamon Cottontail, 1 = Cream Lop, 2 = Warm Grey
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.35;
+  const ink = pal.ink;
+  const lineW = Math.max(0.8, Math.min(2.8, s * 0.095));
+  const tint = night ? 0.42 : 0;
+
+  // Cute tiny periodic hop every ~3.4 seconds
+  const cyc = (timeSec * 0.7 + phase) % 3.4;
+  const hopFrac = cyc < 0.42 ? Math.sin((cyc / 0.42) * Math.PI) : 0;
+  const hop = hopFrac * s * 0.55;
+
+  const fur =
+    variant === 1 ? '#f5eedc' : variant === 2 ? '#a69e97' : '#b8845c';
+  const furC = mixHex(fur, '#3d5166', tint);
+  const innerEar = '#f5b8c2';
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Soft shadow shrinks slightly during hop (dimensionless hopFrac so radius never goes negative when zoomed!)
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.06, Math.max(0.5, s * ((view === 'side' ? 0.70 : 0.54) - hopFrac * 0.14)), Math.max(0.5, s * 0.25), 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.translate(0, -hop);
+
+  if (view === 'front' || view === 'back') {
+    // Tall symmetrical upright bunny ears
+    for (const [ex, rot] of [[-s * 0.16, -0.14], [s * 0.16, 0.14]]) {
+      ctx.save();
+      ctx.translate(ex, -s * 0.86);
+      ctx.rotate(rot);
+      ctx.fillStyle = furC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.28, s * 0.125, s * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (view === 'front') {
+        ctx.fillStyle = mixHex(innerEar, '#5e4f63', tint);
+        ctx.beginPath();
+        ctx.ellipse(0, -s * 0.26, s * 0.058, s * 0.22, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (view === 'back') {
+      // Back of round head + plump bunny rump + big fluffy white cotton tail!
+      ctx.fillStyle = furC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.68, s * 0.30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.34, s * 0.44, s * 0.38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Iconic centered fluffy white cotton-puff tail!
+      ctx.fillStyle = mixHex('#ffffff', '#637a8e', tint);
+      ctx.lineWidth = lineW * 0.9;
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.24, s * 0.24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // FRONT VIEW: plump bunny body, tucked front paws, centered head, eyes & twitchy pink nose!
+      ctx.fillStyle = furC;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.34, s * 0.42, s * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Cute tucked front paws
+      for (const px of [-s * 0.15, s * 0.15]) {
+        ctx.beginPath();
+        ctx.ellipse(px, -s * 0.08, s * 0.11, s * 0.14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Round bunny head
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.66, s * 0.33, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Two bright eyes + twitchy pink nose
+      ctx.fillStyle = ink;
+      for (const ex of [-s * 0.13, s * 0.13]) {
+        ctx.beginPath();
+        ctx.arc(ex, -s * 0.70, Math.max(0.7, s * 0.068), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = mixHex('#f299a8', '#685060', tint);
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.60, s * 0.075, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  ctx.scale(facing, 1);
+
+  // Fluffy white cotton tail
+  ctx.fillStyle = mixHex('#ffffff', '#637a8e', tint);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW * 0.85;
+  ctx.beginPath();
+  ctx.arc(-s * 0.62, -s * 0.34, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Plump bunny body
+  ctx.fillStyle = furC;
+  ctx.lineWidth = lineW;
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.08, -s * 0.36, s * 0.56, s * 0.40, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Long upright ears
+  for (const [ex, rot] of [[s * 0.22, -0.22], [s * 0.38, 0.08]]) {
+    ctx.save();
+    ctx.translate(ex, -s * 0.82);
+    ctx.rotate(rot);
+    ctx.fillStyle = furC;
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.28, s * 0.13, s * 0.36, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = mixHex(innerEar, '#5e4f63', tint);
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.26, s * 0.06, s * 0.22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Round head + twitchy pink nose
+  ctx.fillStyle = furC;
+  ctx.beginPath();
+  ctx.arc(s * 0.38, -s * 0.64, s * 0.32, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = mixHex('#f299a8', '#685060', tint);
+  ctx.beginPath();
+  ctx.arc(s * 0.68, -s * 0.62, s * 0.08, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.48, -s * 0.70, Math.max(0.7, s * 0.075), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Evaluates a wandering Farm Dog or Barn Cat along its obstacle-free closed loop.
+ * Smoothly trots/prowls between scenic stops and pauses naturally to sniff, sit, or curl up!
+ */
+export function evaluatePetState(pet, timeSec = 0) {
+  const pts = pet.waypoints || [];
+  if (pts.length === 0) {
+    const p = pet.home || [0, 0, 0, 0];
+    return {
+      pos: [p[0], p[1], p[2] || 0],
+      facing: pet.facing || 1,
+      view: 'side',
+      strideAmp: 0,
+      walkCycle: 0,
+      state: pet.assetId === 'cat_farm' ? 'sitting' : 'sniffing',
+      isBridge: false,
+    };
+  }
+  if (pts.length === 1) {
+    const p = pts[0];
+    return {
+      pos: [p[0], p[1], p[2] || 0],
+      facing: pet.facing || 1,
+      view: 'side',
+      strideAmp: 0,
+      walkCycle: 0,
+      state: pet.assetId === 'cat_farm' ? 'sitting' : 'sniffing',
+      isBridge: !!(p[3] || (p[2] || 0) > 0.14),
+    };
+  }
+
+  const speed = pet.speed || (pet.assetId === 'dog_farm' ? 1.65 : 1.08);
+  const stopMap = new Map();
+  for (const st of pet.stops || []) {
+    stopMap.set(st.index, st);
+  }
+
+  const dirToView = (dx, dy) => {
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const screenDx = 0.866 * ux - 0.5 * uy;
+    const screenToward = 0.5 * ux + 0.866 * uy;
+    const facing = screenDx >= -0.02 ? 1 : -1;
+    const view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
+    return { facing, view };
+  };
+
+  // Build deterministic closed-loop timeline of walk segments + cozy dwell stops
+  const segments = [];
+  let totalTime = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const stop = stopMap.get(i);
+    if (stop && stop.dwell > 0) {
+      const prevPt = pts[(i - 1 + pts.length) % pts.length];
+      const curPt = pts[i];
+      const { facing, view } = dirToView(curPt[0] - prevPt[0], curPt[1] - prevPt[1]);
+      segments.push({
+        kind: 'dwell',
+        startT: totalTime,
+        dur: stop.dwell,
+        pt: curPt,
+        facing,
+        view,
+        pose: stop.pose || (pet.assetId === 'cat_farm' ? 'sitting' : 'sniffing'),
+      });
+      totalTime += stop.dwell;
+    }
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (d > 0.01) {
+      const dur = d / speed;
+      segments.push({
+        kind: 'walk',
+        startT: totalTime,
+        dur,
+        a,
+        b,
+        hasStartDwell: !!(stop && stop.dwell > 0),
+        hasEndDwell: !!((stopMap.get((i + 1) % pts.length)?.dwell || 0) > 0),
+      });
+      totalTime += dur;
+    }
+  }
+
+  if (totalTime <= 0.01) {
+    const p = pts[0];
+    return {
+      pos: [p[0], p[1], p[2] || 0],
+      facing: pet.facing || 1,
+      view: 'side',
+      strideAmp: 0,
+      walkCycle: 0,
+      state: 'sitting',
+      isBridge: false,
+    };
+  }
+
+  const phaseSec = ((pet.phase || 0) * totalTime) % totalTime;
+  const t = (((timeSec + phaseSec) % totalTime) + totalTime) % totalTime;
+
+  for (const seg of segments) {
+    if (t <= seg.startT + seg.dur + 1e-6) {
+      if (seg.kind === 'dwell') {
+        const p = seg.pt;
+        return {
+          pos: [p[0], p[1], p[2] || 0],
+          facing: seg.facing,
+          view: seg.view,
+          strideAmp: 0,
+          walkCycle: 0,
+          state: seg.pose,
+          isBridge: !!(p[3] || (p[2] || 0) > 0.14),
+        };
+      }
+      const rawF = Math.max(0, Math.min(1, (t - seg.startT) / seg.dur));
+      // Smooth ease-in/out when starting from or arriving at a dwell stop
+      const rampIn = seg.hasStartDwell ? Math.min(1, rawF / 0.14) : 1;
+      const rampOut = seg.hasEndDwell ? Math.min(1, (1 - rawF) / 0.14) : 1;
+      const strideAmp = Math.sin(Math.min(rampIn, rampOut) * Math.PI * 0.5);
+      const x = lerp(seg.a[0], seg.b[0], rawF);
+      const y = lerp(seg.a[1], seg.b[1], rawF);
+      const z = lerp(seg.a[2] || 0, seg.b[2] || 0, rawF);
+      const { facing, view } = dirToView(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+      const isBridge = !!(seg.a[3] || seg.b[3] || z > 0.14);
+      const cycleRate = pet.assetId === 'dog_farm' ? 11.5 : 8.2;
+      return {
+        pos: [x, y, z],
+        facing,
+        view,
+        strideAmp,
+        walkCycle: timeSec * cycleRate + (pet.phase || 0) * 19,
+        state: 'walking',
+        isBridge,
+      };
+    }
+  }
+
+  const p = pts[0];
+  return {
+    pos: [p[0], p[1], p[2] || 0],
+    facing: pet.facing || 1,
+    view: 'side',
+    strideAmp: 0,
+    walkCycle: 0,
+    state: 'sitting',
+    isBridge: false,
+  };
+}
+
+/**
+ * Draws an adorable wandering Farm Dog (`dog_farm`) in our cohesive storybook ink style!
+ * 3 breeds: 0 = Golden Farm Retriever, 1 = Border Collie, 2 = Spotted Barn Hound.
+ */
+export function drawDog(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Golden Retriever, 1 = Border Collie, 2 = Spotted Barn Hound
+    walkCycle = 0,
+    strideAmp = 1,
+    state = 'walking', // 'walking' | 'sniffing' | 'sitting'
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.48;
+  const ink = pal.ink;
+  const lw = Math.max(0.9, Math.min(3.2, s * 0.072));
+  const tint = night ? 0.38 : 0;
+
+  const walking = state === 'walking';
+  const sniffing = state === 'sniffing';
+  const sitting = state === 'sitting';
+  const amp = walking ? Math.max(0, Math.min(1, strideAmp)) : 0;
+  const stride = walking ? Math.sin(walkCycle) * amp : 0;
+  const trotBob = walking ? Math.abs(Math.cos(walkCycle)) * s * 0.11 * amp : 0;
+  const wagSpeed = walking ? 11.0 : sitting ? 8.5 : 6.5;
+  const wag = Math.sin(timeSec * wagSpeed + phase * 9) * (walking ? 0.36 : 0.48);
+
+  const breed = Math.abs(variant) % 3;
+  const coat =
+    breed === 1 ? '#2e343b' : breed === 2 ? '#c9884c' : '#e0a958';
+  const coatDark =
+    breed === 1 ? '#1e2228' : breed === 2 ? '#8f5228' : '#ba7f36';
+  const belly =
+    breed === 1 ? '#f5f2ea' : breed === 2 ? '#f7ead6' : '#f7dca4';
+  const earCol =
+    breed === 1 ? '#22272e' : breed === 2 ? '#6e3d20' : '#b87a32';
+  const collar =
+    breed === 0 ? '#cf3f36' : breed === 1 ? '#387d7a' : '#d68f2c';
+
+  const coatC = mixHex(coat, '#334860', tint);
+  const coatDarkC = mixHex(coatDark, '#27384d', tint);
+  const bellyC = mixHex(belly, '#485d74', tint);
+  const earC = mixHex(earCol, '#263649', tint);
+  const collarC = mixHex(collar, '#3b4a5e', tint);
+  const legColFront = mixHex(breed === 1 ? '#f5f2ea' : coat, '#31455c', tint);
+  const legColBack = mixHex(breed === 1 ? '#e8e4da' : coatDark, '#293a4f', tint);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Soft ground shadow
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  const shRx = view === 'side' ? (sitting ? 0.68 : 0.88) : 0.60;
+  ctx.ellipse(0, s * 0.06, Math.max(0.5, s * shRx), Math.max(0.5, s * 0.30), 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ---- FRONT VIEW (trotting / sitting facing camera!) ----
+  if (view === 'front') {
+    const lean = facing * 0.04;
+    ctx.save();
+    ctx.scale(1, 1);
+
+    // Cheerful wagging tail peeking behind the rump
+    ctx.save();
+    ctx.translate(-facing * s * 0.16, -s * 0.62 - trotBob);
+    ctx.rotate(wag * 0.9 - facing * 0.25);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = s * 0.13 + lw * 1.65;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-facing * s * 0.12, -s * 0.30, -facing * s * 0.04, -s * 0.50);
+    ctx.stroke();
+    ctx.strokeStyle = mixHex(breed === 1 ? '#f5f2ea' : coat, '#364a60', tint);
+    ctx.lineWidth = Math.max(1.0, s * 0.13);
+    ctx.stroke();
+    ctx.restore();
+
+    // Hind paws peeking gently behind hips
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    if (sitting) {
+      for (const hx of [-s * 0.30, s * 0.30]) {
+        ctx.fillStyle = coatDarkC;
+        ctx.beginPath();
+        ctx.ellipse(hx, -s * 0.20, Math.max(0.5, s * 0.17), Math.max(0.5, s * 0.18), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else {
+      for (const [hx, step] of [[-s * 0.26, stride], [s * 0.26, -stride]]) {
+        const lift = Math.max(0, step) * s * 0.12;
+        ctx.fillStyle = legColBack;
+        ctx.beginPath();
+        ctx.roundRect(hx - s * 0.09, -s * 0.34 - lift, s * 0.18, s * 0.34, s * 0.07);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Plump front-facing chest & body
+    ctx.save();
+    ctx.translate(0, -trotBob);
+    ctx.rotate(lean);
+    ctx.fillStyle = coatC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(0, sitting ? -s * 0.44 : -s * 0.50, Math.max(0.5, s * 0.40), Math.max(0.5, s * 0.38), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Warm chest ruff / cream belly
+    ctx.fillStyle = bellyC;
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.46, Math.max(0.5, s * 0.23), Math.max(0.5, s * 0.24), 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Alternating front paws stepping forward cleanly in depth
+    for (const [fx, step] of [[-s * 0.16, -stride], [s * 0.16, stride]]) {
+      const lift = walking ? Math.max(0, step) * s * 0.14 : 0;
+      const forwardY = walking ? step * s * 0.07 : 0;
+      ctx.fillStyle = legColFront;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(fx - s * 0.085, -s * 0.36 - lift + forwardY, s * 0.17, s * 0.38, s * 0.07);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Cozy farm bandana at chest
+    ctx.fillStyle = collarC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.24, -s * 0.64);
+    ctx.quadraticCurveTo(0, -s * 0.58, s * 0.24, -s * 0.64);
+    ctx.lineTo(0, -s * 0.38);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Adorable front-facing head + symmetrical ears
+    const hy = sniffing ? -s * 0.56 + Math.sin(timeSec * 8 + phase) * s * 0.03 : sitting ? -s * 0.90 : -s * 0.84;
+    ctx.save();
+    ctx.translate(0, hy);
+
+    // Symmetrical floppy / perky ears behind/framing head
+    ctx.fillStyle = earC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.92;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      if (breed === 1) {
+        ctx.moveTo(side * s * 0.14, -s * 0.22);
+        ctx.lineTo(side * s * 0.36, -s * 0.44);
+        ctx.lineTo(side * s * 0.30, -s * 0.12);
+        ctx.closePath();
+      } else {
+        ctx.ellipse(side * s * 0.33, s * 0.06, Math.max(0.5, s * 0.13), Math.max(0.5, s * 0.25), side * -0.18, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Round head
+    ctx.fillStyle = coatC;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(0.5, s * 0.35), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cute centered snout/muzzle
+    ctx.fillStyle = bellyC;
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.11, Math.max(0.5, s * 0.20), Math.max(0.5, s * 0.14), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Happy rosy tongue
+    if (!sniffing) {
+      ctx.fillStyle = mixHex('#f07d8b', '#5d4658', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, s * 0.23, Math.max(0.5, s * 0.065), Math.max(0.5, s * 0.09), 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Shiny button nose
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.06, Math.max(0.85, s * 0.09), Math.max(0.65, s * 0.065), 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Two bright dark eyes + white highlight glints
+    for (const ex of [-s * 0.13, s * 0.13]) {
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(ex, -s * 0.07, Math.max(0.75, s * 0.068), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ex + s * 0.02, -s * 0.09, Math.max(0.32, s * 0.024), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  // ---- BACK VIEW (trotting / sitting facing away from camera!) ----
+  if (view === 'back') {
+    ctx.save();
+    // Alternating front paws peeking subtly ahead
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    if (!sitting) {
+      for (const [fx, step] of [[-s * 0.22, stride], [s * 0.22, -stride]]) {
+        const lift = Math.max(0, step) * s * 0.12;
+        ctx.fillStyle = legColBack;
+        ctx.beginPath();
+        ctx.roundRect(fx - s * 0.08, -s * 0.34 - lift, s * 0.16, s * 0.34, s * 0.07);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    ctx.save();
+    ctx.translate(0, -trotBob);
+
+    // Head + symmetrical ears visible above shoulders
+    const hy = sitting ? -s * 0.88 : -s * 0.80;
+    ctx.fillStyle = earC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.92;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      if (breed === 1) {
+        ctx.moveTo(side * s * 0.12, hy - s * 0.20);
+        ctx.lineTo(side * s * 0.34, hy - s * 0.42);
+        ctx.lineTo(side * s * 0.28, hy - s * 0.10);
+        ctx.closePath();
+      } else {
+        ctx.ellipse(side * s * 0.32, hy + s * 0.06, Math.max(0.5, s * 0.13), Math.max(0.5, s * 0.24), side * -0.18, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = coatC;
+    ctx.beginPath();
+    ctx.arc(0, hy, Math.max(0.5, s * 0.33), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Collar band at nape
+    ctx.strokeStyle = collarC;
+    ctx.lineWidth = Math.max(1.5, s * 0.12);
+    ctx.beginPath();
+    ctx.arc(0, hy + s * 0.16, s * 0.24, Math.PI * 0.15, Math.PI * 0.85);
+    ctx.stroke();
+
+    // Plump hindquarters
+    ctx.fillStyle = coatC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(0, sitting ? -s * 0.42 : -s * 0.48, Math.max(0.5, s * 0.42), Math.max(0.5, s * 0.36), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Hound saddle or Collie white collar ruff
+    if (breed === 2) {
+      ctx.fillStyle = mixHex('#5c341d', '#243448', tint);
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.56, Math.max(0.5, s * 0.28), Math.max(0.5, s * 0.16), 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Hind legs stepping away smoothly
+    for (const [hx, step] of [[-s * 0.18, -stride], [s * 0.18, stride]]) {
+      const lift = walking ? Math.max(0, step) * s * 0.14 : 0;
+      const depthY = walking ? step * s * 0.06 : 0;
+      ctx.fillStyle = legColFront;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      if (sitting) {
+        ctx.ellipse(hx * 1.15, -s * 0.18, Math.max(0.5, s * 0.16), Math.max(0.5, s * 0.16), 0, 0, Math.PI * 2);
+      } else {
+        ctx.roundRect(hx - s * 0.09, -s * 0.34 - lift + depthY, s * 0.18, s * 0.36, s * 0.07);
+      }
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Centered fluffy wagging tail!
+    ctx.save();
+    ctx.translate(0, sitting ? -s * 0.28 : -s * 0.50);
+    ctx.rotate(wag * 1.15);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = s * 0.15 + lw * 1.65;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(s * 0.06, -s * 0.24, 0, -s * 0.48);
+    ctx.stroke();
+    ctx.strokeStyle = mixHex(breed === 1 ? '#f5f2ea' : coat, '#364a60', tint);
+    ctx.lineWidth = Math.max(1.15, s * 0.15);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  // ---- SIDE / 3/4 PROFILE VIEW ----
+  ctx.scale(facing, 1);
+
+  // ---- Animated wagging tail (drawn behind rump) ----
+  ctx.save();
+  ctx.translate(sitting ? -s * 0.44 : -s * 0.62, sitting ? -s * 0.28 : -s * 0.56 - trotBob);
+  ctx.rotate(-0.65 + wag);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(2.0, s * 0.24);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.quadraticCurveTo(-s * 0.24, -s * 0.28, -s * 0.12, -s * 0.52);
+  ctx.stroke();
+  ctx.strokeStyle = mixHex(breed === 1 ? '#f5f2ea' : coat, '#364a60', tint);
+  ctx.lineWidth = Math.max(1.1, s * 0.13);
+  ctx.stroke();
+  ctx.restore();
+
+  // ---- Back legs ----
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  if (sitting) {
+    // Tucked haunch when happily sitting
+    ctx.fillStyle = coatDarkC;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.26, -s * 0.24, Math.max(0.5, s * 0.28), Math.max(0.5, s * 0.20), -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    for (const [lx, swing] of [[-s * 0.46, -stride], [s * 0.26, stride]]) {
+      ctx.save();
+      ctx.translate(lx, -s * 0.36 - trotBob * 0.4);
+      ctx.rotate(swing * 0.42);
+      ctx.fillStyle = legColBack;
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.09, 0, s * 0.18, s * 0.38, s * 0.07);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ---- Plump storybook torso ----
+  ctx.save();
+  ctx.translate(0, -trotBob);
+  const bodyAngle = sitting ? -0.45 : sniffing ? 0.16 : 0;
+  ctx.fillStyle = coatC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.ellipse(
+    sitting ? -s * 0.06 : -s * 0.05,
+    sitting ? -s * 0.46 : -s * 0.50,
+    Math.max(0.5, s * (sitting ? 0.50 : 0.68)),
+    Math.max(0.5, s * 0.34),
+    bodyAngle,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+  ctx.stroke();
+
+  // Breed markings: Collie white chest ruff / Hound saddle patch / Retriever warm belly highlight
+  if (breed === 1) {
+    ctx.fillStyle = mixHex(belly, '#4c6178', tint);
+    ctx.beginPath();
+    ctx.ellipse(s * 0.30, sitting ? -s * 0.62 : -s * 0.48, Math.max(0.5, s * 0.24), Math.max(0.5, s * 0.24), 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (breed === 2) {
+    ctx.fillStyle = mixHex('#5c341d', '#243448', tint);
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.14, sitting ? -s * 0.50 : -s * 0.62, Math.max(0.5, s * 0.28), Math.max(0.5, s * 0.16), bodyAngle, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = bellyC;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.08, sitting ? -s * 0.44 : -s * 0.38, Math.max(0.5, s * 0.38), Math.max(0.5, s * 0.15), bodyAngle, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ---- Front legs ----
+  if (sitting) {
+    for (const lx of [s * 0.14, s * 0.30]) {
+      ctx.fillStyle = legColFront;
+      ctx.beginPath();
+      ctx.roundRect(lx - s * 0.08, -s * 0.42, s * 0.16, s * 0.44, s * 0.07);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else {
+    for (const [lx, swing] of [[-s * 0.34, stride], [s * 0.38, -stride]]) {
+      ctx.save();
+      ctx.translate(lx, -s * 0.36);
+      ctx.rotate(swing * 0.48);
+      ctx.fillStyle = legColFront;
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.09, 0, s * 0.18, s * 0.40, s * 0.07);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ---- Cozy bandana / farm collar ----
+  const neckX = sitting ? s * 0.24 : s * 0.44;
+  const neckY = sitting ? -s * 0.72 : sniffing ? -s * 0.50 : -s * 0.64;
+  ctx.fillStyle = collarC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.85;
+  ctx.beginPath();
+  ctx.moveTo(neckX - s * 0.16, neckY + s * 0.02);
+  ctx.lineTo(neckX + s * 0.16, neckY + s * 0.06);
+  ctx.lineTo(neckX + s * 0.06, neckY + s * 0.26);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // ---- Expressive head, muzzle, floppy ears & happy panting tongue! ----
+  const headX = sitting ? s * 0.30 : sniffing ? s * 0.68 : s * 0.56;
+  const headY = sitting ? -s * 0.94 : sniffing ? -s * 0.44 + Math.sin(timeSec * 8 + phase) * s * 0.04 : -s * 0.82;
+  const headRot = sniffing ? 0.52 : Math.sin(timeSec * 2.4 + phase) * 0.05;
+
+  ctx.save();
+  ctx.translate(headX, headY);
+  ctx.rotate(headRot);
+
+  // Round head
+  ctx.fillStyle = coatC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(0.5, s * 0.34), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Snout / muzzle
+  ctx.fillStyle = mixHex(breed === 1 ? '#f5f2ea' : belly, '#465b70', tint);
+  ctx.beginPath();
+  ctx.ellipse(s * 0.28, s * 0.08, Math.max(0.5, s * 0.22), Math.max(0.5, s * 0.15), 0.08, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Happy rosy panting tongue when sitting or trotting!
+  if (!sniffing) {
+    ctx.fillStyle = mixHex('#f07d8b', '#5d4658', tint);
+    ctx.beginPath();
+    ctx.ellipse(s * 0.32, s * 0.22, Math.max(0.5, s * 0.075), Math.max(0.5, s * 0.10), 0.15, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Shiny button nose
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.46, s * 0.03, Math.max(0.8, s * 0.085), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bright dark eye + highlight glint
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(s * 0.12, -s * 0.07, Math.max(0.75, s * 0.075), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(s * 0.14, -s * 0.09, Math.max(0.35, s * 0.028), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Floppy / perky ears
+  ctx.fillStyle = earC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.9;
+  ctx.beginPath();
+  if (breed === 1) {
+    // Perky folded Border Collie ear
+    ctx.moveTo(-s * 0.12, -s * 0.22);
+    ctx.lineTo(-s * 0.28, -s * 0.50);
+    ctx.lineTo(s * 0.02, -s * 0.34);
+    ctx.closePath();
+  } else {
+    // Soft floppy Retriever / Hound ear
+    ctx.ellipse(-s * 0.14, s * 0.04, Math.max(0.5, s * 0.14), Math.max(0.5, s * 0.26), 0.22, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Draws a sleek, charming wandering Barn & Meadow Cat (`cat_farm`)!
+ * 3 coats: 0 = Ginger Tabby, 1 = Tuxedo Barn Cat, 2 = Calico Meadow Cat.
+ */
+export function drawCat(ctx, sx, sy, unit, pal, options = {}) {
+  const {
+    facing = 1,
+    view = 'side', // 'front' | 'side' | 'back'
+    variant = 0, // 0 = Ginger Tabby, 1 = Tuxedo, 2 = Calico
+    walkCycle = 0,
+    strideAmp = 1,
+    state = 'walking', // 'walking' | 'sitting' | 'napping'
+    timeSec = 0,
+    phase = 0,
+    night = false,
+  } = options;
+
+  const s = unit * 0.40;
+  const ink = pal.ink;
+  const lw = Math.max(0.85, Math.min(3.0, s * 0.075));
+  const tint = night ? 0.36 : 0;
+
+  const walking = state === 'walking';
+  const napping = state === 'napping';
+  const sitting = state === 'sitting';
+  const amp = walking ? Math.max(0, Math.min(1, strideAmp)) : 0;
+  const stride = walking ? Math.sin(walkCycle) * amp : 0;
+  const bob = walking ? Math.abs(Math.cos(walkCycle)) * s * 0.065 * amp : 0;
+  const tailSway = Math.sin(timeSec * (walking ? 3.8 : 2.1) + phase * 7) * 0.24;
+
+  const coatIdx = Math.abs(variant) % 3;
+  const bodyCol =
+    coatIdx === 1 ? '#292e36' : coatIdx === 2 ? '#faf3e6' : '#e68c3e';
+  const stripeCol =
+    coatIdx === 1 ? '#1a1e24' : coatIdx === 2 ? '#d97630' : '#b85a1c';
+  const bibCol =
+    coatIdx === 1 ? '#f7f4ec' : coatIdx === 2 ? '#3d2d24' : '#fbe6c2';
+
+  const bodyC = mixHex(bodyCol, '#334860', tint);
+  const stripeC = mixHex(stripeCol, '#3b4a5e', tint);
+  const bibC = mixHex(bibCol, '#4c6178', tint);
+  const pawCol = mixHex(coatIdx === 1 ? '#f7f4ec' : coatIdx === 0 ? '#fbe6c2' : bodyCol, '#3a4e64', tint);
+  const tailC = mixHex(coatIdx === 2 ? '#d97630' : bodyCol, '#364a60', tint);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Soft ground shadow
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  const shRx = view === 'side' ? (sitting ? 0.62 : 0.80) : 0.54;
+  ctx.ellipse(0, s * 0.05, Math.max(0.5, s * shRx), Math.max(0.5, s * 0.26), 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ---- FRONT VIEW (prowling / sitting facing camera!) ----
+  if (!napping && view === 'front') {
+    ctx.save();
+
+    // Graceful curved S-tail peeking up behind rump
+    ctx.save();
+    ctx.translate(-facing * s * 0.14, -s * 0.52 - bob);
+    ctx.rotate(tailSway);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = s * 0.12 + lw * 1.65;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-facing * s * 0.26, -s * 0.22, -facing * s * 0.30, -s * 0.64, -facing * s * 0.06, -s * 0.78);
+    ctx.stroke();
+    ctx.strokeStyle = tailC;
+    ctx.lineWidth = Math.max(1.0, s * 0.12);
+    ctx.stroke();
+    ctx.restore();
+
+    // Back paws tucked gently behind
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    if (!sitting) {
+      for (const [hx, step] of [[-s * 0.22, stride], [s * 0.22, -stride]]) {
+        const lift = Math.max(0, step) * s * 0.10;
+        ctx.fillStyle = pawCol;
+        ctx.beginPath();
+        ctx.roundRect(hx - s * 0.07, -s * 0.28 - lift, s * 0.14, s * 0.30, s * 0.06);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    ctx.save();
+    ctx.translate(0, -bob);
+
+    // Sleek chest & body
+    ctx.fillStyle = bodyC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(0, sitting ? -s * 0.38 : -s * 0.42, Math.max(0.5, s * 0.34), Math.max(0.5, s * (sitting ? 0.36 : 0.31)), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Coat bib / markings
+    if (coatIdx === 1) {
+      ctx.fillStyle = bibC;
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.40, Math.max(0.5, s * 0.16), Math.max(0.5, s * 0.20), 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (coatIdx === 2) {
+      ctx.fillStyle = stripeC;
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.14, -s * 0.44, Math.max(0.5, s * 0.13), Math.max(0.5, s * 0.12), -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = mixHex('#3d2d24', '#243448', tint);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.14, -s * 0.36, Math.max(0.5, s * 0.11), Math.max(0.5, s * 0.11), 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = bibC;
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.38, Math.max(0.5, s * 0.14), Math.max(0.5, s * 0.16), 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Dainty alternating front paws stepping cleanly forward
+    for (const [fx, step] of [[-s * 0.12, -stride], [s * 0.12, stride]]) {
+      const lift = walking ? Math.max(0, step) * s * 0.12 : 0;
+      const depthY = walking ? step * s * 0.06 : 0;
+      ctx.fillStyle = pawCol;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(fx - s * 0.065, -s * 0.32 - lift + depthY, s * 0.13, s * 0.34, s * 0.06);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Symmetrical front feline head, pointed ears & whiskers
+    const hy = sitting ? -s * 0.78 : -s * 0.70;
+    ctx.fillStyle = bodyC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * s * 0.07, hy - s * 0.18);
+      ctx.lineTo(side * s * 0.24, hy - s * 0.45);
+      ctx.lineTo(side * s * 0.24, hy - s * 0.10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(0, hy, Math.max(0.5, s * 0.29), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Forehead tabby M-stripes
+    if (coatIdx === 0) {
+      ctx.strokeStyle = stripeC;
+      ctx.lineWidth = Math.max(0.7, lw * 0.55);
+      for (const mx of [-s * 0.065, 0, s * 0.065]) {
+        ctx.beginPath();
+        ctx.moveTo(mx, hy - s * 0.22);
+        ctx.lineTo(mx, hy - s * 0.13);
+        ctx.stroke();
+      }
+    }
+
+    // Bright emerald/amber cat eyes
+    for (const ex of [-s * 0.11, s * 0.11]) {
+      ctx.fillStyle = coatIdx === 1 ? '#5ad47b' : '#e0a22d';
+      ctx.beginPath();
+      ctx.arc(ex, hy - s * 0.02, Math.max(0.8, s * 0.068), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(ex, hy - s * 0.02, Math.max(0.42, s * 0.034), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Tiny pink nose
+    ctx.fillStyle = '#f299a8';
+    ctx.beginPath();
+    ctx.arc(0, hy + s * 0.06, Math.max(0.55, s * 0.048), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp symmetrical whiskers
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.55, lw * 0.52);
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * s * 0.18, hy + s * 0.04);
+      ctx.lineTo(side * s * 0.40, hy + s * 0.01);
+      ctx.moveTo(side * s * 0.18, hy + s * 0.09);
+      ctx.lineTo(side * s * 0.39, hy + s * 0.12);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  // ---- BACK VIEW (prowling / sitting facing away from camera!) ----
+  if (!napping && view === 'back') {
+    ctx.save();
+    // Front paws peeking ahead
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    if (!sitting) {
+      for (const [fx, step] of [[-s * 0.18, stride], [s * 0.18, -stride]]) {
+        const lift = Math.max(0, step) * s * 0.10;
+        ctx.fillStyle = pawCol;
+        ctx.beginPath();
+        ctx.roundRect(fx - s * 0.065, -s * 0.28 - lift, s * 0.13, s * 0.30, s * 0.06);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    ctx.save();
+    ctx.translate(0, -bob);
+
+    // Back of head + perky pointed ears
+    const hy = sitting ? -s * 0.76 : -s * 0.68;
+    ctx.fillStyle = bodyC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * s * 0.07, hy - s * 0.16);
+      ctx.lineTo(side * s * 0.24, hy - s * 0.44);
+      ctx.lineTo(side * s * 0.23, hy - s * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(0, hy, Math.max(0.5, s * 0.28), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Sleek hindquarters
+    ctx.fillStyle = bodyC;
+    ctx.beginPath();
+    ctx.ellipse(0, sitting ? -s * 0.36 : -s * 0.40, Math.max(0.5, s * 0.36), Math.max(0.5, s * (sitting ? 0.35 : 0.30)), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Coat back markings
+    if (coatIdx === 0) {
+      ctx.strokeStyle = stripeC;
+      ctx.lineWidth = Math.max(0.85, s * 0.085);
+      for (const syOff of [-s * 0.56, -s * 0.44, -s * 0.32]) {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.18, syOff);
+        ctx.lineTo(s * 0.18, syOff);
+        ctx.stroke();
+      }
+    } else if (coatIdx === 2) {
+      ctx.fillStyle = stripeC;
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.14, -s * 0.46, Math.max(0.5, s * 0.15), Math.max(0.5, s * 0.12), -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = mixHex('#3d2d24', '#243448', tint);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.14, -s * 0.38, Math.max(0.5, s * 0.13), Math.max(0.5, s * 0.11), 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Alternating hind paws
+    for (const [hx, step] of [[-s * 0.15, -stride], [s * 0.15, stride]]) {
+      const lift = walking ? Math.max(0, step) * s * 0.12 : 0;
+      const depthY = walking ? step * s * 0.05 : 0;
+      ctx.fillStyle = pawCol;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      if (sitting) {
+        ctx.ellipse(hx * 1.15, -s * 0.15, Math.max(0.5, s * 0.12), Math.max(0.5, s * 0.13), 0, 0, Math.PI * 2);
+      } else {
+        ctx.roundRect(hx - s * 0.07, -s * 0.30 - lift + depthY, s * 0.14, s * 0.32, s * 0.06);
+      }
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Centered graceful swaying S-tail rising over back!
+    ctx.save();
+    ctx.translate(0, sitting ? -s * 0.24 : -s * 0.38);
+    ctx.rotate(tailSway * 1.15);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = s * 0.13 + lw * 1.65;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-s * 0.18, -s * 0.22, s * 0.22, -s * 0.56, 0, -s * 0.80);
+    ctx.stroke();
+    ctx.strokeStyle = tailC;
+    ctx.lineWidth = Math.max(1.05, s * 0.13);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  // ---- SIDE / 3/4 PROFILE & NAPPING VIEW ----
+  ctx.scale(facing, 1);
+
+  // ---- Graceful curved S-tail ----
+  ctx.save();
+  ctx.translate(napping ? -s * 0.36 : sitting ? -s * 0.32 : -s * 0.56, napping ? -s * 0.14 : -s * 0.42 - bob);
+  ctx.rotate(tailSway);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(1.8, s * 0.22);
+  ctx.beginPath();
+  if (napping) {
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-s * 0.35, s * 0.18, s * 0.08, s * 0.18);
+  } else {
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-s * 0.36, -s * 0.18, -s * 0.46, -s * 0.72, -s * 0.14, -s * 0.86);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = tailC;
+  ctx.lineWidth = Math.max(1.0, s * 0.12);
+  ctx.stroke();
+  ctx.restore();
+
+  if (napping) {
+    // Cozy curled-up sleeping cat loaf!
+    ctx.fillStyle = bodyC;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.26, Math.max(0.5, s * 0.64), Math.max(0.5, s * 0.32), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (coatIdx === 0 || coatIdx === 2) {
+      ctx.fillStyle = stripeC;
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.16, -s * 0.34, Math.max(0.5, s * 0.22), Math.max(0.5, s * 0.12), -0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (coatIdx === 2) {
+      ctx.fillStyle = mixHex('#3d2d24', '#223142', tint);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.16, -s * 0.36, Math.max(0.5, s * 0.18), Math.max(0.5, s * 0.11), 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Tucked head with peacefully closed sleeping eyes
+    ctx.fillStyle = bodyC;
+    ctx.beginPath();
+    ctx.arc(s * 0.36, -s * 0.32, Math.max(0.5, s * 0.26), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    for (const ex of [s * 0.22, s * 0.44]) {
+      ctx.beginPath();
+      ctx.moveTo(ex - s * 0.08, -s * 0.50);
+      ctx.lineTo(ex, -s * 0.72);
+      ctx.lineTo(ex + s * 0.09, -s * 0.48);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.7, lw * 0.7);
+    ctx.beginPath();
+    ctx.arc(s * 0.44, -s * 0.30, Math.max(0.5, s * 0.07), 0.1, Math.PI - 0.1);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // ---- Paws / Legs ----
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  if (!sitting) {
+    for (const [lx, swing] of [[-s * 0.40, -stride], [s * 0.24, stride]]) {
+      ctx.save();
+      ctx.translate(lx, -s * 0.30 - bob * 0.4);
+      ctx.rotate(swing * 0.38);
+      ctx.fillStyle = pawCol;
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.075, 0, s * 0.15, s * 0.34, s * 0.06);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ---- Sleek body ----
+  ctx.save();
+  ctx.translate(0, -bob);
+  ctx.fillStyle = bodyC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.ellipse(
+    sitting ? -s * 0.06 : -s * 0.04,
+    sitting ? -s * 0.40 : -s * 0.42,
+    Math.max(0.5, s * (sitting ? 0.42 : 0.60)),
+    Math.max(0.5, s * (sitting ? 0.38 : 0.28)),
+    sitting ? -0.35 : 0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+  ctx.stroke();
+
+  // Tabby stripes / Tuxedo bib / Calico spots
+  if (coatIdx === 0) {
+    ctx.strokeStyle = stripeC;
+    ctx.lineWidth = Math.max(0.9, s * 0.09);
+    for (const sxOff of [-s * 0.22, -s * 0.04, s * 0.14]) {
+      ctx.beginPath();
+      ctx.moveTo(sxOff, sitting ? -s * 0.66 : -s * 0.66);
+      ctx.lineTo(sxOff - s * 0.05, sitting ? -s * 0.44 : -s * 0.46);
+      ctx.stroke();
+    }
+  } else if (coatIdx === 1) {
+    ctx.fillStyle = bibC;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.24, sitting ? -s * 0.48 : -s * 0.40, Math.max(0.5, s * 0.18), Math.max(0.5, s * 0.20), 0.1, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = stripeC;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.20, -s * 0.50, Math.max(0.5, s * 0.20), Math.max(0.5, s * 0.13), -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = mixHex(bibCol, '#243448', tint);
+    ctx.beginPath();
+    ctx.ellipse(s * 0.10, -s * 0.54, Math.max(0.5, s * 0.16), Math.max(0.5, s * 0.12), 0.25, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Front legs
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+  if (sitting) {
+    for (const lx of [s * 0.10, s * 0.24]) {
+      ctx.fillStyle = pawCol;
+      ctx.beginPath();
+      ctx.roundRect(lx - s * 0.065, -s * 0.36, s * 0.13, s * 0.38, s * 0.06);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else {
+    for (const [lx, swing] of [[-s * 0.28, stride], [s * 0.34, -stride]]) {
+      ctx.save();
+      ctx.translate(lx, -s * 0.30);
+      ctx.rotate(swing * 0.44);
+      ctx.fillStyle = pawCol;
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.075, 0, s * 0.15, s * 0.34, s * 0.06);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ---- Perky feline head, pointed ears & dainty whiskers ----
+  const hx = sitting ? s * 0.22 : s * 0.48;
+  const hy = sitting ? -s * 0.82 : -s * 0.68;
+  ctx.fillStyle = bodyC;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw;
+
+  // Pointed triangular cat ears
+  for (const [ex, tipX] of [[-s * 0.14, -s * 0.22], [s * 0.08, s * 0.16]]) {
+    ctx.beginPath();
+    ctx.moveTo(hx + ex - s * 0.08, hy - s * 0.16);
+    ctx.lineTo(hx + tipX, hy - s * 0.46);
+    ctx.lineTo(hx + ex + s * 0.10, hy - s * 0.18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Round feline head
+  ctx.beginPath();
+  ctx.arc(hx, hy, Math.max(0.5, s * 0.28), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bright emerald/amber cat eye
+  ctx.fillStyle = coatIdx === 1 ? '#5ad47b' : '#e0a22d';
+  ctx.beginPath();
+  ctx.arc(hx + s * 0.12, hy - s * 0.03, Math.max(0.85, s * 0.075), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.arc(hx + s * 0.14, hy - s * 0.03, Math.max(0.45, s * 0.038), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny pink nose
+  ctx.fillStyle = '#f299a8';
+  ctx.beginPath();
+  ctx.arc(hx + s * 0.26, hy + s * 0.04, Math.max(0.55, s * 0.05), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp delicate whiskers
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(0.55, lw * 0.55);
+  ctx.beginPath();
+  ctx.moveTo(hx + s * 0.24, hy + s * 0.04);
+  ctx.lineTo(hx + s * 0.46, hy);
+  ctx.moveTo(hx + s * 0.24, hy + s * 0.08);
+  ctx.lineTo(hx + s * 0.45, hy + s * 0.12);
+  ctx.stroke();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Renders all creek/pond swimming waterfowl (ducks, ducklings & snowy geese) directly onto the water pass.
+ */
+export function renderWaterFauna(ctx, parcel, vp, pal, timeSec, night) {
+  const ducks = parcel.fauna?.ducks;
+  if (!ducks || !ducks.length) return;
+
+  for (const bird of ducks) {
+    const state = evaluateDuckState(parcel.creek, bird, timeSec);
+    const [sx, sy] = vp.projectGround(state.pos);
+    const vLen = Math.hypot(state.vel[0], state.vel[1]) || 1;
+    const ux = state.vel[0] / vLen;
+    const uy = state.vel[1] / vLen;
+    const screenDx = 0.866 * ux - 0.5 * uy;
+    const screenToward = 0.5 * ux + 0.866 * uy;
+    const facing = screenDx >= -0.02 ? 1 : -1;
+    const view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
+    if (bird.assetId === 'goose_white') {
+      drawGoose(ctx, sx, sy, vp.scale, pal, {
+        facing,
+        view,
+        variant: bird.variant,
+        timeSec,
+        phase: bird.phase,
+        night,
+        showWake: true,
+      });
+    } else {
+      drawDuck(ctx, sx, sy, vp.scale, pal, {
+        facing,
+        view,
+        variant: bird.variant,
+        ducklings: bird.ducklings || 0,
+        timeSec,
+        phase: bird.phase,
+        night,
+        showWake: true,
+      });
+    }
+  }
+}

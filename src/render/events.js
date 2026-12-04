@@ -1890,8 +1890,8 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
     if (lowPoly3D) {
       // Faceted crystal diamond bulb (Artazen Edged Low-Poly 3D!)
       const by = py + 2.4;
-      ctx.strokeStyle = pal.ink;
-      ctx.lineWidth = 0.85;
+      ctx.strokeStyle = 'rgba(34, 24, 28, 0.42)';
+      ctx.lineWidth = 0.6;
       ctx.beginPath();
       ctx.moveTo(px, by - br * 1.25);
       ctx.lineTo(px + br * 0.95, by);
@@ -1965,8 +1965,8 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
         ctx.closePath();
         ctx.fill();
         if (stroke) {
-          ctx.strokeStyle = pal.ink;
-          ctx.lineWidth = 0.9;
+          ctx.strokeStyle = 'rgba(36, 18, 24, 0.48)';
+          ctx.lineWidth = 0.65;
           ctx.stroke();
         }
       };
@@ -2023,9 +2023,9 @@ function drawLowPolyRosePlanter(ctx, sx, sy, unit, pal, timeSec = 0, phase = 0) 
   const k = Math.max(0.7, unit / 19);
   const sway = Math.sin(timeSec * 2.1 + phase) * 1.1 * k;
 
-  const poly = (pts, fill, lw = 0.95) => {
+  const poly = (pts, fill, lw = 0.65) => {
     ctx.fillStyle = fill;
-    ctx.strokeStyle = pal.ink;
+    ctx.strokeStyle = 'rgba(34, 26, 24, 0.44)';
     ctx.lineWidth = lw;
     ctx.beginPath();
     pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
@@ -2065,7 +2065,7 @@ function drawLowPolyRosePlanter(ctx, sx, sy, unit, pal, timeSec = 0, phase = 0) 
     const rx = sx + bx * k + sway * (Math.abs(by) / 22);
     const ry = sy + by * k;
     const r = br * k;
-    poly([[rx, ry - r], [rx + r * 0.9, ry - r * 0.25], [rx + r * 0.55, ry + r * 0.85], [rx - r * 0.55, ry + r * 0.85], [rx - r * 0.9, ry - r * 0.25]], mid, 0.8);
+    poly([[rx, ry - r], [rx + r * 0.9, ry - r * 0.25], [rx + r * 0.55, ry + r * 0.85], [rx - r * 0.55, ry + r * 0.85], [rx - r * 0.9, ry - r * 0.25]], mid, 0.55);
     ctx.fillStyle = hi;
     ctx.beginPath();
     ctx.moveTo(rx, ry - r);
@@ -2240,11 +2240,12 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
       const [dark, mid, hi] = roseCols[sp.variant % roseCols.length];
 
       if (lowPoly3D) {
-        // Faceted Low-Poly 3D Origami Meadow Roses (Artazen Edged!)
+        // Faceted Low-Poly 3D Origami Meadow Roses — delicate Artazen Edged hairlines matching the low-poly world!
         const leafLit = pal.snowy ? '#42805d' : '#2f7f45';
         const leafDk = pal.snowy ? '#2a573e' : '#1b542d';
-        ctx.strokeStyle = pal.ink;
-        ctx.lineWidth = Math.max(0.7, 0.78 * k);
+        const edgeHairline = Math.min(0.75, 0.5 + k * 0.08);
+        ctx.strokeStyle = 'rgba(28, 34, 28, 0.38)';
+        ctx.lineWidth = edgeHairline;
         // Angular emerald diamond leaves splayed beneath the blooms
         ctx.fillStyle = leafLit;
         ctx.beginPath();
@@ -2267,9 +2268,9 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
         ctx.stroke();
 
         const drawLowPolyRoseGem = (rx, ry, rad) => {
-          // Short upright emerald stem stub giving crisp 3D lift off the meadow!
+          // Delicate upright emerald stem stub giving crisp 3D lift off the meadow!
           ctx.strokeStyle = leafDk;
-          ctx.lineWidth = Math.max(1.0, 1.15 * k);
+          ctx.lineWidth = Math.min(1.1, 0.72 + k * 0.1);
           ctx.beginPath();
           ctx.moveTo(rx, ry + rad * 0.72);
           ctx.lineTo(rx, ry + rad * 1.25);
@@ -2282,8 +2283,6 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
             pts.push([rx + Math.cos(ang) * rad, ry + Math.sin(ang) * rad * 0.92]);
           }
           ctx.fillStyle = mid;
-          ctx.strokeStyle = dark;
-          ctx.lineWidth = Math.max(0.75, 0.85 * k);
           ctx.beginPath();
           pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
           ctx.closePath();
@@ -2301,7 +2300,7 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
 
           // Shaded lower-right facet triangle
           ctx.fillStyle = dark;
-          ctx.globalAlpha = 0.32;
+          ctx.globalAlpha = 0.26;
           ctx.beginPath();
           ctx.moveTo(rx, ry);
           ctx.lineTo(pts[1][0], pts[1][1]);
@@ -2311,8 +2310,9 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
           ctx.fill();
           ctx.globalAlpha = 1;
 
-          // Crisp outer outline + dark geometric inner diamond bud
-          ctx.strokeStyle = dark;
+          // Delicate Artazen Edged outer hairline + crisp inner diamond bud
+          ctx.strokeStyle = 'rgba(42, 18, 26, 0.42)';
+          ctx.lineWidth = edgeHairline;
           ctx.beginPath();
           pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
           ctx.closePath();
@@ -2320,10 +2320,10 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
 
           ctx.fillStyle = dark;
           ctx.beginPath();
-          ctx.moveTo(rx, ry - rad * 0.34);
-          ctx.lineTo(rx + rad * 0.34, ry);
-          ctx.lineTo(rx, ry + rad * 0.34);
-          ctx.lineTo(rx - rad * 0.34, ry);
+          ctx.moveTo(rx, ry - rad * 0.30);
+          ctx.lineTo(rx + rad * 0.30, ry);
+          ctx.lineTo(rx, ry + rad * 0.30);
+          ctx.lineTo(rx - rad * 0.30, ry);
           ctx.closePath();
           ctx.fill();
         };
@@ -2381,8 +2381,8 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowP
       if (lowPoly3D) {
         // Faceted 5-point origami sakura blossom + diamond drifted petals!
         ctx.fillStyle = col;
-        ctx.strokeStyle = 'rgba(120, 44, 72, 0.68)';
-        ctx.lineWidth = Math.max(0.65, 0.75 * k);
+        ctx.strokeStyle = 'rgba(110, 40, 66, 0.38)';
+        ctx.lineWidth = Math.min(0.7, 0.48 + k * 0.06);
         ctx.beginPath();
         for (let p = 0; p < 10; p++) {
           const ang = sp.rot + (p * Math.PI) / 5;

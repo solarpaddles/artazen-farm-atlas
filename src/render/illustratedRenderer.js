@@ -8,7 +8,7 @@ import {
   collectEventDrawables,
   renderEventAtmosphere,
   renderEventGroundScatter,
-} from './events.js?v=30';
+} from './events.js?v=31';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,

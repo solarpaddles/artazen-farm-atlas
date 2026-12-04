@@ -72,7 +72,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=9';
+} from './lowPolyWorld.js?v=10';
 
 /**
  * Clean Illustrated View orchestrator.

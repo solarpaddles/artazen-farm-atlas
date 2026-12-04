@@ -1516,6 +1516,260 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
 // =============================================================================
 const FARMER_BY_ID = new Map(ARTAZEN_FARMERS.map((f) => [f.id, f]));
 
+function shadeRgb(rgb, factor) {
+  return [
+    clampByte(rgb[0] * factor),
+    clampByte(rgb[1] * factor),
+    clampByte(rgb[2] * factor),
+  ];
+}
+
+function buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc) {
+  const hs = spec.hairStyle || '';
+  const sway = (idx) =>
+    walking
+      ? Math.cos(t * 2 - 0.9 + idx * 0.55) * 0.28
+      : Math.sin(timeSec * 2.0 + idx * 0.7) * 0.07;
+
+  // Cute sculpted 3D ears tucked cleanly along jawline (z_inner = 4.62 > 4.60 skull -> zero z-fighting!)
+  const pushEars = () => {
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(0.65, 3.75, side * 4.94)), 1.05, 1.55, 0.64, skin);
+    }
+  };
+
+  // Sculpted gold eyeglasses frames for farmers with spec.glasses (Corro, Sage)
+  if (spec.glasses) {
+    const gl = hexToRgb(spec.glasses);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(4.68, 5.85, side * 2.1)), 0.32, 0.32, 2.55, gl, { depthBias: 2.9 });
+      pushBox(faces, matMul(head, matT(4.68, 3.75, side * 2.1)), 0.32, 0.32, 2.55, gl, { depthBias: 2.9 });
+      pushBox(faces, matMul(head, matT(4.68, 4.8, side * 3.25)), 0.32, 2.25, 0.32, gl, { depthBias: 2.9 });
+      pushBox(faces, matMul(head, matT(4.68, 4.8, side * 0.95)), 0.32, 2.25, 0.32, gl, { depthBias: 2.9 });
+      pushBox(faces, matMul(head, matT(2.6, 5.4, side * 4.8)), 3.6, 0.28, 0.28, gl, { depthBias: 2.4 });
+    }
+    pushBox(faces, matMul(head, matT(4.7, 5.05, 0)), 0.32, 0.32, 1.75, gl, { depthBias: 2.9 });
+  }
+
+  // --- Signature Sculpted Low-Poly 3D Hair + Side Hair + Hat per Farmer ---
+  if (hs === 'long_pink_cap') {
+    // June Berry: Long flowing pink hair framing BOTH sides + flowing back waves + bangs + slate cap!
+    pushBox(faces, matMul(head, matT(-5.05, 4.5, 0)), 1.6, 7.6, 10.6, hair);
+    for (let i = -1; i <= 1; i++) {
+      const col = i === 0 ? hair : hairLight;
+      pushBox(faces, matMul(head, matT(-5.15, 0.2 + sway(i + 2), i * 3.2)), 1.7, 5.2, 3.5, col, { botX: 0.86, botZ: 0.9 });
+    }
+    for (const side of [-1, 1]) {
+      // Full upper side curtain wrapping from cheek back to back-hair corner (z_inner = 4.65 > 4.60)
+      pushBox(faces, matMul(head, matT(-1.1, 5.0, side * 5.2)), 6.8, 6.2, 1.1, hair);
+      // Soft cheek-framing front lock
+      pushBox(faces, matMul(head, matT(1.85, 2.7 + sway(side + 4) * 0.6, side * 5.1)), 2.2, 4.9, 0.9, hairLight, { botX: 0.82 });
+      // Flowing lower pink lock past jawline & shoulder
+      pushBox(faces, matMul(head, matT(-2.1, 0.3 + sway(side + 6), side * 5.32)), 4.6, 5.4, 1.3, side > 0 ? hair : hairLight, { botX: 0.85, botZ: 0.86 });
+      // Soft pink parted bangs peeking beneath cap
+      pushBox(faces, matMul(head, matMul(matT(4.3, 7.35, side * 2.15), matRX(side * 0.14))), 0.95, 1.6, 3.85, hairLight, { depthBias: 1.5 });
+    }
+    // Slate field cap cleanly capping skull top
+    pushBox(faces, matMul(head, matT(-0.25, 9.25, 0)), 9.6, 2.9, 10.0, hat, { topX: 0.86, topZ: 0.86, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(5.35, 8.05, 0)), 2.9, 0.8, 7.8, hatAcc, { depthBias: 1.1 });
+  } else if (hs === 'long_curls_cap') {
+    // Wren Fields: Lush cascading dark-chestnut curls framing BOTH sides & back + deep teal cap!
+    pushBox(faces, matMul(head, matT(-5.0, 4.7, 0)), 1.5, 7.4, 10.4, hairDark);
+    const backCurls = [
+      [-5.3, 5.4, -3.2, 2.1, 3.8, 3.2, hair, 0],
+      [-5.4, 5.3,  0.0, 2.2, 4.0, 3.6, hairLight, 1],
+      [-5.3, 5.4,  3.2, 2.1, 3.8, 3.2, hair, 2],
+      [-5.2, 1.6, -3.4, 2.3, 4.2, 3.4, hairLight, 3],
+      [-5.5, 1.5,  0.0, 2.3, 4.4, 3.8, hair, 4],
+      [-5.2, 1.6,  3.4, 2.3, 4.2, 3.4, hairLight, 5],
+    ];
+    for (const [cx, cy, cz, cw, ch, cd, col, idx] of backCurls) {
+      pushBox(faces, matMul(head, matT(cx, cy + sway(idx), cz)), cw, ch, cd, col, { botX: 0.88, botZ: 0.88 });
+    }
+    for (const side of [-1, 1]) {
+      // Sculpted tiered curly locks tumbling down BOTH sides (z_inner >= 4.65)
+      pushBox(faces, matMul(head, matT(-1.2, 5.6, side * 5.25)), 6.6, 4.6, 1.2, hair);
+      pushBox(faces, matMul(head, matT(1.5, 3.6 + sway(side + 7) * 0.7, side * 5.22)), 2.6, 3.6, 1.15, hairLight, { botX: 0.86 });
+      pushBox(faces, matMul(head, matT(-1.5, 2.4 + sway(side + 9), side * 5.4)), 3.6, 4.0, 1.45, hair, { botX: 0.88, botZ: 0.88 });
+      pushBox(faces, matMul(head, matT(-3.1, 0.3 + sway(side + 11), side * 5.35)), 3.2, 3.8, 1.35, hairLight, { botX: 0.84, botZ: 0.86 });
+    }
+    // Side-swept curly forehead bangs
+    pushBox(faces, matMul(head, matMul(matT(4.32, 7.35, -1.6), matRX(-0.18))), 1.05, 1.75, 4.6, hairLight, { depthBias: 1.5 });
+    pushBox(faces, matMul(head, matMul(matT(4.32, 7.45, 2.6), matRX(0.16))), 0.95, 1.45, 2.8, hair, { depthBias: 1.5 });
+    // Deep teal field cap
+    pushBox(faces, matMul(head, matT(-0.25, 9.25, 0)), 9.6, 2.9, 10.0, hat, { topX: 0.86, topZ: 0.86, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(5.35, 8.05, 0)), 2.9, 0.8, 7.8, hatAcc, { depthBias: 1.1 });
+  } else if (hs === 'newsboy_curls') {
+    // Milo Meadows: Fluffy ginger curls framing BOTH temples & back + peeking ears + cream newsboy cap!
+    pushEars();
+    pushBox(faces, matMul(head, matT(-5.0, 4.8, 0)), 1.5, 7.0, 10.2, hair);
+    for (let i = -1; i <= 1; i++) {
+      pushBox(faces, matMul(head, matT(-5.25, 2.8 + sway(i + 2) * 0.7, i * 3.1)), 1.9, 3.6, 3.2, i === 0 ? hairLight : hair, { botX: 0.88, botZ: 0.88 });
+    }
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.7, 6.4, side * 5.2)), 7.2, 3.2, 1.1, hair);
+      pushBox(faces, matMul(head, matT(1.85, 5.1, side * 5.12)), 2.0, 2.2, 0.95, hairLight);
+      pushBox(faces, matMul(head, matT(-2.5, 3.6 + sway(side + 5) * 0.6, side * 5.28)), 3.8, 3.8, 1.25, hairLight, { botX: 0.88 });
+      pushBox(faces, matMul(head, matT(4.32, 7.25, side * 2.0)), 1.05, 1.55, 3.3, side < 0 ? hairLight : hair, { depthBias: 1.5 });
+    }
+    // Plump cream newsboy cap + top button + short visor
+    pushBox(faces, matMul(head, matT(-0.3, 9.45, 0)), 10.2, 3.0, 10.6, hat, { topX: 0.92, topZ: 0.92, botX: 0.92, botZ: 0.92, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(-0.3, 11.1, 0)), 1.2, 0.7, 1.2, hatAcc, { depthBias: 1.2 });
+    pushBox(faces, matMul(head, matT(5.1, 8.0, 0)), 2.6, 0.8, 7.6, hatAcc, { depthBias: 1.1 });
+  } else if (hs === 'flatcap_curls') {
+    // Corro Creamer: Dark espresso curls hugging BOTH sides & nape + peeking ears + ochre flatcap + gold glasses!
+    pushEars();
+    pushBox(faces, matMul(head, matT(-5.0, 4.8, 0)), 1.5, 7.0, 10.2, hair);
+    for (let i = -1; i <= 1; i++) {
+      pushBox(faces, matMul(head, matT(-5.2, 2.7 + sway(i + 2) * 0.5, i * 3.1)), 1.8, 3.4, 3.1, i === 0 ? hairLight : hairDark);
+    }
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.8, 6.3, side * 5.18)), 7.0, 3.2, 1.05, hair);
+      pushBox(faces, matMul(head, matT(1.9, 4.6, side * 5.06)), 1.7, 2.6, 0.82, hairDark);
+      pushBox(faces, matMul(head, matT(-2.4, 3.7, side * 5.24)), 3.6, 3.5, 1.18, hairLight);
+      pushBox(faces, matMul(head, matT(4.3, 7.35, side * 2.1)), 0.95, 1.35, 3.2, hairLight, { depthBias: 1.5 });
+    }
+    // Sleek golden ochre flatcap angled gently forward
+    const capM = matMul(head, matMul(matT(0.15, 9.2, 0), matRZ(-0.08)));
+    pushBox(faces, capM, 10.0, 2.4, 10.2, hat, { topX: 0.9, topZ: 0.88, depthBias: 1.0 });
+    pushBox(faces, matMul(capM, matT(5.0, -0.9, 0)), 2.6, 0.75, 7.6, hatAcc, { depthBias: 1.1 });
+  } else if (hs === 'sunhat_veil_curls') {
+    // Sunny Vale: Rich espresso & ivory-streaked cascading curls on BOTH sides & back + wide straw sunhat + ribbon!
+    pushBox(faces, matMul(head, matT(-5.05, 4.9, 0)), 1.6, 7.9, 10.4, hair);
+    for (let i = -1; i <= 1; i++) {
+      pushBox(faces, matMul(head, matT(-5.35, 1.8 + sway(i + 3), i * 3.2)), 2.2, 4.4, 3.4, i === 0 ? hairLight : hair, { botX: 0.88, botZ: 0.88 });
+    }
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-1.1, 5.75, side * 5.25)), 6.6, 5.5, 1.2, hair);
+      pushBox(faces, matMul(head, matT(1.55, 3.6 + sway(side + 4) * 0.6, side * 5.22)), 2.4, 4.0, 1.12, side < 0 ? hairLight : hair, { botX: 0.86 });
+      pushBox(faces, matMul(head, matT(-1.7, 2.0 + sway(side + 7), side * 5.38)), 4.2, 4.4, 1.4, side > 0 ? hairLight : hair, { botX: 0.88, botZ: 0.88 });
+      pushBox(faces, matMul(head, matT(4.3, 7.35, side * 2.15)), 0.95, 1.55, 3.6, side < 0 ? hairLight : hair, { depthBias: 1.5 });
+    }
+    // Wide straw sunhat + cream ribbon band + fluttering veil ribbon at back
+    pushBox(faces, matMul(head, matT(0, 8.65, 0)), 13.8, 1.1, 14.0, hat, { depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(0, 10.45, 0)), 8.6, 2.8, 8.8, hat, { topX: 0.84, topZ: 0.84, depthBias: 1.1 });
+    pushBox(faces, matMul(head, matT(0, 9.35, 0)), 8.9, 0.85, 9.1, hatAcc, { depthBias: 1.2 });
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matMul(matT(-5.3, 7.9, side * 1.4), matRZ(0.35 + sway(side) * 0.25))), 3.0, 0.7, 1.35, hatAcc);
+    }
+  } else if (hs === 'silver_bob_sunhat') {
+    // Bea Honeywell: Sculpted silvery-white wavy bob curving cleanly down BOTH cheeks & back + honey-gold sunhat!
+    pushBox(faces, matMul(head, matT(-5.0, 4.9, 0)), 1.55, 7.6, 10.4, hair, { botZ: 1.04 });
+    pushBox(faces, matMul(head, matT(-5.1, 1.7, 0)), 1.7, 2.5, 10.6, hairLight, { botX: 0.86, botZ: 0.96 });
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.9, 5.05, side * 5.22)), 7.2, 7.1, 1.15, hair, { botZ: 1.08 });
+      pushBox(faces, matMul(head, matT(1.9, 3.0, side * 5.14)), 2.2, 4.2, 0.98, hairLight, { botX: 0.84 });
+      pushBox(faces, matMul(head, matMul(matT(4.3, 7.35, side * 2.15), matRX(side * 0.14))), 0.95, 1.55, 3.6, hairLight, { depthBias: 1.5 });
+    }
+    // Honey-gold wide sunhat + cream ribbon
+    pushBox(faces, matMul(head, matT(0, 8.65, 0)), 13.8, 1.1, 14.0, hat, { depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(0, 10.45, 0)), 8.6, 2.8, 8.8, hat, { topX: 0.84, topZ: 0.84, depthBias: 1.1 });
+    pushBox(faces, matMul(head, matT(0, 9.35, 0)), 8.9, 0.85, 9.1, hatAcc, { depthBias: 1.2 });
+  } else if (hs === 'curly_undercut') {
+    // Rowan Appleby: NO HAT! Fluffy sculpted dark-brown curly crown + tapered undercut sides & sideburns + peeking ears!
+    pushEars();
+    pushBox(faces, matMul(head, matT(-4.9, 5.2, 0)), 1.3, 6.4, 9.8, hairDark);
+    pushBox(faces, matMul(head, matT(-0.2, 9.4, 0)), 9.2, 2.6, 9.8, hair, { topX: 0.9, topZ: 0.92, depthBias: 1.0 });
+    const crownCurls = [
+      [ 1.8, 10.7, -2.0, 3.4, 2.0, 3.4, hairLight],
+      [ 2.1, 10.9,  1.6, 3.6, 2.2, 3.6, hair],
+      [-1.4, 10.8, -2.2, 3.6, 2.1, 3.5, hair],
+      [-1.2, 10.9,  1.8, 3.8, 2.2, 3.6, hairLight],
+      [-3.8,  9.2,  0.0, 3.0, 2.6, 7.6, hair],
+    ];
+    for (const [cx, cy, cz, cw, ch, cd, col] of crownCurls) {
+      pushBox(faces, matMul(head, matT(cx, cy, cz)), cw, ch, cd, col, { topX: 0.86, topZ: 0.86, depthBias: 1.1 });
+    }
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.8, 6.4, side * 5.08)), 7.2, 3.8, 0.86, hairDark);
+      pushBox(faces, matMul(head, matT(1.9, 4.3, side * 5.0)), 1.6, 2.6, 0.72, hair);
+      pushBox(faces, matMul(head, matT(0.4, 8.3, side * 5.22)), 6.2, 2.1, 1.12, side > 0 ? hairLight : hair);
+    }
+    pushBox(faces, matMul(head, matT(4.35, 8.05, -2.1)), 1.15, 1.75, 3.2, hairLight, { depthBias: 1.5 });
+    pushBox(faces, matMul(head, matT(4.42, 8.2, 0.6)), 1.25, 1.9, 3.0, hair, { depthBias: 1.5 });
+    pushBox(faces, matMul(head, matT(4.35, 7.95, 2.9)), 1.1, 1.6, 2.4, hairLight, { depthBias: 1.5 });
+  } else if (hs === 'salt_pepper_locs') {
+    // Sage Bell: NO HAT! Iconic cascading salt-and-pepper locs framing BOTH sides & back + purple headband + gold glasses!
+    pushBox(faces, matMul(head, matT(-0.2, 9.3, 0)), 9.2, 2.4, 9.8, hair, { topX: 0.88, topZ: 0.9, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matMul(matT(1.1, 9.0, 0), matRZ(0.18))), 2.2, 2.3, 10.6, hatAcc, { depthBias: 1.3 });
+    for (let i = -2; i <= 2; i++) {
+      const col = Math.abs(i) % 2 === 1 ? hairLight : hair;
+      pushBox(faces, matMul(head, matT(-5.15, 4.8, i * 2.05)), 1.7, 7.2, 1.85, col);
+      pushBox(faces, matMul(head, matT(-5.25, 0.1 + sway(i + 3), i * 2.05)), 1.8, 4.8, 1.75, i === 0 ? hairLight : col, { botX: 0.84, botZ: 0.84 });
+    }
+    const sideXs = [1.8, -0.6, -3.0];
+    for (const side of [-1, 1]) {
+      for (let li = 0; li < sideXs.length; li++) {
+        const col = (li + (side > 0 ? 1 : 0)) % 2 === 0 ? hair : hairLight;
+        const sw = sway(li * 2 + (side > 0 ? 1 : 0));
+        pushBox(faces, matMul(head, matT(sideXs[li], 5.1, side * 5.25)), 2.0, 6.2, 1.2, col);
+        pushBox(faces, matMul(head, matT(sideXs[li] - 0.15, 0.5 + sw, side * 5.3)), 1.9, 4.5, 1.2, li === 0 ? hairLight : col, { botX: 0.84, botZ: 0.84 });
+      }
+      pushBox(faces, matMul(head, matT(4.3, 7.65, side * 2.5)), 0.9, 1.5, 2.8, side < 0 ? hairLight : hair, { depthBias: 1.5 });
+    }
+  } else if (hs === 'pixie_white_streak') {
+    // Tess Maker: NO HAT! Sleek jet-black pixie hugging crown, BOTH sides & nape + iconic ivory-white side-swept streak!
+    pushEars();
+    pushBox(faces, matMul(head, matT(-0.2, 9.3, 0)), 9.2, 2.4, 9.8, hair, { topX: 0.88, topZ: 0.9, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(-4.95, 5.2, 0)), 1.45, 6.8, 10.0, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.8, 6.0, side * 5.15)), 7.2, 4.8, 1.0, hair);
+      pushBox(faces, matMul(head, matT(-2.5, 3.0, side * 5.12)), 3.2, 3.2, 0.95, hair);
+      pushBox(faces, matMul(head, matT(1.85, 5.1, side * 5.06)), 1.8, 2.2, 0.82, hair);
+    }
+    // Iconic crisp ivory-white streak sweeping seamlessly from forehead back along left temple (-Z)!
+    pushBox(faces, matMul(head, matMul(matT(4.34, 7.75, -1.95), matRX(-0.2))), 1.0, 1.75, 4.0, hairLight, { depthBias: 1.6 });
+    pushBox(faces, matMul(head, matMul(matT(4.3, 7.85, 2.3), matRX(0.18))), 0.95, 1.55, 3.6, hair, { depthBias: 1.5 });
+    pushBox(faces, matMul(head, matT(1.9, 8.35, -5.18)), 3.6, 1.55, 0.88, hairLight, { depthBias: 1.2 });
+    pushBox(faces, matMul(head, matT(2.15, 6.2, -5.14)), 2.0, 2.5, 0.86, hairLight, { depthBias: 1.2 });
+  } else if (hs === 'high_bun_ribbon') {
+    // Clover Reed: NO HAT! Smooth auburn hair wrapping crown & BOTH sides + cheek tendrils + high bun + mint-teal ribbon bow!
+    pushEars();
+    pushBox(faces, matMul(head, matT(-0.2, 9.25, 0)), 9.2, 2.3, 9.8, hair, { topX: 0.88, topZ: 0.9, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(-4.95, 5.2, 0)), 1.45, 6.8, 10.0, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.9, 5.9, side * 5.15)), 7.0, 4.8, 1.0, hair);
+      pushBox(faces, matMul(head, matT(-2.4, 3.0, side * 5.12)), 3.2, 3.0, 0.95, hairDark);
+      pushBox(faces, matMul(head, matT(2.0, 3.5 + sway(side + 3) * 0.5, side * 5.08)), 1.55, 4.2, 0.86, hairLight, { botX: 0.8 });
+      pushBox(faces, matMul(head, matMul(matT(4.3, 7.7, side * 2.15), matRX(side * 0.16))), 0.95, 1.65, 3.8, hairLight, { depthBias: 1.5 });
+    }
+    // Plump sculpted high top bun + prominent mint-teal ribbon wrap & cute twin bow loops!
+    pushBox(faces, matMul(head, matT(-1.3, 11.85, 0)), 4.9, 3.5, 5.1, hair, { topX: 0.84, topZ: 0.84, botX: 0.86, botZ: 0.86, depthBias: 1.1 });
+    pushBox(faces, matMul(head, matT(-1.1, 13.1, 0)), 3.4, 1.2, 3.6, hairLight, { topX: 0.8, topZ: 0.8, depthBias: 1.2 });
+    pushBox(faces, matMul(head, matT(-1.3, 10.6, 0)), 5.35, 1.15, 5.55, hat, { depthBias: 1.3 });
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matMul(matT(1.3, 10.95, side * 1.55), matRY(side * 0.32))), 1.35, 1.55, 2.4, hat, { depthBias: 1.5 });
+      pushBox(faces, matMul(head, matMul(matT(-3.9, 9.7, side * 1.15), matRZ(0.38 + sway(side) * 0.2))), 2.8, 0.75, 1.15, hatAcc, { depthBias: 1.2 });
+    }
+  } else if (hs === 'twin_braids') {
+    // Poppy Lane: NO HAT! Warm copper-ginger parted hair on BOTH sides + iconic segmented twin braids + red ribbons!
+    const ribbon = hexToRgb(spec.neckerchief || '#ae3422');
+    pushBox(faces, matMul(head, matT(-0.2, 9.25, 0)), 9.2, 2.3, 9.8, hair, { topX: 0.88, topZ: 0.9, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(-0.2, 10.4, 0)), 8.2, 0.7, 1.4, hairLight, { depthBias: 1.1 });
+    pushBox(faces, matMul(head, matT(-4.95, 5.1, 0)), 1.45, 7.0, 10.0, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.9, 5.8, side * 5.18)), 7.0, 5.2, 1.05, hair);
+      pushBox(faces, matMul(head, matMul(matT(4.3, 7.65, side * 2.15), matRX(side * 0.16))), 0.95, 1.65, 3.8, hairLight, { depthBias: 1.5 });
+      const bSwing = walking ? Math.cos(t + side * 0.6) * 0.16 : Math.sin(timeSec * 2.0 + side) * 0.04;
+      const braidPivot = matMul(head, matMul(matT(-1.0, 3.6, side * 5.35), matRZ(bSwing)));
+      pushBox(faces, matMul(braidPivot, matT(0, -0.7, 0)), 2.2, 2.2, 1.65, hairLight, { botX: 0.86, botZ: 0.88 });
+      pushBox(faces, matMul(braidPivot, matT(0.1, -2.7, 0)), 2.05, 2.2, 1.55, hair, { botX: 0.86, botZ: 0.88 });
+      pushBox(faces, matMul(braidPivot, matT(0.2, -4.6, 0)), 1.9, 2.1, 1.45, hairLight, { botX: 0.84, botZ: 0.86 });
+      pushBox(faces, matMul(braidPivot, matT(0.25, -5.8, 0)), 1.55, 0.85, 1.75, ribbon);
+      pushBox(faces, matMul(braidPivot, matT(0.3, -6.9, 0)), 1.4, 1.6, 1.25, hair, { botX: 0.55, botZ: 0.55 });
+    }
+  } else {
+    // Fallback for any custom farmer: tidy side hair + back hair + classic farm hat
+    pushEars();
+    pushBox(faces, matMul(head, matT(-5.0, 4.6, 0)), 1.5, 7.2, 10.0, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-1.0, 5.4, side * 5.15)), 6.6, 5.0, 1.0, hair);
+    }
+    pushBox(faces, matMul(head, matT(-0.2, 9.1, 0)), 9.4, 3.0, 9.8, hat, { topX: 0.8, topZ: 0.82, depthBias: 1.0 });
+    pushBox(faces, matMul(head, matT(0, 7.8, 0)), 9.7, 1.0, 10.0, hatAcc, { depthBias: 1.1 });
+  }
+}
+
 export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts = {}) {
   const { lighting = 'day', timeSec = 0 } = opts;
   const headingRad =
@@ -1539,10 +1793,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     });
   }
 
-  // Every other Artazen farmer gets a crisp Low-Poly 3D Artazen Edged rig with their exact official palette & hat!
+  // Every other Artazen farmer gets a crisp Low-Poly 3D Artazen Edged rig with their exact official palette, signature hair & hat!
   const spec = FARMER_BY_ID.get(farmerObj.assetId) || ARTAZEN_FARMERS[1];
   const skin = hexToRgb(spec.skin);
   const hair = hexToRgb(spec.hair);
+  const hairLight = hexToRgb(spec.hairLight || spec.hair);
+  const hairDark = shadeRgb(hair, 0.76);
   const hat = hexToRgb(spec.hatColor || '#c89b48');
   const hatAcc = hexToRgb(spec.hatAccent || '#8b6830');
   const shirt = hexToRgb(spec.shirt || '#ece2cc');
@@ -1579,33 +1835,27 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   for (const side of [-1, 1]) {
     pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
   }
+  // Signature neckerchief around collar (e.g. Poppy Lane)
+  if (spec.neckerchief) {
+    const nk = hexToRgb(spec.neckerchief);
+    pushBox(faces, matMul(torso, matT(0.4, 5.55, 0)), 4.4, 1.05, 5.0, nk, { depthBias: 0.9 });
+    pushBox(faces, matMul(torso, matT(2.85, 4.4, 0)), 0.85, 1.8, 2.3, nk, { botZ: 0.35, depthBias: 1.1 });
+  }
 
   // Head counter-rotates torso twist so gaze stays steady (zero dizzy left/right shake!)
-  // Eyes, catchlights, cheeks & nose use `depthBias` so BOTH eyes stay crisp at every 3/4 diagonal angle!
+  // Eyes, catchlights, eyebrows, cheeks & nose use `depthBias` so BOTH eyes stay crisp at every 3/4 diagonal angle!
   const head = matMul(torso, matMul(matT(0.15, 6.2 + headBob, 0), matRY(-shTwist * 0.85)));
-  pushBox(faces, matMul(head, matT(0, 4.7, 0)), 8.4, 9.0, 9.2, skin, { topX: 0.92, topZ: 0.92 });
+  pushBox(faces, matMul(head, matT(0, 4.6, 0)), 8.4, 8.8, 9.2, skin, { topX: 0.92, topZ: 0.92 });
   pushBox(faces, matMul(head, matT(4.45, 3.8, 0)), 0.75, 1.05, 1.2, skin, { depthBias: 1.8 });
   for (const side of [-1, 1]) {
     pushBox(faces, matMul(head, matT(4.32, 3.0, side * 3.0)), 0.55, 1.3, 1.7, cheek, { depthBias: 2.0 });
     pushBox(faces, matMul(head, matT(4.38, 4.8, side * 2.1)), 0.55, 1.9, 1.7, darkEye, { depthBias: 2.2 });
     pushBox(faces, matMul(head, matT(4.62, 5.2, side * 1.8)), 0.3, 0.65, 0.6, white, { depthBias: 2.6 });
+    pushBox(faces, matMul(head, matMul(matT(4.35, 6.25, side * 2.1), matRX(side * -0.08))), 0.45, 0.48, 1.85, hairDark, { depthBias: 2.2 });
   }
-  // Back hair cleanly behind skull (`x <= -4.2`) so skin never flashes through hair while turning!
-  pushBox(faces, matMul(head, matT(-4.85, 4.4, 0)), 1.5, 7.2, 9.6, hair);
 
-  // Distinctive hat per farmer style!
-  const hs = spec.hairStyle || '';
-  if (hs.includes('sunhat') || hs.includes('straw') || hs.includes('brim')) {
-    pushBox(faces, matMul(head, matT(0, 8.2, 0)), 13.4, 1.1, 13.6, hat);
-    pushBox(faces, matMul(head, matT(0, 10.0, 0)), 8.2, 2.8, 8.4, hat, { topX: 0.85, topZ: 0.85 });
-    pushBox(faces, matMul(head, matT(0, 8.9, 0)), 8.5, 0.8, 8.7, hatAcc);
-  } else if (hs.includes('flatcap') || hs.includes('newsboy') || hs.includes('cap')) {
-    pushBox(faces, matMul(head, matT(-0.3, 8.6, 0)), 9.6, 2.6, 9.8, hat, { topX: 0.86, topZ: 0.86 });
-    pushBox(faces, matMul(head, matT(5.2, 7.6, 0)), 2.8, 0.8, 7.4, hatAcc);
-  } else {
-    pushBox(faces, matMul(head, matT(-0.2, 8.5, 0)), 9.2, 3.2, 9.6, hat, { topX: 0.78, topZ: 0.8 });
-    pushBox(faces, matMul(head, matT(0, 7.2, 0)), 9.5, 1.0, 9.8, hatAcc);
-  }
+  // Sculpted character-specific Low-Poly 3D hair (with full side hair, curls, braids, bun, locs, streaks!) & hat!
+  buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc);
 
   // Arms (+ dusk lantern at Moonlit!)
   let flameCam = null;

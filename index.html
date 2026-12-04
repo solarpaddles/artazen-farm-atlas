@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=33" />
+  <link rel="stylesheet" href="css/atlas.css?v=34" />
 </head>
 <body>
   <header class="topbar">
@@ -17,36 +17,60 @@
     </div>
 
     <div class="controls">
-      <form id="seed-form" class="control-group">
-        <label for="seed-input" class="sr-only">Farm seed</label>
-        <input id="seed-input" type="text" maxlength="24" value="WILLOW-07" spellcheck="false" autocomplete="off" aria-label="Farm seed" />
-        <button type="submit" id="btn-load" class="btn btn-primary">Load</button>
-        <button type="button" id="btn-new" class="btn">New farm</button>
-      </form>
-
-      <div class="control-group segmented" role="group" aria-label="Lighting">
-        <button type="button" id="btn-day" class="seg is-active">Day</button>
-        <button type="button" id="btn-golden" class="seg">Golden</button>
-        <button type="button" id="btn-moonlit" class="seg">Moonlit</button>
+      <div class="control-group">
+        <div class="dropdown-wrap">
+          <button type="button" id="btn-farms-menu" class="btn" aria-haspopup="menu" aria-expanded="false">Farms ▾</button>
+          <div id="farms-menu" class="dropdown-menu farms-menu" role="menu" hidden>
+            <div class="menu-section-label">Showcase Farms</div>
+            <div class="farms-grid" aria-label="Showcase parcel layouts">
+              <button type="button" class="chip" data-seed="WILLOW-07"><strong>WILLOW-07</strong><span>Orchard</span></button>
+              <button type="button" class="chip" data-seed="CLOVER-19"><strong>CLOVER-19</strong><span>Vegetables</span></button>
+              <button type="button" class="chip" data-seed="POPPY-08"><strong>POPPY-08</strong><span>Flowers</span></button>
+              <button type="button" class="chip" data-seed="VERDANT-64"><strong>VERDANT-64</strong><span>Vineyard</span></button>
+              <button type="button" class="chip" data-seed="MOREL-52"><strong>MOREL-52</strong><span>Mushrooms</span></button>
+              <button type="button" class="chip" data-seed="DAISY-88"><strong>DAISY-88</strong><span>Dairy</span></button>
+              <button type="button" class="chip" data-seed="HARVEST-95"><strong>HARVEST-95</strong><span>Pumpkins</span></button>
+              <button type="button" class="chip" data-seed="LILY-44"><strong>LILY-44</strong><span>Pond</span></button>
+              <button type="button" class="chip" data-seed="CEDAR-14"><strong>CEDAR-14</strong><span>East Bank</span></button>
+            </div>
+            <div class="menu-divider"></div>
+            <form id="seed-form" class="menu-seed-form">
+              <label for="seed-input" class="sr-only">Farm seed</label>
+              <input id="seed-input" type="text" maxlength="24" value="WILLOW-07" spellcheck="false" autocomplete="off" aria-label="Farm seed" placeholder="Enter seed…" />
+              <button type="submit" id="btn-load" class="btn btn-sm btn-primary">Load</button>
+            </form>
+            <div class="menu-foot-status">
+              <span id="validation-pill" class="pill pill-ok">Placement OK</span>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm">New Farm</button>
       </div>
+
+      <div class="control-group segmented" role="group" aria-label="World style">
+        <button type="button" id="btn-style-classic" class="seg is-active" aria-pressed="true" title="Hand-illustrated storybook style">Classic</button>
+        <button type="button" id="btn-lowpoly-3d" class="seg" aria-pressed="false" title="Low-Poly 3D diorama style">Low-Poly</button>
+      </div>
+
+      <button type="button" id="btn-pixel-art" class="btn btn-toggle" aria-pressed="false" title="Toggle crisp 16-bit Pixel filter on top of Classic or Low-Poly">Pixel</button>
 
       <div class="control-group">
-        <button type="button" id="btn-pixel-art" class="btn btn-toggle" aria-pressed="false" title="Toggle crisp Pixel Art style across the farm & workbench">Pixel Art</button>
-        <button type="button" id="btn-lowpoly-3d" class="btn btn-toggle" aria-pressed="false" title="Toggle Low-Poly 3D (Artazen Edged) diorama style across the entire farm">Low-Poly 3D</button>
-      </div>
-
-      <div class="control-group segmented" role="group" aria-label="View mode">
-        <button type="button" id="btn-view-illustrated" class="seg is-active">Illustrated</button>
-        <button type="button" id="btn-view-split" class="seg">Split</button>
-        <button type="button" id="btn-view-plan" class="seg">Plan</button>
-        <button type="button" id="btn-view-workbench" class="seg">Workbench</button>
-      </div>
-
-      <div class="control-group">
-        <button type="button" id="btn-traits" class="btn btn-toggle is-active" aria-pressed="true" title="Toggle Atlas Traits collector plaque">Traits</button>
         <div class="export-wrap">
-          <button type="button" id="btn-export-menu" class="btn btn-accent-outline" aria-haspopup="menu" aria-expanded="false">Export 4K ▾</button>
+          <button type="button" id="btn-export-menu" class="btn btn-accent-outline" aria-haspopup="menu" aria-expanded="false">More ▾</button>
           <div id="export-menu" class="export-menu" role="menu" hidden>
+            <div class="menu-section-label">View Mode</div>
+            <div class="menu-view-seg segmented" role="group" aria-label="View mode">
+              <button type="button" id="btn-view-illustrated" class="seg is-active">Farm</button>
+              <button type="button" id="btn-view-split" class="seg">Split</button>
+              <button type="button" id="btn-view-plan" class="seg">Plan</button>
+              <button type="button" id="btn-view-workbench" class="seg">Workbench</button>
+            </div>
+            <button type="button" class="menu-item" id="btn-traits" role="menuitem" aria-pressed="false">
+              <span class="menu-title">Farm Info Card</span>
+              <span class="menu-sub">Toggle Atlas Traits plaque on screen</span>
+            </button>
+            <div class="menu-divider"></div>
+            <div class="menu-section-label">Export &amp; Share</div>
             <button type="button" class="menu-item" id="btn-export-clean" role="menuitem">
               <span class="menu-title">4K Clean Art</span>
               <span class="menu-sub">3840 × 2160 borderless PNG</span>
@@ -66,7 +90,7 @@
             <div class="menu-divider"></div>
             <button type="button" class="menu-item" id="btn-copy-link" role="menuitem">
               <span class="menu-title">Copy Share Link</span>
-              <span class="menu-sub">Current seed, lighting &amp; view</span>
+              <span class="menu-sub">Current farm, style &amp; atmosphere</span>
             </button>
           </div>
         </div>
@@ -74,43 +98,11 @@
     </div>
   </header>
 
-  <nav class="fixture-bar" aria-label="Showcase parcel layouts">
-    <span class="fixture-label">Showcase:</span>
-    <button type="button" class="chip" data-seed="WILLOW-07">WILLOW-07 · Orchard</button>
-    <button type="button" class="chip" data-seed="CLOVER-19">CLOVER-19 · Vegetables</button>
-    <button type="button" class="chip" data-seed="POPPY-08">POPPY-08 · Flowers</button>
-    <button type="button" class="chip" data-seed="VERDANT-64">VERDANT-64 · Vineyard</button>
-    <button type="button" class="chip" data-seed="MOREL-52">MOREL-52 · Mushrooms</button>
-    <button type="button" class="chip" data-seed="DAISY-88">DAISY-88 · Dairy</button>
-    <button type="button" class="chip" data-seed="HARVEST-95">HARVEST-95 · Pumpkins</button>
-    <button type="button" class="chip" data-seed="LILY-44">LILY-44 · Pond</button>
-    <button type="button" class="chip" data-seed="CEDAR-14">CEDAR-14 · East Bank</button>
-    <span id="validation-pill" class="pill pill-ok">Placement OK</span>
-  </nav>
-
   <main id="stage" class="stage mode-illustrated">
     <section class="panel panel-illustrated" aria-label="Illustrated view">
       <canvas id="canvas-illustrated"></canvas>
 
-      <div class="env-hud" role="group" aria-label="Season and weather controls">
-        <button type="button" id="btn-almanac" class="almanac-btn" aria-pressed="false" title="Open this plot's 365-Day Farmer's Almanac & Solar Calendar">365d Almanac</button>
-        <span class="env-sep" aria-hidden="true"></span>
-        <div class="segmented cam-seg" id="env-season-group" role="group" aria-label="Season">
-          <button type="button" class="seg" data-season="spring">Spring</button>
-          <button type="button" class="seg is-active" data-season="summer">Summer</button>
-          <button type="button" class="seg" data-season="autumn">Autumn</button>
-          <button type="button" class="seg" data-season="winter">Winter</button>
-        </div>
-        <span class="env-sep" aria-hidden="true"></span>
-        <div class="segmented cam-seg" id="env-weather-group" role="group" aria-label="Weather">
-          <button type="button" class="seg is-active" data-weather="clear">Clear</button>
-          <button type="button" class="seg" data-weather="rain">Rain</button>
-          <button type="button" class="seg" data-weather="blossoms" id="btn-weather-blossoms">Petals</button>
-          <button type="button" class="seg" data-weather="snow">Snow</button>
-        </div>
-      </div>
-
-      <section id="almanac-drawer" class="almanac-drawer" aria-label="365-Day Farmer's Almanac" hidden>
+      <section id="almanac-drawer" class="almanac-drawer" aria-label="Atlas Atmosphere & 365-Day Farmer's Almanac" hidden>
         <div class="alm-head">
           <div class="alm-title-wrap">
             <span id="alm-climate-badge" class="alm-badge">Temperate Valley · 45°N</span>
@@ -120,6 +112,35 @@
             <button type="button" id="btn-alm-today" class="alm-act-btn" title="Jump to today's date & time">Today</button>
             <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play Year</button>
             <button type="button" id="btn-alm-close" class="plaque-close" aria-label="Close Almanac">×</button>
+          </div>
+        </div>
+
+        <div class="alm-atmo-bar" role="group" aria-label="Lighting, season, and weather controls">
+          <div class="alm-atmo-group">
+            <span class="alm-atmo-label">Light</span>
+            <div class="segmented alm-seg" role="group" aria-label="Lighting">
+              <button type="button" id="btn-day" class="seg is-active">Day</button>
+              <button type="button" id="btn-golden" class="seg">Golden</button>
+              <button type="button" id="btn-moonlit" class="seg">Moonlit</button>
+            </div>
+          </div>
+          <div class="alm-atmo-group">
+            <span class="alm-atmo-label">Season</span>
+            <div class="segmented alm-seg" id="env-season-group" role="group" aria-label="Season">
+              <button type="button" class="seg" data-season="spring">Spring</button>
+              <button type="button" class="seg is-active" data-season="summer">Summer</button>
+              <button type="button" class="seg" data-season="autumn">Autumn</button>
+              <button type="button" class="seg" data-season="winter">Winter</button>
+            </div>
+          </div>
+          <div class="alm-atmo-group">
+            <span class="alm-atmo-label">Weather</span>
+            <div class="segmented alm-seg" id="env-weather-group" role="group" aria-label="Weather">
+              <button type="button" class="seg is-active" data-weather="clear">Clear</button>
+              <button type="button" class="seg" data-weather="rain">Rain</button>
+              <button type="button" class="seg" data-weather="blossoms" id="btn-weather-blossoms">Petals</button>
+              <button type="button" class="seg" data-weather="snow">Snow</button>
+            </div>
           </div>
         </div>
 
@@ -162,7 +183,11 @@
         <button type="button" id="btn-cam-follow" class="cam-follow" aria-pressed="false" title="Zoom in and gently follow the farmer">Follow Farmer</button>
       </div>
 
-      <aside id="traits-plaque" class="traits-plaque" aria-label="Atlas Traits collector card">
+      <button type="button" id="btn-traits-pill" class="traits-pill" title="Show farm traits & edition details">
+        Farm Details
+      </button>
+
+      <aside id="traits-plaque" class="traits-plaque is-hidden" aria-label="Atlas Traits collector card">
         <div class="plaque-head">
           <div>
             <span class="plaque-kicker">ATLAS EDITION · <span id="plaque-seed">WILLOW-07</span></span>
@@ -262,6 +287,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=71"></script>
+    <script type="module" src="src/app.js?v=73"></script>
 </body>
 </html>

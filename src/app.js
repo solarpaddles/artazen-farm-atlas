@@ -45,13 +45,17 @@ const elBtnNew = document.getElementById('btn-new');
 const elBtnDay = document.getElementById('btn-day');
 const elBtnGolden = document.getElementById('btn-golden');
 const elBtnMoonlit = document.getElementById('btn-moonlit');
+const elBtnStyleClassic = document.getElementById('btn-style-classic');
 const elBtnPixelArt = document.getElementById('btn-pixel-art');
 const elBtnLowPoly3D = document.getElementById('btn-lowpoly-3d');
+const elBtnFarmsMenu = document.getElementById('btn-farms-menu');
+const elFarmsMenu = document.getElementById('farms-menu');
 const elBtnViewIllustrated = document.getElementById('btn-view-illustrated');
 const elBtnViewSplit = document.getElementById('btn-view-split');
 const elBtnViewPlan = document.getElementById('btn-view-plan');
 const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
 const elBtnTraits = document.getElementById('btn-traits');
+const elBtnTraitsPill = document.getElementById('btn-traits-pill');
 const elBtnExportMenu = document.getElementById('btn-export-menu');
 const elExportMenu = document.getElementById('export-menu');
 const elBtnExportClean = document.getElementById('btn-export-clean');
@@ -145,7 +149,7 @@ let weather = sanitizeWeatherForSeason(
 let viewMode = ['illustrated', 'split', 'plan', 'workbench'].includes(hashParams.get('view'))
   ? hashParams.get('view')
   : 'illustrated';
-let showTraits = hashParams.get('traits') !== '0';
+let showTraits = hashParams.get('traits') === '1';
 let pixelArt = hashParams.get('pixel') === '1';
 let lowPoly3D = hashParams.get('lowpoly') === '1';
 function readFloraTrialFromHash() {
@@ -254,7 +258,7 @@ function syncHash() {
     if (season !== 'summer') params.season = season;
     if (weather !== 'clear') params.weather = weather;
   }
-  if (!showTraits) params.traits = '0';
+  if (showTraits) params.traits = '1';
   if (pixelArt) params.pixel = '1';
   if (lowPoly3D) params.lowpoly = '1';
   if (floraTrial) params.trial = floraTrial;
@@ -280,6 +284,9 @@ function renderTraitsPlaque() {
   elTraitsPlaque.classList.toggle('is-hidden', !showTraits);
   elBtnTraits.classList.toggle('is-active', showTraits);
   elBtnTraits.setAttribute('aria-pressed', String(showTraits));
+  if (elBtnTraitsPill) {
+    elBtnTraitsPill.hidden = showTraits;
+  }
 }
 
 function buildWorkbenchCatalog() {
@@ -452,6 +459,11 @@ function updateUI() {
   elBtnDay.classList.toggle('is-active', lighting === 'day');
   elBtnGolden.classList.toggle('is-active', lighting === 'golden');
   elBtnMoonlit.classList.toggle('is-active', lighting === 'moonlit');
+  if (elBtnStyleClassic) {
+    const isClassic = !lowPoly3D;
+    elBtnStyleClassic.classList.toggle('is-active', isClassic);
+    elBtnStyleClassic.setAttribute('aria-pressed', String(isClassic));
+  }
   if (elBtnPixelArt) {
     elBtnPixelArt.classList.toggle('is-active', pixelArt);
     elBtnPixelArt.setAttribute('aria-pressed', String(pixelArt));
@@ -720,7 +732,7 @@ function updateDatePill() {
     elDatePillMain.textContent = `${formatDayOfYear(shownDay)} · ${formatHour12(shownHour)}`;
   }
   if (elDatePillSub) {
-    elDatePillSub.textContent = `Almanac · Day ${shownDay} →`;
+    elDatePillSub.textContent = `Atmosphere & Almanac · Day ${shownDay} ▴`;
   }
 }
 
@@ -1065,13 +1077,21 @@ function closeExportMenu() {
   elBtnExportMenu.setAttribute('aria-expanded', 'false');
 }
 
+function closeFarmsMenu() {
+  if (!elFarmsMenu || !elBtnFarmsMenu) return;
+  elFarmsMenu.hidden = true;
+  elBtnFarmsMenu.setAttribute('aria-expanded', 'false');
+}
+
 // ==================== Event Bindings ====================
 elSeedForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  closeFarmsMenu();
   loadSeed(elSeedInput.value);
 });
 
 elBtnNew.addEventListener('click', () => {
+  closeFarmsMenu();
   let candidate = randomSeedString();
   if (candidate === currentSeed) candidate = randomSeedString(Date.now() + 997);
   if (!almanacState.open) {
@@ -1086,19 +1106,23 @@ elBtnNew.addEventListener('click', () => {
 elBtnDay.addEventListener('click', () => setLighting('day'));
 elBtnGolden.addEventListener('click', () => setLighting('golden'));
 elBtnMoonlit.addEventListener('click', () => setLighting('moonlit'));
+if (elBtnStyleClassic) {
+  elBtnStyleClassic.addEventListener('click', () => setLowPoly3D(false));
+}
+if (elBtnLowPoly3D) {
+  elBtnLowPoly3D.addEventListener('click', () => setLowPoly3D(true));
+}
 if (elBtnPixelArt) {
   elBtnPixelArt.addEventListener('click', () => setPixelArt(!pixelArt));
 }
-if (elBtnLowPoly3D) {
-  elBtnLowPoly3D.addEventListener('click', () => setLowPoly3D(!lowPoly3D));
-}
 
-elBtnViewIllustrated.addEventListener('click', () => setViewMode('illustrated'));
-elBtnViewSplit.addEventListener('click', () => setViewMode('split'));
-elBtnViewPlan.addEventListener('click', () => setViewMode('plan'));
-elBtnViewWorkbench.addEventListener('click', () => setViewMode('workbench'));
+elBtnViewIllustrated.addEventListener('click', () => { closeExportMenu(); setViewMode('illustrated'); });
+elBtnViewSplit.addEventListener('click', () => { closeExportMenu(); setViewMode('split'); });
+elBtnViewPlan.addEventListener('click', () => { closeExportMenu(); setViewMode('plan'); });
+elBtnViewWorkbench.addEventListener('click', () => { closeExportMenu(); setViewMode('workbench'); });
 
 elBtnTraits.addEventListener('click', () => {
+  closeExportMenu();
   if (viewMode === 'plan' || viewMode === 'workbench') {
     setViewMode('illustrated');
     setShowTraits(true);
@@ -1106,6 +1130,9 @@ elBtnTraits.addEventListener('click', () => {
     setShowTraits(!showTraits);
   }
 });
+if (elBtnTraitsPill) {
+  elBtnTraitsPill.addEventListener('click', () => setShowTraits(true));
+}
 elBtnPlaqueClose.addEventListener('click', () => setShowTraits(false));
 elBtnPlaqueExport.addEventListener('click', async () => {
   showToast('Rendering 4K Collector Print (3840 × 2160)…');
@@ -1114,9 +1141,21 @@ elBtnPlaqueExport.addEventListener('click', async () => {
   showToast('Saved 4K Collector Print PNG!');
 });
 
-// Export dropdown popover
+// Farms showcase dropdown popover
+if (elBtnFarmsMenu && elFarmsMenu) {
+  elBtnFarmsMenu.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeExportMenu();
+    const willOpen = elFarmsMenu.hidden;
+    elFarmsMenu.hidden = !willOpen;
+    elBtnFarmsMenu.setAttribute('aria-expanded', String(willOpen));
+  });
+}
+
+// More / Export dropdown popover
 elBtnExportMenu.addEventListener('click', (e) => {
   e.stopPropagation();
+  closeFarmsMenu();
   const willOpen = elExportMenu.hidden;
   elExportMenu.hidden = !willOpen;
   elBtnExportMenu.setAttribute('aria-expanded', String(willOpen));
@@ -1126,10 +1165,16 @@ document.addEventListener('click', (e) => {
   if (!elExportMenu.hidden && !elExportMenu.contains(e.target) && e.target !== elBtnExportMenu) {
     closeExportMenu();
   }
+  if (elFarmsMenu && !elFarmsMenu.hidden && !elFarmsMenu.contains(e.target) && e.target !== elBtnFarmsMenu) {
+    closeFarmsMenu();
+  }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeExportMenu();
+  if (e.key === 'Escape') {
+    closeExportMenu();
+    closeFarmsMenu();
+  }
 });
 
 elBtnExportClean.addEventListener('click', async () => {
@@ -1297,6 +1342,7 @@ elWbBtnGuides.addEventListener('click', () => {
 
 for (const chip of fixtureChips) {
   chip.addEventListener('click', () => {
+    closeFarmsMenu();
     if (viewMode === 'workbench') setViewMode('illustrated');
     loadSeed(chip.dataset.seed);
   });

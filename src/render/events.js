@@ -1858,7 +1858,7 @@ export function drawRiverOtter(ctx, sx, sy, unit, pal, opts = {}) {
 /**
  * Festive glowing cottage holiday wreath & warm string fairy lights!
  */
-function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter') {
+function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter', lowPoly3D = false) {
   const h = cottage.heading || 0;
   const frontPts = [-2.2, -1.1, 0, 1.1, 2.2].map((lx) => {
     const [wx, wy] = localToWorld2D(cottage.position, h, [lx, 2.38]);
@@ -1868,7 +1868,7 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
   ctx.save();
   // Dark cord draping gently across cottage eaves
   ctx.strokeStyle = pal.ink;
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = lowPoly3D ? 1.5 : 1.4;
   ctx.beginPath();
   frontPts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
   ctx.stroke();
@@ -1884,11 +1884,34 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
 
   frontPts.forEach(([px, py], i) => {
     const pulse = 0.78 + 0.22 * Math.sin(timeSec * 4.5 + i * 1.4);
+    const br = Math.max(2.3, vp.scale * 0.135);
     ctx.fillStyle = bulbColors[i % bulbColors.length];
     ctx.globalAlpha = pulse;
-    ctx.beginPath();
-    ctx.arc(px, py + 2.2, Math.max(2.2, vp.scale * 0.13), 0, Math.PI * 2);
-    ctx.fill();
+    if (lowPoly3D) {
+      // Faceted crystal diamond bulb (Artazen Edged Low-Poly 3D!)
+      const by = py + 2.4;
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(px, by - br * 1.25);
+      ctx.lineTo(px + br * 0.95, by);
+      ctx.lineTo(px, by + br * 1.25);
+      ctx.lineTo(px - br * 0.95, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.beginPath();
+      ctx.moveTo(px, by - br * 1.1);
+      ctx.lineTo(px, by);
+      ctx.lineTo(px - br * 0.8, by);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(px, py + 2.2, br, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
 
   // Evergreen holiday wreath with red bow above the cottage front door in Winter / Christmas!
@@ -1900,28 +1923,164 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
     ctx.strokeStyle = '#226b3a';
     ctx.lineWidth = Math.max(2.6, wr * 0.42);
     ctx.beginPath();
-    ctx.arc(rx, ry, wr, 0, Math.PI * 2);
+    if (lowPoly3D) {
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4;
+        const px = rx + Math.cos(a) * wr;
+        const py = ry + Math.sin(a) * wr;
+        k === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    } else {
+      ctx.arc(rx, ry, wr, 0, Math.PI * 2);
+    }
     ctx.stroke();
     ctx.fillStyle = '#e03636';
-    ctx.beginPath();
-    ctx.arc(rx, ry + wr * 0.75, Math.max(1.8, wr * 0.36), 0, Math.PI * 2);
-    ctx.fill();
+    const bSz = Math.max(1.8, wr * 0.38);
+    if (lowPoly3D) {
+      ctx.beginPath();
+      ctx.moveTo(rx, ry + wr * 0.75 - bSz);
+      ctx.lineTo(rx + bSz, ry + wr * 0.75);
+      ctx.lineTo(rx, ry + wr * 0.75 + bSz);
+      ctx.lineTo(rx - bSz, ry + wr * 0.75);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(rx, ry + wr * 0.75, bSz, 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (mode === 'sweetheart') {
     // Crimson rose heart-wreath above the cottage front door on Sweetheart Rose Day!
     const [wx, wy] = localToWorld2D(cottage.position, h, [0, 2.40]);
     const [rx, ry] = vp.project([wx, wy, 1.65]);
-    const wr = Math.max(4.0, vp.scale * 0.28);
+    const wr = Math.max(4.2, vp.scale * 0.30);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = '#e34268';
+    if (lowPoly3D) {
+      // Sculpted faceted Low-Poly 3D origami rose heart-wreath + emerald diamond leaf sprigs!
+      const drawPoly = (pts, fill, stroke = true) => {
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+        ctx.closePath();
+        ctx.fill();
+        if (stroke) {
+          ctx.strokeStyle = pal.ink;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
+      };
+      // Emerald diamond leaf sprigs tucked behind heart
+      drawPoly([
+        [rx - wr * 0.4, ry + wr * 0.25],
+        [rx - wr * 1.45, ry - wr * 0.05],
+        [rx - wr * 1.1, ry + wr * 0.55],
+      ], '#246b3b');
+      drawPoly([
+        [rx + wr * 0.4, ry + wr * 0.25],
+        [rx + wr * 1.45, ry - wr * 0.05],
+        [rx + wr * 1.1, ry + wr * 0.55],
+      ], '#1d5630');
+
+      const topC = [rx, ry - wr * 0.32];
+      const botTip = [rx, ry + wr * 0.92];
+      const lTop = [rx - wr * 0.58, ry - wr * 0.88];
+      const lOut = [rx - wr * 1.05, ry - wr * 0.16];
+      const rTop = [rx + wr * 0.58, ry - wr * 0.88];
+      const rOut = [rx + wr * 1.05, ry - wr * 0.16];
+      const midC = [rx, ry + wr * 0.16];
+      // 4 lit/shaded ruby facets forming a crisp faceted origami heart!
+      drawPoly([lTop, topC, midC, lOut], '#ff688c'); // sunlit upper-left ruby facet
+      drawPoly([topC, rTop, rOut, midC], '#e0355d'); // rich crimson upper-right facet
+      drawPoly([lOut, midC, botTip], '#cf2750'); // lower-left facet
+      drawPoly([midC, rOut, botTip], '#a8183b'); // shaded lower-right jewel facet
+      // Crisp bright inner highlight gem
+      drawPoly([
+        [rx - wr * 0.42, ry - wr * 0.58],
+        [rx - wr * 0.16, ry - wr * 0.26],
+        [rx - wr * 0.58, ry - wr * 0.18],
+      ], '#ffbfd0', false);
+    } else {
+      ctx.fillStyle = '#e34268';
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry + wr * 0.72);
+      ctx.bezierCurveTo(rx - wr * 1.15, ry - wr * 0.10, rx - wr * 0.65, ry - wr * 1.02, rx, ry - wr * 0.35);
+      ctx.bezierCurveTo(rx + wr * 0.65, ry - wr * 1.02, rx + wr * 1.15, ry - wr * 0.10, rx, ry + wr * 0.72);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Low-Poly 3D Blooming Rose Topiary Planter flanking the cottage stoop on Sweetheart Rose Day!
+ */
+function drawLowPolyRosePlanter(ctx, sx, sy, unit, pal, timeSec = 0, phase = 0) {
+  const k = Math.max(0.7, unit / 19);
+  const sway = Math.sin(timeSec * 2.1 + phase) * 1.1 * k;
+
+  const poly = (pts, fill, lw = 0.95) => {
+    ctx.fillStyle = fill;
     ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = 1.0;
+    ctx.lineWidth = lw;
     ctx.beginPath();
-    ctx.moveTo(rx, ry + wr * 0.72);
-    ctx.bezierCurveTo(rx - wr * 1.15, ry - wr * 0.10, rx - wr * 0.65, ry - wr * 1.02, rx, ry - wr * 0.35);
-    ctx.bezierCurveTo(rx + wr * 0.65, ry - wr * 1.02, rx + wr * 1.15, ry - wr * 0.10, rx, ry + wr * 0.72);
+    pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+  };
+
+  ctx.save();
+  // Ground shadow diamond
+  ctx.fillStyle = 'rgba(34, 42, 34, 0.24)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + 2 * k, 8.5 * k, 4.2 * k, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Faceted terracotta planter pot (lit left facet, shaded right facet, rim)
+  poly([[sx - 6.2 * k, sy - 7.8 * k], [sx, sy - 5.4 * k], [sx, sy + 1.8 * k], [sx - 4.5 * k, sy - 0.6 * k]], '#d17852');
+  poly([[sx, sy - 5.4 * k], [sx + 6.2 * k, sy - 7.8 * k], [sx + 4.5 * k, sy - 0.6 * k], [sx, sy + 1.8 * k]], '#a65738');
+  poly([[sx, sy - 10.2 * k], [sx + 6.8 * k, sy - 7.8 * k], [sx, sy - 5.4 * k], [sx - 6.8 * k, sy - 7.8 * k]], '#5e3c28');
+
+  // Sculpted faceted emerald rosebush crown (pyramid diamond facets!)
+  const topY = sy - 23.5 * k;
+  const midY = sy - 14.5 * k;
+  const botY = sy - 7.6 * k;
+  poly([[sx + sway, topY], [sx - 8.4 * k + sway * 0.4, midY], [sx + sway * 0.2, botY]], '#2f8248');
+  poly([[sx + sway, topY], [sx + sway * 0.2, botY], [sx + 8.4 * k + sway * 0.4, midY]], '#1e5c33');
+  poly([[sx + sway, topY], [sx - 4.4 * k + sway * 0.7, sy - 18.2 * k], [sx + sway * 0.5, sy - 13.8 * k]], '#47a35e');
+
+  // 4 faceted origami crystal roses blooming right on the topiary!
+  const blooms = [
+    [-4.2, -14.8, 3.3, '#ff4d79', '#ffbdd0', '#a8183b'],
+    [ 3.8, -14.0, 3.1, '#e0284d', '#ff94ad', '#8f112d'],
+    [ 0.2, -20.5, 3.6, '#ff6b93', '#ffe0eb', '#b81d46'],
+    [-0.4, -11.4, 2.9, '#fff0f4', '#ffffff', '#b8687d'],
+  ];
+  for (const [bx, by, br, mid, hi, dark] of blooms) {
+    const rx = sx + bx * k + sway * (Math.abs(by) / 22);
+    const ry = sy + by * k;
+    const r = br * k;
+    poly([[rx, ry - r], [rx + r * 0.9, ry - r * 0.25], [rx + r * 0.55, ry + r * 0.85], [rx - r * 0.55, ry + r * 0.85], [rx - r * 0.9, ry - r * 0.25]], mid, 0.8);
+    ctx.fillStyle = hi;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - r);
+    ctx.lineTo(rx, ry);
+    ctx.lineTo(rx - r * 0.85, ry - r * 0.22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - r * 0.28);
+    ctx.lineTo(rx + r * 0.34, ry + r * 0.08);
+    ctx.lineTo(rx, ry + r * 0.38);
+    ctx.lineTo(rx - r * 0.34, ry + r * 0.08);
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -2056,7 +2215,7 @@ function getMeadowScatterSpots(parcel, tag, count, minSpacing = 1.35) {
  *  - Sweetheart Rose Day: Lush crimson, rose-pink & ivory storybook roses blooming all over the meadow grass!
  *  - Blossom Lantern Festival: Delicate sakura & apple blossoms + fallen pink-white petals blanketing the grass!
  */
-export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal) {
+export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowPoly3D = false) {
   if (!activeEvent || !parcel) return;
   const id = activeEvent.id;
   if (id !== 'sweetheart_day' && id !== 'blossom_festival') return;
@@ -2079,6 +2238,103 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal) {
       if (sx < -margin || sx > cssW + margin || sy < -margin || sy > cssH + margin) continue;
       const r = 3.7 * k * sp.scale;
       const [dark, mid, hi] = roseCols[sp.variant % roseCols.length];
+
+      if (lowPoly3D) {
+        // Faceted Low-Poly 3D Origami Meadow Roses (Artazen Edged!)
+        const leafLit = pal.snowy ? '#42805d' : '#2f7f45';
+        const leafDk = pal.snowy ? '#2a573e' : '#1b542d';
+        ctx.strokeStyle = pal.ink;
+        ctx.lineWidth = Math.max(0.7, 0.78 * k);
+        // Angular emerald diamond leaves splayed beneath the blooms
+        ctx.fillStyle = leafLit;
+        ctx.beginPath();
+        ctx.moveTo(sx - r * 0.25, sy + r * 0.35);
+        ctx.lineTo(sx - r * 1.45, sy + r * 0.05);
+        ctx.lineTo(sx - r * 2.05, sy + r * 0.55);
+        ctx.lineTo(sx - r * 0.95, sy + r * 0.85);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = leafDk;
+        ctx.beginPath();
+        ctx.moveTo(sx + r * 0.25, sy + r * 0.35);
+        ctx.lineTo(sx + r * 1.45, sy + r * 0.05);
+        ctx.lineTo(sx + r * 2.05, sy + r * 0.55);
+        ctx.lineTo(sx + r * 0.95, sy + r * 0.85);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        const drawLowPolyRoseGem = (rx, ry, rad) => {
+          // Short upright emerald stem stub giving crisp 3D lift off the meadow!
+          ctx.strokeStyle = leafDk;
+          ctx.lineWidth = Math.max(1.0, 1.15 * k);
+          ctx.beginPath();
+          ctx.moveTo(rx, ry + rad * 0.72);
+          ctx.lineTo(rx, ry + rad * 1.25);
+          ctx.stroke();
+
+          // Outer faceted hexagonal origami rose bloom
+          const pts = [];
+          for (let a = 0; a < 6; a++) {
+            const ang = -Math.PI * 0.5 + (a * Math.PI) / 3;
+            pts.push([rx + Math.cos(ang) * rad, ry + Math.sin(ang) * rad * 0.92]);
+          }
+          ctx.fillStyle = mid;
+          ctx.strokeStyle = dark;
+          ctx.lineWidth = Math.max(0.75, 0.85 * k);
+          ctx.beginPath();
+          pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+          ctx.closePath();
+          ctx.fill();
+
+          // Sunlit upper-left facet triangle
+          ctx.fillStyle = hi;
+          ctx.beginPath();
+          ctx.moveTo(rx, ry);
+          ctx.lineTo(pts[4][0], pts[4][1]);
+          ctx.lineTo(pts[5][0], pts[5][1]);
+          ctx.lineTo(pts[0][0], pts[0][1]);
+          ctx.closePath();
+          ctx.fill();
+
+          // Shaded lower-right facet triangle
+          ctx.fillStyle = dark;
+          ctx.globalAlpha = 0.32;
+          ctx.beginPath();
+          ctx.moveTo(rx, ry);
+          ctx.lineTo(pts[1][0], pts[1][1]);
+          ctx.lineTo(pts[2][0], pts[2][1]);
+          ctx.lineTo(pts[3][0], pts[3][1]);
+          ctx.closePath();
+          ctx.fill();
+          ctx.globalAlpha = 1;
+
+          // Crisp outer outline + dark geometric inner diamond bud
+          ctx.strokeStyle = dark;
+          ctx.beginPath();
+          pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+          ctx.closePath();
+          ctx.stroke();
+
+          ctx.fillStyle = dark;
+          ctx.beginPath();
+          ctx.moveTo(rx, ry - rad * 0.34);
+          ctx.lineTo(rx + rad * 0.34, ry);
+          ctx.lineTo(rx, ry + rad * 0.34);
+          ctx.lineTo(rx - rad * 0.34, ry);
+          ctx.closePath();
+          ctx.fill();
+        };
+
+        drawLowPolyRoseGem(sx, sy - r * 0.52, r * 1.05);
+        drawLowPolyRoseGem(sx + r * 1.12, sy + r * 0.08, r * 0.74);
+        if (sp.variant === 0 || sp.variant === 1) {
+          drawLowPolyRoseGem(sx - r * 0.98, sy + r * 0.14, r * 0.66);
+        }
+        continue;
+      }
 
       // Lush emerald rose leaf cluster tucked beneath blooms
       ctx.fillStyle = pal.snowy ? '#356b4c' : '#226336';
@@ -2121,6 +2377,53 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal) {
       if (sx < -margin || sx > cssW + margin || sy < -margin || sy > cssH + margin) continue;
       const r = 3.2 * k * sp.scale;
       const col = petalCols[sp.variant % petalCols.length];
+
+      if (lowPoly3D) {
+        // Faceted 5-point origami sakura blossom + diamond drifted petals!
+        ctx.fillStyle = col;
+        ctx.strokeStyle = 'rgba(120, 44, 72, 0.68)';
+        ctx.lineWidth = Math.max(0.65, 0.75 * k);
+        ctx.beginPath();
+        for (let p = 0; p < 10; p++) {
+          const ang = sp.rot + (p * Math.PI) / 5;
+          const rr = p % 2 === 0 ? r * 1.35 : r * 0.48;
+          const px = sx + Math.cos(ang) * rr;
+          const py = sy + Math.sin(ang) * rr * 0.72;
+          p === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffd95e';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - r * 0.38);
+        ctx.lineTo(sx + r * 0.38, sy);
+        ctx.lineTo(sx, sy + r * 0.38);
+        ctx.lineTo(sx - r * 0.38, sy);
+        ctx.closePath();
+        ctx.fill();
+
+        for (let d = 0; d < 3; d++) {
+          const da = sp.rot + d * 2.1 + 0.7;
+          const dist = (5.2 + d * 2.5) * k * sp.scale;
+          const px = sx + Math.cos(da) * dist;
+          const py = sy + Math.sin(da) * dist * 0.62;
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(da);
+          ctx.fillStyle = petalCols[(sp.variant + d + 1) % petalCols.length];
+          ctx.beginPath();
+          ctx.moveTo(-r * 0.75, 0);
+          ctx.lineTo(0, -r * 0.42);
+          ctx.lineTo(r * 0.75, 0);
+          ctx.lineTo(0, r * 0.42);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        continue;
+      }
 
       // Full delicate 5-petal cherry blossom resting on the meadow grass!
       ctx.fillStyle = col;
@@ -2172,7 +2475,7 @@ export function renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal) {
  * Collects depth-sorted 3D event guests, rare animals, holiday props & warm light points
  * to merge seamlessly into the farm's camera-depth-sorted render pass.
  */
-export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, night) {
+export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, night, lowPoly3D = false) {
   if (!activeEvent || !parcel) return { drawables: [], lights: [] };
   const id = activeEvent.id;
   const drawables = [];
@@ -2207,7 +2510,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer', lowPoly3D),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
@@ -2217,10 +2520,25 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'sweetheart'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'sweetheart', lowPoly3D),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
+      if (lowPoly3D) {
+        // Twin sculpted Low-Poly 3D blooming rose topiary planters flanking the cottage front stoop!
+        const h = cottage.heading || 0;
+        [
+          localToWorld2D(cottage.position, h, [-1.58, 2.88]),
+          localToWorld2D(cottage.position, h, [1.58, 2.88]),
+        ].forEach((pt, idx) => {
+          const [px, py] = vp.projectGround(pt);
+          drawables.push({
+            kind: 'event',
+            depth: cameraDepth([pt[0], pt[1], 0]),
+            draw: (ctx) => drawLowPolyRosePlanter(ctx, px, py, vp.scale, pal, timeSec, idx * 1.9),
+          });
+        });
+      }
     }
   } else if (id === 'kite_day') {
     const { makerPos, stakes } = getKiteFieldAnchors(parcel);
@@ -2320,7 +2638,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'halloween'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'halloween', lowPoly3D),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
@@ -2370,7 +2688,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer', lowPoly3D),
       });
     }
   } else if (id === 'christmas') {
@@ -2398,7 +2716,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter', lowPoly3D),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
@@ -2495,7 +2813,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'summer', lowPoly3D),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
@@ -2515,7 +2833,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter'),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter', lowPoly3D),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
@@ -2535,7 +2853,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
  */
 export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options = {}) {
   if (!activeEvent) return;
-  const { lighting = 'day', timeSec = 0, pixelArt = false } = options;
+  const { lighting = 'day', timeSec = 0, pixelArt = false, lowPoly3D = false } = options;
   const { canvasW: cssW, canvasH: cssH } = vp;
   const id = activeEvent.id;
 
@@ -2767,6 +3085,7 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     // Drifting crimson & blush rose petals + pair of rosy Courting Lovebirds fluttering in gentle loops!
     ctx.save();
     const petalCols = ['#e63956', '#ff7597', '#ffb3c6', '#d62849'];
+    const petalHi = ['#ff85a1', '#ffc2d4', '#ffe5ec', '#ff6b8a'];
     for (let i = 0; i < 26; i++) {
       const cyc = (timeSec * (0.08 + (i % 4) * 0.018) + i * 0.17) % 1;
       const x = (((i * 83.1 + timeSec * 14 + Math.sin(timeSec * 1.8 + i) * 20) % (cssW + 40)) + cssW + 40) % (cssW + 40) - 20;
@@ -2774,10 +3093,38 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(timeSec * 2.1 + i * 1.4);
-      ctx.fillStyle = petalCols[i % petalCols.length];
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 4.2, 2.5, 0, 0, Math.PI * 2);
-      ctx.fill();
+      if (lowPoly3D) {
+        // Tumbling split-shaded origami diamond rose petal!
+        ctx.fillStyle = petalCols[i % petalCols.length];
+        ctx.beginPath();
+        ctx.moveTo(-4.8, 0);
+        ctx.lineTo(0, -2.9);
+        ctx.lineTo(4.8, 0);
+        ctx.lineTo(0, 2.9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = petalHi[i % petalHi.length];
+        ctx.beginPath();
+        ctx.moveTo(-4.8, 0);
+        ctx.lineTo(0, -2.9);
+        ctx.lineTo(4.8, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(72, 16, 32, 0.55)';
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(-4.8, 0);
+        ctx.lineTo(0, -2.9);
+        ctx.lineTo(4.8, 0);
+        ctx.lineTo(0, 2.9);
+        ctx.closePath();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = petalCols[i % petalCols.length];
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 4.2, 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
     // Twin rosy courting lovebirds tracing a soft figure-8 overhead!
@@ -2788,18 +3135,99 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       const wz = 4.6 + Math.cos(a * 1.5) * 0.6;
       const [bx, by] = vp.project([wx, wy, wz]);
       const flap = Math.sin(timeSec * 12 + b * 2) * 3.8;
-      ctx.fillStyle = b === 0 ? '#ff6f91' : '#ff96b2';
-      ctx.strokeStyle = pal.ink;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(bx + 5, by);
-      ctx.quadraticCurveTo(bx, by - 4 - flap, bx - 6, by - 5 + flap);
-      ctx.lineTo(bx - 3, by);
-      ctx.lineTo(bx - 6, by + 5 - flap);
-      ctx.quadraticCurveTo(bx, by + 4 + flap, bx + 5, by);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      if (lowPoly3D) {
+        // Faceted Low-Poly 3D origami lovebird facing its direction of flight!
+        const vx = Math.cos(a) * 14;
+        const vy = Math.cos(a * 2) * 14;
+        const [bx2, by2] = vp.project([wx + vx * 0.05, wy + vy * 0.05, wz]);
+        const dir = bx2 >= bx ? 1 : -1;
+        const bodyLit = b === 0 ? '#ff6f91' : '#ff96b2';
+        const bodyDk = b === 0 ? '#d93860' : '#e05c82';
+        const wingLit = b === 0 ? '#ff9eb5' : '#ffc2d4';
+        const wingDk = b === 0 ? '#b8254a' : '#c9446c';
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.scale(dir, 1);
+        ctx.strokeStyle = pal.ink;
+        ctx.lineWidth = 1.0;
+
+        // Back wing (shaded angular triangle)
+        ctx.fillStyle = wingDk;
+        ctx.beginPath();
+        ctx.moveTo(1.5, -1);
+        ctx.lineTo(-4.5, -7.2 - flap);
+        ctx.lineTo(-4.8, 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Faceted diamond tail
+        ctx.fillStyle = bodyDk;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, 0);
+        ctx.lineTo(-9.5, -2.5);
+        ctx.lineTo(-8.0, 0.4);
+        ctx.lineTo(-9.5, 2.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Blocky rosy body diamond (lit top, shaded belly)
+        ctx.fillStyle = bodyLit;
+        ctx.beginPath();
+        ctx.moveTo(6.2, -0.5);
+        ctx.lineTo(1.0, -3.6);
+        ctx.lineTo(-5.0, -0.4);
+        ctx.lineTo(1.0, 0.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = bodyDk;
+        ctx.beginPath();
+        ctx.moveTo(6.2, -0.5);
+        ctx.lineTo(1.0, 0.8);
+        ctx.lineTo(-5.0, -0.4);
+        ctx.lineTo(0.8, 3.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Front wing (sunlit origami triangle)
+        ctx.fillStyle = wingLit;
+        ctx.beginPath();
+        ctx.moveTo(2.0, 0.2);
+        ctx.lineTo(-3.2, 6.8 - flap * 0.9);
+        ctx.lineTo(-4.2, 0.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Tiny golden triangular beak + dark eye dot
+        ctx.fillStyle = '#f5b841';
+        ctx.beginPath();
+        ctx.moveTo(6.0, -1.2);
+        ctx.lineTo(8.8, -0.2);
+        ctx.lineTo(6.0, 0.9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#241418';
+        ctx.fillRect(3.6, -1.6, 1.4, 1.4);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = b === 0 ? '#ff6f91' : '#ff96b2';
+        ctx.strokeStyle = pal.ink;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(bx + 5, by);
+        ctx.quadraticCurveTo(bx, by - 4 - flap, bx - 6, by - 5 + flap);
+        ctx.lineTo(bx - 3, by);
+        ctx.lineTo(bx - 6, by + 5 - flap);
+        ctx.quadraticCurveTo(bx, by + 4 + flap, bx + 5, by);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     ctx.restore();
   } else if (id === 'kite_day') {

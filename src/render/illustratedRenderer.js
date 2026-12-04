@@ -8,7 +8,7 @@ import {
   collectEventDrawables,
   renderEventAtmosphere,
   renderEventGroundScatter,
-} from './events.js?v=29';
+} from './events.js?v=30';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -341,7 +341,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   }
   if (activeEvent) {
-    renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal);
+    renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowPoly3D);
   }
 
   // 5. Unified directional ground shadows
@@ -448,7 +448,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   });
   const eventBundle = activeEvent
-    ? collectEventDrawables(parcel, activeEvent, vp, pal, renderTimeSec, night)
+    ? collectEventDrawables(parcel, activeEvent, vp, pal, renderTimeSec, night, lowPoly3D)
     : { drawables: [], lights: [] };
   for (const evItem of eventBundle.drawables) {
     drawables.push(evItem);
@@ -685,6 +685,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       lighting,
       timeSec: renderTimeSec,
       pixelArt,
+      lowPoly3D,
     });
   }
 

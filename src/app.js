@@ -12,7 +12,7 @@ import {
 } from './core/almanac.js?v=24';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=34';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=68';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=69';
 import { evaluateParcelFarmers } from './render/farmers.js?v=43';
 import { renderOverheadPlan } from './render/planRenderer.js';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -35,7 +35,7 @@ import {
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=38';
+} from './studio/exporter.js?v=39';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');

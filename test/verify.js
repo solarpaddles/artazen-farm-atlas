@@ -24,8 +24,10 @@ import {
 import { createIllustratedViewport } from '../src/core/camera.js';
 import {
   evaluateLightingAtHour,
+  evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   generateFarmAlmanac,
+  getFarmNowMoment,
   isWeatherAllowedInSeason,
 } from '../src/core/almanac.js';
 import { extractParcelTraits } from '../src/studio/traits.js';
@@ -477,6 +479,37 @@ function runChecks() {
   assert.ok(petBridgeCrossers >= 6, `Wandering pets should cross the creek bridge cleanly (saw ${petBridgeCrossers})`);
   console.log(
     `✓ Check 10: Collector-Rare Obstacle-Free Pets (${singlePetFarms}×1-pet, ${doublePetFarms}×2-pet, ${triplePetFarms}×3-pet; ${totalDogs} dogs, ${totalCats} cats, ${petBridgeCrossers} bridge crossers, ${totalPetSamples} collision-free frames)`
+  );
+
+  // Check 11: World-Spread Live "Today" (Hemispheres, Time Zones, Hourly Temperature & Gallery Diversity)
+  const testInstant = new Date('2026-12-05T16:54:00Z');
+  const liveSeasons = new Set();
+  const liveLights = new Set();
+  const hemispheres = new Set();
+  const offsets = new Set();
+  for (const parcel of fixtures) {
+    const alm = generateFarmAlmanac(parcel);
+    hemispheres.add(alm.hemisphere);
+    offsets.add(alm.utcOffsetHours);
+    const nowM = getFarmNowMoment(alm, testInstant);
+    assert.ok(nowM.dayOfYear >= 1 && nowM.dayOfYear <= 365, `${parcel.seed} live dayOfYear out of range`);
+    assert.ok(nowM.hour >= 0 && nowM.hour < 24, `${parcel.seed} live hour out of range`);
+    const dayInfo = alm.days[nowM.dayOfYear - 1];
+    const { lighting: liveL } = evaluateLightingAtHour(dayInfo, nowM.hour);
+    const tNow = evaluateTemperatureAtHour(dayInfo, nowM.hour);
+    const tDawn = evaluateTemperatureAtHour(dayInfo, 3.0);
+    const tAft = evaluateTemperatureAtHour(dayInfo, 15.0);
+    assert.ok(Number.isFinite(tNow.tempF) && Number.isFinite(tNow.tempC), `${parcel.seed} hourly temp must be finite`);
+    assert.ok(tAft.tempC >= tDawn.tempC, `${parcel.seed} afternoon temp should be >= pre-dawn temp`);
+    liveSeasons.add(dayInfo.season);
+    liveLights.add(liveL);
+  }
+  assert.equal(hemispheres.size, 2, 'Showcases must span both Northern and Southern hemispheres');
+  assert.ok(offsets.size >= 8, `Showcases must span diverse world time zones (saw ${offsets.size})`);
+  assert.ok(liveSeasons.size >= 3, `Live Gallery instant must naturally span at least 3 seasons (saw ${[...liveSeasons].join(', ')})`);
+  assert.equal(liveLights.size, 3, `Live Gallery instant must naturally span Day, Golden Hour & Moonlit skies (saw ${[...liveLights].join(', ')})`);
+  console.log(
+    `✓ Check 11: World-Spread Live "Today" (${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} simultaneous seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

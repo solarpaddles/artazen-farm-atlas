@@ -2,27 +2,34 @@ import { normalizeSeed, randomSeedString } from './core/prng.js';
 import { createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
 import {
   evaluateLightingAtHour,
+  evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   formatDayOfYear,
   formatHour12,
   generateFarmAlmanac,
+  getFarmNowMoment,
   getTodayDayAndHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
-} from './core/almanac.js?v=24';
+} from './core/almanac.js?v=26';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=34';
 import { renderIllustratedView } from './render/illustratedRenderer.js?v=73';
 import { evaluateParcelFarmers } from './render/farmers.js?v=43';
 import { renderOverheadPlan } from './render/planRenderer.js';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
-import { extractParcelTraits } from './studio/traits.js?v=33';
+import { extractParcelTraits } from './studio/traits.js?v=34';
 import {
   buildSolarBarGradient,
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=24';
+} from './studio/almanacUi.js?v=25';
+import {
+  createGalleryController,
+  isSeedPinned,
+  togglePinnedSeed,
+} from './studio/gallery.js?v=2';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -39,6 +46,10 @@ import {
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
+const elBtnBrandHome = document.getElementById('btn-brand-home');
+const elBtnPinFarm = document.getElementById('btn-pin-farm');
+const elBtnViewGallery = document.getElementById('btn-view-gallery');
+const elPanelGallery = document.getElementById('panel-gallery');
 const elSeedInput = document.getElementById('seed-input');
 const elSeedForm = document.getElementById('seed-form');
 const elBtnNew = document.getElementById('btn-new');
@@ -121,19 +132,10 @@ const elDatePillKicker = document.getElementById('date-pill-kicker');
 const elDatePillMain = document.getElementById('date-pill-main');
 const elDatePillSub = document.getElementById('date-pill-sub');
 
-function pickRandomScenicDateAndHour() {
-  const dayOfYear = 1 + Math.floor(Math.random() * 365);
-  // Scenic 15-min spread: ~82% morning/sunlit/golden (7:30 AM–7:15 PM), ~18% moonlit evening (7:30 PM–10:45 PM)
-  const rawHour =
-    Math.random() < 0.82
-      ? 7.5 + Math.random() * 11.75
-      : 19.5 + Math.random() * 3.25;
-  const hour = Math.max(0, Math.min(23.75, Math.round(rawHour * 4) / 4));
-  return { dayOfYear, hour };
-}
-
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const initialToday = getTodayDayAndHour();
+const hasExplicitHashSeed = hashParams.has('seed') && Boolean(hashParams.get('seed').trim());
+const hasExplicitHashView = ['gallery', 'illustrated', 'split', 'plan', 'workbench'].includes(hashParams.get('view'));
 let currentSeed = normalizeSeed(hashParams.get('seed') || 'WILLOW-07');
 const hasExplicitHashLight = ['day', 'golden', 'moonlit'].includes(hashParams.get('light'));
 const hasExplicitHashSeason = ['spring', 'summer', 'autumn', 'winter'].includes(hashParams.get('season'));
@@ -147,9 +149,12 @@ let weather = sanitizeWeatherForSeason(
   season,
   hasExplicitHashWeather ? hashParams.get('weather') : 'clear'
 );
-let viewMode = ['illustrated', 'split', 'plan', 'workbench'].includes(hashParams.get('view'))
+// Default to the Living Farm Gallery Home Page when landing without a specific seed/view link!
+let viewMode = hasExplicitHashView
   ? hashParams.get('view')
-  : 'illustrated';
+  : hasExplicitHashSeed
+  ? 'illustrated'
+  : 'gallery';
 let showTraits = hashParams.get('traits') === '1';
 let pixelArt = hashParams.get('pixel') === '1';
 let lowPoly3D = hashParams.get('lowpoly') === '1';
@@ -172,22 +177,17 @@ const hasExplicitHashDay =
   hashParams.has('day') && Number.isFinite(parsedHashDay) && parsedHashDay >= 1 && parsedHashDay <= 365;
 const hasExplicitHashHour =
   hashParams.has('hour') && Number.isFinite(parsedHashHour) && parsedHashHour >= 0 && parsedHashHour < 24;
-const wantsAutoRandomMoment =
-  !hasExplicitHashDay && !hasExplicitManualAtmosphere && hashParams.get('almanac') !== '1';
-const initialRandomMoment = wantsAutoRandomMoment ? pickRandomScenicDateAndHour() : null;
+// Unless URL explicitly fixes a day/hour or manual atmosphere, every farm opens at its OWN live local Today!
+const wantsFarmLiveNow =
+  !hasExplicitHashDay && !hasExplicitHashHour && !hasExplicitManualAtmosphere;
 
 const almanacState = {
   open: hashParams.get('almanac') === '1',
-  driven: hasExplicitHashDay || hashParams.get('almanac') === '1' || wantsAutoRandomMoment,
-  dayOfYear: hasExplicitHashDay
-    ? Math.round(parsedHashDay)
-    : initialRandomMoment
-    ? initialRandomMoment.dayOfYear
-    : initialToday.dayOfYear,
+  driven: hasExplicitHashDay || hashParams.get('almanac') === '1' || wantsFarmLiveNow,
+  liveNow: wantsFarmLiveNow,
+  dayOfYear: hasExplicitHashDay ? Math.round(parsedHashDay) : initialToday.dayOfYear,
   hour: hasExplicitHashHour
     ? Math.round(parsedHashHour * 4) / 4
-    : initialRandomMoment
-    ? initialRandomMoment.hour
     : Math.round(initialToday.hour * 4) / 4,
   hoverDay: null,
   eventFilter: 'all',
@@ -246,6 +246,14 @@ function showToast(msg) {
 }
 
 function syncHash() {
+  if (viewMode === 'gallery') {
+    const params = { view: 'gallery' };
+    if (pixelArt) params.pixel = '1';
+    if (lowPoly3D) params.lowpoly = '1';
+    const next = new URLSearchParams(params);
+    history.replaceState(null, '', `#${next.toString()}`);
+    return;
+  }
   const params = {
     seed: currentSeed,
     light: lighting,
@@ -270,7 +278,7 @@ function syncHash() {
 
 function renderTraitsPlaque() {
   if (!currentParcel) return;
-  const traits = extractParcelTraits(currentParcel, lighting, season, weather, activeEvent);
+  const traits = extractParcelTraits(currentParcel, lighting, season, weather, activeEvent, activePhenology);
   elPlaqueSeed.textContent = traits.seed;
   elPlaqueTitle.textContent = traits.title;
   elPlaqueDims.textContent = `${traits.dimensions} · Pure-Code v${traits.version}`;
@@ -452,10 +460,33 @@ function selectWorkbenchAsset(assetId) {
   drawWorkbenchFrame();
 }
 
+function updatePinButton() {
+  if (!elBtnPinFarm || !currentParcel) return;
+  elBtnPinFarm.hidden = viewMode === 'gallery';
+  const pinned = isSeedPinned(currentParcel.seed);
+  elBtnPinFarm.classList.toggle('is-pinned', pinned);
+  elBtnPinFarm.setAttribute('aria-pressed', String(pinned));
+  elBtnPinFarm.textContent = pinned ? '★' : '☆';
+  elBtnPinFarm.title = pinned
+    ? 'Pinned to your Home Page Gallery (click to remove)'
+    : 'Pin this farm to your Home Page Gallery';
+}
+
 function updateUI() {
-  elTitle.textContent = currentParcel.title;
-  elMeta.textContent = `${currentParcel.seed} · ${currentParcel.archetype} · ${currentParcel.primaryFarmId} + honey · ${currentParcel.bounds.width}m × ${currentParcel.bounds.depth}m`;
+  if (viewMode === 'gallery') {
+    elTitle.textContent = 'Artazen Farm Atlas';
+    elMeta.textContent = 'Living Farm Gallery · Real-time seasons, skies & temperatures';
+  } else {
+    elTitle.textContent = currentParcel.title;
+    const tempPart =
+      activePhenology && Number.isFinite(activePhenology.tempF)
+        ? ` · ${activePhenology.tempF}°F`
+        : '';
+    const regionPart = currentAlmanac?.regionTag ? ` · ${currentAlmanac.regionTag}` : '';
+    elMeta.textContent = `${currentParcel.seed}${regionPart}${tempPart} · ${currentParcel.primaryFarmId} + honey`;
+  }
   elSeedInput.value = currentParcel.seed;
+  updatePinButton();
 
   elBtnDay.classList.toggle('is-active', lighting === 'day');
   elBtnGolden.classList.toggle('is-active', lighting === 'golden');
@@ -510,12 +541,13 @@ function updateUI() {
   }
   updateAlmanacReadout();
 
+  if (elBtnViewGallery) elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
   elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
   elBtnViewWorkbench.classList.toggle('is-active', viewMode === 'workbench');
 
-  elStage.classList.remove('mode-illustrated', 'mode-split', 'mode-plan', 'mode-workbench');
+  elStage.classList.remove('mode-gallery', 'mode-illustrated', 'mode-split', 'mode-plan', 'mode-workbench');
   elStage.classList.add(`mode-${viewMode}`);
 
   for (const chip of fixtureChips) {
@@ -680,8 +712,10 @@ function updateDatePill() {
 
   const shownDay = almanacState.dayOfYear;
   const shownHour = almanacState.hour;
-  const todayInfo = getTodayDayAndHour();
-  const isToday = shownDay === todayInfo.dayOfYear;
+  const farmToday = getFarmNowMoment(currentAlmanac);
+  const isToday = shownDay === farmToday.dayOfYear;
+  const dayInfo = currentAlmanac.days[Math.max(0, Math.min(364, shownDay - 1))];
+  const { tempF } = evaluateTemperatureAtHour(dayInfo, shownHour);
 
   const seasonWord =
     season === 'spring'
@@ -724,18 +758,18 @@ function updateDatePill() {
   if (elDatePillSeal) elDatePillSeal.textContent = sealGlyph;
   if (elDatePillKicker) {
     if (almanacState.driven && activeEvent) {
-      elDatePillKicker.textContent = `★ ${activeEvent.shortName}`;
+      elDatePillKicker.textContent = `★ ${activeEvent.shortName} · ${tempF}°F`;
     } else if (isToday) {
-      elDatePillKicker.textContent = `Today · ${seasonWord}`;
+      elDatePillKicker.textContent = `Today · ${seasonWord} · ${tempF}°F`;
     } else {
-      elDatePillKicker.textContent = `${seasonWord} · ${weatherWord}`;
+      elDatePillKicker.textContent = `${seasonWord} · ${weatherWord} · ${tempF}°F`;
     }
   }
   if (elDatePillMain) {
     elDatePillMain.textContent = `${formatDayOfYear(shownDay)} · ${formatHour12(shownHour)}`;
   }
   if (elDatePillSub) {
-    elDatePillSub.textContent = `Atmosphere & Almanac · Day ${shownDay} ▴`;
+    elDatePillSub.textContent = `${currentAlmanac.climateShort} · ${currentAlmanac.regionTag} ▴`;
   }
 }
 
@@ -790,7 +824,7 @@ function renderAlmanacEventsBar() {
 
 function renderAlmanacHeader() {
   if (!currentAlmanac || !elAlmClimateBadge) return;
-  elAlmClimateBadge.textContent = `${currentAlmanac.isRare ? '★ ' : ''}${currentAlmanac.climateName} · ${currentAlmanac.latitudeLabel}`;
+  elAlmClimateBadge.textContent = `${currentAlmanac.isRare ? '★ ' : ''}${currentAlmanac.climateName} · ${currentAlmanac.regionTag}`;
   elAlmClimateBadge.classList.toggle('is-rare', !!currentAlmanac.isRare);
   if (elAlmSeasonPills) {
     const sc = currentAlmanac.seasonCounts;
@@ -809,6 +843,7 @@ function applyAlmanacMomentToScene({ syncUrl = true } = {}) {
   const idx = Math.max(0, Math.min(364, Math.round(almanacState.dayOfYear) - 1));
   const dayInfo = currentAlmanac.days[idx];
   const { lighting: nextLight } = evaluateLightingAtHour(dayInfo, almanacState.hour);
+  const temp = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
   season = dayInfo.season;
   weather = evaluateWeatherAtHour(dayInfo, almanacState.hour);
   lighting = nextLight;
@@ -818,6 +853,9 @@ function applyAlmanacMomentToScene({ syncUrl = true } = {}) {
     snowCover: dayInfo.snowCover,
     seasonProgress: dayInfo.seasonProgress,
     dayOfYear: dayInfo.dayOfYear,
+    tempC: temp.tempC,
+    tempF: temp.tempF,
+    feelLabel: temp.feelLabel,
   };
   activeEvent = dayInfo.event || null;
   almanacState.driven = true;
@@ -830,9 +868,14 @@ function applyAlmanacMomentToScene({ syncUrl = true } = {}) {
   drawWorkbenchFrame();
 }
 
-function setAlmanacMoment(dayOfYear, hour = almanacState.hour, { openDrawer = true, syncUrl = true } = {}) {
+function setAlmanacMoment(
+  dayOfYear,
+  hour = almanacState.hour,
+  { openDrawer = true, syncUrl = true, isLiveNow = false } = {}
+) {
   almanacState.dayOfYear = Math.max(1, Math.min(365, Math.round(dayOfYear)));
   almanacState.hour = Math.max(0, Math.min(23.75, Math.round(hour * 4) / 4));
+  almanacState.liveNow = !!isLiveNow;
   if (openDrawer) almanacState.open = true;
   applyAlmanacMomentToScene({ syncUrl });
 }
@@ -856,12 +899,19 @@ function toggleAlmanac(forceOpen = null) {
   });
 }
 
-function loadSeed(seedStr) {
+function loadSeed(seedStr, { snapToFarmNow = false } = {}) {
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
   currentAlmanac = generateFarmAlmanac(currentParcel);
   renderAlmanacHeader();
   resetCamera(true);
+  if (snapToFarmNow || almanacState.liveNow) {
+    const farmNow = getFarmNowMoment(currentAlmanac);
+    almanacState.dayOfYear = farmNow.dayOfYear;
+    almanacState.hour = farmNow.hour;
+    almanacState.driven = true;
+    almanacState.liveNow = true;
+  }
   if (almanacState.driven) {
     applyAlmanacMomentToScene({ syncUrl: true });
     requestAnimationFrame(() => {
@@ -879,6 +929,9 @@ function loadSeed(seedStr) {
     drawIllustratedFrame();
     drawWorkbenchFrame();
   }
+  if (viewMode === 'gallery') {
+    renderGalleryView();
+  }
 }
 
 function findRepresentativeDayForSeason(almanac, targetSeason) {
@@ -891,6 +944,7 @@ function findRepresentativeDayForSeason(almanac, targetSeason) {
 function setLighting(mode) {
   lighting = mode;
   almanacState.driven = false;
+  almanacState.liveNow = false;
   almanacState.playing = false;
   activePhenology = null;
   activeEvent = null;
@@ -907,6 +961,7 @@ function setSeason(nextSeason) {
   season = nextSeason;
   weather = sanitizeWeatherForSeason(season, weather);
   almanacState.driven = false;
+  almanacState.liveNow = false;
   almanacState.playing = false;
   activePhenology = null;
   activeEvent = null;
@@ -925,6 +980,7 @@ function setWeather(nextWeather) {
   if (!isWeatherAllowedInSeason(season, nextWeather)) return;
   weather = nextWeather;
   almanacState.driven = false;
+  almanacState.liveNow = false;
   almanacState.playing = false;
   activeEvent = null;
   updateUI();
@@ -937,8 +993,12 @@ function setPixelArt(enabled) {
   wbState.pixelArt = pixelArt;
   updateUI();
   syncHash();
-  drawIllustratedFrame();
-  drawWorkbenchFrame();
+  if (viewMode === 'gallery') {
+    renderGalleryView();
+  } else {
+    drawIllustratedFrame();
+    drawWorkbenchFrame();
+  }
 }
 
 function setLowPoly3D(enabled) {
@@ -947,14 +1007,64 @@ function setLowPoly3D(enabled) {
   if (lowPoly3D) floraTrial = null;
   updateUI();
   syncHash();
-  drawIllustratedFrame();
-  drawWorkbenchFrame();
+  if (viewMode === 'gallery') {
+    renderGalleryView();
+  } else {
+    drawIllustratedFrame();
+    drawWorkbenchFrame();
+  }
+}
+
+function generateAndOpenNewFarm() {
+  closeFarmsMenu();
+  let candidate = randomSeedString();
+  if (candidate === currentSeed) candidate = randomSeedString(Date.now() + 997);
+  if (viewMode === 'gallery' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  almanacState.playing = false;
+  loadSeed(candidate, { snapToFarmNow: true });
+}
+
+const galleryController = elPanelGallery
+  ? createGalleryController(elPanelGallery, {
+      onOpenSeed(seed) {
+        viewMode = 'illustrated';
+        almanacState.open = false;
+        almanacState.playing = false;
+        loadSeed(seed, { snapToFarmNow: true });
+      },
+      onNewFarm() {
+        generateAndOpenNewFarm();
+      },
+      onTogglePin(seed, pinned) {
+        updatePinButton();
+        showToast(pinned ? `Pinned ${seed} to your Gallery` : `Removed ${seed} from Saved Farms`);
+      },
+    })
+  : null;
+
+function renderGalleryView() {
+  if (!galleryController || viewMode !== 'gallery') return;
+  galleryController.render({
+    lowPoly3D,
+    pixelArt,
+    activeSeed: currentSeed,
+  });
 }
 
 function setViewMode(mode) {
+  const prevMode = viewMode;
   viewMode = mode;
+  if (prevMode === 'gallery' && mode !== 'gallery' && galleryController) {
+    galleryController.cancelQueue();
+  }
   updateUI();
   syncHash();
+  if (mode === 'gallery') {
+    renderGalleryView();
+    return;
+  }
   requestAnimationFrame(() => {
     drawStaticPlan();
     drawIllustratedFrame();
@@ -1090,21 +1200,42 @@ function closeFarmsMenu() {
 elSeedForm.addEventListener('submit', (e) => {
   e.preventDefault();
   closeFarmsMenu();
-  loadSeed(elSeedInput.value);
+  if (viewMode === 'gallery' || viewMode === 'workbench') viewMode = 'illustrated';
+  loadSeed(elSeedInput.value, { snapToFarmNow: true });
 });
 
 elBtnNew.addEventListener('click', () => {
-  closeFarmsMenu();
-  let candidate = randomSeedString();
-  if (candidate === currentSeed) candidate = randomSeedString(Date.now() + 997);
-  if (!almanacState.open) {
-    const rnd = pickRandomScenicDateAndHour();
-    almanacState.dayOfYear = rnd.dayOfYear;
-    almanacState.hour = rnd.hour;
-    almanacState.driven = true;
-  }
-  loadSeed(candidate);
+  generateAndOpenNewFarm();
 });
+
+if (elBtnBrandHome) {
+  elBtnBrandHome.addEventListener('click', () => {
+    closeFarmsMenu();
+    closeExportMenu();
+    setViewMode('gallery');
+  });
+}
+
+if (elBtnViewGallery) {
+  elBtnViewGallery.addEventListener('click', () => {
+    closeFarmsMenu();
+    closeExportMenu();
+    setViewMode(viewMode === 'gallery' ? 'illustrated' : 'gallery');
+  });
+}
+
+if (elBtnPinFarm) {
+  elBtnPinFarm.addEventListener('click', () => {
+    if (!currentParcel) return;
+    const res = togglePinnedSeed(currentParcel.seed);
+    updatePinButton();
+    showToast(
+      res.pinned
+        ? `Pinned ${currentParcel.title} (${currentParcel.seed}) to your Gallery`
+        : `Removed ${currentParcel.title} from Saved Farms`
+    );
+  });
+}
 
 elBtnDay.addEventListener('click', () => setLighting('day'));
 elBtnGolden.addEventListener('click', () => setLighting('golden'));
@@ -1130,7 +1261,7 @@ elBtnViewWorkbench.addEventListener('click', () => { closeExportMenu(); setViewM
 
 elBtnTraits.addEventListener('click', () => {
   closeExportMenu();
-  if (viewMode === 'plan' || viewMode === 'workbench') {
+  if (viewMode === 'plan' || viewMode === 'workbench' || viewMode === 'gallery') {
     setViewMode('illustrated');
     setShowTraits(true);
   } else {
@@ -1350,8 +1481,8 @@ elWbBtnGuides.addEventListener('click', () => {
 for (const chip of fixtureChips) {
   chip.addEventListener('click', () => {
     closeFarmsMenu();
-    if (viewMode === 'workbench') setViewMode('illustrated');
-    loadSeed(chip.dataset.seed);
+    if (viewMode === 'gallery' || viewMode === 'workbench') viewMode = 'illustrated';
+    loadSeed(chip.dataset.seed, { snapToFarmNow: true });
   });
 }
 
@@ -1361,7 +1492,7 @@ if (elBtnAlmanac) {
 }
 if (elDatePill) {
   elDatePill.addEventListener('click', () => {
-    if (viewMode === 'plan' || viewMode === 'workbench') setViewMode('illustrated');
+    if (viewMode === 'plan' || viewMode === 'workbench' || viewMode === 'gallery') setViewMode('illustrated');
     toggleAlmanac(true);
   });
 }
@@ -1371,9 +1502,9 @@ if (elBtnAlmClose) {
 if (elBtnAlmToday) {
   elBtnAlmToday.addEventListener('click', () => {
     almanacState.playing = false;
-    const now = getTodayDayAndHour();
-    setAlmanacMoment(now.dayOfYear, now.hour, { openDrawer: true, syncUrl: true });
-    showToast(`Jumped to Today on ${currentParcel.title}`);
+    const farmNow = currentAlmanac ? getFarmNowMoment(currentAlmanac) : getTodayDayAndHour();
+    setAlmanacMoment(farmNow.dayOfYear, farmNow.hour, { openDrawer: true, syncUrl: true, isLiveNow: true });
+    showToast(`Jumped to live Today on ${currentParcel.title} (${currentAlmanac?.timezoneLabel || 'local'})`);
   });
 }
 if (elBtnAlmPlay) {
@@ -1552,6 +1683,20 @@ window.__ATLAS__ = {
 
 buildWorkbenchCatalog();
 preloadAssetSprites(() => {
-  loadSeed(currentSeed);
+  loadSeed(currentSeed, { snapToFarmNow: wantsFarmLiveNow });
   requestAnimationFrame(tick);
 });
+
+// Gentle live clock refresh once per minute for farms sitting on their real-time "Today" moment
+setInterval(() => {
+  if (viewMode === 'gallery') {
+    renderGalleryView();
+  } else if (almanacState.liveNow && !almanacState.playing && currentAlmanac) {
+    const farmNow = getFarmNowMoment(currentAlmanac);
+    if (farmNow.dayOfYear !== almanacState.dayOfYear || Math.abs(farmNow.hour - almanacState.hour) >= 0.25) {
+      almanacState.dayOfYear = farmNow.dayOfYear;
+      almanacState.hour = farmNow.hour;
+      applyAlmanacMomentToScene({ syncUrl: false });
+    }
+  }
+}, 60000);

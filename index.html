@@ -4,20 +4,24 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=35" />
+  <link rel="stylesheet" href="css/atlas.css?v=36" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge">ATLAS</span>
-      <div>
-        <h1 id="farm-title">Alder Meadow</h1>
+      <button type="button" id="btn-brand-home" class="brand-badge brand-home-btn" title="Open Living Farm Gallery Home Page">ATLAS</button>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <h1 id="farm-title">Alder Meadow</h1>
+          <button type="button" id="btn-pin-farm" class="brand-pin-btn" title="Pin this farm to your Home Page Gallery" aria-pressed="false">☆</button>
+        </div>
         <p id="farm-meta" class="meta">WILLOW-07 · center-creek · 64m × 42m</p>
       </div>
     </div>
 
     <div class="controls">
       <div class="control-group">
+        <button type="button" id="btn-view-gallery" class="btn" title="Browse all living farms at their real-time local seasons">Gallery</button>
         <div class="dropdown-wrap">
           <button type="button" id="btn-farms-menu" class="btn" aria-haspopup="menu" aria-expanded="false">Farms ▾</button>
           <div id="farms-menu" class="dropdown-menu farms-menu" role="menu" hidden>
@@ -27,11 +31,13 @@
               <button type="button" class="chip" data-seed="CLOVER-19"><strong>CLOVER-19</strong><span>Vegetables</span></button>
               <button type="button" class="chip" data-seed="POPPY-08"><strong>POPPY-08</strong><span>Flowers</span></button>
               <button type="button" class="chip" data-seed="VERDANT-64"><strong>VERDANT-64</strong><span>Vineyard</span></button>
+              <button type="button" class="chip" data-seed="MAPLE-31"><strong>MAPLE-31</strong><span>Maple Brook</span></button>
+              <button type="button" class="chip" data-seed="LILY-44"><strong>LILY-44</strong><span>Pond</span></button>
+              <button type="button" class="chip" data-seed="CEDAR-14"><strong>CEDAR-14</strong><span>East Bank</span></button>
+              <button type="button" class="chip" data-seed="ROWAN-22"><strong>ROWAN-22</strong><span>Rowan Vine</span></button>
               <button type="button" class="chip" data-seed="MOREL-52"><strong>MOREL-52</strong><span>Mushrooms</span></button>
               <button type="button" class="chip" data-seed="DAISY-88"><strong>DAISY-88</strong><span>Dairy</span></button>
               <button type="button" class="chip" data-seed="HARVEST-95"><strong>HARVEST-95</strong><span>Pumpkins</span></button>
-              <button type="button" class="chip" data-seed="LILY-44"><strong>LILY-44</strong><span>Pond</span></button>
-              <button type="button" class="chip" data-seed="CEDAR-14"><strong>CEDAR-14</strong><span>East Bank</span></button>
             </div>
             <div class="menu-divider"></div>
             <form id="seed-form" class="menu-seed-form">
@@ -44,7 +50,7 @@
             </div>
           </div>
         </div>
-        <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm">New Farm</button>
+        <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm at its live local time">New Farm</button>
       </div>
 
       <div class="control-group style-group" role="group" aria-label="World style and pixel filter">
@@ -101,7 +107,24 @@
     </div>
   </header>
 
-  <main id="stage" class="stage mode-illustrated">
+  <main id="stage" class="stage mode-gallery">
+    <section id="panel-gallery" class="panel panel-gallery" aria-label="Living Farm Atlas Gallery">
+      <div class="gal-shell">
+        <div class="gal-hero">
+          <div class="gal-hero-copy">
+            <span class="gal-kicker">LIVE WORLD ATLAS · REAL-TIME SEASONS &amp; SKIES</span>
+            <h2 class="gal-heading">Living Farm Gallery</h2>
+            <p id="gallery-live-sub" class="gal-sub">11 living parcels · each rendered at its own real-world date, local time &amp; climate right now</p>
+          </div>
+          <div class="gal-hero-actions">
+            <button type="button" id="btn-gallery-new" class="btn btn-primary">+ Generate New Farm</button>
+          </div>
+        </div>
+        <div id="gallery-filters" class="gal-filters" role="group" aria-label="Filter living farms by current season"></div>
+        <div id="gallery-grid" class="gallery-grid"></div>
+      </div>
+    </section>
+
     <section class="panel panel-illustrated" aria-label="Illustrated view">
       <canvas id="canvas-illustrated"></canvas>
 
@@ -290,6 +313,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=79"></script>
+    <script type="module" src="src/app.js?v=81"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateFarmAlmanac } from '../core/almanac.js?v=24';
+import { generateFarmAlmanac } from '../core/almanac.js?v=26';
 
 const ARCHETYPE_LABELS = {
   'center-creek': 'Center Creek',
@@ -59,7 +59,8 @@ export function extractParcelTraits(
   lighting = 'day',
   season = 'summer',
   weather = 'clear',
-  activeEvent = null
+  activeEvent = null,
+  phenology = null
 ) {
   const recipe = FARM_RECIPES[parcel.primaryFarmId] || FARM_RECIPES.orchard;
   const primaryArea = parcel.farmAreas.find((f) => f.role === 'primary' || f.farmId === parcel.primaryFarmId);
@@ -150,7 +151,7 @@ export function extractParcelTraits(
 
   const almanac = generateFarmAlmanac(parcel);
   const climateLabel = almanac
-    ? `${almanac.isRare ? '★ ' : ''}${almanac.climateName} · ${almanac.latitudeLabel}`
+    ? `${almanac.isRare ? '★ ' : ''}${almanac.climateName} · ${almanac.regionTag || almanac.latitudeLabel}`
     : 'Temperate Valley';
 
   const lightingLabel = LIGHTING_LABELS[lighting] || 'Sunlit Day';
@@ -159,11 +160,13 @@ export function extractParcelTraits(
     weather === 'blossoms' && season === 'autumn'
       ? 'Falling Leaves'
       : WEATHER_LABELS[weather] || 'Clear';
+  const tempSuffix =
+    phenology && Number.isFinite(phenology.tempF) ? ` · ${phenology.tempF}°F` : '';
   const atmosphereLabel = activeEvent
-    ? `★ ${activeEvent.shortName} · ${seasonLabel}`
+    ? `★ ${activeEvent.shortName} · ${seasonLabel}${tempSuffix}`
     : weather === 'clear'
-    ? `${seasonLabel} · ${lightingLabel}`
-    : `${seasonLabel} · ${weatherLabel} · ${lightingLabel}`;
+    ? `${seasonLabel} · ${lightingLabel}${tempSuffix}`
+    : `${seasonLabel} · ${weatherLabel} · ${lightingLabel}${tempSuffix}`;
 
   const pets = parcel.fauna?.pets || [];
   const dogCount = pets.filter((p) => p.assetId === 'dog_farm').length;

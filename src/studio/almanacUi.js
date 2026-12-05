@@ -2,10 +2,11 @@ import {
   MONTH_NAMES,
   MONTH_STARTS,
   evaluateLightingAtHour,
+  evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   formatDurationHM,
   formatHour12,
-} from '../core/almanac.js?v=24';
+} from '../core/almanac.js?v=26';
 
 /**
  * Botanical HiDPI Canvas Renderer & Pointer Scrubber for the 365-Day Farmer's Almanac.
@@ -439,6 +440,7 @@ export function describeAlmanacMoment(dayInfo, hour) {
   if (!dayInfo) return '';
   const { timeLabel } = evaluateLightingAtHour(dayInfo, hour);
   const hourWeather = evaluateWeatherAtHour(dayInfo, hour);
+  const { tempC, tempF, feelLabel } = evaluateTemperatureAtHour(dayInfo, hour);
   const wLabel =
     hourWeather === 'blossoms'
       ? dayInfo.season === 'autumn'
@@ -449,7 +451,7 @@ export function describeAlmanacMoment(dayInfo, hour) {
       : hourWeather === 'snow'
       ? 'Snowfall'
       : 'Clear Skies';
-  const tempF = Math.round((dayInfo.tempC * 9) / 5 + 32);
+  const tempText = `${tempF}°F (${Math.round(tempC)}°C · ${feelLabel})`;
   const eventTag = dayInfo.event
     ? `★ ${dayInfo.event.name}`
     : dayInfo.milestone
@@ -458,8 +460,8 @@ export function describeAlmanacMoment(dayInfo, hour) {
   return {
     title: eventTag ? `${dayInfo.dateLabel} · ${eventTag}` : `${dayInfo.dateLabel} · Day ${dayInfo.dayOfYear}/365`,
     sub: dayInfo.event
-      ? `${dayInfo.event.description}`
-      : `${dayInfo.phaseLabel} · ${wLabel} · ${tempF}°F`,
-    solar: `${formatHour12(hour)} · ${wLabel} · ${timeLabel} (${formatDurationHM(dayInfo.daylightHours)} sun)`,
+      ? `${dayInfo.event.description} · ${tempText}`
+      : `${dayInfo.phaseLabel} · ${wLabel} · ${tempText}`,
+    solar: `${formatHour12(hour)} · ${tempF}°F · ${wLabel} · ${timeLabel} (${formatDurationHM(dayInfo.daylightHours)} sun)`,
   };
 }

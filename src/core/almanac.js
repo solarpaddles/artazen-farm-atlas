@@ -174,11 +174,29 @@ const SHOWCASE_CLIMATES = {
   'CLOVER-19': 'misty_lowlands',
   'POPPY-08': 'blossom_hollow',
   'VERDANT-64': 'sunlit_coast',
+  'MAPLE-31': 'amber_vale',
   'MOREL-52': 'misty_lowlands',
   'DAISY-88': 'alpine_highland',
   'HARVEST-95': 'amber_vale',
   'LILY-44': 'blossom_hollow',
   'CEDAR-14': 'alpine_highland',
+  'ROWAN-22': 'sunlit_coast',
+};
+
+// Curated global coordinates (hemisphere + UTC offset) for showcase farms so the live Gallery
+// naturally spans all 4 seasons and day/golden/moonlit skies at any moment of the real year!
+const SHOWCASE_GEO = {
+  'WILLOW-07': { hemisphere: 'N', utcOffsetHours: -5 },
+  'CLOVER-19': { hemisphere: 'S', utcOffsetHours: 10 },
+  'POPPY-08': { hemisphere: 'S', utcOffsetHours: -4 },
+  'VERDANT-64': { hemisphere: 'S', utcOffsetHours: -3 },
+  'MAPLE-31': { hemisphere: 'N', utcOffsetHours: -8 },
+  'LILY-44': { hemisphere: 'S', utcOffsetHours: 2 },
+  'CEDAR-14': { hemisphere: 'N', utcOffsetHours: 1 },
+  'ROWAN-22': { hemisphere: 'N', utcOffsetHours: -6 },
+  'MOREL-52': { hemisphere: 'N', utcOffsetHours: 7 },
+  'DAISY-88': { hemisphere: 'N', utcOffsetHours: 9 },
+  'HARVEST-95': { hemisphere: 'N', utcOffsetHours: -1 },
 };
 
 export const RARE_EVENTS = {
@@ -469,11 +487,12 @@ function buildCircularFbm(rng) {
 }
 
 /**
- * Exact spherical solar declination and day length for a given latitude (deg) and dayOfYear (1..365).
+ * Exact spherical solar declination and day length for a given signed latitude (deg, negative = South)
+ * and dayOfYear (1..365).
  */
 export function computeSolarDay(latitudeDeg, dayOfYear) {
   const phi = (latitudeDeg * Math.PI) / 180;
-  // Solar declination peaks at +23.44° around Summer Solstice (Day 172) and -23.44° at Winter Solstice (Day 355)
+  // Solar declination peaks at +23.44° around Jun 21 (Day 172) and -23.44° around Dec 21 (Day 355)
   const decl = ((23.44 * Math.PI) / 180) * Math.sin((2 * Math.PI * (dayOfYear - 81)) / 365);
   // Include -0.833° atmospheric refraction + solar disc radius for realistic civil sunrise/sunset
   const sinAlt = Math.sin((-0.833 * Math.PI) / 180);
@@ -485,8 +504,8 @@ export function computeSolarDay(latitudeDeg, dayOfYear) {
   const sunriseHour = Math.max(2.5, solarNoon - daylightHours * 0.5);
   const sunsetHour = Math.min(22.2, solarNoon + daylightHours * 0.5);
 
-  // Higher latitudes enjoy noticeably longer, softer golden-hour twilight bands!
-  const latFactor = 0.85 + Math.max(0, (latitudeDeg - 30) / 30) * 0.55;
+  // Higher absolute latitudes enjoy noticeably longer, softer golden-hour twilight bands!
+  const latFactor = 0.85 + Math.max(0, (Math.abs(latitudeDeg) - 30) / 30) * 0.55;
   const goldenSpan = 1.05 * latFactor;
 
   return {
@@ -565,6 +584,67 @@ export function getTodayDayAndHour(now = new Date()) {
   return { dayOfYear, hour };
 }
 
+export function formatUtcOffset(offsetHours = 0) {
+  const rounded = Math.round(offsetHours);
+  if (rounded === 0) return 'UTC+0';
+  return rounded > 0 ? `UTC+${rounded}` : `UTC−${Math.abs(rounded)}`;
+}
+
+/**
+ * Resolves the real-world current date & local solar hour for a specific farm's UTC time zone.
+ * Uses UTC arithmetic on the offset timestamp so every viewer sees the farm's exact real-world moment.
+ */
+export function getFarmNowMoment(almanac, now = new Date()) {
+  const offset = almanac && Number.isFinite(almanac.utcOffsetHours) ? almanac.utcOffsetHours : 0;
+  const farmMs = now.getTime() + offset * 3600000;
+  const d = new Date(farmMs);
+  const yearStartUtc = Date.UTC(d.getUTCFullYear(), 0, 1);
+  const dayMidnightUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const diffDays = Math.floor((dayMidnightUtc - yearStartUtc) / 86400000) + 1;
+  const dayOfYear = Math.max(1, Math.min(365, diffDays));
+  const rawHour = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const hour = Math.max(0, Math.min(23.75, Math.round(rawHour * 4) / 4));
+  return {
+    dayOfYear,
+    hour,
+    exactHour: rawHour,
+    utcOffsetHours: offset,
+    timezoneLabel: formatUtcOffset(offset),
+  };
+}
+
+/**
+ * Evaluates realistic hourly temperature along a smooth diurnal curve around dayInfo.tempC.
+ * Coldest near dawn (~sunrise - 0.5h), warmest in mid-afternoon (~15:00), damped on wet/overcast hours.
+ */
+export function evaluateTemperatureAtHour(dayInfo, hour = 13.5) {
+  if (!dayInfo) return { tempC: 16, tempF: 61, feelLabel: 'Mild' };
+  const h = ((hour % 24) + 24) % 24;
+  const hWeather = evaluateWeatherAtHour(dayInfo, h);
+  const isWet = hWeather === 'rain' || hWeather === 'snow';
+  // Diurnal swing: ~4.0°C amplitude on clear days, ~2.1°C on overcast/precipitating days
+  const swing = isWet ? 2.1 : 4.0;
+  // Peak at 15:00, trough at 03:00 (shifted slightly by sunrise for seasonal feel)
+  const peakH = 15.0;
+  const phase = ((h - peakH) / 24) * Math.PI * 2;
+  let tempC = dayInfo.tempC + Math.cos(phase) * swing;
+  // Keep snowy winter hours comfortably at/below freezing-ish (<= 1°C) for physical coherence
+  if (hWeather === 'snow') tempC = Math.min(tempC, 0.8);
+  const roundedC = Math.round(tempC * 10) / 10;
+  const tempF = Math.round((roundedC * 9) / 5 + 32);
+
+  let feelLabel = 'Mild';
+  if (roundedC <= -3) feelLabel = 'Bitter Cold';
+  else if (roundedC <= 0.5) feelLabel = 'Freezing';
+  else if (roundedC <= 6) feelLabel = 'Crisp';
+  else if (roundedC <= 12) feelLabel = 'Cool';
+  else if (roundedC <= 18) feelLabel = 'Mild';
+  else if (roundedC <= 24) feelLabel = 'Warm';
+  else feelLabel = 'Balmy';
+
+  return { tempC: roundedC, tempF, feelLabel };
+}
+
 function pickWeightedClimate(rng, primaryFarmId) {
   const table = FARM_CLIMATE_WEIGHTS[primaryFarmId] || FARM_CLIMATE_WEIGHTS.orchard;
   const total = table.reduce((acc, [, w]) => acc + w, 0);
@@ -617,7 +697,14 @@ export function generateFarmAlmanac(parcel) {
   const climateId = SHOWCASE_CLIMATES[parcel.seed] || pickWeightedClimate(rng, parcel.primaryFarmId);
   const profile = CLIMATE_PROFILES[climateId] || CLIMATE_PROFILES.temperate_valley;
 
-  const latitude = Number(rng.range(profile.latRange[0], profile.latRange[1]).toFixed(1));
+  const absLatitude = Number(rng.range(profile.latRange[0], profile.latRange[1]).toFixed(1));
+  const geoRng = createRng(`${parcel.seed}:GEO-V1`);
+  const curatedGeo = SHOWCASE_GEO[parcel.seed];
+  const hemisphere = curatedGeo ? curatedGeo.hemisphere : geoRng() < 0.5 ? 'N' : 'S';
+  const utcOffsetHours = curatedGeo ? curatedGeo.utcOffsetHours : geoRng.int(-11, 12);
+  const isSouth = hemisphere === 'S';
+  const signedLatitude = isSouth ? -absLatitude : absLatitude;
+
   const thermalLagDays = Math.round(rng.range(24, 34));
   // Subtle seeded personality shifts so even two Temperate Valleys have slightly distinct season lengths!
   const meanTemp = profile.meanTemp + rng.range(-0.9, 0.9);
@@ -629,9 +716,10 @@ export function generateFarmAlmanac(parcel) {
   const windNoise = buildCircularFbm(rng);
   const tempMicroNoise = buildCircularFbm(rng);
 
-  // Peak warmth occurs ~28-32 days after Summer Solstice (Day 172 -> ~Day 202)
-  const peakWarmDay = 172 + thermalLagDays;
-  const coldestDay = (peakWarmDay + 182.5) % 365;
+  // Peak warmth occurs ~28-32 days after local Summer Solstice (Jun 21 North -> ~Jul 21; Dec 21 South -> ~Jan 20)
+  const localSummerSolsticeDay = isSouth ? 355 : 172;
+  const peakWarmDay = ((localSummerSolsticeDay + thermalLagDays - 1) % 365) + 1;
+  const coldestDay = ((peakWarmDay + 182 - 1) % 365) + 1;
 
   // Step 1: Smooth annual temperature wave & organic season classification
   const rawDays = new Array(365);
@@ -651,9 +739,9 @@ export function generateFarmAlmanac(parcel) {
     // Rate of seasonal warming (> 0 means heading toward summer, < 0 means cooling toward winter)
     const warmingSlope = -Math.sin(angle);
 
-    // Climate-tuned asymmetric thermal thresholds
+    // Climate-tuned asymmetric thermal thresholds (Blossom Hollow holds Spring longer; Amber Vale holds Autumn longer!)
     const springStartT = profile.winterThresh;
-    const summerStartT = profile.summerThresh - profile.blossomBoost * 2.2;
+    const summerStartT = profile.summerThresh + profile.blossomBoost * 5.2;
     const autumnStartT = profile.summerThresh + profile.autumnBoost * 2.4;
     const winterStartT = profile.winterThresh - profile.autumnBoost * 1.8;
 
@@ -668,7 +756,7 @@ export function generateFarmAlmanac(parcel) {
       else season = 'winter';
     }
 
-    const solar = computeSolarDay(latitude, dayOfYear);
+    const solar = computeSolarDay(signedLatitude, dayOfYear);
     const moisture = moistureNoise(i) + profile.moistureBias;
     const wind = windNoise(i) + profile.windBias;
 
@@ -699,17 +787,23 @@ export function generateFarmAlmanac(parcel) {
     seasonIndices[rawDays[i].season].push(i);
   }
 
-  // Order winter contiguously across the Dec -> Jan seam so progress runs 0 (early winter) -> 1 (late thaw)
-  const winterSorted = [...seasonIndices.winter].sort((a, b) => {
-    const wa = a >= 220 ? a - 365 : a;
-    const wb = b >= 220 ? b - 365 : b;
-    return wa - wb;
-  });
+  // Order any season that wraps across the Dec 31 -> Jan 1 seam contiguously (Winter in N, Summer in S!)
+  const sortContiguousSeason = (arr) => {
+    if (!arr.length) return [];
+    const hasEarlyJan = arr.some((idx) => idx < 35);
+    const hasLateDec = arr.some((idx) => idx > 330);
+    if (!hasEarlyJan || !hasLateDec) return [...arr];
+    return [...arr].sort((a, b) => {
+      const wa = a >= 182 ? a - 365 : a;
+      const wb = b >= 182 ? b - 365 : b;
+      return wa - wb;
+    });
+  };
   const orderedBySeason = {
-    spring: seasonIndices.spring,
-    summer: seasonIndices.summer,
-    autumn: seasonIndices.autumn,
-    winter: winterSorted,
+    spring: sortContiguousSeason(seasonIndices.spring),
+    summer: sortContiguousSeason(seasonIndices.summer),
+    autumn: sortContiguousSeason(seasonIndices.autumn),
+    winter: sortContiguousSeason(seasonIndices.winter),
   };
 
   for (const sName of ['spring', 'summer', 'autumn', 'winter']) {
@@ -903,18 +997,21 @@ export function generateFarmAlmanac(parcel) {
     return entry;
   };
 
-  const firstBlossom = rawDays.find((d) => d.blossomActive);
+  const summerSolsticeIdx = isSouth ? 354 : 171;
+  const winterSolsticeIdx = isSouth ? 171 : 354;
+
+  const firstBlossom = orderedBySeason.spring.map((i) => rawDays[i]).find((d) => d.blossomActive);
   if (firstBlossom) addMilestone(firstBlossom.index, 'first_blossom', 'First Blossom');
-  addMilestone(171, 'summer_solstice', 'Summer Solstice'); // Jun 21
+  addMilestone(summerSolsticeIdx, 'summer_solstice', 'Summer Solstice');
   if (orderedBySeason.autumn.length) {
     const peakAutIdx = orderedBySeason.autumn[Math.floor(orderedBySeason.autumn.length * 0.52)];
     addMilestone(peakAutIdx, 'harvest_peak', 'Harvest Peak');
   }
   const firstSnow =
-    rawDays.slice(240).find((d) => d.weather === 'snow') ||
+    orderedBySeason.winter.map((i) => rawDays[i]).find((d) => d.weather === 'snow') ||
     rawDays.find((d) => d.weather === 'snow');
   if (firstSnow) addMilestone(firstSnow.index, 'first_snow', 'First Snowfall');
-  addMilestone(354, 'winter_solstice', 'Winter Solstice'); // Dec 21
+  addMilestone(winterSolsticeIdx, 'winter_solstice', 'Winter Solstice');
 
   // Schedule ALL 6 Classic Holidays + 6 Climate-Timed Folk Holidays on every farm!
   assignEvent(0, 'new_years_dawn', { hourMode: 'twilight' }); // Jan 1
@@ -927,16 +1024,18 @@ export function generateFarmAlmanac(parcel) {
   // Climate-Timed Folk Holidays
   const earlySpringIdx = orderedBySeason.spring.length
     ? orderedBySeason.spring[Math.max(0, Math.floor(orderedBySeason.spring.length * 0.16))]
+    : isSouth
+    ? 265
     : 82;
   assignEvent(earlySpringIdx, 'kite_day', { preferClear: true, hourMode: 'midday' });
 
-  const bloomDays = rawDays.filter((d) => d.blossomActive && !d.event);
+  const bloomDays = orderedBySeason.spring.map((i) => rawDays[i]).filter((d) => d.blossomActive && !d.event);
   const blossomFestIdx = bloomDays.length
     ? bloomDays[Math.floor(bloomDays.length * 0.52)].index
-    : orderedBySeason.spring[Math.floor(orderedBySeason.spring.length * 0.55)] ?? 112;
+    : orderedBySeason.spring[Math.floor(orderedBySeason.spring.length * 0.55)] ?? (isSouth ? 295 : 112);
   assignEvent(blossomFestIdx, 'blossom_festival', { forceBlossoms: true, hourMode: 'golden_dusk' });
 
-  assignEvent(171, 'midsummer_solstice', { preferClear: true, hourMode: 'twilight' }); // Jun 21
+  assignEvent(summerSolsticeIdx, 'midsummer_solstice', { preferClear: true, hourMode: 'twilight' });
 
   // Sun-Shower Rainbow Day lands on a warm mid-Summer day (preferring a day that actually has afternoon rain!)
   const summerRainPool = orderedBySeason.summer.filter(
@@ -944,17 +1043,19 @@ export function generateFarmAlmanac(parcel) {
   );
   const rainbowIdx = summerRainPool.length
     ? summerRainPool[Math.floor(summerRainPool.length * 0.5)]
-    : orderedBySeason.summer[Math.floor(orderedBySeason.summer.length * 0.58)] ?? 208;
+    : orderedBySeason.summer[Math.floor(orderedBySeason.summer.length * 0.58)] ?? (isSouth ? 25 : 208);
   assignEvent(rainbowIdx, 'rainbow_day', { preferClear: true, hourMode: 'midday' });
 
   // Scarecrow & Cider Fair at Peak Autumn Foliage
   const harvestIdx = orderedBySeason.autumn.length
     ? orderedBySeason.autumn[Math.floor(orderedBySeason.autumn.length * 0.48)]
+    : isSouth
+    ? 105
     : 285;
   assignEvent(harvestIdx, 'harvest_moon', { preferClear: true, hourMode: 'golden_dusk' });
 
-  // Winter Starlight Eve on Winter Solstice (Dec 21)
-  assignEvent(354, 'winter_starlight', { hourMode: 'twilight' });
+  // Winter Starlight Eve on local Winter Solstice (Dec 21 North, Jun 21 South)
+  assignEvent(winterSolsticeIdx, 'winter_starlight', { hourMode: 'twilight' });
 
   // ---- PLOT-UNIQUE SIGNATURE TRAVELING VISITORS & RARE WILDLIFE ----
   // Each seed rolls its own distinct roster of 3-4 Traveling Guests + 2-3 Rare Wildlife sightings!
@@ -1087,14 +1188,21 @@ export function generateFarmAlmanac(parcel) {
     if (d.daylightHours > maxDaylight) maxDaylight = d.daylightHours;
   }
 
+  const timezoneLabel = formatUtcOffset(utcOffsetHours);
+  const latitudeLabel = `${Math.round(absLatitude)}°${hemisphere}`;
   const result = {
     seed: parcel.seed,
     climateId: profile.id,
     climateName: profile.name,
     climateShort: profile.shortName,
     isRare: profile.rare,
-    latitude,
-    latitudeLabel: `${Math.round(latitude)}°N`,
+    hemisphere,
+    latitude: absLatitude,
+    signedLatitude,
+    latitudeLabel,
+    utcOffsetHours,
+    timezoneLabel,
+    regionTag: `${latitudeLabel} · ${timezoneLabel}`,
     thermalLagDays,
     coldestDay: Math.round(coldestDay),
     peakWarmDay,

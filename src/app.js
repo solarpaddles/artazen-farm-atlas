@@ -12,7 +12,7 @@ import {
 } from './core/almanac.js?v=24';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=34';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=70';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=73';
 import { evaluateParcelFarmers } from './render/farmers.js?v=43';
 import { renderOverheadPlan } from './render/planRenderer.js';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -29,13 +29,13 @@ import {
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=64';
+} from './studio/workbench.js?v=67';
 import {
   exportClean4K,
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=40';
+} from './studio/exporter.js?v=43';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
@@ -47,6 +47,7 @@ const elBtnGolden = document.getElementById('btn-golden');
 const elBtnMoonlit = document.getElementById('btn-moonlit');
 const elBtnStyleClassic = document.getElementById('btn-style-classic');
 const elBtnPixelArt = document.getElementById('btn-pixel-art');
+const elChkPixelArt = document.getElementById('chk-pixel-art');
 const elBtnLowPoly3D = document.getElementById('btn-lowpoly-3d');
 const elBtnFarmsMenu = document.getElementById('btn-farms-menu');
 const elFarmsMenu = document.getElementById('farms-menu');
@@ -413,8 +414,8 @@ function updateWorkbenchUI() {
     floraTrial = trialKey;
     if (pixelArt !== usePixel) {
       pixelArt = usePixel;
-      elBtnPixelArt.classList.toggle('is-active', pixelArt);
-      elBtnPixelArt.setAttribute('aria-pressed', String(pixelArt));
+      if (elBtnPixelArt) elBtnPixelArt.classList.toggle('is-active', pixelArt);
+      if (elChkPixelArt) elChkPixelArt.checked = pixelArt;
     }
     setViewMode('illustrated');
     loadSeed('MOREL-52');
@@ -466,7 +467,9 @@ function updateUI() {
   }
   if (elBtnPixelArt) {
     elBtnPixelArt.classList.toggle('is-active', pixelArt);
-    elBtnPixelArt.setAttribute('aria-pressed', String(pixelArt));
+  }
+  if (elChkPixelArt) {
+    elChkPixelArt.checked = pixelArt;
   }
   if (elBtnLowPoly3D) {
     elBtnLowPoly3D.classList.toggle('is-active', lowPoly3D);
@@ -1113,7 +1116,11 @@ if (elBtnLowPoly3D) {
   elBtnLowPoly3D.addEventListener('click', () => setLowPoly3D(true));
 }
 if (elBtnPixelArt) {
-  elBtnPixelArt.addEventListener('click', () => setPixelArt(!pixelArt));
+  if (elChkPixelArt) {
+    elChkPixelArt.addEventListener('change', () => setPixelArt(elChkPixelArt.checked));
+  } else if (elBtnPixelArt) {
+    elBtnPixelArt.addEventListener('click', () => setPixelArt(!pixelArt));
+  }
 }
 
 elBtnViewIllustrated.addEventListener('click', () => { closeExportMenu(); setViewMode('illustrated'); });

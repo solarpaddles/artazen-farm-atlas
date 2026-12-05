@@ -27,7 +27,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from '../render/projection3d.js?v=27';
+} from '../render/projection3d.js?v=29';
 import { drawBedCrops } from '../render/crops.js?v=25';
 import {
   drawCat,
@@ -39,19 +39,19 @@ import {
   drawPig,
   drawRabbit,
   drawSheep,
-} from '../render/fauna.js?v=39';
+} from '../render/fauna.js?v=40';
 import { drawFarmer } from '../render/farmers.js?v=44';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from '../render/floraLowPoly3D.js?v=4';
+import { drawFloraLowPoly3D } from '../render/floraLowPoly3D.js?v=5';
 import {
   drawLowPolyBedCrops,
   drawLowPolyTree,
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=10';
+} from '../render/lowPolyWorld.js?v=11';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -142,7 +142,7 @@ export const WORKBENCH_GROUPS = [
       name: f.name,
       rotatable: true,
       defaultZoom: 2.0,
-      variants: [f.toolLabel, 'Dusk Lantern'],
+      variants: [f.toolLabel, 'Dusk Lantern', 'Harvest Palette'],
     })),
   },
 ];
@@ -849,9 +849,15 @@ export function renderAssetWorkbench(canvas, options = {}) {
             state: 'walking',
             opacity: 1,
           },
-          { lighting, timeSec: renderTimeSec }
+          {
+            lighting,
+            timeSec: renderTimeSec,
+            variant,
+            forceLantern: variant === 1,
+            showProp: true,
+          }
         );
-        if (pal.emissiveStrength > 0 && res?.flame) {
+        if ((pal.emissiveStrength > 0 || variant === 1) && res?.flame) {
           emissiveLights.push(res.flame);
         }
       } else {
@@ -861,7 +867,7 @@ export function renderAssetWorkbench(canvas, options = {}) {
           backView: screenToward < -0.58,
           profileAmt,
           strideAmp: 1,
-          variant: 0,
+          variant: variant === 2 ? 1 : 0,
           tool: def?.defaultTool || 'watering_can',
           crateKind: 'apples',
           walkCycle: renderTimeSec * 5.0,

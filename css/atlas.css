@@ -205,8 +205,8 @@ body {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  width: 248px;
-  padding: 6px;
+  width: 274px;
+  padding: 8px;
   border-radius: 12px;
   background: #ffffff;
   border: 1px solid var(--border);
@@ -1327,17 +1327,155 @@ body {
   padding-top: 6px;
 }
 
-.menu-view-seg {
-  display: flex;
-  width: 100%;
+/* Unified Style Group: Classic | Low-Poly + Pixel Checkbox in one clear control */
+.style-group {
+  display: inline-flex;
+  align-items: center;
+  background: #e9f1e4;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 2px 8px 2px 2px;
+  gap: 6px;
+}
+
+.style-seg {
+  display: inline-flex;
+  background: transparent;
+  border: none;
+  padding: 0;
+  gap: 2px;
+}
+
+.style-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(34, 62, 42, 0.16);
+}
+
+.pixel-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.pixel-check:hover {
+  color: var(--ink);
+}
+
+.pixel-check.is-active {
+  color: #1a4f28;
+}
+
+.pixel-check input[type='checkbox'] {
+  width: 13.5px;
+  height: 13.5px;
+  margin: 0;
+  accent-color: #2f6b3e;
+  cursor: pointer;
+}
+
+.menu-view-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
   margin-bottom: 6px;
 }
 
-.menu-view-seg .seg {
-  flex: 1 1 0;
-  padding: 5px 6px;
+.menu-view-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #f7faf5;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.menu-view-card:hover {
+  background: #edf5ea;
+  border-color: #98be9d;
+}
+
+.menu-view-card.is-active {
+  background: #e3f2e3;
+  border-color: #5ea06d;
+  box-shadow: 0 1px 3px rgba(24, 68, 36, 0.12);
+}
+
+.mv-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.menu-view-card.is-active .mv-title {
+  color: #174d26;
+}
+
+.mv-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+
+.menu-item-compact {
+  padding: 6px 9px;
+}
+
+.menu-export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.menu-export-pill {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #f8faf7;
+  color: var(--ink);
   font-size: 11.5px;
+  font-weight: 600;
   text-align: center;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.menu-export-pill:hover {
+  background: #edf5ea;
+  border-color: #95bc9b;
+}
+
+.menu-share-btn {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid #8eb896;
+  background: #f1f8f0;
+  color: #1c532a;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.menu-share-btn:hover {
+  background: #e1f1e0;
 }
 
 /* Atmosphere Bar tucked cleanly inside the bottom-right Almanac drawer */

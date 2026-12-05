@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=34" />
+  <link rel="stylesheet" href="css/atlas.css?v=35" />
 </head>
 <body>
   <header class="topbar">
@@ -47,51 +47,54 @@
         <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm">New Farm</button>
       </div>
 
-      <div class="control-group segmented" role="group" aria-label="World style">
-        <button type="button" id="btn-style-classic" class="seg is-active" aria-pressed="true" title="Hand-illustrated storybook style">Classic</button>
-        <button type="button" id="btn-lowpoly-3d" class="seg" aria-pressed="false" title="Low-Poly 3D diorama style">Low-Poly</button>
+      <div class="control-group style-group" role="group" aria-label="World style and pixel filter">
+        <div class="segmented style-seg" role="group" aria-label="World style">
+          <button type="button" id="btn-style-classic" class="seg is-active" aria-pressed="true" title="Hand-illustrated storybook style">Classic</button>
+          <button type="button" id="btn-lowpoly-3d" class="seg" aria-pressed="false" title="Low-Poly 3D diorama style">Low-Poly</button>
+        </div>
+        <span class="style-sep" aria-hidden="true"></span>
+        <label id="btn-pixel-art" class="pixel-check" for="chk-pixel-art" title="Apply crisp 16-bit Pixel filter on top of Classic or Low-Poly">
+          <input type="checkbox" id="chk-pixel-art" />
+          <span>Pixel</span>
+        </label>
       </div>
-
-      <button type="button" id="btn-pixel-art" class="btn btn-toggle" aria-pressed="false" title="Toggle crisp 16-bit Pixel filter on top of Classic or Low-Poly">Pixel</button>
 
       <div class="control-group">
         <div class="export-wrap">
           <button type="button" id="btn-export-menu" class="btn btn-accent-outline" aria-haspopup="menu" aria-expanded="false">More ▾</button>
           <div id="export-menu" class="export-menu" role="menu" hidden>
             <div class="menu-section-label">View Mode</div>
-            <div class="menu-view-seg segmented" role="group" aria-label="View mode">
-              <button type="button" id="btn-view-illustrated" class="seg is-active">Farm</button>
-              <button type="button" id="btn-view-split" class="seg">Split</button>
-              <button type="button" id="btn-view-plan" class="seg">Plan</button>
-              <button type="button" id="btn-view-workbench" class="seg">Workbench</button>
+            <div class="menu-view-grid" role="group" aria-label="View mode">
+              <button type="button" id="btn-view-illustrated" class="menu-view-card is-active">
+                <span class="mv-title">Farm</span>
+                <span class="mv-sub">Full storybook scene</span>
+              </button>
+              <button type="button" id="btn-view-split" class="menu-view-card">
+                <span class="mv-title">Split</span>
+                <span class="mv-sub">Farm + overhead map</span>
+              </button>
+              <button type="button" id="btn-view-plan" class="menu-view-card">
+                <span class="mv-title">Plan</span>
+                <span class="mv-sub">2D blueprint map</span>
+              </button>
+              <button type="button" id="btn-view-workbench" class="menu-view-card">
+                <span class="mv-title">Workbench</span>
+                <span class="mv-sub">Inspect 3D models</span>
+              </button>
             </div>
-            <button type="button" class="menu-item" id="btn-traits" role="menuitem" aria-pressed="false">
+            <button type="button" class="menu-item menu-item-compact" id="btn-traits" role="menuitem" aria-pressed="false">
               <span class="menu-title">Farm Info Card</span>
-              <span class="menu-sub">Toggle Atlas Traits plaque on screen</span>
+              <span class="menu-sub">Show Atlas Traits plaque</span>
             </button>
             <div class="menu-divider"></div>
             <div class="menu-section-label">Export &amp; Share</div>
-            <button type="button" class="menu-item" id="btn-export-clean" role="menuitem">
-              <span class="menu-title">4K Clean Art</span>
-              <span class="menu-sub">3840 × 2160 borderless PNG</span>
-            </button>
-            <button type="button" class="menu-item" id="btn-export-print" role="menuitem">
-              <span class="menu-title">4K Collector Print</span>
-              <span class="menu-sub">3840 × 2160 matted + Atlas Traits plaque</span>
-            </button>
-            <button type="button" class="menu-item" id="btn-export-plan" role="menuitem">
-              <span class="menu-title">2K Overhead Blueprint</span>
-              <span class="menu-sub">2400 × 1600 architectural plan PNG</span>
-            </button>
-            <button type="button" class="menu-item" id="btn-export-asset" role="menuitem">
-              <span class="menu-title">Workbench Asset PNG</span>
-              <span class="menu-sub">2048 × 1536 close-up specimen</span>
-            </button>
-            <div class="menu-divider"></div>
-            <button type="button" class="menu-item" id="btn-copy-link" role="menuitem">
-              <span class="menu-title">Copy Share Link</span>
-              <span class="menu-sub">Current farm, style &amp; atmosphere</span>
-            </button>
+            <div class="menu-export-grid">
+              <button type="button" class="menu-export-pill" id="btn-export-clean" role="menuitem" title="3840 × 2160 borderless PNG">4K Art</button>
+              <button type="button" class="menu-export-pill" id="btn-export-print" role="menuitem" title="3840 × 2160 matted collector print">4K Print</button>
+              <button type="button" class="menu-export-pill" id="btn-export-plan" role="menuitem" title="2400 × 1600 overhead blueprint PNG">2K Plan</button>
+              <button type="button" class="menu-export-pill" id="btn-export-asset" role="menuitem" title="2048 × 1536 Workbench specimen PNG">Asset PNG</button>
+            </div>
+            <button type="button" class="menu-share-btn" id="btn-copy-link" role="menuitem">Copy Share Link</button>
           </div>
         </div>
       </div>
@@ -287,6 +290,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=76"></script>
+    <script type="module" src="src/app.js?v=79"></script>
 </body>
 </html>

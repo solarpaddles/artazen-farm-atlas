@@ -9,6 +9,8 @@
  */
 
 import { lerp } from '../core/geometry.js';
+import { createRng } from '../core/prng.js';
+import { isPointInWater } from '../generator/validate.js';
 
 function mixHex(a, b, t) {
   const pa = parseInt(a.slice(1), 16);
@@ -3053,4 +3055,222 @@ export function renderWaterFauna(ctx, parcel, vp, pal, timeSec, night) {
       });
     }
   }
+}
+
+// =============================================================================
+// LOCAL MEADOW ROAMING / HOPPING FOR BUNNIES, HENS, GEESE, PIGS, SHEEP & COWS!
+// =============================================================================
+const livestockRoamCache = new WeakMap();
+
+function getParcelLivestockBlockers(parcel) {
+  let entry = livestockRoamCache.get(parcel);
+  if (!entry) {
+    const blockers = [];
+    for (const obj of parcel.objects || []) {
+      const id = obj.assetId || '';
+      if (id === 'wildflowers' || id === 'reeds_cluster') continue;
+      let r = 1.45;
+      if (id.startsWith('cottage') || id.startsWith('barn') || id.startsWith('watermill')) r = 4.5;
+      else if (id.startsWith('greenhouse')) r = 4.0;
+      else if (id.startsWith('tree_')) r = 1.65;
+      else if (id.startsWith('bed_') || id.startsWith('patch_') || id.startsWith('trellis_')) r = 2.45;
+      else if (id === 'wall_stone' || id === 'fence_timber' || id.startsWith('gate_')) r = 1.15;
+      else if (id.startsWith('bridge_')) r = 2.4;
+      else if (id === 'farmstand_timber' || id === 'cart_wooden' || id === 'well_stone') r = 1.95;
+      else if (id === 'hive_cedar' || id === 'rock_mossy' || id === 'shrub_meadow' || id === 'trough_water' || id === 'hay_bale') r = 1.25;
+      blockers.push([obj.position[0], obj.position[1], r]);
+    }
+    entry = { blockers, loops: new Map() };
+    livestockRoamCache.set(parcel, entry);
+  }
+  return entry;
+}
+
+const ROAM_PROFILES = {
+  rabbit_cottontail: { minR: 1.35, maxR: 2.8, speed: 1.08, minDwell: 2.5, maxDwell: 5.0, cycleFreq: 5.0, pts: 4, pad: 0.32 },
+  hen_barnyard:      { minR: 1.15, maxR: 2.4, speed: 0.78, minDwell: 2.4, maxDwell: 4.8, cycleFreq: 6.2, pts: 4, pad: 0.30 },
+  goose_white:       { minR: 1.25, maxR: 2.5, speed: 0.72, minDwell: 2.8, maxDwell: 5.5, cycleFreq: 4.6, pts: 3, pad: 0.38 },
+  pig_meadow:        { minR: 1.10, maxR: 2.2, speed: 0.68, minDwell: 3.2, maxDwell: 6.0, cycleFreq: 4.8, pts: 3, pad: 0.48 },
+  sheep_meadow:      { minR: 1.05, maxR: 2.1, speed: 0.52, minDwell: 4.0, maxDwell: 7.4, cycleFreq: 3.8, pts: 3, pad: 0.50 },
+  cow_dairy:         { minR: 0.90, maxR: 1.8, speed: 0.44, minDwell: 4.8, maxDwell: 8.6, cycleFreq: 3.2, pts: 3, pad: 0.68 },
+};
+
+function buildLivestockLoop(aObj, parcel, idx) {
+  const entry = getParcelLivestockBlockers(parcel);
+  const key = aObj.id || `${aObj.assetId}:${idx}:${aObj.position[0].toFixed(2)},${aObj.position[1].toFixed(2)}`;
+  if (entry.loops.has(key)) return entry.loops.get(key);
+
+  const prof = ROAM_PROFILES[aObj.assetId] || ROAM_PROFILES.hen_barnyard;
+  const rng = createRng(`${parcel.seed}:roam:${key}`);
+  const home = [aObj.position[0], aObj.position[1]];
+  const halfW = (parcel.width || 64) * 0.5 - 2.4;
+  const halfH = (parcel.height || 42) * 0.5 - 2.4;
+
+  const isClear = (x, y) => {
+    if (Math.abs(x) > halfW || Math.abs(y) > halfH) return false;
+    if (parcel.creek && isPointInWater(parcel.creek, [x, y], 1.05 + prof.pad)) return false;
+    for (const [bx, by, br] of entry.blockers) {
+      if (Math.hypot(x - bx, y - by) < br + prof.pad) return false;
+    }
+    return true;
+  };
+
+  const segmentClear = (a, b) => {
+    for (let s = 1; s <= 5; s++) {
+      const f = s / 5;
+      if (!isClear(lerp(a[0], b[0], f), lerp(a[1], b[1], f))) return false;
+    }
+    return true;
+  };
+
+  const pts = [home];
+  const baseAng = rng.range(0, Math.PI * 2);
+  for (let wi = 1; wi < prof.pts; wi++) {
+    let picked = null;
+    for (let attempt = 0; attempt < 26; attempt++) {
+      const ang = baseAng + (wi / prof.pts) * Math.PI * 2 + rng.range(-0.95, 0.95);
+      const shrink = attempt < 14 ? 1.0 : 0.65;
+      const dist = rng.range(prof.minR * shrink, prof.maxR * shrink);
+      const cand = [home[0] + Math.cos(ang) * dist, home[1] + Math.sin(ang) * dist];
+      // Avoid clustering two waypoints right on top of each other
+      if (pts.some((p) => Math.hypot(p[0] - cand[0], p[1] - cand[1]) < 0.72)) continue;
+      if (segmentClear(pts[pts.length - 1], cand)) {
+        picked = cand;
+        break;
+      }
+    }
+    if (picked) pts.push(picked);
+  }
+  // Ensure closing return leg back to home is obstacle-free too; otherwise ping-pong safely!
+  const closed = pts.length >= 3 && segmentClear(pts[pts.length - 1], pts[0]);
+  const pathPts = closed ? pts : pts.length >= 2 ? [...pts, ...pts.slice(1, -1).reverse()] : pts;
+
+  const segments = [];
+  let totalTime = 0;
+  for (let i = 0; i < pathPts.length; i++) {
+    const cur = pathPts[i];
+    const next = pathPts[(i + 1) % pathPts.length];
+    const prev = pathPts[(i - 1 + pathPts.length) % pathPts.length];
+    const dwell = rng.range(prof.minDwell, prof.maxDwell);
+    segments.push({
+      kind: 'dwell',
+      startT: totalTime,
+      dur: dwell,
+      pt: cur,
+      dx: cur[0] - prev[0] || next[0] - cur[0] || (aObj.facing >= 0 ? 1 : -1),
+      dy: cur[1] - prev[1] || next[1] - cur[1] || 0,
+    });
+    totalTime += dwell;
+
+    const dist = Math.hypot(next[0] - cur[0], next[1] - cur[1]);
+    if (dist > 0.15) {
+      const moveDur = dist / prof.speed;
+      segments.push({
+        kind: 'move',
+        startT: totalTime,
+        dur: moveDur,
+        a: cur,
+        b: next,
+        dx: next[0] - cur[0],
+        dy: next[1] - cur[1],
+      });
+      totalTime += moveDur;
+    }
+  }
+
+  const loop = {
+    segments,
+    totalTime: Math.max(0.01, totalTime),
+    timeOffset: rng.range(0, Math.max(1, totalTime)),
+    cycleFreq: prof.cycleFreq,
+    staticOnly: pathPts.length < 2,
+  };
+  entry.loops.set(key, loop);
+  return loop;
+}
+
+/**
+ * Evaluates a meadow animal's (bunny, hen, goose, pig, sheep, cow) obstacle-safe local
+ * roaming position, heading, view & stride so farm critters hop, scratch & wander naturally!
+ */
+export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
+  const dirRoll = ((aObj.phase * 1.61803) % 1 + 1) % 1;
+  const fallbackView = aObj.view || (dirRoll < 0.24 ? 'front' : dirRoll < 0.42 ? 'back' : 'side');
+  const fallbackFacing = aObj.facing >= 0 ? 1 : -1;
+
+  if (!parcel || !aObj.position) {
+    return {
+      pos: aObj.position || [0, 0],
+      facing: fallbackFacing,
+      view: fallbackView,
+      headingRad: null,
+      moving: false,
+      roamingState: null,
+      walkCycle: 0,
+    };
+  }
+
+  const loop = buildLivestockLoop(aObj, parcel, idx);
+  if (loop.staticOnly || loop.segments.length === 0) {
+    return {
+      pos: [aObj.position[0], aObj.position[1]],
+      facing: fallbackFacing,
+      view: fallbackView,
+      headingRad: null,
+      moving: false,
+      roamingState: null,
+      walkCycle: 0,
+    };
+  }
+
+  const tLoop = (((timeSec + loop.timeOffset) % loop.totalTime) + loop.totalTime) % loop.totalTime;
+  let seg = loop.segments[0];
+  for (let i = 0; i < loop.segments.length; i++) {
+    const s = loop.segments[i];
+    if (tLoop >= s.startT && tLoop <= s.startT + s.dur) {
+      seg = s;
+      break;
+    }
+  }
+
+  const len = Math.hypot(seg.dx, seg.dy) || 1;
+  const ux = seg.dx / len;
+  const uy = seg.dy / len;
+  const screenDx = 0.8660254 * ux - 0.5 * uy;
+  const screenToward = 0.5 * ux + 0.8660254 * uy;
+  const facing = screenDx >= -0.02 ? 1 : -1;
+  const view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
+  const headingRad = Math.atan2(screenToward, screenDx);
+
+  if (seg.kind === 'dwell') {
+    return {
+      pos: [seg.pt[0], seg.pt[1]],
+      facing,
+      view,
+      headingRad,
+      moving: false,
+      roamingState: 'paused',
+      walkCycle: 0,
+    };
+  }
+
+  const localT = tLoop - seg.startT;
+  const frac = Math.max(0, Math.min(1, localT / Math.max(0.01, seg.dur)));
+  // Smooth ease-in / ease-out start & landing so hops and waddles feel organic!
+  const smoothFrac = frac < 0.12
+    ? (frac * frac) / (0.12 * 1.88)
+    : frac > 0.88
+    ? 1 - ((1 - frac) * (1 - frac)) / (0.12 * 1.88)
+    : (frac - 0.06) / 0.88;
+  const f = Math.max(0, Math.min(1, smoothFrac));
+
+  return {
+    pos: [lerp(seg.a[0], seg.b[0], f), lerp(seg.a[1], seg.b[1], f)],
+    facing,
+    view,
+    headingRad,
+    moving: true,
+    roamingState: 'moving',
+    walkCycle: localT * loop.cycleFreq + (aObj.phase || 0) * 6 + 0.01,
+  };
 }

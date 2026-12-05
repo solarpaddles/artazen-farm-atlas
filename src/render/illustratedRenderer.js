@@ -44,7 +44,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=27';
+} from './projection3d.js?v=29';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -55,14 +55,15 @@ import {
   drawPig,
   drawRabbit,
   drawSheep,
+  evaluateLivestockState,
   evaluatePetState,
   renderWaterFauna,
-} from './fauna.js?v=39';
+} from './fauna.js?v=40';
 import { drawFarmer, evaluateParcelFarmers } from './farmers.js?v=44';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=4';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=5';
 import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
@@ -72,7 +73,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=10';
+} from './lowPolyWorld.js?v=11';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -405,15 +406,17 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
     drawables.push({ kind: 'object', obj, depth: cameraDepth(sortPt) });
   }
-  for (const aObj of parcel.fauna?.livestock || []) {
-    const [ax, ay] = vp.projectGround(aObj.position);
-    if (!inScreen(ax, ay, flowerMargin)) continue;
+  (parcel.fauna?.livestock || []).forEach((aObj, idx) => {
+    const lst = evaluateLivestockState(aObj, parcel, renderTimeSec, idx);
+    const [ax, ay] = vp.projectGround(lst.pos);
+    if (!inScreen(ax, ay, flowerMargin)) return;
     drawables.push({
       kind: 'fauna',
       obj: aObj,
-      depth: cameraDepth([aObj.position[0], aObj.position[1], 0]),
+      state: lst,
+      depth: cameraDepth([lst.pos[0], lst.pos[1], 0]),
     });
-  }
+  });
   for (const pet of parcel.fauna?.pets || []) {
     const st = evaluatePetState(pet, renderTimeSec);
     const [px, py] = vp.project(st.pos);
@@ -581,12 +584,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
     if (item.kind === 'fauna') {
       const a = item.obj;
-      const [sx, sy] = vp.projectGround(a.position);
-      const dirRoll = ((a.phase * 1.61803) % 1 + 1) % 1;
-      const view = a.view || (dirRoll < 0.24 ? 'front' : dirRoll < 0.42 ? 'back' : 'side');
+      const lst = item.state;
+      const [sx, sy] = vp.projectGround(lst.pos);
       const opts = {
-        facing: a.facing,
-        view,
+        facing: lst.facing,
+        view: lst.view,
+        headingRad: lst.headingRad,
+        roamingState: lst.roamingState,
+        walkCycle: lst.walkCycle,
         variant: a.variant,
         timeSec: renderTimeSec,
         phase: a.phase,

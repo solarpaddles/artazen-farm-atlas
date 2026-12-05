@@ -511,7 +511,14 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
     }
     if (lowPoly && material === 'awning-stripe') {
       const stripes = Math.max(4, Math.min(7, Math.round(span * 2.2)));
-      const aCol = awningStyle === 'blue' ? '#3d6b8e' : awningStyle === 'green' ? '#427345' : awningStyle === 'gold' ? '#c99028' : '#b83c32';
+      const aCol =
+        awningStyle === 'slate' || awningStyle === 'blue'
+          ? '#4f7396'
+          : awningStyle === 'sage' || awningStyle === 'green'
+          ? '#5a8f63'
+          : awningStyle === 'honey' || awningStyle === 'gold'
+          ? '#dda136'
+          : palette.farmstandStripe || '#d95345';
       for (let i = 0; i < stripes; i++) {
         if (i % 2 === 0) subQuad(i / stripes, 0, (i + 1) / stripes, 1, shadeHex(aCol, light));
       }
@@ -2177,10 +2184,111 @@ function drawWaterwheel(ctx, ww, viewport, palette, timeSec) {
   ctx.restore();
 }
 
-function drawSpokedWheel(ctx, pt, viewport, palette) {
+function drawIsoCube(ctx, cx, cy, rx, ry, h, baseHex, lw = 0.62) {
+  // Crisp 3-face Low-Poly isometric square cube (top diamond, lit left, shaded right) with Artazen Edged hairline!
+  const topCol = shadeHex(baseHex, 1.14);
+  const leftCol = shadeHex(baseHex, 0.98);
+  const rightCol = shadeHex(baseHex, 0.78);
+  const edgeCol = 'rgba(32, 24, 20, 0.46)';
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = edgeCol;
+
+  // Left face
+  ctx.fillStyle = leftCol;
+  ctx.beginPath();
+  ctx.moveTo(cx - rx, cy - h);
+  ctx.lineTo(cx, cy + ry - h);
+  ctx.lineTo(cx, cy + ry);
+  ctx.lineTo(cx - rx, cy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Right face
+  ctx.fillStyle = rightCol;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + ry - h);
+  ctx.lineTo(cx + rx, cy - h);
+  ctx.lineTo(cx + rx, cy);
+  ctx.lineTo(cx, cy + ry);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Top face
+  ctx.fillStyle = topCol;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - ry - h);
+  ctx.lineTo(cx + rx, cy - h);
+  ctx.lineTo(cx, cy + ry - h);
+  ctx.lineTo(cx - rx, cy - h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawSpokedWheel(ctx, pt, viewport, palette, lowPoly = false) {
   const r = Math.max(4.5, viewport.scale * 0.42);
   const [wx, wy] = viewport.project(pt);
   ctx.save();
+  if (lowPoly) {
+    // Crisp Low-Poly Square-Cut Wooden Cart Wheel (square-chamfered timber rim + straight spokes + square axle hub!)
+    const rw = r * 0.88;
+    const rh = r * 0.98;
+    const ch = 0.24; // subtle timber corner chamfer keeping a bold, unmistakable square-block wheel silhouette
+    const traceSquareRim = (sx, sy) => {
+      ctx.beginPath();
+      ctx.moveTo(wx - sx * (1 - ch), wy - sy);
+      ctx.lineTo(wx + sx * (1 - ch), wy - sy);
+      ctx.lineTo(wx + sx, wy - sy * (1 - ch));
+      ctx.lineTo(wx + sx, wy + sy * (1 - ch));
+      ctx.lineTo(wx + sx * (1 - ch), wy + sy);
+      ctx.lineTo(wx - sx * (1 - ch), wy + sy);
+      ctx.lineTo(wx - sx, wy + sy * (1 - ch));
+      ctx.lineTo(wx - sx, wy - sy * (1 - ch));
+      ctx.closePath();
+    };
+
+    // Dark iron-bound outer square rim
+    ctx.strokeStyle = palette.wood[0];
+    ctx.lineWidth = Math.max(2.3, r * 0.30);
+    ctx.lineJoin = 'miter';
+    traceSquareRim(rw, rh);
+    ctx.stroke();
+
+    // Sunlit inner cedar rim trim
+    ctx.strokeStyle = palette.wood[2];
+    ctx.lineWidth = Math.max(1.15, r * 0.14);
+    traceSquareRim(rw * 0.92, rh * 0.92);
+    ctx.stroke();
+
+    // Crisp straight timber spokes (+ and × crossbars)
+    ctx.strokeStyle = palette.wood[1];
+    ctx.lineWidth = Math.max(1.2, r * 0.15);
+    ctx.beginPath();
+    ctx.moveTo(wx - rw * 0.86, wy);
+    ctx.lineTo(wx + rw * 0.86, wy);
+    ctx.moveTo(wx, wy - rh * 0.86);
+    ctx.lineTo(wx, wy + rh * 0.86);
+    ctx.moveTo(wx - rw * 0.72, wy - rh * 0.72);
+    ctx.lineTo(wx + rw * 0.72, wy + rh * 0.72);
+    ctx.moveTo(wx + rw * 0.72, wy - rh * 0.72);
+    ctx.lineTo(wx - rw * 0.72, wy + rh * 0.72);
+    ctx.stroke();
+
+    // Chunky square wooden axle hub cube at center!
+    const hs = Math.max(2.1, r * 0.25);
+    ctx.fillStyle = palette.wood[2];
+    ctx.strokeStyle = 'rgba(32, 24, 20, 0.55)';
+    ctx.lineWidth = 0.7;
+    ctx.fillRect(wx - hs, wy - hs, hs * 2, hs * 2);
+    ctx.strokeRect(wx - hs, wy - hs, hs * 2, hs * 2);
+    ctx.fillStyle = palette.wood[0];
+    ctx.fillRect(wx - hs * 0.42, wy - hs * 0.42, hs * 0.84, hs * 0.84);
+    ctx.restore();
+    return;
+  }
+
   ctx.strokeStyle = palette.wood[0];
   ctx.lineWidth = Math.max(2.2, r * 0.28);
   ctx.beginPath();
@@ -2308,12 +2416,59 @@ function drawInteriorPlant(ctx, item, viewport, palette) {
   ctx.restore();
 }
 
-function drawCargoItem(ctx, item, viewport, palette) {
+function drawCargoItem(ctx, item, viewport, palette, lowPoly = false) {
   const [sx, sy] = viewport.project(item.pt);
   const r = Math.max(2.1, viewport.scale * (item.r || 0.14));
   const ink = palette.ink;
   ctx.save();
   ctx.translate(sx, sy);
+
+  if (lowPoly) {
+    // Low-Poly Square Cube Design for ALL Wooden Harvest Cart & Roadside Farmstand goods!
+    const lw = Math.min(0.68, 0.48 + r * 0.03);
+    if (item.kind === 'pumpkin') {
+      const pCols = ['#e87d2c', '#f2e0bd', '#88a878'];
+      const col = pCols[(item.variant || 0) % pCols.length];
+      drawIsoCube(ctx, 0, r * 0.42, r * 1.12, r * 0.62, r * 1.15, col, lw);
+      // Cute square green stem block on top!
+      drawIsoCube(ctx, 0, -r * 0.75, r * 0.28, r * 0.16, r * 0.46, '#3b6633', lw * 0.9);
+    } else if (item.kind === 'milk_churn') {
+      // Crisp blocky square tin dairy churn + square lid cap!
+      drawIsoCube(ctx, 0, r * 0.35, r * 0.78, r * 0.44, r * 1.48, '#d4e0e6', lw);
+      drawIsoCube(ctx, 0, -r * 1.12, r * 0.62, r * 0.35, r * 0.34, '#fff9e6', lw);
+      drawIsoCube(ctx, 0, -r * 1.46, r * 0.24, r * 0.14, r * 0.22, '#9eb4bf', lw * 0.9);
+    } else if (item.kind === 'honey_jar') {
+      // Blocky golden square glass honey jar + square cream cloth cap!
+      drawIsoCube(ctx, 0, r * 0.32, r * 0.80, r * 0.46, r * 1.18, '#ebb038', lw);
+      drawIsoCube(ctx, 0, -r * 0.86, r * 0.86, r * 0.48, r * 0.34, '#faf0d7', lw);
+    } else if (item.kind === 'flower_bunch') {
+      const fCols = [palette.crops.sunflower[1], palette.crops.lavender[1], palette.crops.poppy[1], '#f48ab0'];
+      const col = fCols[(item.variant || 0) % fCols.length];
+      drawIsoCube(ctx, 0, r * 0.45, r * 0.92, r * 0.52, r * 0.65, '#4c944c', lw);
+      drawIsoCube(ctx, 0, -r * 0.14, r * 0.78, r * 0.45, r * 0.72, col, lw);
+      // Tiny bright gold square pollen center
+      drawIsoCube(ctx, 0, -r * 0.82, r * 0.26, r * 0.15, r * 0.20, '#ffd859', lw * 0.8);
+    } else if (item.kind === 'mushroom') {
+      const mCols = [palette.crops.mushroomRed[1], palette.crops.mushroomGold[1], palette.crops.mushroomGlow[1]];
+      const col = mCols[(item.variant || 0) % mCols.length];
+      drawIsoCube(ctx, 0, r * 0.48, r * 0.44, r * 0.26, r * 0.68, '#f2e8d5', lw);
+      drawIsoCube(ctx, 0, -r * 0.12, r * 1.02, r * 0.56, r * 0.62, col, lw);
+      if ((item.variant || 0) % 3 === 0) {
+        // Tiny square white toadstool spot on red mushroom caps!
+        drawIsoCube(ctx, -r * 0.18, -r * 0.74, r * 0.22, r * 0.13, r * 0.12, '#fff8f0', lw * 0.75);
+      }
+    } else if (item.kind === 'berry') {
+      drawIsoCube(ctx, 0, r * 0.36, r * 0.88, r * 0.50, r * 0.88, palette.crops.berry[1], lw);
+    } else {
+      // Crisp 3D Low-Poly Square Apple Cube + tiny square stem!
+      const col = palette.apples[(item.variant || 0) % palette.apples.length];
+      drawIsoCube(ctx, 0, r * 0.38, r * 0.94, r * 0.54, r * 0.96, col, lw);
+      drawIsoCube(ctx, 0, -r * 0.58, r * 0.22, r * 0.13, r * 0.26, '#4d7a36', lw * 0.8);
+    }
+    ctx.restore();
+    return;
+  }
+
   ctx.strokeStyle = ink;
   ctx.lineWidth = 0.85;
 
@@ -2423,7 +2578,7 @@ export function drawProjectedMesh(
       else nearWheels.push(pt);
     }
   }
-  for (const pt of farWheels) drawSpokedWheel(ctx, pt, viewport, palette);
+  for (const pt of farWheels) drawSpokedWheel(ctx, pt, viewport, palette, lowPoly);
 
   const roofStyle = finalizedMesh.roofStyle || 'slate';
   const barnStyle = finalizedMesh.barnStyle || 'red';
@@ -2438,7 +2593,7 @@ export function drawProjectedMesh(
     const sorted = finalizedMesh.cargoItems
       .slice()
       .sort((a, b) => dot3(a.pt, TOWARD_CAMERA) - dot3(b.pt, TOWARD_CAMERA));
-    for (const item of sorted) drawCargoItem(ctx, item, viewport, palette);
+    for (const item of sorted) drawCargoItem(ctx, item, viewport, palette, lowPoly);
   };
 
   // Defer overhead market canopy faces (`awning-stripe`) to draw cleanly ABOVE all posts & counter goods!
@@ -2485,7 +2640,7 @@ export function drawProjectedMesh(
     drawWaterwheel(ctx, ww, viewport, palette, timeSec);
   }
   // Near-side spoked cart wheels
-  for (const pt of nearWheels) drawSpokedWheel(ctx, pt, viewport, palette);
+  for (const pt of nearWheels) drawSpokedWheel(ctx, pt, viewport, palette, lowPoly);
   // Harvest contents inside crate, cart, or farmstand (apples, produce, or cut flower blooms)
   if (finalizedMesh.apples.length) {
     const r = Math.max(2.1, viewport.scale * 0.14);
@@ -2510,13 +2665,18 @@ export function drawProjectedMesh(
     finalizedMesh.apples.forEach((pt, idx) => {
       if (finalizedMesh.frontApplesOnly && dot3(pt, TOWARD_CAMERA) < originDepth) return;
       const [sx, sy] = viewport.project(pt);
-      ctx.fillStyle = colors[idx % colors.length];
-      ctx.strokeStyle = palette.ink;
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      const col = colors[idx % colors.length];
+      if (lowPoly) {
+        drawIsoCube(ctx, sx, sy + r * 0.36, r * 0.92, r * 0.52, r * 0.92, col, Math.min(0.65, 0.45 + r * 0.03));
+      } else {
+        ctx.fillStyle = col;
+        ctx.strokeStyle = palette.ink;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     });
   }
   // Soft drifting chimney smoke puffs (warmer & fuller when a farmer is cozily indoors OR in crisp winter cold!)

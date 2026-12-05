@@ -207,7 +207,24 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     bouncy = false,
     edged = false,
     heightFactor = 1.56,
+    variant = 0,
+    forceLantern = false,
   } = opts;
+
+  // Variant 2 shifts Flora's outfit to her warm Harvest Festival palette (cranberry-plum bandana, honey blouse, pine-teal overalls)!
+  const C =
+    variant === 2
+      ? {
+          ...COLORS,
+          bandana:   [164, 54, 76],
+          leaf:      [242, 206, 108],
+          shirt:     [246, 224, 174],
+          overall:   [48, 86, 84],
+          overallDk: [34, 62, 62],
+          glove:     [148, 82, 54],
+        }
+      : COLORS;
+  const carriesLantern = forceLantern || lighting === 'moonlit';
 
   // Screen-space heading: 0 = facing right (+X_cam), +PI/2 = facing viewer (+Z_cam)
   // Note: in our camera space (+X right, +Y up, +Z toward viewer),
@@ -246,7 +263,13 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       : 1.0;
 
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 4.1);
-  const lightStrength = lighting === 'moonlit' ? 1.0 : lighting === 'golden' ? 0.6 : 0.2;
+  const lightStrength = carriesLantern
+    ? lighting === 'moonlit'
+      ? 1.0
+      : lighting === 'golden'
+      ? 0.65
+      : 0.42
+    : 0;
 
   // --- Build Hierarchical 3D Geometry (Character Space -> Camera World Rotation) ---
   const faces = [];
@@ -258,19 +281,19 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     matMul(matTranslate(0, 9.5, 0), matMul(matRotY(hipTwist), matRotZ(bodyTilt * 0.5)))
   );
   // Chunky tapered sage-olive overalls shorts/hips block
-  pushBox(faces, matMul(pelvisMat, matTranslate(0, 0.8, 0)), 5.8, 3.6, 7.6, COLORS.overall, {
+  pushBox(faces, matMul(pelvisMat, matTranslate(0, 0.8, 0)), 5.8, 3.6, 7.6, C.overall, {
     topScaleX: 0.94,
     topScaleZ: 0.92,
     botScaleX: 1.02,
     botScaleZ: 1.04,
   });
   // Back pockets + hip belt trim
-  pushBox(faces, matMul(pelvisMat, matTranslate(-2.95, 0.7, -1.7)), 0.5, 1.9, 2.2, COLORS.overallDk);
-  pushBox(faces, matMul(pelvisMat, matTranslate(-2.95, 0.7,  1.7)), 0.5, 1.9, 2.2, COLORS.overallDk);
+  pushBox(faces, matMul(pelvisMat, matTranslate(-2.95, 0.7, -1.7)), 0.5, 1.9, 2.2, C.overallDk);
+  pushBox(faces, matMul(pelvisMat, matTranslate(-2.95, 0.7,  1.7)), 0.5, 1.9, 2.2, C.overallDk);
   // Tucked suede work glove hanging off right hip (+Z)!
   const gloveSwing = walking ? Math.sin(t - 0.7) * 0.18 : 0.03;
   const gloveMat = matMul(pelvisMat, matMul(matTranslate(0.7, 1.1, 3.95), matRotX(gloveSwing)));
-  pushBox(faces, matMul(gloveMat, matTranslate(0, -1.0, 0)), 2.2, 2.8, 1.1, COLORS.glove, {
+  pushBox(faces, matMul(gloveMat, matTranslate(0, -1.0, 0)), 2.2, 2.8, 1.1, C.glove, {
     botScaleX: 0.78,
   });
 
@@ -283,20 +306,20 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     )
   );
   // Cream linen blouse torso block (tapers slightly wider at shoulders!)
-  pushBox(faces, matMul(torsoMat, matTranslate(0, 2.6, 0)), 5.4, 5.4, 7.2, COLORS.shirt, {
+  pushBox(faces, matMul(torsoMat, matTranslate(0, 2.6, 0)), 5.4, 5.4, 7.2, C.shirt, {
     topScaleX: 0.96,
     topScaleZ: 1.08,
     botScaleX: 0.98,
     botScaleZ: 0.96,
   });
   // Overalls front bib + back bib + twin shoulder straps
-  pushBox(faces, matMul(torsoMat, matTranslate(2.65, 2.2, 0)), 0.8, 4.4, 4.6, COLORS.overall, {
+  pushBox(faces, matMul(torsoMat, matTranslate(2.65, 2.2, 0)), 0.8, 4.4, 4.6, C.overall, {
     topScaleZ: 0.9,
   });
-  pushBox(faces, matMul(torsoMat, matTranslate(-2.65, 1.9, 0)), 0.7, 3.8, 4.4, COLORS.overall);
+  pushBox(faces, matMul(torsoMat, matTranslate(-2.65, 1.9, 0)), 0.7, 3.8, 4.4, C.overall);
   // Shoulder straps wrapping over top
   for (const side of [-1, 1]) {
-    pushBox(faces, matMul(torsoMat, matTranslate(0, 5.15, side * 1.95)), 5.6, 0.7, 1.05, COLORS.overall);
+    pushBox(faces, matMul(torsoMat, matTranslate(0, 5.15, side * 1.95)), 5.6, 0.7, 1.05, C.overall);
     // Brass buckle cubes on front bib corners
     pushBox(faces, matMul(torsoMat, matTranslate(3.05, 4.1, side * 1.85)), 0.55, 0.85, 0.85, COLORS.brass);
   }
@@ -359,7 +382,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
 
   // Faceted Teal Botanical Bandana wrapping cleanly over the crown (zero skin-top poke-through!)
   const bandanaMat = matMul(headMat, matMul(matTranslate(-0.2, 8.85, 0), matRotZ(0.11)));
-  pushBox(faces, bandanaMat, 9.5, 3.6, 10.2, COLORS.bandana, {
+  pushBox(faces, bandanaMat, 9.5, 3.6, 10.2, C.bandana, {
     topScaleX: 0.8,
     topScaleZ: 0.84,
     botScaleX: 1.02,
@@ -376,14 +399,14 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       0.5,
       0.85,
       0.85,
-      COLORS.leaf,
+      C.leaf,
       { depthBias: 2.2 }
     );
   }
   // Fluttering twin bandana bow tails at back (*Run Bunny Run* lagged ears energy!)
   const bowPhase = t - Math.PI * 0.5 + 0.3;
   const bowMat = matMul(bandanaMat, matTranslate(-4.8, -0.5, 0));
-  pushBox(faces, bowMat, 1.6, 1.6, 1.8, COLORS.bandana);
+  pushBox(faces, bowMat, 1.6, 1.6, 1.8, C.bandana);
   for (const side of [-1, 1]) {
     const tailFlap = walking
       ? Math.cos(bowPhase + side * 0.25) * (bouncy ? 0.35 : 0.2)
@@ -395,7 +418,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
         matMul(matRotY(side * 0.55 + tailFlap * 0.5), matRotZ(0.28 + tailFlap))
       )
     );
-    pushBox(faces, matMul(tailMat, matTranslate(-1.6, -0.4, 0)), 3.4, 0.9, 1.65, COLORS.bandana, {
+    pushBox(faces, matMul(tailMat, matTranslate(-1.6, -0.4, 0)), 3.4, 0.9, 1.65, C.bandana, {
       botScaleZ: 0.55,
     });
   }
@@ -432,11 +455,11 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     );
   }
 
-  // 4. Articulated Arms + Rolled Cream Sleeves + Swinging Glowing Brass Lantern!
-  let flameCamPos = [0, 12, 0];
+  // 4. Articulated Arms + Rolled Cream Sleeves + Swinging Glowing Brass Lantern OR Herb & Flower Basket!
+  let flameCamPos = null;
   for (const side of [-1, 1]) {
-    const isLantern = side === 1; // Right arm (+Z) carries the glowing brass lantern!
-    const swing = isLantern
+    const isCarryArm = side === 1; // Right arm (+Z) carries her brass lantern or woven herb basket!
+    const swing = isCarryArm
       ? 0.42 + (walking ? Math.cos(t) * 0.14 : Math.sin(timeSec * 1.8) * 0.03)
       : walking
       ? -Math.cos(t) * (bouncy ? 0.65 : 0.48)
@@ -445,44 +468,54 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       torsoMat,
       matMul(
         matTranslate(0.1, 4.4, side * 4.55),
-        matMul(matRotZ(swing), matRotX(side * (isLantern ? 0.22 : 0.12)))
+        matMul(matRotZ(swing), matRotX(side * (isCarryArm ? 0.22 : 0.12)))
       )
     );
     // Puffed cream rolled sleeve block
-    pushBox(faces, matMul(shMat, matTranslate(0, -1.8, 0)), 3.1, 3.8, 3.1, COLORS.shirt, {
+    pushBox(faces, matMul(shMat, matTranslate(0, -1.8, 0)), 3.1, 3.8, 3.1, C.shirt, {
       topScaleX: 0.9,
       topScaleZ: 0.9,
       botScaleX: 1.12,
       botScaleZ: 1.12,
     });
     // Forearm + hand (bends gently forward at elbow!)
-    const elbowBend = isLantern ? 0.34 : walking ? Math.max(0, Math.cos(t)) * 0.35 + 0.12 : 0.1;
+    const elbowBend = isCarryArm ? 0.34 : walking ? Math.max(0, Math.cos(t)) * 0.35 + 0.12 : 0.1;
     const faMat = matMul(shMat, matMul(matTranslate(0, -3.5, 0), matRotZ(elbowBend)));
-    pushBox(faces, matMul(faMat, matTranslate(0, -1.8, 0)), 1.9, 3.6, 1.9, COLORS.skin, {
+    pushBox(faces, matMul(faMat, matTranslate(0, -1.8, 0)), 1.9, 3.6, 1.9, C.skin, {
       botScaleX: 0.85,
       botScaleZ: 0.85,
     });
-    pushBox(faces, matMul(faMat, matTranslate(0, -3.9, 0)), 2.1, 1.5, 2.0, COLORS.skinWarm);
+    pushBox(faces, matMul(faMat, matTranslate(0, -3.9, 0)), 2.1, 1.5, 2.0, C.skinWarm);
 
-    if (isLantern) {
-      // Counter-rotating pendulum brass lantern hanging cleanly from Flora's right hand!
-      const lanternSwing = walking
+    if (isCarryArm) {
+      const propSwing = walking
         ? Math.sin(t - 0.65) * (bouncy ? 0.28 : 0.18)
         : Math.sin(timeSec * 1.9) * 0.06;
-      const lanMat = matMul(
+      const propMat = matMul(
         faMat,
-        matMul(matTranslate(0.1, -4.3, 0.2), matRotZ(-swing - elbowBend + lanternSwing))
+        matMul(matTranslate(0.1, -4.3, 0.2), matRotZ(-swing - elbowBend + propSwing))
       );
-      // Brass bail + cap + glowing glass cube + brass base
-      pushBox(faces, matMul(lanMat, matTranslate(0, -1.25, 0)), 2.6, 0.75, 2.6, COLORS.brass, {
-        topScaleX: 0.65,
-        topScaleZ: 0.65,
-      });
-      pushBox(faces, matMul(lanMat, matTranslate(0, -3.1, 0)), 2.3, 3.0, 2.3, COLORS.flame, {
-        emissive: 0.88 * flamePower,
-      });
-      pushBox(faces, matMul(lanMat, matTranslate(0, -4.85, 0)), 2.8, 0.75, 2.8, COLORS.brass);
-      flameCamPos = xfPt(lanMat, [0, -3.1, 0]);
+      if (carriesLantern) {
+        // Counter-rotating pendulum brass lantern hanging cleanly from Flora's right hand!
+        pushBox(faces, matMul(propMat, matTranslate(0, -1.25, 0)), 2.6, 0.75, 2.6, C.brass, {
+          topScaleX: 0.65,
+          topScaleZ: 0.65,
+        });
+        pushBox(faces, matMul(propMat, matTranslate(0, -3.1, 0)), 2.3, 3.0, 2.3, C.flame, {
+          emissive: 0.88 * flamePower,
+        });
+        pushBox(faces, matMul(propMat, matTranslate(0, -4.85, 0)), 2.8, 0.75, 2.8, C.brass);
+        flameCamPos = xfPt(propMat, [0, -3.1, 0]);
+      } else {
+        // Cute Low-Poly 3D woven cedar Herb & Flower Basket tucked under Flora's right hand!
+        pushBox(faces, matMul(propMat, matTranslate(0, -1.0, 0)), 0.7, 1.5, 3.4, [154, 108, 58]);
+        pushBox(faces, matMul(propMat, matTranslate(0, -3.1, 0)), 3.6, 2.7, 4.1, [186, 134, 72], { botScaleX: 0.82, botScaleZ: 0.84 });
+        // Lush herbs + bright blossom cubes peeking out of basket!
+        pushBox(faces, matMul(propMat, matTranslate(0.3, -1.6, -0.7)), 2.0, 1.3, 1.9, [84, 152, 76]);
+        pushBox(faces, matMul(propMat, matTranslate(-0.3, -1.5, 0.7)), 1.9, 1.4, 1.9, [66, 132, 68]);
+        pushBox(faces, matMul(propMat, matTranslate(0.5, -1.1, 0.4)), 1.3, 1.1, 1.3, [238, 126, 148]);
+        pushBox(faces, matMul(propMat, matTranslate(-0.4, -1.1, -0.6)), 1.2, 1.1, 1.2, [246, 212, 86]);
+      }
     }
   }
 
@@ -501,19 +534,19 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       matMul(matTranslate(0, -0.3, side * 2.05), matRotZ(hipSwing))
     );
     // Thigh (sage overalls)
-    pushBox(faces, matMul(hipMat, matTranslate(0, -2.1, 0)), 3.4, 4.4, 3.4, COLORS.overall, {
+    pushBox(faces, matMul(hipMat, matTranslate(0, -2.1, 0)), 3.4, 4.4, 3.4, C.overall, {
       botScaleX: 0.88,
       botScaleZ: 0.88,
     });
 
     // Knee -> Shin -> Rolled Cuff
     const kneeMat = matMul(hipMat, matMul(matTranslate(0, -4.1, 0), matRotZ(kneeBend)));
-    pushBox(faces, matMul(kneeMat, matTranslate(0, -1.9, 0)), 3.0, 4.0, 3.0, COLORS.overall, {
+    pushBox(faces, matMul(kneeMat, matTranslate(0, -1.9, 0)), 3.0, 4.0, 3.0, C.overall, {
       botScaleX: 0.92,
       botScaleZ: 0.92,
     });
     // Rolled cuff + cream sock peek
-    pushBox(faces, matMul(kneeMat, matTranslate(0, -3.55, 0)), 3.4, 1.0, 3.4, COLORS.overallDk);
+    pushBox(faces, matMul(kneeMat, matTranslate(0, -3.55, 0)), 3.4, 1.0, 3.4, C.overallDk);
     pushBox(faces, matMul(kneeMat, matTranslate(0, -4.2, 0)), 2.5, 0.8, 2.5, COLORS.sock);
 
     // Chunky leather boot + dark ribbed sole!
@@ -527,7 +560,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   // --- Camera Projection (28° Isometric Pitch) + Flat-Shaded Lighting ---
   // Project (x, y, z) -> screen (sx + x*u, sy - (y*COS_P - z*SIN_P)*u), depth = z*COS_P + y*SIN_P
   const projectPt = (p) => [sx + p[0] * u, sy - (p[1] * COS_P - p[2] * SIN_P) * u];
-  const flameScreen = projectPt(flameCamPos);
+  const flameScreen = flameCamPos ? projectPt(flameCamPos) : null;
 
   // Lighting setup matched to Artazen's Day / Golden Hour / Moonlit palettes!
   const sunDir = lighting === 'golden'
@@ -569,12 +602,14 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     const shade = ambBoost * (0.76 + 0.36 * hemi) + sunBoost * ndl;
 
     // Subtle warm lantern bounce on faces near the lantern!
-    const dxL = cx - flameCamPos[0];
-    const dyL = cy - flameCamPos[1];
-    const dzL = cz - flameCamPos[2];
-    const distL = Math.hypot(dxL, dyL, dzL) + 1.5;
-    const lanternBounce =
-      lightStrength * flamePower * Math.max(0, 1 - distL / 18) * 0.55;
+    let lanternBounce = 0;
+    if (flameCamPos && lightStrength > 0.01) {
+      const dxL = cx - flameCamPos[0];
+      const dyL = cy - flameCamPos[1];
+      const dzL = cz - flameCamPos[2];
+      const distL = Math.hypot(dxL, dyL, dzL) + 1.5;
+      lanternBounce = lightStrength * flamePower * Math.max(0, 1 - distL / 18) * 0.55;
+    }
 
     const base = f.color;
     let r, g, b;
@@ -601,7 +636,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   if (opacity < 0.999) ctx.globalAlpha *= opacity;
 
   // --- Ground Warm Amber Lantern Pool + Soft Faceted Contact Shadow ---
-  if (lightStrength > 0.05) {
+  if (flameScreen && lightStrength > 0.05) {
     const isNight = lighting === 'moonlit';
     drawGroundGlow(
       ctx,
@@ -638,7 +673,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   }
 
   // Warm lantern halo glow over glass core
-  if (lightStrength > 0.08) {
+  if (flameScreen && lightStrength > 0.08) {
     drawGroundGlow(
       ctx,
       flameScreen[0],

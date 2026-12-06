@@ -720,9 +720,10 @@ body {
 }
 
 .alm-ev-chip.is-active {
-  background: var(--ev-accent, var(--accent));
+  background: color-mix(in srgb, var(--ev-accent, var(--accent)) 24%, rgba(255, 252, 244, 0.94));
   border-color: var(--ev-accent, var(--accent));
-  color: #ffffff;
+  box-shadow: inset 0 0 0 1px var(--ev-accent, var(--accent));
+  color: #162d1e;
 }
 
 .alm-ev-dot {
@@ -734,7 +735,7 @@ body {
 }
 
 .alm-ev-chip.is-active .alm-ev-dot {
-  background: #fff7d6;
+  background: var(--ev-accent, var(--accent));
 }
 
 .alm-ev-date {
@@ -2757,18 +2758,52 @@ body {
 
 .alm-day-summary {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
+  gap: 3px;
+  height: 70px;
+  min-height: 70px;
   padding-top: 6px;
-  border-top: 1px solid rgba(48, 92, 62, 0.12);
+  border-top: 1px solid rgba(48, 92, 62, 0.14);
+  overflow: hidden;
+}
+
+.alm-day-summary .alm-readout {
+  min-width: 0;
+  gap: 2px;
+}
+
+.alm-day-summary .alm-readout strong {
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.alm-day-summary .alm-readout span {
+  height: 27px;
+  line-height: 1.28;
+  color: #243f2d;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .alm-day-summary-right {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.alm-day-summary-right .alm-solar-meta {
+  color: #1f3b29;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Farmers Tab */
@@ -3069,13 +3104,13 @@ body {
   z-index: 60;
 }
 
-/* Warm Translucent Tan Glass Modal — lets the living farm shine softly through behind the hub! */
+/* Warm Translucent Tan Glass Modal — lets the living farm shine clearly through behind the hub! */
 .almanac-drawer {
-  background: rgba(244, 237, 222, 0.72);
-  backdrop-filter: blur(8px) saturate(1.12);
-  -webkit-backdrop-filter: blur(8px) saturate(1.12);
-  border: 1px solid rgba(92, 76, 48, 0.24);
-  box-shadow: 0 12px 32px rgba(18, 32, 20, 0.22);
+  background: rgba(244, 236, 220, 0.56);
+  backdrop-filter: blur(6px) saturate(1.1);
+  -webkit-backdrop-filter: blur(6px) saturate(1.1);
+  border: 1px solid rgba(92, 76, 48, 0.28);
+  box-shadow: 0 12px 32px rgba(18, 32, 20, 0.24);
 }
 
 .almanac-drawer .alm-weather-banner,
@@ -3088,30 +3123,30 @@ body {
 .almanac-drawer .farm-compass-hero,
 .almanac-drawer .farm-spec-card,
 .almanac-drawer .test-section-card {
-  background: rgba(252, 248, 238, 0.58);
-  border-color: rgba(74, 92, 68, 0.16);
+  background: rgba(252, 248, 238, 0.46);
+  border-color: rgba(74, 92, 68, 0.18);
 }
 
 .almanac-drawer .wallet-card-hero {
-  background: linear-gradient(135deg, rgba(248, 244, 230, 0.66) 0%, rgba(235, 244, 230, 0.62) 100%);
+  background: linear-gradient(135deg, rgba(248, 244, 230, 0.54) 0%, rgba(235, 244, 230, 0.50) 100%);
 }
 
 .almanac-drawer .alm-tabs,
 .almanac-drawer .alm-dock-style,
 .almanac-drawer .alm-year-pill {
-  background: rgba(250, 246, 236, 0.62);
+  background: rgba(250, 246, 236, 0.50);
 }
 
 .almanac-drawer .alm-dock-btn,
-.almanac-drawer .alm-event-chip,
-.almanac-drawer .alm-filter-pill:not(.is-active),
-.almanac-drawer .alm-today-btn {
-  background: rgba(252, 249, 242, 0.72);
+.almanac-drawer .alm-ev-chip:not(.is-active),
+.almanac-drawer .alm-ev-tab:not(.is-active),
+.almanac-drawer .alm-act-btn {
+  background: rgba(252, 249, 242, 0.64);
 }
 
 .almanac-drawer .alm-tab.is-active,
 .almanac-drawer .alm-dock-style .seg.is-active {
-  background: rgba(255, 253, 247, 0.88);
+  background: rgba(255, 253, 247, 0.84);
 }
 
 @media (max-width: 720px) {

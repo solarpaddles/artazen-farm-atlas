@@ -110,18 +110,128 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     return { pos: [x, y, z], facing, backView, profileAmt, screenHeading, isBridge };
   };
 
+  const evalInteriorHarvestDwell = (spots, anchorSample, dwellT, dwellDur, workPhase, harvestKind) => {
+    const p = Math.max(0, Math.min(1, dwellT / Math.max(0.01, dwellDur)));
+    if (!Array.isArray(spots) || spots.length < 2) {
+      return {
+        ...anchorSample,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'harvesting',
+        harvestProgress: p,
+        harvestKind,
+        visible: true,
+        opacity: 1,
+        dwellProgress: p,
+        cycleIdx,
+        workPhase,
+        carryingGood: null,
+      };
+    }
+
+    const s0 = spots[0];
+    const s1 = spots[1];
+    const s2 = spots[2] || spots[1];
+    const makeMove = (fromPt, toPt, localP) => {
+      const e = localP * localP * (3 - 2 * localP);
+      const x = lerp(fromPt[0], toPt[0], e);
+      const y = lerp(fromPt[1], toPt[1], e);
+      const dx = toPt[0] - fromPt[0];
+      const dy = toPt[1] - fromPt[1];
+      const dLen = Math.hypot(dx, dy) || 1;
+      const ux = dx / dLen;
+      const uy = dy / dLen;
+      const screenDx = 0.866 * ux - 0.5 * uy;
+      const screenToward = 0.5 * ux + 0.866 * uy;
+      return {
+        pos: [x, y, 0],
+        facing: screenDx >= -0.02 ? 1 : -1,
+        backView: screenToward < -0.58,
+        profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+        screenHeading: Math.atan2(screenToward, screenDx),
+        isBridge: false,
+        walkCycle: timeSec * 5.8 + (farmer.phase || 0) * 11,
+        strideAmp: 0.72,
+        speed: walkSpeed * 0.75,
+        state: 'walking',
+        harvestProgress: p,
+        harvestKind,
+        visible: true,
+        opacity: 1,
+        dwellProgress: p,
+        cycleIdx,
+        workPhase,
+        carryingGood: null,
+      };
+    };
+    const makeWork = (pt, faceDir) => ({
+      pos: [pt[0], pt[1], 0],
+      facing: faceDir,
+      backView: false,
+      profileAmt: 0.42,
+      screenHeading: faceDir >= 0 ? 0.35 : Math.PI - 0.35,
+      isBridge: false,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'harvesting',
+      harvestProgress: p,
+      harvestKind,
+      visible: true,
+      opacity: 1,
+      dwellProgress: p,
+      cycleIdx,
+      workPhase,
+      carryingGood: null,
+    });
+
+    // Compute leisurely physical walk durations (~1.0 m/s) between interior crop spots so
+    // farmers stroll unhurriedly along the farm aisle and spend real time harvesting each row!
+    const d01 = Math.hypot(s1[0] - s0[0], s1[1] - s0[1]);
+    const d12 = Math.hypot(s2[0] - s1[0], s2[1] - s1[1]);
+    const d20 = Math.hypot(s0[0] - s2[0], s0[1] - s2[1]);
+    const tendWalkSpeed = Math.max(0.85, walkSpeed * 0.92);
+    const rawWalkTotal = (d01 + d12 + d20) / tendWalkSpeed;
+    const walkBudget = Math.min(dwellDur * 0.52, rawWalkTotal);
+    const scaleW = rawWalkTotal > 0.01 ? walkBudget / rawWalkTotal : 1;
+    const w01 = (d01 / tendWalkSpeed) * scaleW;
+    const w12 = (d12 / tendWalkSpeed) * scaleW;
+    const w20 = (d20 / tendWalkSpeed) * scaleW;
+    const workBudget = Math.max(1.5, dwellDur - (w01 + w12 + w20));
+    const tWork0 = workBudget * 0.28;
+    const tWork1 = workBudget * 0.34;
+    const tWork2 = workBudget * 0.30;
+    // Remaining 8% of workBudget packs the filled basket at s0 (= anchorSample.pos!)
+
+    const t1 = tWork0;
+    const t2 = t1 + w01;
+    const t3 = t2 + tWork1;
+    const t4 = t3 + w12;
+    const t5 = t4 + tWork2;
+    const t6 = t5 + w20;
+
+    if (dwellT < t1) return makeWork(s0, anchorSample.facing);
+    if (dwellT < t2) return makeMove(s0, s1, (dwellT - t1) / Math.max(0.01, w01));
+    if (dwellT < t3) return makeWork(s1, -1);
+    if (dwellT < t4) return makeMove(s1, s2, (dwellT - t3) / Math.max(0.01, w12));
+    if (dwellT < t5) return makeWork(s2, 1);
+    if (dwellT < t6) return makeMove(s2, s0, (dwellT - t5) / Math.max(0.01, w20));
+    return makeWork(s0, anchorSample.facing);
+  };
+
   if (t < dwellHome) {
     if (farmer.entersHouse) {
       const fadeSec = Math.min(0.9, dwellHome * 0.22);
       if (t < fadeSec) {
-        // Stepping gracefully inside through the cottage doorway
+        // Stepping gracefully inside through the cottage doorway (zero position snap!)
         const f = t / fadeSec;
-        const s = sampleAlong(Math.max(0, (1 - f) * 0.55), false);
+        const s = sampleAlong(0, false);
         return {
           ...s,
-          walkCycle: timeSec * 5.5,
-          strideAmp: 0.75 * (1 - f * 0.5),
-          speed: walkSpeed * 0.6,
+          walkCycle: timeSec * 5.0,
+          strideAmp: 0.5 * (1 - f),
+          speed: 0,
           state: 'entering',
           visible: true,
           opacity: 1 - f,
@@ -144,14 +254,14 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
           dwellProgress: t / dwellHome,
         };
       }
-      // Stepping cheerfully back out onto the path!
+      // Stepping cheerfully back out onto the path at the exact doorway threshold!
       const f = (t - (dwellHome - fadeSec)) / fadeSec;
-      const s = sampleAlong(Math.min(totalDist, f * 0.55), true);
+      const s = sampleAlong(0, true);
       return {
         ...s,
-        walkCycle: timeSec * 5.5,
-        strideAmp: 0.75 * Math.min(1, f * 1.4),
-        speed: walkSpeed * 0.6,
+        walkCycle: timeSec * 5.0,
+        strideAmp: 0.5 * f,
+        speed: 0,
         state: 'exiting',
         visible: true,
         opacity: f,
@@ -159,6 +269,16 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       };
     }
     const s = sampleAlong(0, true);
+    if (farmer.harvestAt === 'home' || worksStand) {
+      return evalInteriorHarvestDwell(
+        farmer.harvestSpots,
+        s,
+        t,
+        dwellHome,
+        worksStand ? 'gathering' : 'harvesting',
+        standGoodRole
+      );
+    }
     return {
       ...s,
       walkCycle: 0,
@@ -169,7 +289,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       opacity: 1,
       dwellProgress: t / dwellHome,
       cycleIdx,
-      workPhase: worksStand ? 'gathering' : null,
+      workPhase: null,
       carryingGood: null,
     };
   }
@@ -197,6 +317,17 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
   }
   if (t < dwellHome + legSec + dwellDest) {
     const s = sampleAlong(totalDist, false);
+    const dwellT = t - dwellHome - legSec;
+    if (farmer.harvestAt === 'dest') {
+      return evalInteriorHarvestDwell(
+        farmer.harvestSpots,
+        s,
+        dwellT,
+        dwellDest,
+        worksStand ? 'stocking' : 'harvesting',
+        standGoodRole
+      );
+    }
     return {
       ...s,
       walkCycle: 0,
@@ -205,7 +336,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       state: 'tending',
       visible: true,
       opacity: 1,
-      dwellProgress: (t - dwellHome - legSec) / dwellDest,
+      dwellProgress: dwellT / dwellDest,
       cycleIdx,
       workPhase: worksStand ? 'stocking' : null,
       carryingGood: null,
@@ -609,8 +740,10 @@ function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, b
 
   const walkSpeed = 1.48;
   const walkDur = Math.max(3.2, totalDist / walkSpeed);
-  const fishDur = forceFishing ? 9.5 : Math.max(10.0, 14.0 - breakShare * 3.5);
-  const dropDur = 2.6;
+  const fishDur = forceFishing ? 9.5 : Math.max(10.0, 14.5 - (1 - breakShare) * 3.5);
+  // Outside forced preview, diligent farmers tend longer at the Farm Stand between fishing trips
+  // while laid-back anglers head back to the pond sooner — all within ONE continuous physical loop!
+  const dropDur = forceFishing ? 2.6 : Math.max(4.5, 16.0 - breakShare * 10.5);
   const tripSec = walkDur + fishDur + walkDur + dropDur;
 
   // During forced preview, phase cleanly near the pond arrival so you immediately see the walk-up -> cast -> catch -> walk to Stand!
@@ -797,16 +930,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         fisherIdx = i;
       }
     }
-    // Outside forced preview, the fishing farmer cycles organically between farm work & pond fishing!
-    if (fisherIdx >= 0 && !forceFishing) {
-      const profile = crewProfiles?.[fisherIdx];
-      const breakShare = profile?.breakShare ?? 0.52;
-      const workBreakCycle = 54.0;
-      const phase = ((timeSec + (farmers[fisherIdx].phase || 0) * workBreakCycle) % workBreakCycle) / workBreakCycle;
-      if (phase > breakShare) {
-        fisherIdx = -1; // Currently back on regular farm work!
-      }
-    }
   }
 
   let sim = farmerSimCache.get(parcel);
@@ -880,30 +1003,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (fState) return fState;
     }
     const st = evaluateFarmerState(f, sim.localTimes[i], { houseBreakMult: getHouseBreakMult(i) });
-
-    // Personality-driven daytime house rest breaks for outdoor/stand farmers too!
-    // (Skip when carrying goods to the Farm Stand so deliveries are never interrupted mid-walk.)
-    if (!f.entersHouse && !st.carryingGood && st.workPhase !== 'stocking' && crewProfiles?.[i]) {
-      const share = crewProfiles[i].effectiveBreakShare ?? crewProfiles[i].breakShare ?? 0.45;
-      const breakCycle = 48.0;
-      const breakFrac = Math.max(0.08, Math.min(0.36, share * 0.40));
-      const p = (((timeSec + (f.phase || 0) * breakCycle + i * 15.7) % breakCycle) + breakCycle) % breakCycle / breakCycle;
-      if (p < breakFrac) {
-        return {
-          ...st,
-          pos: [cottagePos[0], cottagePos[1], 0],
-          walkCycle: 0,
-          strideAmp: 0,
-          speed: 0,
-          state: 'indoors',
-          indoors: true,
-          indoorsReason: 'break',
-          visible: false,
-          opacity: 0,
-          dwellProgress: p / breakFrac,
-        };
-      }
-    }
 
     if (nextYielding[i]) {
       // Face politely toward the passing farmer!
@@ -5234,6 +5333,101 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
   ctx.restore();
 }
 
+/**
+ * Draws an active harvesting scene right beside a farmer working inside the stone mini walls,
+ * at the beehives, or by the greenhouse: a grounded wicker harvest basket that steadily fills up
+ * with fresh crops/honey/flowers + rhythmic floating harvest sparkles & leaf flecks!
+ */
+export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
+  const opacity = opts.opacity ?? 1;
+  if (opacity <= 0.02) return;
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const timeSec = opts.timeSec ?? 0;
+  const phase = opts.phase ?? 0;
+  const progress = Math.max(0, Math.min(1, opts.harvestProgress ?? 0.5));
+  const kind = opts.harvestKind || 'primary';
+  const crateKind = opts.crateKind || 'apples';
+  const lowPoly3D = !!opts.lowPoly3D;
+  const ink = palette?.ink || '#1d2b20';
+
+  const bx = sx + facing * u * (lowPoly3D ? 8.2 : 7.4);
+  const by = sy + u * 0.6;
+
+  ctx.save();
+  ctx.globalAlpha = opacity;
+
+  // Ground contact shadow under basket
+  ctx.fillStyle = 'rgba(20, 32, 22, 0.24)';
+  ctx.beginPath();
+  ctx.ellipse(bx, by + u * 0.6, u * 3.8, u * 1.45, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Woven wicker harvest basket sitting on the farm soil
+  ctx.fillStyle = lowPoly3D ? '#c48f4f' : '#cc9957';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(0.75, u * 0.42);
+  ctx.beginPath();
+  ctx.moveTo(bx - u * 3.3, by - u * 2.4);
+  ctx.lineTo(bx + u * 3.3, by - u * 2.4);
+  ctx.lineTo(bx + u * 2.5, by + u * 0.6);
+  ctx.lineTo(bx - u * 2.5, by + u * 0.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Basket rim & weave band
+  ctx.fillStyle = '#a67438';
+  ctx.fillRect(bx - u * 3.45, by - u * 2.75, u * 6.9, u * 0.72);
+  ctx.strokeRect(bx - u * 3.45, by - u * 2.75, u * 6.9, u * 0.72);
+
+  // Fill basket visibly as harvestProgress climbs from 0 -> 1!
+  const itemCount = Math.max(1, Math.min(5, Math.ceil(progress * 5)));
+  const itemColors =
+    kind === 'honey'
+      ? ['#f4b632', '#e89d1c', '#f8cf5c']
+      : kind === 'bonus' || crateKind === 'flowers'
+      ? ['#f078a8', '#b782eb', '#ffd85e', '#f28b5a']
+      : crateKind === 'pumpkins'
+      ? ['#e67a22', '#d46218', '#f29538']
+      : crateKind === 'mushrooms'
+      ? ['#d4483a', '#e8b04a', '#b67d54']
+      : ['#d8483c', '#e6b83e', '#589c4c'];
+
+  const slots = [
+    [-1.6, -3.1],
+    [0.1, -3.3],
+    [1.6, -3.0],
+    [-0.8, -4.1],
+    [0.9, -4.0],
+  ];
+  for (let i = 0; i < itemCount; i++) {
+    const [ox, oy] = slots[i];
+    ctx.fillStyle = itemColors[i % itemColors.length];
+    ctx.beginPath();
+    ctx.arc(bx + ox * u, by + oy * u, u * (kind === 'honey' ? 0.95 : 1.12), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Subtle rhythmic floating harvest flecks (leaves / petals / golden glints) rising while working!
+  const workRate = timeSec * 1.45 + phase * 7;
+  for (let k = 0; k < 3; k++) {
+    const fp = ((workRate + k * 0.33) % 1);
+    const fx = sx + facing * u * (3.6 + k * 1.8) + Math.sin(fp * Math.PI * 2 + k) * u * 1.4;
+    const fy = sy - u * (4.2 + fp * 7.4);
+    const alpha = Math.sin(fp * Math.PI) * 0.85;
+    if (alpha <= 0.04) continue;
+    ctx.fillStyle = k === 1 ? '#f8e080' : itemColors[k % itemColors.length];
+    ctx.globalAlpha = opacity * alpha;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, u * 0.9, u * 0.55, fp * 2.4 + k, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 const UMBRELLA_SWATCHES = [
   { main: '#c94b3b', hi: '#e36f5d', shade: '#993428' }, // berry red
   { main: '#d89c36', hi: '#eec060', shade: '#a67420' }, // honey mustard
@@ -5522,6 +5716,32 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
 
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
+    const isHarvesting = opts.state === 'harvesting';
+    if (isHarvesting) {
+      const timeSec = opts.timeSec ?? 0;
+      const facing = opts.facing ?? 1;
+      const u = scale * 0.056;
+      const workWave = Math.sin(timeSec * 4.4 + (opts.phase || 0) * 6);
+      const bendAngle = facing * (0.09 + 0.065 * workWave);
+      const bobY = Math.max(0, workWave) * u * 1.15;
+      ctx.save();
+      ctx.translate(sx, sy + bobY);
+      ctx.rotate(bendAngle);
+      drawArtazenFarmer(ctx, 0, 0, scale, palette, artazenSpec, {
+        ...opts,
+        walkCycle: timeSec * 4.6 + (opts.phase || 0) * 5,
+        strideAmp: 0.28,
+      });
+      if (opts.season === 'winter') {
+        drawWinterScarfClassic(ctx, 0, 0, scale, palette, opts);
+      }
+      ctx.restore();
+      drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts);
+      if (opts.weather === 'rain') {
+        drawFarmerUmbrella(ctx, sx, sy, scale, palette, opts);
+      }
+      return;
+    }
     drawArtazenFarmer(ctx, sx, sy, scale, palette, artazenSpec, opts);
     if (opts.season === 'winter') {
       drawWinterScarfClassic(ctx, sx, sy, scale, palette, opts);

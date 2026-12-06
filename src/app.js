@@ -27,8 +27,8 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=8';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=38';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=86';
+import { generateParcel } from './generator/parcel.js?v=39';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=87';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -36,7 +36,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=52';
+} from './render/farmers.js?v=53';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -50,7 +50,7 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=6';
+} from './studio/gallery.js?v=7';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -1216,9 +1216,11 @@ function renderAlmanacRolloverAndWallet() {
             ? '🐟 To Stand'
             : st?.state === 'skating'
             ? '⛸ Skating'
+            : st?.state === 'harvesting'
+            ? '🌾 Harvesting'
             : st?.carryingGood
             ? '🧺 Carrying'
-            : '🌾 Working';
+            : '🌿 Tending';
         const effClass =
           member.effectiveHarvestMult >= 1.12
             ? 'is-high'
@@ -1551,18 +1553,20 @@ function rerollCurrentYearEvents() {
   return true;
 }
 
-function loadSeed(seedStr, { snapToFarmNow = false } = {}) {
+function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) {
+  forceSkating = false;
+  forceFishing = false;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
   // First resolve the farm's real local year from its timezone before building the year-seeded Almanac
   const baseAlm = generateFarmAlmanac(currentParcel);
-  const farmNow = getFarmNowMoment(baseAlm);
-  if (snapToFarmNow || almanacState.liveNow) {
+  const farmNow = targetMoment || getFarmNowMoment(baseAlm);
+  if (targetMoment || snapToFarmNow || almanacState.liveNow) {
     almanacState.year = farmNow.year || new Date().getUTCFullYear();
   }
   rebuildCurrentAlmanac();
   resetCamera(true);
-  if (snapToFarmNow || almanacState.liveNow) {
+  if (targetMoment || snapToFarmNow || almanacState.liveNow) {
     almanacState.dayOfYear = farmNow.dayOfYear;
     almanacState.hour = farmNow.hour;
     almanacState.driven = true;
@@ -1685,11 +1689,11 @@ function generateAndOpenNewFarm() {
 
 const galleryController = elPanelGallery
   ? createGalleryController(elPanelGallery, {
-      onOpenSeed(seed) {
+      onOpenSeed(seed, snap) {
         viewMode = 'illustrated';
         almanacState.open = false;
         almanacState.playing = false;
-        loadSeed(seed, { snapToFarmNow: true });
+        loadSeed(seed, { snapToFarmNow: true, targetMoment: snap?.moment || null });
       },
       onNewFarm() {
         generateAndOpenNewFarm();

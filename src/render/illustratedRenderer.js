@@ -64,11 +64,12 @@ import {
   drawFarmer,
   drawFarmerUmbrella,
   drawFishingRodAndBobber,
+  drawHarvestWorkProp,
   evaluateParcelFarmers,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=52';
+} from './farmers.js?v=53';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -83,7 +84,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=17';
+} from './lowPolyWorld.js?v=18';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -579,6 +580,17 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             fishPhase: st.fishPhase,
             lowPoly3D: true,
           });
+        } else if (st.state === 'harvesting') {
+          drawHarvestWorkProp(ctx, sx, sy, vp.scale, pal, {
+            facing: st.facing,
+            timeSec: renderTimeSec,
+            phase: f.phase,
+            opacity: st.opacity,
+            harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,
+            harvestKind: st.harvestKind || f.standGoodRole || 'primary',
+            crateKind: f.crateKind,
+            lowPoly3D: true,
+          });
         }
         if (weather === 'rain') {
           drawFarmerUmbrella(ctx, sx, sy, vp.scale, pal, {
@@ -673,6 +685,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         crateKind: f.crateKind,
         walkCycle: st.walkCycle,
         state: st.state,
+        harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,
+        harvestKind: st.harvestKind || f.standGoodRole || 'primary',
         season,
         weather,
         timeSec: renderTimeSec,

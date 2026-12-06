@@ -599,12 +599,15 @@ function mirrorParcelAcrossX(parcel) {
     }
   }
 
-  // 8. Living Storybook Farmers (mirror route waypoints cleanly across X!)
+  // 8. Living Storybook Farmers (mirror route waypoints & interior harvest spots cleanly across X!)
   if (parcel.farmers) {
     for (const f of parcel.farmers) {
       if (f.home) f.home = [-f.home[0], f.home[1], f.home[2] || 0];
       if (f.waypoints) {
         f.waypoints = f.waypoints.map((w) => [-w[0], w[1], w[2] || 0, w[3] || 0]);
+      }
+      if (f.harvestSpots) {
+        f.harvestSpots = f.harvestSpots.map((p) => [-p[0], p[1]]);
       }
       f.facing = -(f.facing || 1);
     }
@@ -2583,7 +2586,30 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       ? 'harvest_basket'
       : 'watering_can';
 
-  // Farmer 1: Homestead Steward strolling from Cottage Doorway -> over the Arched Bridge -> Primary Farm Gate!
+  // Compute clean, obstacle-free interior harvest aisle spots INSIDE the stone mini walls!
+  const buildInteriorHarvestSpots = () => {
+    const id = primaryRecipe.farmId;
+    const aisleV =
+      id === 'vegetable' || id === 'mushroom' || id === 'pumpkin'
+        ? 0
+        : id === 'dairy'
+        ? farmBox.d * 0.08
+        : gateSide === 'north'
+        ? -farmBox.d * 0.16
+        : farmBox.d * 0.16;
+    const spanU = Math.min(2.8, farmBox.w * (id === 'dairy' ? 0.16 : 0.18));
+    const spotCenter = toFarmWorld(0, aisleV);
+    const spotWest = toFarmWorld(-spanU, aisleV);
+    const spotEast = toFarmWorld(spanU, aisleV);
+    return [spotCenter, spotWest, spotEast];
+  };
+  const interiorHarvestSpots = buildInteriorHarvestSpots();
+  const gatePortalPt = [gateObj.position[0], gateObj.position[1], 0, 0];
+  const insideEntryPt = [gateInside[0], gateInside[1], 0, 0];
+  const interiorAnchorPt = [interiorHarvestSpots[0][0], interiorHarvestSpots[0][1], 0, 0];
+
+  // Farmer 1: Homestead Steward strolling from Cottage Doorway -> over the Arched Bridge ->
+  // straight through the open stone wall gate to actively tend & harvest INSIDE the stone mini walls!
   // Steps smoothly inside the cottage for a cozy stay (~5–7s) before heading back out along the lane!
   const stewardRoute = buildPathGraphRoute(cottageDoor, gateOutside);
   const cottageThreshold = [
@@ -2594,6 +2620,10 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   ];
   if (stewardRoute.length >= 1 && dist2(stewardRoute[0], cottageThreshold) > 0.35) {
     stewardRoute.unshift(cottageThreshold);
+  }
+  // Continue through the open stone wall gate into the enclosed farm aisle!
+  if (stewardRoute.length >= 1) {
+    stewardRoute.push(gatePortalPt, insideEntryPt, interiorAnchorPt);
   }
   const heroObjForHand = objects.find((o) =>
     ['barn_timber', 'greenhouse_glass', 'greenhouse_large', 'watermill_stone'].includes(o.assetId)
@@ -2773,10 +2803,14 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     let worksStand = false;
     let standGoodRole = 'primary';
     let farmerCrateKind = primaryRecipe.crateVariant || 'apples';
+    let harvestAt = null;
+    let harvestSpots = null;
 
     if (idx === 0) {
       route = stewardRoute;
       entersHouse = true;
+      harvestAt = 'dest';
+      harvestSpots = [interiorHarvestSpots[0], interiorHarvestSpots[1], interiorHarvestSpots[2]];
       if (chosenFarmerIds.length === 1 && standFrontPt) {
         worksStand = true;
         standGoodRole = hasGreenhouse ? 'bonus' : 'primary';
@@ -2793,29 +2827,41 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         worksStand = true;
         standGoodRole = 'bonus';
         farmerCrateKind = 'flowers';
+        harvestAt = 'home';
       } else if (honeyStandRoute) {
         route = honeyStandRoute;
         worksStand = true;
         standGoodRole = 'honey';
+        harvestAt = 'home';
       } else {
         route = buildApiaryRoute();
+        harvestAt = 'home';
       }
     } else if (idx === 2) {
       // On 3-farmer Greenhouse farms, gather Greenhouse Botanicals -> Roadside Farm Stand!
-      // Otherwise Primary Crop Harvest -> Roadside Farm Stand!
+      // Otherwise harvest INSIDE the stone mini walls -> walk out through the gate -> Roadside Farm Stand!
       const ghRoute = hasGreenhouse ? buildStandDeliveryRoute(heroDoorPt) : null;
-      const cropStandRoute = buildStandDeliveryRoute(gateOutside) || buildStandDeliveryRoute(heroDoorPt);
+      const cropStandBase = buildStandDeliveryRoute(gateOutside);
+      const cropStandRoute = cropStandBase
+        ? [interiorAnchorPt, insideEntryPt, gatePortalPt, ...cropStandBase]
+        : buildStandDeliveryRoute(heroDoorPt);
       if (ghRoute) {
         route = ghRoute;
         worksStand = true;
         standGoodRole = 'bonus';
         farmerCrateKind = 'flowers';
+        harvestAt = 'home';
       } else if (cropStandRoute) {
         route = cropStandRoute;
         worksStand = true;
         standGoodRole = 'primary';
+        harvestAt = 'home';
+        if (cropStandBase) {
+          harvestSpots = [interiorHarvestSpots[0], interiorHarvestSpots[2], interiorHarvestSpots[1]];
+        }
       } else {
         route = buildHeroRoute();
+        harvestAt = 'home';
       }
     } else {
       const bonusStandRoute = buildStandDeliveryRoute(heroDoorPt);
@@ -2824,13 +2870,17 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         worksStand = true;
         standGoodRole = 'bonus';
         if (hasGreenhouse) farmerCrateKind = 'flowers';
+        harvestAt = 'home';
       } else {
         route = buildLandmarkRoute();
+        harvestAt = 'home';
       }
     }
 
     if (!route || route.length < 2) route = stewardRoute;
     const [pMin, pMax] = slotPhaseWindows[idx % slotPhaseWindows.length];
+    const hasInteriorHarvestHome = harvestAt === 'home' && Array.isArray(harvestSpots) && harvestSpots.length >= 2;
+    const hasInteriorHarvestDest = harvestAt === 'dest' && Array.isArray(harvestSpots) && harvestSpots.length >= 2;
     farmers.push({
       id: `${assetId}_${idx}`,
       assetId,
@@ -2843,9 +2893,19 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       entersHouse,
       worksStand,
       standGoodRole,
+      harvestAt,
+      harvestSpots,
       walkSpeed: farmerRng.range(0.92, 1.16),
-      dwellHome: entersHouse ? farmerRng.range(5.2, 7.2) : farmerRng.range(3.2, 4.8),
-      dwellDest: worksStand ? farmerRng.range(2.8, 4.2) : farmerRng.range(3.2, 4.8),
+      dwellHome: entersHouse
+        ? farmerRng.range(5.2, 7.2)
+        : hasInteriorHarvestHome
+        ? farmerRng.range(15.5, 19.0)
+        : farmerRng.range(8.5, 11.5),
+      dwellDest: hasInteriorHarvestDest
+        ? farmerRng.range(14.5, 17.8)
+        : worksStand
+        ? farmerRng.range(3.2, 4.6)
+        : farmerRng.range(4.2, 5.8),
       phase: farmerRng.range(pMin, pMax),
       facing: idx % 2 === 0 ? 1 : -1,
       home: route[0] || cottageThreshold,

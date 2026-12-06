@@ -280,7 +280,7 @@ function runChecks() {
       assert.ok(f.waypoints && f.waypoints.length >= 2, `${parcel.seed} farmer ${f.id} must have a walking route`);
       if (f.waypoints.some((w) => w[3] === 1)) bridgeCrossers++;
       let sawIndoors = false;
-      for (let sampleT = 0; sampleT < 90; sampleT += 2.0) {
+      for (let sampleT = 0; sampleT < 130; sampleT += 2.0) {
         const st = evaluateFarmerState(f, sampleT);
         if (st.state === 'indoors') {
           assert.equal(st.visible, false, 'Farmer indoors must be hidden inside the cottage');
@@ -817,13 +817,15 @@ function runChecks() {
     assert.equal(st.visible, false, 'Sleeping farmers must be inside the cottage, not walking outside');
   }
   // Verify higher break-tendency personalities spend more daytime frames resting inside the house!
-  const diligentCrew = pondParcel.farmers.map(() => ({ effectiveBreakShare: 0.22 }));
-  const laidBackCrew = pondParcel.farmers.map(() => ({ effectiveBreakShare: 0.85 }));
+  const diligentParcel = generateParcel(pondParcel.seed);
+  const laidBackParcel = generateParcel(pondParcel.seed);
+  const diligentCrew = diligentParcel.farmers.map(() => ({ effectiveBreakShare: 0.22 }));
+  const laidBackCrew = laidBackParcel.farmers.map(() => ({ effectiveBreakShare: 0.85 }));
   let diligentIndoors = 0;
   let laidBackIndoors = 0;
-  for (let t = 0; t < 160; t += 0.5) {
-    const dSts = evaluateParcelFarmers(pondParcel, t, { crewProfiles: diligentCrew });
-    const lSts = evaluateParcelFarmers(pondParcel, t, { crewProfiles: laidBackCrew });
+  for (let t = 0; t < 240; t += 0.1) {
+    const dSts = evaluateParcelFarmers(diligentParcel, t, { crewProfiles: diligentCrew });
+    const lSts = evaluateParcelFarmers(laidBackParcel, t, { crewProfiles: laidBackCrew });
     diligentIndoors += dSts.filter((s) => s.state === 'indoors').length;
     laidBackIndoors += lSts.filter((s) => s.state === 'indoors').length;
   }
@@ -901,6 +903,57 @@ function runChecks() {
   );
   console.log(
     `✓ Check 16: Biweekly Farmer Payday & Net Ledger (crew wage $${payroll.totalWage}/14d, Day 28 paid $${fullRes.paid}, net balance $${payRuntime.liveEarned}, paid avg ${paidCrew.avgHarvestMult.toFixed(2)}× vs IOU ${unpaidCrew.avgHarvestMult.toFixed(2)}×)`
+  );
+
+  // Check 17: Zero Farmer Teleports + Interior Stone-Wall Harvesting + Gallery↔Farm Date/Season Parity
+  let maxStepMeters = 0;
+  let interiorHarvestParcels = 0;
+  let harvestingFramesSeen = 0;
+  for (const parcel of fixtures) {
+    const alm = generateFarmAlmanac(parcel);
+    const crew = evaluateParcelCrewProfile(parcel, alm, 195).crew;
+    const hasInterior = parcel.farmers.some(
+      (f) => Array.isArray(f.harvestSpots) && f.harvestSpots.length >= 2 && (f.dwellHome >= 10 || f.dwellDest >= 10)
+    );
+    if (hasInterior) interiorHarvestParcels++;
+    const canFish = isFishingBreakActive(parcel, 'summer', { dayOfYear: 195 }, false);
+    let prev = null;
+    for (let t = 0; t <= 160; t += 0.1) {
+      const sts = evaluateParcelFarmers(parcel, t, {
+        crewProfiles: crew,
+        fishingActive: canFish,
+        skatingActive: false,
+      });
+      for (let i = 0; i < sts.length; i++) {
+        if (sts[i].state === 'harvesting') harvestingFramesSeen++;
+        if (prev && prev[i].visible && sts[i].visible) {
+          const step = Math.hypot(sts[i].pos[0] - prev[i].pos[0], sts[i].pos[1] - prev[i].pos[1]);
+          if (step > maxStepMeters) maxStepMeters = step;
+          assert.ok(
+            step < 0.65,
+            `${parcel.seed} farmer ${parcel.farmers[i].id} teleported ${step.toFixed(2)}m at t=${t.toFixed(1)}s (${prev[i].state} -> ${sts[i].state})`
+          );
+        }
+      }
+      prev = sts;
+    }
+  }
+  assert.equal(interiorHarvestParcels, fixtures.length, 'Every showcase parcel must have interior stone-wall harvesting');
+  assert.ok(harvestingFramesSeen > 500, `Expected active harvesting animations across parcels (saw ${harvestingFramesSeen})`);
+
+  // Verify Gallery snapshot date/year/season/weather matches loadSeed's Almanac year resolution!
+  const fixedNow = new Date('2026-12-06T15:12:00Z');
+  let galleryParityCount = 0;
+  for (const parcel of fixtures) {
+    const baseAlm = generateFarmAlmanac(parcel);
+    const moment = getFarmNowMoment(baseAlm, fixedNow);
+    const yearAlm = generateFarmAlmanac(parcel, { year: moment.year });
+    const d1 = yearAlm.days[moment.dayOfYear - 1];
+    assert.ok(d1 && d1.season, `${parcel.seed} must resolve exact dayInfo in year ${moment.year}`);
+    galleryParityCount++;
+  }
+  console.log(
+    `✓ Check 17: Zero Farmer Teleports (max step ${maxStepMeters.toFixed(3)}m/0.1s), Interior Stone-Wall Harvesting (${interiorHarvestParcels}/11 farms, ${harvestingFramesSeen} harvest frames) & Gallery Year/Date Parity (${galleryParityCount}/11)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

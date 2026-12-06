@@ -2139,13 +2139,23 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
 
+  const harvesting = st.state === 'harvesting';
+  const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
   const bob = skating
     ? Math.sin(t * 2) * 0.55 + 1.15
     : walking
     ? Math.abs(Math.sin(t)) * 1.3
+    : harvesting
+    ? -Math.max(0, harvestWave) * 1.15
     : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
   const hipTwist = skating ? Math.cos(t) * 0.22 : walking ? Math.cos(t) * 0.15 : 0;
-  const shTwist = skating ? -Math.cos(t) * 0.24 : walking ? -Math.cos(t) * 0.18 : 0;
+  const shTwist = skating
+    ? -Math.cos(t) * 0.24
+    : walking
+    ? -Math.cos(t) * 0.18
+    : harvesting
+    ? harvestWave * 0.16
+    : 0;
   const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * (skating ? 0.22 : 0.36) : 0;
 
   const faces = [];
@@ -2154,7 +2164,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const pelvis = matMul(root, matMul(matT(0, 9.5, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
-  const torso = matMul(pelvis, matMul(matT(0, 2.5, 0), matRY(shTwist - hipTwist)));
+  const harvestLean = harvesting ? -0.22 - Math.max(0, harvestWave) * 0.14 : 0;
+  const torso = matMul(
+    pelvis,
+    matMul(matT(0, 2.5, 0), matMul(matRY(shTwist - hipTwist), matRZ(harvestLean)))
+  );
   pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 5.4, 5.4, 7.2, shirt, { topZ: 1.06 });
   pushBox(faces, matMul(torso, matT(2.92, 2.1, 0)), 0.55, 4.3, 4.6, main, { depthBias: 0.8 });
   pushBox(faces, matMul(torso, matT(-2.92, 1.9, 0)), 0.55, 3.8, 4.4, main);
@@ -2198,6 +2212,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const swing =
       holdsLantern || holdsBasket
         ? 0.42
+        : harvesting
+        ? 0.58 + side * harvestWave * 0.34
         : skating
         ? -side * Math.cos(t) * 0.58 + 0.14
         : walking

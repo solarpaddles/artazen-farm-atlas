@@ -8,9 +8,10 @@ import {
   generateFarmAlmanac,
   getFarmNowMoment,
 } from '../core/almanac.js?v=29';
+import { getSavedYearRollNonce } from '../core/economy.js?v=8';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=38';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=84';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=39';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=87';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 
@@ -96,8 +97,13 @@ function lightingGlyph(lighting) {
 
 export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
   const parcel = getCachedParcel(seed);
-  const almanac = generateFarmAlmanac(parcel);
-  const moment = getFarmNowMoment(almanac, now);
+  const baseAlmanac = generateFarmAlmanac(parcel);
+  const moment = getFarmNowMoment(baseAlmanac, now);
+  const year = moment.year || new Date().getUTCFullYear();
+  const almanac = generateFarmAlmanac(parcel, {
+    year,
+    rerollNonce: getSavedYearRollNonce(parcel.seed, year),
+  });
   const dayInfo = almanac.days[Math.max(0, Math.min(364, moment.dayOfYear - 1))];
   const { lighting, timeLabel } = evaluateLightingAtHour(dayInfo, moment.hour);
   const weather = evaluateWeatherAtHour(dayInfo, moment.hour);
@@ -110,6 +116,7 @@ export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
     parcel,
     almanac,
     moment,
+    hour: moment.hour,
     dayInfo,
     season: dayInfo.season,
     lighting,
@@ -291,7 +298,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
     card.appendChild(body);
 
     const open = () => {
-      if (onOpenSeed) onOpenSeed(snap.seed);
+      if (onOpenSeed) onOpenSeed(snap.seed, snap);
     };
     card.addEventListener('click', open);
     card.addEventListener('keydown', (e) => {

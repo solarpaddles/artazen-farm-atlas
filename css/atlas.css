@@ -1715,6 +1715,32 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gal-seed-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #ffffff;
+  border: 1px solid rgba(48, 92, 62, 0.22);
+  border-radius: 9px;
+  padding: 3px 4px 3px 9px;
+}
+
+.gal-seed-form input {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  width: 112px;
+  outline: none;
+}
+
+.gal-seed-form input::placeholder {
+  color: var(--muted);
+  font-weight: 500;
 }
 
 .gal-filters {

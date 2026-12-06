@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=38" />
+  <link rel="stylesheet" href="css/atlas.css?v=39" />
 </head>
 <body>
   <header class="topbar">
@@ -21,35 +21,7 @@
 
     <div class="controls">
       <div class="control-group">
-        <button type="button" id="btn-view-gallery" class="btn" title="Browse all living farms at their real-time local seasons">Gallery</button>
-        <div class="dropdown-wrap">
-          <button type="button" id="btn-farms-menu" class="btn" aria-haspopup="menu" aria-expanded="false">Farms ▾</button>
-          <div id="farms-menu" class="dropdown-menu farms-menu" role="menu" hidden>
-            <div class="menu-section-label">Showcase Farms</div>
-            <div class="farms-grid" aria-label="Showcase parcel layouts">
-              <button type="button" class="chip" data-seed="WILLOW-07"><strong>WILLOW-07</strong><span>Orchard</span></button>
-              <button type="button" class="chip" data-seed="CLOVER-19"><strong>CLOVER-19</strong><span>Vegetables</span></button>
-              <button type="button" class="chip" data-seed="POPPY-08"><strong>POPPY-08</strong><span>Flowers</span></button>
-              <button type="button" class="chip" data-seed="VERDANT-64"><strong>VERDANT-64</strong><span>Vineyard</span></button>
-              <button type="button" class="chip" data-seed="MAPLE-31"><strong>MAPLE-31</strong><span>Maple Brook</span></button>
-              <button type="button" class="chip" data-seed="LILY-44"><strong>LILY-44</strong><span>Pond</span></button>
-              <button type="button" class="chip" data-seed="CEDAR-14"><strong>CEDAR-14</strong><span>East Bank</span></button>
-              <button type="button" class="chip" data-seed="ROWAN-22"><strong>ROWAN-22</strong><span>Rowan Vine</span></button>
-              <button type="button" class="chip" data-seed="MOREL-52"><strong>MOREL-52</strong><span>Mushrooms</span></button>
-              <button type="button" class="chip" data-seed="DAISY-88"><strong>DAISY-88</strong><span>Dairy</span></button>
-              <button type="button" class="chip" data-seed="HARVEST-95"><strong>HARVEST-95</strong><span>Pumpkins</span></button>
-            </div>
-            <div class="menu-divider"></div>
-            <form id="seed-form" class="menu-seed-form">
-              <label for="seed-input" class="sr-only">Farm seed</label>
-              <input id="seed-input" type="text" maxlength="24" value="WILLOW-07" spellcheck="false" autocomplete="off" aria-label="Farm seed" placeholder="Enter seed…" />
-              <button type="submit" id="btn-load" class="btn btn-sm btn-primary">Load</button>
-            </form>
-            <div class="menu-foot-status">
-              <span id="validation-pill" class="pill pill-ok">Placement OK</span>
-            </div>
-          </div>
-        </div>
+        <button type="button" id="btn-view-gallery" class="btn" title="Browse all living farms at their real-time local seasons">Farms</button>
         <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm at its live local time">New Farm</button>
       </div>
 
@@ -137,6 +109,11 @@
             <p id="gallery-live-sub" class="gal-sub">11 living parcels · each rendered at its own real-world date, local time &amp; climate right now</p>
           </div>
           <div class="gal-hero-actions">
+            <form id="seed-form" class="gal-seed-form">
+              <label for="seed-input" class="sr-only">Farm seed</label>
+              <input id="seed-input" type="text" maxlength="24" value="WILLOW-07" spellcheck="false" autocomplete="off" aria-label="Farm seed" placeholder="Enter seed…" />
+              <button type="submit" id="btn-load" class="btn btn-sm">Load</button>
+            </form>
             <button type="button" id="btn-gallery-new" class="btn btn-primary">+ Generate New Farm</button>
           </div>
         </div>
@@ -400,6 +377,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=87"></script>
+    <script type="module" src="src/app.js?v=88"></script>
 </body>
 </html>

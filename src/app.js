@@ -532,7 +532,7 @@ function updateUI() {
     const regionPart = currentAlmanac?.regionTag ? ` · ${currentAlmanac.regionTag}` : '';
     elMeta.textContent = `${currentParcel.seed}${regionPart}${tempPart} · ${currentParcel.primaryFarmId} + honey`;
   }
-  elSeedInput.value = currentParcel.seed;
+  if (elSeedInput) elSeedInput.value = currentParcel.seed;
   updatePinButton();
 
   elBtnDay.classList.toggle('is-active', lighting === 'day');
@@ -607,11 +607,13 @@ function updateUI() {
   }
 
   const ok = currentParcel.validation?.ok;
-  elValidationPill.textContent = ok
-    ? 'Placement OK'
-    : `Issues: ${currentParcel.validation.issues.length}`;
-  elValidationPill.classList.toggle('pill-ok', !!ok);
-  elValidationPill.classList.toggle('pill-warn', !ok);
+  if (elValidationPill) {
+    elValidationPill.textContent = ok
+      ? 'Placement OK'
+      : `Issues: ${currentParcel.validation.issues.length}`;
+    elValidationPill.classList.toggle('pill-ok', !!ok);
+    elValidationPill.classList.toggle('pill-warn', !ok);
+  }
 
   renderTraitsPlaque();
   updateWorkbenchUI();
@@ -1532,12 +1534,14 @@ function closeFarmsMenu() {
 }
 
 // ==================== Event Bindings ====================
-elSeedForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  closeFarmsMenu();
-  if (viewMode === 'gallery' || viewMode === 'workbench') viewMode = 'illustrated';
-  loadSeed(elSeedInput.value, { snapToFarmNow: true });
-});
+if (elSeedForm) {
+  elSeedForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    closeFarmsMenu();
+    if (viewMode === 'gallery' || viewMode === 'workbench') viewMode = 'illustrated';
+    loadSeed(elSeedInput.value, { snapToFarmNow: true });
+  });
+}
 
 elBtnNew.addEventListener('click', () => {
   generateAndOpenNewFarm();

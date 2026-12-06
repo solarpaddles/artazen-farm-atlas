@@ -2425,6 +2425,35 @@ body {
   color: #2f6e42;
 }
 
+.wlog-amt.is-payroll {
+  color: #a83c2b;
+}
+
+.wcrew-wage {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #6b5b36;
+  background: rgba(196, 155, 68, 0.14);
+  padding: 1px 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.wcrew-pay-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: rgba(45, 128, 72, 0.12);
+  color: #216638;
+}
+
+.wcrew-pay-badge.is-iou {
+  background: rgba(176, 62, 46, 0.12);
+  color: #963223;
+}
+
 .wlog-empty {
   font-size: 11px;
   color: var(--muted);

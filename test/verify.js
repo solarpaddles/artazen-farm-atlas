@@ -39,6 +39,7 @@ import {
   isWeatherAllowedInSeason,
 } from '../src/core/almanac.js';
 import {
+  computeCrewPayroll,
   computeYearToDateEconomy,
   createFarmEconomyRuntime,
   evaluateEconomicModifiers,
@@ -46,6 +47,8 @@ import {
   evaluateParcelCrewProfile,
   getFarmerPersonality,
   getFarmGoodsCatalog,
+  getNextPaydayInfo,
+  isPaydayDay,
   ODD_CROP_EVENTS,
 } from '../src/core/economy.js';
 import { extractParcelTraits } from '../src/studio/traits.js';
@@ -817,6 +820,74 @@ function runChecks() {
   );
   console.log(
     `✓ Check 15: Nighttime Sleep & Personality House Breaks (${sleepStates.length}/${sleepStates.length} sleeping at night, Laid-Back ${laidBackIndoors} vs Diligent ${diligentIndoors} indoor break frames)`
+  );
+
+  // Check 16: Biweekly Farmer Payday, Net Wallet Ledger & Mood Impact
+  assert.equal(isPaydayDay(14), true, 'Day 14 must be a Biweekly Payday');
+  assert.equal(isPaydayDay(28), true, 'Day 28 must be a Biweekly Payday');
+  assert.equal(isPaydayDay(15), false, 'Day 15 must not be a Payday');
+  const nextInfo145 = getNextPaydayInfo(145);
+  assert.equal(nextInfo145.nextPaydayDay, 154, 'Next payday after Day 145 must be Day 154');
+  assert.equal(nextInfo145.daysUntil, 9, 'Days until payday from Day 145 must be 9');
+  const nextInfo365 = getNextPaydayInfo(365);
+  assert.equal(nextInfo365.nextPaydayDay, 14, 'Day 365 payday must wrap cleanly to Day 14');
+
+  const payroll = computeCrewPayroll(pondParcel);
+  assert.equal(payroll.items.length, pondParcel.farmers.length, 'Payroll must include every farmer on the parcel');
+  assert.ok(payroll.totalWage > 0, 'Total biweekly crew wage must be positive');
+
+  const payRuntime = createFarmEconomyRuntime(pondParcel, 2028);
+  // IOU payday when wallet is $0 must never go negative!
+  const iouRes = payRuntime.processBiweeklyPayday({ parcel: pondParcel, dayOfYear: 14, hour: 12, timeSec: 5 });
+  assert.equal(iouRes.status, 'unpaid', 'Payday with $0 wallet must record IOU status');
+  assert.equal(payRuntime.liveEarned, 0, 'Wallet balance must never drop below $0');
+  // Calling again on the same Day 14 period must NOT double-pay!
+  const dupRes = payRuntime.processBiweeklyPayday({ parcel: pondParcel, dayOfYear: 14, hour: 13, timeSec: 10 });
+  assert.equal(dupRes, null, 'Same 14-day payday cycle must not pay twice');
+
+  // Earn enough from Farm Stand deliveries to cover full Day 28 payroll + surplus
+  for (let i = 0; i < 6; i++) {
+    payRuntime.recordDelivery({
+      farmerName: 'Bea',
+      good: payRuntime.goods[1],
+      qty: 2,
+      timeSec: 20 + i,
+      hour: 13,
+      standPos: pondParcel.farmstand.position,
+      modifiers: boomMods,
+    });
+  }
+  const balBeforePay = payRuntime.liveEarned;
+  assert.ok(balBeforePay >= payroll.totalWage, 'Stand earnings should cover full biweekly payroll');
+  const fullRes = payRuntime.processBiweeklyPayday({ parcel: pondParcel, dayOfYear: 28, hour: 14, timeSec: 40 });
+  assert.equal(fullRes.status, 'paid', 'Payday with sufficient wallet must pay in full');
+  assert.equal(fullRes.paid, payroll.totalWage, 'Full payday must pay exact crew payroll total');
+  assert.equal(payRuntime.liveEarned, balBeforePay - payroll.totalWage, 'Wallet balance must equal earned minus payroll');
+  assert.equal(payRuntime.totalPayroll, payroll.totalWage, 'Total payroll tracker must match amount paid');
+
+  // Verify Full Payday boosts crew mood & attaches Paid badge!
+  const paidCrew = evaluateParcelCrewProfile(pondParcel, {
+    year: 2028,
+    dayOfYear: 29,
+    weather: 'clear',
+    paydayState: payRuntime.paydayState,
+  });
+  const unpaidCrew = evaluateParcelCrewProfile(pondParcel, {
+    year: 2028,
+    dayOfYear: 29,
+    weather: 'clear',
+    paydayState: { status: 'unpaid', dayOfYear: 28, expiresDayOfYear: 31 },
+  });
+  assert.ok(
+    paidCrew.crew.every((m) => m.paydayBadge === '🪙 Paid' && m.biweeklyWage > 0),
+    'Paid crew members must display Paid badge and positive biweekly wage'
+  );
+  assert.ok(
+    paidCrew.avgHarvestMult >= unpaidCrew.avgHarvestMult,
+    'Paid crew must maintain >= harvest effectiveness compared to unpaid IOU crew'
+  );
+  console.log(
+    `✓ Check 16: Biweekly Farmer Payday & Net Ledger (crew wage $${payroll.totalWage}/14d, Day 28 paid $${fullRes.paid}, net balance $${payRuntime.liveEarned}, paid avg ${paidCrew.avgHarvestMult.toFixed(2)}× vs IOU ${unpaidCrew.avgHarvestMult.toFixed(2)}×)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

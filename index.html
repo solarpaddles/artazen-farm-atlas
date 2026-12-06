@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=46" />
+  <link rel="stylesheet" href="css/atlas.css?v=47" />
 </head>
 <body>
   <header class="topbar">
@@ -168,17 +168,17 @@
             <div class="wallet-card wallet-card-hero">
               <span class="wc-label">Farm Wallet Balance</span>
               <strong id="wallet-balance" class="wc-val">$0</strong>
-              <span id="wallet-ytd-sub" class="wc-sub">Earned when farmers bring harvests to the Stand</span>
+              <span id="wallet-ytd-sub" class="wc-sub">Earned $0 · Payroll −$0</span>
+            </div>
+            <div class="wallet-card">
+              <span class="wc-label">Next Payday</span>
+              <strong id="wallet-payday" class="wc-val">In 14 days</strong>
+              <span id="wallet-payday-sub" class="wc-sub">Every 14d · $0 crew wage</span>
             </div>
             <div class="wallet-card">
               <span class="wc-label">Stand Deliveries</span>
               <strong id="wallet-today" class="wc-val">0</strong>
-              <span id="wallet-avg-sub" class="wc-sub">0 fish caught</span>
-            </div>
-            <div class="wallet-card">
-              <span class="wc-label">Market Multiplier</span>
-              <strong id="wallet-mult" class="wc-val">1.00×</strong>
-              <span id="wallet-mult-sub" class="wc-sub">Clear · Summer</span>
+              <span id="wallet-avg-sub" class="wc-sub">0 fish · 1.00× market</span>
             </div>
             <div class="wallet-card">
               <span class="wc-label">Annual Crop Fates</span>
@@ -200,7 +200,7 @@
 
             <div class="wallet-col">
               <div class="wallet-sec-head">
-                <span class="wallet-sec-title">Recent Stand Earnings</span>
+                <span class="wallet-sec-title">Net Stand &amp; Payroll Ledger</span>
                 <span id="wallet-mod-pill" class="wallet-mod-pill">Weather &amp; Events live</span>
               </div>
               <div id="wallet-log-list" class="wallet-log-list"></div>
@@ -293,6 +293,10 @@
             <button type="button" class="test-card-btn" id="btn-wallet-shuffle-moods">
               <span>🎭 Shuffle Crew Moods</span>
               <span class="mt-sub">Test happy vs glum</span>
+            </button>
+            <button type="button" class="test-card-btn" id="btn-test-payday">
+              <span>💸 Run Biweekly Payday</span>
+              <span class="mt-sub">Pay crew from wallet</span>
             </button>
           </div>
 
@@ -432,6 +436,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=99"></script>
+  <script type="module" src="src/app.js?v=100"></script>
 </body>
 </html>

@@ -16,13 +16,16 @@ import {
   sanitizeWeatherForSeason,
 } from './core/almanac.js?v=28';
 import {
+  computeCrewPayroll,
   computeYearToDateEconomy,
   createFarmEconomyRuntime,
   evaluateEconomicModifiers,
   evaluateParcelCrewProfile,
+  getNextPaydayInfo,
   getSavedYearRollNonce,
   incrementYearRollNonce,
-} from './core/economy.js?v=7';
+  isPaydayDay,
+} from './core/economy.js?v=8';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=38';
 import { renderIllustratedView } from './render/illustratedRenderer.js?v=84';
@@ -170,6 +173,8 @@ const elAlmRolloverStatus = document.getElementById('alm-rollover-status');
 const elBtnAlmRerollYear = document.getElementById('btn-alm-reroll-year');
 const elWalletBalance = document.getElementById('wallet-balance');
 const elWalletYtdSub = document.getElementById('wallet-ytd-sub');
+const elWalletPayday = document.getElementById('wallet-payday');
+const elWalletPaydaySub = document.getElementById('wallet-payday-sub');
 const elWalletToday = document.getElementById('wallet-today');
 const elWalletAvgSub = document.getElementById('wallet-avg-sub');
 const elWalletMult = document.getElementById('wallet-mult');
@@ -180,6 +185,7 @@ const elWalletGoodsList = document.getElementById('wallet-goods-list');
 const elWalletLogList = document.getElementById('wallet-log-list');
 const elWalletCrewList = document.getElementById('wallet-crew-list');
 const elBtnWalletShuffleMoods = document.getElementById('btn-wallet-shuffle-moods');
+const elBtnTestPayday = document.getElementById('btn-test-payday');
 const elWalletModPill = document.getElementById('wallet-mod-pill');
 const elBtnWalletFocusStand = document.getElementById('btn-wallet-focus-stand');
 const elBtnAlmToday = document.getElementById('btn-alm-today');
@@ -859,6 +865,7 @@ function getCurrentCrewProfile() {
     weather,
     activeEvent: effectiveEv,
     moodNonce,
+    paydayState: economyRuntime?.paydayState || null,
   });
 }
 
@@ -1091,18 +1098,29 @@ function renderAlmanacRolloverAndWallet() {
   );
   const totalBalance = economyRuntime.liveEarned;
   const fmtMoney = (n) => `$${Math.round(n).toLocaleString()}`;
+  const payroll = computeCrewPayroll(currentParcel);
+  const paydayInfo = getNextPaydayInfo(almanacState.dayOfYear);
 
   if (elAlmWalletPillBal) elAlmWalletPillBal.textContent = fmtMoney(totalBalance);
   if (elWalletBalance) elWalletBalance.textContent = fmtMoney(totalBalance);
   if (elWalletYtdSub) {
     elWalletYtdSub.textContent =
-      economyRuntime.deliveredCount > 0
-        ? `Earned from ${economyRuntime.deliveredCount} farmer stand deliveries`
+      economyRuntime.totalEarned > 0 || economyRuntime.totalPayroll > 0
+        ? `Earned ${fmtMoney(economyRuntime.totalEarned)} · Payroll −${fmtMoney(economyRuntime.totalPayroll)}`
         : `Earns coins whenever a farmer brings goods to the Stand`;
+  }
+  if (elWalletPayday) {
+    elWalletPayday.textContent = paydayInfo.isPaydayToday
+      ? 'Today! 🎉'
+      : `In ${paydayInfo.daysUntil} ${paydayInfo.daysUntil === 1 ? 'day' : 'days'}`;
+  }
+  if (elWalletPaydaySub) {
+    const nCrew = payroll.items.length;
+    elWalletPaydaySub.textContent = `Every 14d · ${fmtMoney(payroll.totalWage)} for ${nCrew} ${nCrew === 1 ? 'farmer' : 'farmers'}`;
   }
   if (elWalletToday) elWalletToday.textContent = `${economyRuntime.deliveredCount}`;
   if (elWalletAvgSub) {
-    elWalletAvgSub.textContent = `${economyRuntime.fishCount} fish catches delivered`;
+    elWalletAvgSub.textContent = `${economyRuntime.fishCount} fish · ${mods.combinedMult.toFixed(2)}× market`;
   }
   if (elWalletMult) {
     elWalletMult.textContent = `${mods.combinedMult.toFixed(2)}×`;
@@ -1158,6 +1176,10 @@ function renderAlmanacRolloverAndWallet() {
           const amtHtml =
             entry.amount > 0
               ? `<span class="wlog-amt">+$${entry.amount}</span>`
+              : entry.amount < 0
+              ? `<span class="wlog-amt is-payroll">−$${Math.abs(entry.amount)}</span>`
+              : entry.kind === 'payroll'
+              ? `<span class="wlog-amt is-payroll">IOU</span>`
               : `<span class="wlog-amt is-stock">to stand</span>`;
           return `
             <div class="wlog-row">
@@ -1238,6 +1260,8 @@ function renderAlmanacRolloverAndWallet() {
                 <div class="wcrew-sub-row">
                   <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
                   <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
+                  <span class="wcrew-wage" title="Biweekly wage paid every 14 days">$${member.biweeklyWage}/2wk</span>
+                  ${member.paydayBadge ? `<span class="wcrew-pay-badge ${member.paydayBadge.includes('IOU') ? 'is-iou' : ''}">${member.paydayBadge}</span>` : ''}
                 </div>
               </div>
             </div>
@@ -1824,6 +1848,19 @@ function stepFarmEconomy(timeSec) {
       }
     }
   });
+
+  // 2. Biweekly Farmer Payday (every 14 days on the farm's calendar!)
+  if (isPaydayDay(almanacState.dayOfYear)) {
+    const farmerPositions = states.map((s) => (s?.pos ? [s.pos[0], s.pos[1]] : standPos));
+    economyRuntime.processBiweeklyPayday({
+      parcel: currentParcel,
+      dayOfYear: almanacState.dayOfYear,
+      hour: almanacState.hour,
+      timeSec,
+      farmerPositions,
+      standPos,
+    });
+  }
 
   economyRuntime.prunePopups(timeSec);
   if (economyRuntime.version !== lastRenderedWalletVersion) {
@@ -2418,6 +2455,45 @@ if (elWalletCrewList) {
 if (elBtnDockFollow) {
   elBtnDockFollow.addEventListener('click', () => {
     if (elBtnCamFollow) elBtnCamFollow.click();
+  });
+}
+if (elBtnTestPayday) {
+  elBtnTestPayday.addEventListener('click', () => {
+    if (!currentParcel || !economyRuntime) return;
+    const timeSec = (performance.now() - startTime) * 0.001;
+    const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
+    const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+    const fishingNow =
+      !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+    const crewProfile = getCurrentCrewProfile();
+    const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
+      skatingActive: skatingNow,
+      fishingActive: fishingNow,
+      forceFishing,
+      nightSleep,
+      crewProfiles: crewProfile.crew,
+    });
+    const standPos = currentParcel.farmstand?.position || [0, 0];
+    const farmerPositions = liveStates.map((s) => (s?.pos ? [s.pos[0], s.pos[1]] : standPos));
+    const res = economyRuntime.processBiweeklyPayday({
+      parcel: currentParcel,
+      dayOfYear: almanacState.dayOfYear,
+      hour: almanacState.hour,
+      timeSec,
+      farmerPositions,
+      standPos,
+      force: true,
+    });
+    renderAlmanacRolloverAndWallet();
+    if (res) {
+      if (res.status === 'paid') {
+        showToast(`💸 Biweekly Payday! Paid ${res.items.length} farmers $${res.paid} — crew mood boosted!`);
+      } else if (res.status === 'short') {
+        showToast(`💸 Partial Payday: paid $${res.paid} of $${res.owed} (wallet now $0)`);
+      } else {
+        showToast(`📝 Payday IOU ($${res.owed}) — wallet is $0, crew feeling grumbly until stand earnings arrive!`);
+      }
+    }
   });
 }
 if (elBtnAlmYearPrev) {

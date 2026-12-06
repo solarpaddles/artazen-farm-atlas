@@ -231,6 +231,71 @@ export const FARMER_PERSONALITIES = {
 
 export const PERSONALITY_IDS = Object.keys(FARMER_PERSONALITIES);
 
+export const PAYDAY_INTERVAL_DAYS = 14;
+
+const BIWEEKLY_WAGE_BY_PERSONALITY = {
+  perfectionist: 28,
+  diligent: 26,
+  cheerful: 22,
+  angler: 22,
+  daydreamer: 18,
+  laid_back: 18,
+};
+
+export function isPaydayDay(dayOfYear) {
+  const d = Math.floor(Number(dayOfYear) || 0);
+  return d > 0 && d % PAYDAY_INTERVAL_DAYS === 0;
+}
+
+export function getNextPaydayInfo(dayOfYear) {
+  const d = Math.max(1, Math.min(365, Math.floor(Number(dayOfYear) || 1)));
+  if (isPaydayDay(d)) {
+    return {
+      isPaydayToday: true,
+      nextPaydayDay: d,
+      daysUntil: 0,
+      cycleNumber: Math.floor(d / PAYDAY_INTERVAL_DAYS),
+    };
+  }
+  const nextRaw = Math.ceil(d / PAYDAY_INTERVAL_DAYS) * PAYDAY_INTERVAL_DAYS;
+  if (nextRaw <= 365) {
+    return {
+      isPaydayToday: false,
+      nextPaydayDay: nextRaw,
+      daysUntil: nextRaw - d,
+      cycleNumber: Math.floor(nextRaw / PAYDAY_INTERVAL_DAYS),
+    };
+  }
+  // Day 365 wraps to Day 14 of next year
+  return {
+    isPaydayToday: false,
+    nextPaydayDay: PAYDAY_INTERVAL_DAYS,
+    daysUntil: 365 - d + PAYDAY_INTERVAL_DAYS,
+    cycleNumber: 1,
+  };
+}
+
+export function getFarmerBiweeklyWage(personality) {
+  const id = typeof personality === 'string' ? personality : personality?.id;
+  return BIWEEKLY_WAGE_BY_PERSONALITY[id] ?? 22;
+}
+
+export function computeCrewPayroll(parcel) {
+  const farmers = parcel?.farmers || [];
+  const items = farmers.map((f) => {
+    const personality = getFarmerPersonality(parcel, f);
+    const wage = getFarmerBiweeklyWage(personality);
+    return {
+      farmerId: f.id,
+      name: f.shortName || f.name || 'Farmer',
+      personality,
+      wage,
+    };
+  });
+  const totalWage = items.reduce((sum, it) => sum + it.wage, 0);
+  return { totalWage, items };
+}
+
 /**
  * Daily Farmer Moods — rolled fresh each day per farmer (nudged by personality, weather & crop events!)
  * Happier farmers harvest noticeably more; glum farmers slow down & seek restorative pond breaks!
@@ -261,12 +326,12 @@ export function getFarmerPersonality(parcel, farmer) {
 export function evaluateFarmerDailyMood(
   parcel,
   farmer,
-  { year = 2026, dayOfYear = 1, weather = 'clear', activeEvent = null, moodNonce = 0 } = {}
+  { year = 2026, dayOfYear = 1, weather = 'clear', activeEvent = null, moodNonce = 0, paydayState = null } = {}
 ) {
   const personality = getFarmerPersonality(parcel, farmer);
   const rng = createRng(`${parcel?.seed || 'ATLAS'}:mood:${farmer?.id || 'f'}:${year}:${dayOfYear}:${moodNonce}`);
 
-  // Continuous mood roll in [0..1], nudged organically by personality, weather & crop fate!
+  // Continuous mood roll in [0..1], nudged organically by personality, weather, crop fate & recent biweekly payday!
   let score = rng();
   score += personality.moodBias || 0;
   if (weather === 'clear' || weather === 'blossoms') score += 0.08;
@@ -274,6 +339,24 @@ export function evaluateFarmerDailyMood(
   else if (weather === 'snow') score -= 0.04;
   if (activeEvent?.polarity === 'boon' || activeEvent?.kind === 'holiday') score += 0.14;
   else if (activeEvent?.polarity === 'mishap') score -= 0.16;
+
+  let paydayBadge = '';
+  const paydayActive =
+    paydayState &&
+    (paydayState.sticky ||
+      (dayOfYear >= paydayState.dayOfYear && dayOfYear <= (paydayState.expiresDayOfYear ?? paydayState.dayOfYear + 3)));
+  if (paydayActive) {
+    if (paydayState.status === 'paid') {
+      score += 0.26;
+      paydayBadge = '🪙 Paid';
+    } else if (paydayState.status === 'short') {
+      score -= 0.10;
+      paydayBadge = '🪙 Partial';
+    } else if (paydayState.status === 'unpaid') {
+      score -= 0.24;
+      paydayBadge = '📝 IOU';
+    }
+  }
 
   score = Math.max(0, Math.min(1, score));
   let mood;
@@ -294,6 +377,8 @@ export function evaluateFarmerDailyMood(
     effectiveHarvestMult,
     breakShare: Number(breakShare.toFixed(2)),
     fishingMult: personality.fishingMult,
+    biweeklyWage: getFarmerBiweeklyWage(personality),
+    paydayBadge,
   };
 }
 
@@ -567,20 +652,41 @@ export function incrementYearRollNonce(seed, year) {
 
 export function loadLiveWalletBonus(seed, year) {
   const ls = safeStorage();
-  const empty = { liveEarned: 0, soldCount: 0, stockedCount: 0, deliveredCount: 0, fishCount: 0, stock: null, log: [] };
+  const empty = {
+    liveEarned: 0,
+    totalEarned: 0,
+    totalPayroll: 0,
+    paydayCount: 0,
+    paidPeriods: [],
+    paydayState: null,
+    soldCount: 0,
+    stockedCount: 0,
+    deliveredCount: 0,
+    fishCount: 0,
+    stock: null,
+    log: [],
+  };
   if (!ls) return empty;
   try {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
     const rec = raw[`${seed}:${year}`];
     if (!rec) return empty;
+    const liveEarned = Math.max(0, Number(rec.liveEarned || 0));
+    const totalPayroll = Math.max(0, Number(rec.totalPayroll || 0));
+    const totalEarned = Math.max(liveEarned + totalPayroll, Number(rec.totalEarned || liveEarned));
     return {
-      liveEarned: Number(rec.liveEarned || 0),
+      liveEarned,
+      totalEarned,
+      totalPayroll,
+      paydayCount: Number(rec.paydayCount || 0),
+      paidPeriods: Array.isArray(rec.paidPeriods) ? rec.paidPeriods.slice(-30) : [],
+      paydayState: rec.paydayState && typeof rec.paydayState === 'object' ? rec.paydayState : null,
       soldCount: Number(rec.soldCount || 0),
       stockedCount: Number(rec.stockedCount || 0),
       deliveredCount: Number(rec.deliveredCount || 0),
       fishCount: Number(rec.fishCount || 0),
       stock: rec.stock && typeof rec.stock === 'object' ? rec.stock : null,
-      log: Array.isArray(rec.log) ? rec.log.slice(0, 10) : [],
+      log: Array.isArray(rec.log) ? rec.log.slice(0, 12) : [],
     };
   } catch {
     return empty;
@@ -593,13 +699,18 @@ export function saveLiveWalletBonus(seed, year, data) {
   try {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
     raw[`${seed}:${year}`] = {
-      liveEarned: Math.round(data.liveEarned || 0),
+      liveEarned: Math.max(0, Math.round(data.liveEarned || 0)),
+      totalEarned: Math.max(0, Math.round(data.totalEarned || 0)),
+      totalPayroll: Math.max(0, Math.round(data.totalPayroll || 0)),
+      paydayCount: Math.round(data.paydayCount || 0),
+      paidPeriods: Array.isArray(data.paidPeriods) ? data.paidPeriods.slice(-30) : [],
+      paydayState: data.paydayState || null,
       soldCount: Math.round(data.soldCount || 0),
       stockedCount: Math.round(data.stockedCount || 0),
       deliveredCount: Math.round(data.deliveredCount || 0),
       fishCount: Math.round(data.fishCount || 0),
       stock: data.stock ? { ...data.stock } : {},
-      log: (data.log || []).slice(0, 10),
+      log: (data.log || []).slice(0, 12),
     };
     ls.setItem(WALLET_STORAGE_KEY, JSON.stringify(raw));
   } catch {
@@ -631,12 +742,17 @@ export function createFarmEconomyRuntime(parcel, year) {
     goods,
     stock,
     liveEarned: saved.liveEarned,
+    totalEarned: saved.totalEarned,
+    totalPayroll: saved.totalPayroll,
+    paydayCount: saved.paydayCount,
+    paidPeriods: [...saved.paidPeriods],
+    paydayState: saved.paydayState,
     soldCount: saved.soldCount,
     stockedCount: saved.stockedCount,
     deliveredCount: saved.deliveredCount,
     fishCount: saved.fishCount,
     log: [...saved.log],
-    popups: [], // { text, color, kind: 'stock'|'sale', bornAt, worldPos, offsetY }
+    popups: [], // { text, color, kind: 'stock'|'sale'|'payroll', bornAt, worldPos, offsetY }
     lastSaleSec: -10,
     lastFarmerCycleSeen: new Map(), // farmerId -> last cycle index delivered
     lastFishCatchSeen: new Map(), // farmerId -> last catch cycle caught at pond
@@ -646,7 +762,7 @@ export function createFarmEconomyRuntime(parcel, year) {
 
     addLog(entry) {
       this.log.unshift(entry);
-      if (this.log.length > 10) this.log.length = 10;
+      if (this.log.length > 12) this.log.length = 12;
       this.version++;
       saveLiveWalletBonus(this.seed, this.year, this);
     },
@@ -663,6 +779,7 @@ export function createFarmEconomyRuntime(parcel, year) {
       this.deliveredCount += qty;
       this.soldCount += qty;
       this.liveEarned += revenue;
+      this.totalEarned += revenue;
       this.popups.push({
         text: `+$${revenue} ${g.icon} ${qty}× ${g.shortName}`,
         color: '#7d4906',
@@ -735,6 +852,7 @@ export function createFarmEconomyRuntime(parcel, year) {
       this.soldCount += 1;
       this.fishCount += 1;
       this.liveEarned += revenue;
+      this.totalEarned += revenue;
       this.popups.push({
         text: `+$${revenue} ${fish.icon} ${fish.shortName}`,
         color: '#174f6e',
@@ -774,6 +892,7 @@ export function createFarmEconomyRuntime(parcel, year) {
       const revenue = unitPrice * qty;
 
       this.liveEarned += revenue;
+      this.totalEarned += revenue;
       this.soldCount += qty;
       this.lastSaleSec = timeSec;
       this.popups.push({
@@ -794,9 +913,120 @@ export function createFarmEconomyRuntime(parcel, year) {
       return { good: picked, qty, revenue, unitPrice };
     },
 
+    /**
+     * Biweekly Farmer Payday (every 14 days on the farm's calendar).
+     * Automatically pays each farmer their biweekly wage from the Farm Wallet,
+     * pops floating Payday coin badges above the crew, logs to the net ledger,
+     * and sets a 3-day crew mood effect (warm boost when paid in full, gentle IOU slump when short).
+     */
+    processBiweeklyPayday({
+      parcel: targetParcel = parcel,
+      dayOfYear = 14,
+      hour = 13.5,
+      timeSec = 0,
+      farmerPositions = [],
+      standPos = null,
+      force = false,
+    } = {}) {
+      const cycleNum = Math.max(1, Math.floor(dayOfYear / PAYDAY_INTERVAL_DAYS));
+      const cycleKey = `${this.year}:p${cycleNum}`;
+      if (!force) {
+        if (!isPaydayDay(dayOfYear)) return null;
+        if (this.paidPeriods.includes(cycleKey)) return null;
+      }
+
+      const payroll = computeCrewPayroll(targetParcel);
+      if (!payroll.items.length || payroll.totalWage <= 0) return null;
+
+      const available = Math.max(0, Math.round(this.liveEarned));
+      const paid = Math.min(available, payroll.totalWage);
+      this.liveEarned = Math.max(0, available - paid);
+      this.totalPayroll += paid;
+      this.paydayCount += 1;
+      if (!force && !this.paidPeriods.includes(cycleKey)) {
+        this.paidPeriods.push(cycleKey);
+      }
+
+      const status = paid >= payroll.totalWage ? 'paid' : paid > 0 ? 'short' : 'unpaid';
+      this.paydayState = {
+        status,
+        dayOfYear,
+        expiresDayOfYear: Math.min(365, dayOfYear + 3),
+        paid,
+        owed: payroll.totalWage,
+        cycleKey,
+        sticky: Boolean(force),
+      };
+
+      const fallbackPos = standPos || targetParcel?.farmstand?.position || [0, 0];
+      if (status === 'paid') {
+        payroll.items.forEach((item, idx) => {
+          const pos = farmerPositions[idx] || [fallbackPos[0] + (idx - 1) * 1.1, fallbackPos[1]];
+          this.popups.push({
+            text: `🪙 Payday! $${item.wage}`,
+            color: '#235e36',
+            bg: 'rgba(233, 250, 236, 0.96)',
+            kind: 'payroll',
+            bornAt: timeSec + idx * 0.14,
+            worldPos: [pos[0], pos[1], 2.95],
+          });
+        });
+      } else if (status === 'short') {
+        const pos = farmerPositions[0] || fallbackPos;
+        this.popups.push({
+          text: `🪙 Partial Pay $${paid}/$${payroll.totalWage}`,
+          color: '#8a520a',
+          bg: 'rgba(255, 246, 224, 0.96)',
+          kind: 'payroll',
+          bornAt: timeSec,
+          worldPos: [pos[0], pos[1], 3.1],
+        });
+      } else {
+        const pos = farmerPositions[0] || fallbackPos;
+        this.popups.push({
+          text: `📝 Payday IOU ($${payroll.totalWage})`,
+          color: '#7f382e',
+          bg: 'rgba(255, 238, 236, 0.96)',
+          kind: 'payroll',
+          bornAt: timeSec,
+          worldPos: [pos[0], pos[1], 3.1],
+        });
+      }
+
+      const n = payroll.items.length;
+      const crewWord = n === 1 ? payroll.items[0].name : `${n} farmers`;
+      if (status === 'paid') {
+        this.addLog({
+          time: formatHour12(hour),
+          kind: 'payroll',
+          icon: '💸',
+          text: `Biweekly Payday · Paid ${crewWord}`,
+          amount: -paid,
+        });
+      } else if (status === 'short') {
+        this.addLog({
+          time: formatHour12(hour),
+          kind: 'payroll',
+          icon: '💸',
+          text: `Partial Payday · Paid $${paid} of $${payroll.totalWage}`,
+          amount: -paid,
+        });
+      } else {
+        this.addLog({
+          time: formatHour12(hour),
+          kind: 'payroll',
+          icon: '📝',
+          text: `Payday IOU · Wallet at $0 (owed $${payroll.totalWage})`,
+          amount: 0,
+        });
+      }
+
+      return { status, paid, owed: payroll.totalWage, balanceAfter: this.liveEarned, items: payroll.items };
+    },
+
     prunePopups(timeSec) {
       if (!this.popups.length) return;
-      this.popups = this.popups.filter((p) => timeSec - p.bornAt >= -0.05 && timeSec - p.bornAt < 4.3);
+      this.popups = this.popups.filter((p) => timeSec - p.bornAt >= -1.0 && timeSec - p.bornAt < 4.3);
     },
   };
 }

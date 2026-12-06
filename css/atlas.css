@@ -3069,6 +3069,51 @@ body {
   z-index: 60;
 }
 
+/* Warm Translucent Tan Glass Modal — lets the living farm shine softly through behind the hub! */
+.almanac-drawer {
+  background: rgba(244, 237, 222, 0.72);
+  backdrop-filter: blur(8px) saturate(1.12);
+  -webkit-backdrop-filter: blur(8px) saturate(1.12);
+  border: 1px solid rgba(92, 76, 48, 0.24);
+  box-shadow: 0 12px 32px rgba(18, 32, 20, 0.22);
+}
+
+.almanac-drawer .alm-weather-banner,
+.almanac-drawer .alm-grid-wrap,
+.almanac-drawer .farmers-cam-bar,
+.almanac-drawer .wcrew-card,
+.almanac-drawer .wallet-card,
+.almanac-drawer .wallet-goods-box,
+.almanac-drawer .wallet-log-box,
+.almanac-drawer .farm-compass-hero,
+.almanac-drawer .farm-spec-card,
+.almanac-drawer .test-section-card {
+  background: rgba(252, 248, 238, 0.58);
+  border-color: rgba(74, 92, 68, 0.16);
+}
+
+.almanac-drawer .wallet-card-hero {
+  background: linear-gradient(135deg, rgba(248, 244, 230, 0.66) 0%, rgba(235, 244, 230, 0.62) 100%);
+}
+
+.almanac-drawer .alm-tabs,
+.almanac-drawer .alm-dock-style,
+.almanac-drawer .alm-year-pill {
+  background: rgba(250, 246, 236, 0.62);
+}
+
+.almanac-drawer .alm-dock-btn,
+.almanac-drawer .alm-event-chip,
+.almanac-drawer .alm-filter-pill:not(.is-active),
+.almanac-drawer .alm-today-btn {
+  background: rgba(252, 249, 242, 0.72);
+}
+
+.almanac-drawer .alm-tab.is-active,
+.almanac-drawer .alm-dock-style .seg.is-active {
+  background: rgba(255, 253, 247, 0.88);
+}
+
 @media (max-width: 720px) {
   .almanac-drawer {
     width: calc(100% - 16px);

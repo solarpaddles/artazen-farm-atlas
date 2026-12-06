@@ -1169,11 +1169,11 @@ export function findRiversideBench(parcel) {
   const origin = dock.position;
   const h = dock.heading ?? 0;
   // Standalone cedar park bench sitting directly on the ground (local +Y faces creek; -Y is behind backrest!)
-  // Farmers ALWAYS walk cleanly behind & around the side of the bench to sit — never through the backrest!
-  const approachPt = localToWorld(origin, h, [0, -1.32, 0]);
-  const sideStepPt = localToWorld(origin, h, [1.30, -0.62, 0]);
-  const frontCornerPt = localToWorld(origin, h, [1.26, 0.62, 0]);
-  const frontSeatPt = localToWorld(origin, h, [0.0, 0.62, 0]);
+  // Farmers ALWAYS walk cleanly behind & wide around the side/front of the bench — zero corner clipping!
+  const approachPt = localToWorld(origin, h, [0, -1.48, 0]);
+  const sideStepPt = localToWorld(origin, h, [1.58, -0.74, 0]);
+  const frontCornerPt = localToWorld(origin, h, [1.56, 0.88, 0]);
+  const frontSeatPt = localToWorld(origin, h, [0.0, 0.88, 0]);
   const seatPt = localToWorld(origin, h, [0.0, 0.13, 0.02]);
   const fwdX = -Math.sin(h);
   const fwdY = Math.cos(h);
@@ -1241,11 +1241,11 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
         const tProj = Math.max(0.05, Math.min(0.95, ((bx - fromPt[0]) * dx + (by - fromPt[1]) * dy) / len2));
         const cx = fromPt[0] + dx * tProj;
         const cy = fromPt[1] + dy * tProj;
-        if (Math.hypot(cx - bx, cy - by) < 1.15) {
+        if (Math.hypot(cx - bx, cy - by) < 1.48) {
           const bh = benchObj.heading ?? 0;
-          const behindPt = localToWorld(benchObj.position, bh, [0, -1.48, 0]);
-          const sideL = localToWorld(benchObj.position, bh, [-1.45, -1.10, 0]);
-          const sideR = localToWorld(benchObj.position, bh, [1.45, -1.10, 0]);
+          const behindPt = localToWorld(benchObj.position, bh, [0, -1.68, 0]);
+          const sideL = localToWorld(benchObj.position, bh, [-1.72, -1.25, 0]);
+          const sideR = localToWorld(benchObj.position, bh, [1.72, -1.25, 0]);
           const cands = [behindPt, sideL, sideR];
           let best = behindPt;
           let bestD = Infinity;

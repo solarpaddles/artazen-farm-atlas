@@ -1,6 +1,8 @@
 import { normalizeSeed, randomSeedString } from './core/prng.js';
 import { createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
 import {
+  ODD_CROP_EVENTS,
+  ODD_CROP_EVENT_IDS,
   evaluateLightingAtHour,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
@@ -9,40 +11,48 @@ import {
   generateFarmAlmanac,
   getFarmNowMoment,
   getTodayDayAndHour,
+  isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
-} from './core/almanac.js?v=26';
+} from './core/almanac.js?v=27';
+import {
+  computeYearToDateEconomy,
+  createFarmEconomyRuntime,
+  evaluateEconomicModifiers,
+  getSavedYearRollNonce,
+  incrementYearRollNonce,
+} from './core/economy.js?v=2';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=36';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=76';
-import { evaluateParcelFarmers, isIceSkatingActive } from './render/farmers.js?v=46';
+import { generateParcel } from './generator/parcel.js?v=37';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=79';
+import { evaluateParcelFarmers, isIceSkatingActive } from './render/farmers.js?v=47';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
-import { extractParcelTraits } from './studio/traits.js?v=35';
+import { extractParcelTraits } from './studio/traits.js?v=36';
 import {
   buildSolarBarGradient,
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=25';
+} from './studio/almanacUi.js?v=26';
 import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=5';
+} from './studio/gallery.js?v=6';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=70';
+} from './studio/workbench.js?v=71';
 import {
   exportClean4K,
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=46';
+} from './studio/exporter.js?v=47';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
@@ -69,6 +79,9 @@ const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
 const elBtnTraits = document.getElementById('btn-traits');
 const elBtnTraitsPill = document.getElementById('btn-traits-pill');
 const elBtnTestSkate = document.getElementById('btn-test-skate');
+const elBtnTestStand = document.getElementById('btn-test-stand');
+const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
+const elBtnTestNewYear = document.getElementById('btn-test-newyear');
 const elBtnExportMenu = document.getElementById('btn-export-menu');
 const elExportMenu = document.getElementById('export-menu');
 const elBtnExportClean = document.getElementById('btn-export-clean');
@@ -112,6 +125,32 @@ const elBtnAlmanac = document.getElementById('btn-almanac');
 const elAlmanacDrawer = document.getElementById('almanac-drawer');
 const elAlmClimateBadge = document.getElementById('alm-climate-badge');
 const elAlmSeasonPills = document.getElementById('alm-season-pills');
+const elBtnAlmYearPrev = document.getElementById('btn-alm-year-prev');
+const elBtnAlmYearNext = document.getElementById('btn-alm-year-next');
+const elAlmYearLabel = document.getElementById('alm-year-label');
+const elBtnAlmTabCal = document.getElementById('btn-alm-tab-cal');
+const elBtnAlmTabWallet = document.getElementById('btn-alm-tab-wallet');
+const elAlmWalletPillBal = document.getElementById('alm-wallet-pill-bal');
+const elAlmViewCalendar = document.getElementById('alm-view-calendar');
+const elAlmViewWallet = document.getElementById('alm-view-wallet');
+const elAlmRolloverBar = document.getElementById('alm-rollover-bar');
+const elAlmRolloverStatus = document.getElementById('alm-rollover-status');
+const elBtnAlmJumpNy = document.getElementById('btn-alm-jump-ny');
+const elBtnAlmRerollYear = document.getElementById('btn-alm-reroll-year');
+const elWalletBalance = document.getElementById('wallet-balance');
+const elWalletYtdSub = document.getElementById('wallet-ytd-sub');
+const elWalletToday = document.getElementById('wallet-today');
+const elWalletAvgSub = document.getElementById('wallet-avg-sub');
+const elWalletMult = document.getElementById('wallet-mult');
+const elWalletMultSub = document.getElementById('wallet-mult-sub');
+const elWalletFates = document.getElementById('wallet-fates');
+const elWalletProjSub = document.getElementById('wallet-proj-sub');
+const elWalletGoodsList = document.getElementById('wallet-goods-list');
+const elWalletLogList = document.getElementById('wallet-log-list');
+const elWalletModPill = document.getElementById('wallet-mod-pill');
+const elBtnWalletFocusStand = document.getElementById('btn-wallet-focus-stand');
+const elBtnWalletStock = document.getElementById('btn-wallet-stock');
+const elBtnWalletSell = document.getElementById('btn-wallet-sell');
 const elBtnAlmToday = document.getElementById('btn-alm-today');
 const elBtnAlmPlay = document.getElementById('btn-alm-play');
 const elBtnAlmClose = document.getElementById('btn-alm-close');
@@ -185,8 +224,11 @@ const wantsFarmLiveNow =
 
 const almanacState = {
   open: hashParams.get('almanac') === '1',
+  tab: 'calendar', // 'calendar' | 'wallet'
   driven: hasExplicitHashDay || hashParams.get('almanac') === '1' || wantsFarmLiveNow,
   liveNow: wantsFarmLiveNow,
+  year: new Date().getUTCFullYear(),
+  rerollNonce: 0,
   dayOfYear: hasExplicitHashDay ? Math.round(parsedHashDay) : initialToday.dayOfYear,
   hour: hasExplicitHashHour
     ? Math.round(parsedHashHour * 4) / 4
@@ -200,6 +242,9 @@ const almanacState = {
 let currentAlmanac = null;
 let activePhenology = null;
 let activeEvent = null;
+let economyRuntime = null;
+let lastRenderedWalletVersion = -1;
+let testCropCycleIdx = -1;
 
 // Interactive Illustrated Camera state (locked 40°/30° ortho, smooth pan & zoom + Follow Farmer!)
 const camState = {
@@ -702,7 +747,7 @@ function updateAlmanacReadout() {
   if (elBtnAlmPlay) {
     elBtnAlmPlay.classList.toggle('is-active', almanacState.playing);
     elBtnAlmPlay.setAttribute('aria-pressed', String(almanacState.playing));
-    elBtnAlmPlay.textContent = almanacState.playing ? '❚❚ Pause' : '▶ Play Year';
+    elBtnAlmPlay.textContent = almanacState.playing ? '❚❚ Pause' : '▶ Play';
   }
   if (elAlmEventsBar) {
     const curEvId = almanacState.driven && activeEvent ? activeEvent.id : '';
@@ -710,7 +755,149 @@ function updateAlmanacReadout() {
       chip.classList.toggle('is-active', chip.dataset.eventId === curEvId);
     }
   }
+  renderAlmanacRolloverAndWallet();
   updateDatePill();
+}
+
+function setAlmanacTab(tab) {
+  almanacState.tab = tab === 'wallet' ? 'wallet' : 'calendar';
+  if (elBtnAlmTabCal) {
+    elBtnAlmTabCal.classList.toggle('is-active', almanacState.tab === 'calendar');
+    elBtnAlmTabCal.setAttribute('aria-selected', String(almanacState.tab === 'calendar'));
+  }
+  if (elBtnAlmTabWallet) {
+    elBtnAlmTabWallet.classList.toggle('is-active', almanacState.tab === 'wallet');
+    elBtnAlmTabWallet.setAttribute('aria-selected', String(almanacState.tab === 'wallet'));
+  }
+  if (elAlmViewCalendar) elAlmViewCalendar.hidden = almanacState.tab !== 'calendar';
+  if (elAlmViewWallet) elAlmViewWallet.hidden = almanacState.tab !== 'wallet';
+  if (almanacState.tab === 'calendar' && almanacGrid && currentAlmanac && almanacState.open) {
+    requestAnimationFrame(() => almanacGrid.setData(currentAlmanac, almanacState.dayOfYear));
+  } else {
+    renderAlmanacRolloverAndWallet();
+  }
+}
+
+function renderAlmanacRolloverAndWallet() {
+  if (!currentParcel || !currentAlmanac) return;
+  const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
+  if (elAlmYearLabel) elAlmYearLabel.textContent = String(almanacState.year);
+  if (elAlmRolloverBar) {
+    elAlmRolloverBar.classList.toggle('is-rollover-active', rolloverNow);
+  }
+  if (elAlmRolloverStatus) {
+    if (rolloverNow) {
+      const rollTxt = almanacState.rerollNonce > 0 ? ` · Roll #${almanacState.rerollNonce + 1}` : '';
+      elAlmRolloverStatus.textContent = `✨ New Year's Hour (Jan 1 · 12:00–12:59 AM) — Random events unlocked for ${almanacState.year}${rollTxt}!`;
+    } else {
+      const rollTxt = almanacState.rerollNonce > 0 ? ` (Roll #${almanacState.rerollNonce + 1})` : '';
+      elAlmRolloverStatus.textContent = `🔒 ${almanacState.year} random events locked${rollTxt} · Re-rolls Jan 1, 12:00–12:59 AM`;
+    }
+  }
+  if (elBtnAlmJumpNy) elBtnAlmJumpNy.hidden = rolloverNow;
+  if (elBtnAlmRerollYear) elBtnAlmRerollYear.hidden = !rolloverNow;
+
+  if (!economyRuntime || economyRuntime.seed !== currentParcel.seed || economyRuntime.year !== almanacState.year) {
+    economyRuntime = createFarmEconomyRuntime(currentParcel, almanacState.year);
+  }
+
+  const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
+  const dayInfo = currentAlmanac.days[dayIdx];
+  const tempInfo = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
+  const effectiveEv = activeEvent || dayInfo.cropEvent || dayInfo.event || null;
+  const mods = evaluateEconomicModifiers(currentParcel, {
+    season,
+    weather,
+    tempC: tempInfo.tempC,
+    activeEvent: effectiveEv,
+  });
+  const ytd = computeYearToDateEconomy(
+    currentParcel,
+    currentAlmanac,
+    almanacState.dayOfYear,
+    almanacState.hour,
+    activeEvent?.kind === 'crop' ? activeEvent : null
+  );
+  const totalBalance = ytd.ytdEarned + economyRuntime.liveEarned;
+  const fmtMoney = (n) => `$${Math.round(n).toLocaleString()}`;
+
+  if (elAlmWalletPillBal) elAlmWalletPillBal.textContent = fmtMoney(totalBalance);
+  if (elWalletBalance) elWalletBalance.textContent = fmtMoney(totalBalance);
+  if (elWalletYtdSub) {
+    elWalletYtdSub.textContent = `YTD ${fmtMoney(ytd.ytdEarned)} · Stand Live +${fmtMoney(economyRuntime.liveEarned)}`;
+  }
+  if (elWalletToday) elWalletToday.textContent = fmtMoney(ytd.todaySoFar + economyRuntime.liveEarned);
+  if (elWalletAvgSub) elWalletAvgSub.textContent = `Avg ${fmtMoney(ytd.avgDaily)} / day`;
+  if (elWalletMult) {
+    elWalletMult.textContent = `${mods.combinedMult.toFixed(2)}×`;
+    elWalletMult.style.color =
+      mods.combinedMult >= 1.25 ? '#26783e' : mods.combinedMult <= 0.85 ? '#a63e2e' : '';
+  }
+  if (elWalletMultSub) {
+    elWalletMultSub.textContent = mods.notes[0] || `${season} · ${weather}`;
+    elWalletMultSub.title = mods.notes.join(' · ');
+  }
+  if (elWalletFates) {
+    elWalletFates.textContent = `${ytd.boonCount} Boons · ${ytd.mishapCount} Mishaps`;
+  }
+  if (elWalletProjSub) {
+    elWalletProjSub.textContent = `Est. ${fmtMoney(ytd.annualProjection)} / ${almanacState.year}`;
+  }
+  if (elWalletModPill) {
+    elWalletModPill.textContent = effectiveEv
+      ? `${effectiveEv.icon || '★'} ${effectiveEv.shortName}`
+      : `${weather} · ${tempInfo.tempF}°F`;
+  }
+
+  if (elWalletGoodsList) {
+    elWalletGoodsList.innerHTML = economyRuntime.goods
+      .map((g) => {
+        const qty = economyRuntime.stock[g.id] || 0;
+        const pct = Math.min(100, Math.round((qty / 12) * 100));
+        const honeyBonus = g.role === 'honey' ? mods.honeyMult : 1;
+        const livePrice = Math.max(2, Math.round(g.basePrice * mods.priceMult * honeyBonus));
+        return `
+          <div class="wg-row">
+            <span class="wg-icon">${g.icon}</span>
+            <div class="wg-info">
+              <div class="wg-name-row">
+                <span>${g.name}</span>
+                <span class="wg-price">$${livePrice}/${g.unit}</span>
+              </div>
+              <div class="wg-bar-track"><div class="wg-bar-fill" style="width:${pct}%;background:${g.color}"></div></div>
+            </div>
+            <span class="wg-qty">${qty}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  if (elWalletLogList) {
+    if (!economyRuntime.log.length) {
+      elWalletLogList.innerHTML = `<div class="wlog-empty">Watch farmers carry goods to the Roadside Farm Stand, or click <strong>+ Stock</strong> / <strong>🪙 Sell</strong> to test!</div>`;
+    } else {
+      elWalletLogList.innerHTML = economyRuntime.log
+        .map((entry) => {
+          const amtHtml =
+            entry.amount > 0
+              ? `<span class="wlog-amt">+$${entry.amount}</span>`
+              : `<span class="wlog-amt is-stock">stocked</span>`;
+          return `
+            <div class="wlog-row">
+              <span class="wlog-left">
+                <span>${entry.icon}</span>
+                <span class="wlog-text" title="${entry.text}">${entry.text}</span>
+                <span class="wlog-time">${entry.time}</span>
+              </span>
+              ${amtHtml}
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+  lastRenderedWalletVersion = economyRuntime.version;
 }
 
 function updateDatePill() {
@@ -751,9 +938,12 @@ function updateDatePill() {
       : 'Clear';
 
   const skatingNow = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const rolloverNow = isNewYearsRolloverHour(shownDay, shownHour);
   const sealGlyph =
-    almanacState.driven && activeEvent
-      ? '✦'
+    rolloverNow
+      ? '🎆'
+      : almanacState.driven && activeEvent
+      ? activeEvent.icon || '✦'
       : skatingNow
       ? '⛸'
       : lighting === 'moonlit'
@@ -770,7 +960,9 @@ function updateDatePill() {
 
   if (elDatePillSeal) elDatePillSeal.textContent = sealGlyph;
   if (elDatePillKicker) {
-    if (almanacState.driven && activeEvent) {
+    if (rolloverNow) {
+      elDatePillKicker.textContent = `✨ New Year's Roll Hour · ${almanacState.year}`;
+    } else if (almanacState.driven && activeEvent) {
       elDatePillKicker.textContent = `★ ${activeEvent.shortName} · ${tempF}°F`;
     } else if (skatingNow) {
       elDatePillKicker.textContent = `${isToday ? 'Today · ' : ''}Ice Skating · ${tempF}°F`;
@@ -796,6 +988,7 @@ function renderAlmanacEventsBar() {
     holiday: allEvents.filter((e) => e.kind === 'holiday').length,
     guest: allEvents.filter((e) => e.kind === 'guest').length,
     wildlife: allEvents.filter((e) => e.kind === 'wildlife').length,
+    crop: allEvents.filter((e) => e.kind === 'crop').length,
   };
 
   if (elAlmEvTabs) {
@@ -804,6 +997,7 @@ function renderAlmanacEventsBar() {
       holiday: `Holidays (${counts.holiday})`,
       guest: `★ Visitors (${counts.guest})`,
       wildlife: `★ Wildlife (${counts.wildlife})`,
+      crop: `⚡ Crop Events (${counts.crop})`,
     };
     for (const tab of elAlmEvTabs.querySelectorAll('.alm-ev-tab')) {
       const f = tab.dataset.evFilter;
@@ -821,14 +1015,21 @@ function renderAlmanacEventsBar() {
   elAlmEventsBar.innerHTML = '';
   for (const ev of filtered) {
     const isUnique = ev.kind === 'guest' || ev.kind === 'wildlife';
+    const isCrop = ev.kind === 'crop';
+    const cropCls = isCrop ? (ev.polarity === 'mishap' ? ' is-crop-mishap' : ' is-crop-boon') : '';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `alm-ev-chip${isUnique ? ' is-unique' : ''}${ev.id === curEvId ? ' is-active' : ''}`;
+    btn.className = `alm-ev-chip${isUnique ? ' is-unique' : ''}${cropCls}${ev.id === curEvId ? ' is-active' : ''}`;
     btn.dataset.eventId = ev.id;
     btn.style.setProperty('--ev-accent', ev.accent);
-    const uniqueTag = isUnique ? ' [Plot-Unique Discovery]' : '';
+    const uniqueTag = isUnique
+      ? ' [Plot-Unique Discovery]'
+      : isCrop
+      ? ` [${almanacState.year} Annual Crop Fate]`
+      : '';
     btn.title = `${ev.name} (${ev.dateLabel})${uniqueTag} — ${ev.description}`;
-    btn.innerHTML = `<i class="alm-ev-dot"></i><span>${isUnique ? '★ ' : ''}${ev.shortName}</span><span class="alm-ev-date">${ev.dateLabel}</span>`;
+    const prefix = isCrop ? `${ev.icon || '⚡'} ` : isUnique ? '★ ' : '';
+    btn.innerHTML = `<i class="alm-ev-dot"></i><span>${prefix}${ev.shortName}</span><span class="alm-ev-date">${ev.dateLabel}</span>`;
     btn.addEventListener('click', () => {
       almanacState.playing = false;
       setAlmanacMoment(ev.dayOfYear, ev.recommendedHour, { openDrawer: true, syncUrl: true });
@@ -914,14 +1115,70 @@ function toggleAlmanac(forceOpen = null) {
   });
 }
 
+function rebuildCurrentAlmanac() {
+  if (!currentParcel) return;
+  almanacState.rerollNonce = getSavedYearRollNonce(currentParcel.seed, almanacState.year);
+  currentAlmanac = generateFarmAlmanac(currentParcel, {
+    year: almanacState.year,
+    rerollNonce: almanacState.rerollNonce,
+  });
+  economyRuntime = createFarmEconomyRuntime(currentParcel, almanacState.year);
+  lastRenderedWalletVersion = -1;
+  renderAlmanacHeader();
+}
+
+function setAlmanacYear(nextYear, { openDrawer = true } = {}) {
+  const clamped = Math.max(2020, Math.min(2099, Math.round(nextYear)));
+  almanacState.year = clamped;
+  rebuildCurrentAlmanac();
+  if (openDrawer) almanacState.open = true;
+  applyAlmanacMomentToScene({ syncUrl: true });
+  requestAnimationFrame(() => {
+    if (almanacGrid && almanacState.open) {
+      almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
+      updateAlmanacReadout();
+    }
+  });
+  showToast(`📅 Loaded ${clamped} Almanac (${currentAlmanac.cropEvents?.length || 0} annual crop events)`);
+}
+
+function rerollCurrentYearEvents() {
+  if (!currentParcel || !currentAlmanac) return false;
+  if (!isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour)) {
+    showToast(`🔒 Annual events are locked for ${almanacState.year} — only Jan 1, 12:00–12:59 AM can re-roll!`);
+    return false;
+  }
+  const nextNonce = incrementYearRollNonce(currentParcel.seed, almanacState.year);
+  almanacState.rerollNonce = nextNonce;
+  currentAlmanac = generateFarmAlmanac(currentParcel, {
+    year: almanacState.year,
+    rerollNonce: nextNonce,
+  });
+  renderAlmanacHeader();
+  applyAlmanacMomentToScene({ syncUrl: true });
+  requestAnimationFrame(() => {
+    if (almanacGrid && almanacState.open) {
+      almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
+      updateAlmanacReadout();
+    }
+  });
+  const cropNames = (currentAlmanac.cropEvents || []).slice(0, 3).map((e) => e.shortName).join(', ');
+  showToast(`🎆 Re-rolled ${almanacState.year} (Roll #${nextNonce + 1}): ${cropNames}…`);
+  return true;
+}
+
 function loadSeed(seedStr, { snapToFarmNow = false } = {}) {
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
-  currentAlmanac = generateFarmAlmanac(currentParcel);
-  renderAlmanacHeader();
+  // First resolve the farm's real local year from its timezone before building the year-seeded Almanac
+  const baseAlm = generateFarmAlmanac(currentParcel);
+  const farmNow = getFarmNowMoment(baseAlm);
+  if (snapToFarmNow || almanacState.liveNow) {
+    almanacState.year = farmNow.year || new Date().getUTCFullYear();
+  }
+  rebuildCurrentAlmanac();
   resetCamera(true);
   if (snapToFarmNow || almanacState.liveNow) {
-    const farmNow = getFarmNowMoment(currentAlmanac);
     almanacState.dayOfYear = farmNow.dayOfYear;
     almanacState.hour = farmNow.hour;
     almanacState.driven = true;
@@ -1099,9 +1356,67 @@ function drawStaticPlan() {
   renderOverheadPlan(canvasPlan, currentParcel);
 }
 
+function stepFarmEconomy(timeSec) {
+  if (!currentParcel || !currentAlmanac || !economyRuntime || !currentParcel.farmstand) return;
+  const skatingActive = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const states = evaluateParcelFarmers(currentParcel, timeSec, { skatingActive });
+  const standPos = currentParcel.farmstand.position;
+  const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
+  const dayInfo = currentAlmanac.days[dayIdx];
+  const tempInfo = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
+  const effectiveEv = activeEvent || dayInfo.cropEvent || dayInfo.event || null;
+  const mods = evaluateEconomicModifiers(currentParcel, {
+    season,
+    weather,
+    tempC: tempInfo.tempC,
+    activeEvent: effectiveEv,
+  });
+
+  // 1. Detect whenever any stand-working farmer finishes a delivery leg and stocks the Farm Stand!
+  (currentParcel.farmers || []).forEach((f, idx) => {
+    if (!f.worksStand) return;
+    const st = states[idx];
+    if (!st || st.workPhase !== 'stocking' || st.cycleIdx == null) return;
+    const prevCycle = economyRuntime.lastFarmerCycleSeen.get(f.id);
+    if (prevCycle === st.cycleIdx) return;
+    economyRuntime.lastFarmerCycleSeen.set(f.id, st.cycleIdx);
+    const good =
+      economyRuntime.goods.find((g) => g.role === f.standGoodRole) || economyRuntime.goods[0];
+    const baseQty = f.standGoodRole === 'honey' ? 2 : 2;
+    const mult = f.standGoodRole === 'honey' ? mods.honeyMult : mods.yieldMult;
+    const qty = Math.max(1, Math.round(baseQty * mult));
+    economyRuntime.recordDelivery({
+      farmerName: f.shortName || f.name,
+      good,
+      qty,
+      timeSec,
+      hour: almanacState.hour,
+      standPos,
+    });
+  });
+
+  // 2. Periodic Roadside Farm Stand sales (faster on sunny/event days, quieter in rain/night!)
+  const isStandOpenHour = almanacState.hour >= 6.5 && almanacState.hour <= 20.5;
+  const saleInterval = Math.max(7.5, Math.min(22, 13.5 / Math.max(0.55, mods.demandMult)));
+  if (isStandOpenHour && timeSec - economyRuntime.lastSaleSec >= saleInterval) {
+    economyRuntime.recordSale({
+      timeSec,
+      hour: almanacState.hour,
+      standPos,
+      modifiers: mods,
+    });
+  }
+
+  economyRuntime.prunePopups(timeSec);
+  if (economyRuntime.version !== lastRenderedWalletVersion) {
+    renderAlmanacRolloverAndWallet();
+  }
+}
+
 function drawIllustratedFrame() {
   if (!currentParcel || (viewMode !== 'illustrated' && viewMode !== 'split')) return;
   const timeSec = (performance.now() - startTime) * 0.001;
+  stepFarmEconomy(timeSec);
 
   // Gently track the active farmer when Follow Farmer mode is enabled
   if (camState.followFarmer) {
@@ -1131,6 +1446,7 @@ function drawIllustratedFrame() {
     camState.panV = 0;
   }
 
+  const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
   renderIllustratedView(canvasIllustrated, currentParcel, {
     lighting,
     season,
@@ -1145,6 +1461,8 @@ function drawIllustratedFrame() {
     lowPoly3D,
     floraTrial,
     forceSkating,
+    newYearsRollover: rolloverNow,
+    economyPopups: economyRuntime?.popups || null,
   });
 }
 
@@ -1335,10 +1653,218 @@ function previewIceSkating(toggle = true) {
   showToast(`⛸ ${who} ice skating on ${currentParcel.title}'s frozen pond!`);
 }
 
+function getActiveEconomicModifiers() {
+  if (!currentParcel || !currentAlmanac) return evaluateEconomicModifiers(null, {});
+  const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
+  const dayInfo = currentAlmanac.days[dayIdx];
+  const tempInfo = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
+  const effectiveEv = activeEvent || dayInfo.cropEvent || dayInfo.event || null;
+  return evaluateEconomicModifiers(currentParcel, {
+    season,
+    weather,
+    tempC: tempInfo.tempC,
+    activeEvent: effectiveEv,
+  });
+}
+
+function triggerStandStockNow(role = null) {
+  if (!currentParcel || !economyRuntime) return null;
+  const timeSec = (performance.now() - startTime) * 0.001;
+  const mods = getActiveEconomicModifiers();
+  const standPos = currentParcel.farmstand?.position || [0, 0];
+  const worker =
+    currentParcel.farmers?.find((f) => f.worksStand && (!role || f.standGoodRole === role)) ||
+    currentParcel.farmers?.[0];
+  const good =
+    (role ? economyRuntime.goods.find((g) => g.role === role) : null) ||
+    economyRuntime.goods[economyRuntime.stockedCount % economyRuntime.goods.length];
+  const mult = good.role === 'honey' ? mods.honeyMult : mods.yieldMult;
+  const qty = Math.max(1, Math.round(2 * mult));
+  const res = economyRuntime.recordDelivery({
+    farmerName: worker?.shortName || worker?.name || 'Farmer',
+    good,
+    qty,
+    timeSec,
+    hour: almanacState.hour,
+    standPos,
+  });
+  renderAlmanacRolloverAndWallet();
+  return res;
+}
+
+function triggerStandSaleNow() {
+  if (!currentParcel || !economyRuntime) return null;
+  const timeSec = (performance.now() - startTime) * 0.001;
+  const mods = getActiveEconomicModifiers();
+  const standPos = currentParcel.farmstand?.position || [0, 0];
+  let sale = economyRuntime.recordSale({
+    timeSec,
+    hour: almanacState.hour,
+    standPos,
+    modifiers: mods,
+  });
+  if (!sale) {
+    triggerStandStockNow();
+    sale = economyRuntime.recordSale({
+      timeSec,
+      hour: almanacState.hour,
+      standPos,
+      modifiers: mods,
+    });
+  }
+  renderAlmanacRolloverAndWallet();
+  return sale;
+}
+
+function previewFarmStand() {
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  if (currentAlmanac?.days) {
+    const sumDays = currentAlmanac.days.filter((d) => d.season === 'summer' || d.season === 'autumn');
+    const sunny = sumDays.find((d) => d.weather === 'clear') || sumDays[0];
+    if (sunny) {
+      setAlmanacMoment(sunny.dayOfYear, 13.5, { openDrawer: true, syncUrl: true, isLiveNow: false });
+    }
+  }
+  setAlmanacTab('wallet');
+  if (currentParcel?.farmstand?.position) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.farmstand.position, 2.2));
+  }
+  triggerStandStockNow('honey');
+  setTimeout(() => {
+    triggerStandSaleNow();
+  }, 650);
+  showToast(`🧺 Visiting ${currentParcel.title}'s Roadside Farm Stand & Wallet!`);
+}
+
+function previewOddCropEvent(specificId = null) {
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  let ev = null;
+  if (specificId && ODD_CROP_EVENTS[specificId]) {
+    ev = ODD_CROP_EVENTS[specificId];
+  } else {
+    testCropCycleIdx = (testCropCycleIdx + 1) % ODD_CROP_EVENT_IDS.length;
+    ev = ODD_CROP_EVENTS[ODD_CROP_EVENT_IDS[testCropCycleIdx]];
+  }
+  // If this event is naturally scheduled this year, jump to its exact date; otherwise preview it on a sunny harvest day!
+  const scheduled = currentAlmanac?.cropEvents?.find((c) => c.id === ev.id);
+  const targetDay =
+    scheduled?.dayOfYear ??
+    findRepresentativeDayForSeason(
+      currentAlmanac,
+      ev.id === 'late_frost_nip' ? 'spring' : ev.id === 'prize_giant_crop' ? 'autumn' : 'summer'
+    );
+  setAlmanacMoment(targetDay, ev.recommendedHour || 14.0, {
+    openDrawer: false,
+    syncUrl: true,
+    isLiveNow: false,
+  });
+  activeEvent = {
+    ...ev,
+    dayOfYear: targetDay,
+    dateLabel: formatDayOfYear(targetDay),
+    season,
+  };
+  updateUI();
+  renderAlmanacRolloverAndWallet();
+  drawIllustratedFrame();
+  const focusArea =
+    ev.id === 'golden_honey_bloom'
+      ? currentParcel?.farmAreas?.find((a) => a.role === 'apiary')
+      : currentParcel?.farmAreas?.find((a) => a.role === 'primary');
+  if (focusArea?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(focusArea.center, 1.85));
+  }
+  const mods = getActiveEconomicModifiers();
+  showToast(`${ev.icon} ${ev.name} (${mods.combinedMult.toFixed(2)}× market) — ${ev.description}`);
+}
+
+function previewNewYearsRollover() {
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  resetCamera(false);
+  // Jump strictly to Jan 1 · 12:15 AM — the 1-hour New Year's Randomization Window!
+  setAlmanacMoment(1, 0.25, { openDrawer: true, syncUrl: true, isLiveNow: false });
+  setAlmanacTab('calendar');
+  almanacState.eventFilter = 'crop';
+  renderAlmanacEventsBar();
+  if (almanacGrid) almanacGrid.setEventFilter('crop');
+  showToast(`🎆 Jan 1 · 12:15 AM — New Year's Hour! Click "🎲 Re-roll Year Events" to randomize ${almanacState.year}!`);
+}
+
 if (elBtnTestSkate) {
   elBtnTestSkate.addEventListener('click', () => {
     closeExportMenu();
     previewIceSkating(true);
+  });
+}
+if (elBtnTestStand) {
+  elBtnTestStand.addEventListener('click', () => {
+    closeExportMenu();
+    previewFarmStand();
+  });
+}
+if (elBtnTestCropEvent) {
+  elBtnTestCropEvent.addEventListener('click', () => {
+    closeExportMenu();
+    previewOddCropEvent();
+  });
+}
+if (elBtnTestNewYear) {
+  elBtnTestNewYear.addEventListener('click', () => {
+    closeExportMenu();
+    previewNewYearsRollover();
+  });
+}
+if (elBtnAlmTabCal) {
+  elBtnAlmTabCal.addEventListener('click', () => setAlmanacTab('calendar'));
+}
+if (elBtnAlmTabWallet) {
+  elBtnAlmTabWallet.addEventListener('click', () => setAlmanacTab('wallet'));
+}
+if (elBtnAlmYearPrev) {
+  elBtnAlmYearPrev.addEventListener('click', () => setAlmanacYear(almanacState.year - 1));
+}
+if (elBtnAlmYearNext) {
+  elBtnAlmYearNext.addEventListener('click', () => setAlmanacYear(almanacState.year + 1));
+}
+if (elBtnAlmJumpNy) {
+  elBtnAlmJumpNy.addEventListener('click', () => previewNewYearsRollover());
+}
+if (elBtnAlmRerollYear) {
+  elBtnAlmRerollYear.addEventListener('click', () => rerollCurrentYearEvents());
+}
+if (elBtnWalletFocusStand) {
+  elBtnWalletFocusStand.addEventListener('click', () => {
+    if (currentParcel?.farmstand?.position) {
+      focusCameraOnWorldPoint(currentParcel.farmstand.position, 2.25);
+      showToast(`Focused on ${currentParcel.title}'s Roadside Farm Stand`);
+    }
+  });
+}
+if (elBtnWalletStock) {
+  elBtnWalletStock.addEventListener('click', () => {
+    const res = triggerStandStockNow();
+    if (res) showToast(`${res.good.icon} Stocked +${res.qty} ${res.good.name} at the Farm Stand!`);
+  });
+}
+if (elBtnWalletSell) {
+  elBtnWalletSell.addEventListener('click', () => {
+    const sale = triggerStandSaleNow();
+    if (sale) showToast(`🪙 Sold ${sale.qty}× ${sale.good.shortName} for +$${sale.revenue}!`);
   });
 }
 
@@ -1761,6 +2287,15 @@ window.__ATLAS__ = {
   setShowTraits,
   selectWorkbenchAsset,
   previewIceSkating,
+  previewFarmStand,
+  previewOddCropEvent,
+  previewNewYearsRollover,
+  rerollCurrentYearEvents,
+  setAlmanacYear,
+  setAlmanacTab,
+  triggerStandStockNow,
+  triggerStandSaleNow,
+  getEconomy: () => economyRuntime,
   exportClean4K: () => exportClean4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
   exportCollectorPrint4K: () => exportCollectorPrint4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
 };

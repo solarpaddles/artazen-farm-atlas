@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=37" />
+  <link rel="stylesheet" href="css/atlas.css?v=38" />
 </head>
 <body>
   <header class="topbar">
@@ -95,9 +95,21 @@
             <div class="menu-divider"></div>
             <div class="menu-section-label">Test Interactions</div>
             <div class="menu-test-grid">
-              <button type="button" class="menu-test-pill" id="btn-test-skate" role="menuitem" aria-pressed="false" title="Jump to a crisp frozen winter pond and watch farmers ice skate">
+              <button type="button" class="menu-test-pill" id="btn-test-skate" role="menuitem" aria-pressed="false" title="Jump to a crisp frozen winter pond and watch farmers ice skate on &amp; off the ice">
                 <span>⛸ Winter Ice Skating</span>
-                <span class="mt-sub">Preview on frozen pond</span>
+                <span class="mt-sub">On &amp; off frozen pond</span>
+              </button>
+              <button type="button" class="menu-test-pill" id="btn-test-stand" role="menuitem" title="Zoom onto the Roadside Farm Stand and watch farmers stock goods &amp; earn coins">
+                <span>🧺 Farm Stand &amp; Wallet</span>
+                <span class="mt-sub">Stock, sell &amp; earn</span>
+              </button>
+              <button type="button" class="menu-test-pill" id="btn-test-crop-event" role="menuitem" title="Cycle through live Odd Crop Booms &amp; Mishaps affecting farm visuals &amp; prices">
+                <span>⚡ Odd Crop Event</span>
+                <span class="mt-sub">Booms &amp; mishaps</span>
+              </button>
+              <button type="button" class="menu-test-pill" id="btn-test-newyear" role="menuitem" title="Jump to Jan 1 · 12:15 AM (New Year's Randomization Hour) to re-roll the year's events">
+                <span>🎆 New Year's Hour</span>
+                <span class="mt-sub">Jan 1 · 12 AM roll</span>
               </button>
             </div>
             <div class="menu-divider"></div>
@@ -140,56 +152,123 @@
         <div class="alm-head">
           <div class="alm-title-wrap">
             <span id="alm-climate-badge" class="alm-badge">Temperate Valley · 45°N</span>
+            <div class="alm-year-stepper" role="group" aria-label="Almanac calendar year">
+              <button type="button" id="btn-alm-year-prev" class="alm-yr-btn" title="Previous year">‹</button>
+              <span id="alm-year-label" class="alm-yr-label">2026</span>
+              <button type="button" id="btn-alm-year-next" class="alm-yr-btn" title="Next year (rolls fresh annual events!)">›</button>
+            </div>
             <div class="alm-season-pills" id="alm-season-pills"></div>
           </div>
           <div class="alm-actions">
-            <button type="button" id="btn-alm-today" class="alm-act-btn" title="Jump to today's date & time">Today</button>
-            <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play Year</button>
+            <div class="segmented alm-mode-seg" role="tablist" aria-label="Almanac view">
+              <button type="button" id="btn-alm-tab-cal" class="seg is-active" role="tab" aria-selected="true">Calendar</button>
+              <button type="button" id="btn-alm-tab-wallet" class="seg alm-wallet-tab" role="tab" aria-selected="false">🪙 <span id="alm-wallet-pill-bal">$0</span></button>
+            </div>
+            <button type="button" id="btn-alm-today" class="alm-act-btn" title="Jump to today's date &amp; time">Today</button>
+            <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play</button>
             <button type="button" id="btn-alm-close" class="plaque-close" aria-label="Close Almanac">×</button>
           </div>
         </div>
 
-        <div class="alm-atmo-bar" role="group" aria-label="Lighting, season, and weather controls">
-          <div class="alm-atmo-group">
-            <span class="alm-atmo-label">Light</span>
-            <div class="segmented alm-seg" role="group" aria-label="Lighting">
-              <button type="button" id="btn-day" class="seg is-active">Day</button>
-              <button type="button" id="btn-golden" class="seg">Golden</button>
-              <button type="button" id="btn-moonlit" class="seg">Moonlit</button>
-            </div>
-          </div>
-          <div class="alm-atmo-group">
-            <span class="alm-atmo-label">Season</span>
-            <div class="segmented alm-seg" id="env-season-group" role="group" aria-label="Season">
-              <button type="button" class="seg" data-season="spring">Spring</button>
-              <button type="button" class="seg is-active" data-season="summer">Summer</button>
-              <button type="button" class="seg" data-season="autumn">Autumn</button>
-              <button type="button" class="seg" data-season="winter">Winter</button>
-            </div>
-          </div>
-          <div class="alm-atmo-group">
-            <span class="alm-atmo-label">Weather</span>
-            <div class="segmented alm-seg" id="env-weather-group" role="group" aria-label="Weather">
-              <button type="button" class="seg is-active" data-weather="clear">Clear</button>
-              <button type="button" class="seg" data-weather="rain">Rain</button>
-              <button type="button" class="seg" data-weather="blossoms" id="btn-weather-blossoms">Petals</button>
-              <button type="button" class="seg" data-weather="snow">Snow</button>
-            </div>
+        <div id="alm-rollover-bar" class="alm-rollover-bar">
+          <span id="alm-rollover-status" class="alm-roll-status">🔒 2026 random events locked · Re-rolls Jan 1, 12:00–12:59 AM</span>
+          <div class="alm-roll-actions">
+            <button type="button" id="btn-alm-jump-ny" class="alm-roll-btn" title="Preview Jan 1 · 12:15 AM New Year's Randomization Hour">Test Jan 1 · 12 AM →</button>
+            <button type="button" id="btn-alm-reroll-year" class="alm-roll-btn is-gold" hidden title="Regenerate this year's odd crop events &amp; visitor schedule during the New Year's Hour!">🎲 Re-roll Year Events</button>
           </div>
         </div>
 
-        <div class="alm-grid-wrap">
-          <canvas id="canvas-almanac" class="alm-canvas" aria-label="Interactive 365-day season and weather calendar"></canvas>
+        <div id="alm-view-calendar" class="alm-view-panel">
+          <div class="alm-atmo-bar" role="group" aria-label="Lighting, season, and weather controls">
+            <div class="alm-atmo-group">
+              <span class="alm-atmo-label">Light</span>
+              <div class="segmented alm-seg" role="group" aria-label="Lighting">
+                <button type="button" id="btn-day" class="seg is-active">Day</button>
+                <button type="button" id="btn-golden" class="seg">Golden</button>
+                <button type="button" id="btn-moonlit" class="seg">Moonlit</button>
+              </div>
+            </div>
+            <div class="alm-atmo-group">
+              <span class="alm-atmo-label">Season</span>
+              <div class="segmented alm-seg" id="env-season-group" role="group" aria-label="Season">
+                <button type="button" class="seg" data-season="spring">Spring</button>
+                <button type="button" class="seg is-active" data-season="summer">Summer</button>
+                <button type="button" class="seg" data-season="autumn">Autumn</button>
+                <button type="button" class="seg" data-season="winter">Winter</button>
+              </div>
+            </div>
+            <div class="alm-atmo-group">
+              <span class="alm-atmo-label">Weather</span>
+              <div class="segmented alm-seg" id="env-weather-group" role="group" aria-label="Weather">
+                <button type="button" class="seg is-active" data-weather="clear">Clear</button>
+                <button type="button" class="seg" data-weather="rain">Rain</button>
+                <button type="button" class="seg" data-weather="blossoms" id="btn-weather-blossoms">Petals</button>
+                <button type="button" class="seg" data-weather="snow">Snow</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="alm-grid-wrap">
+            <canvas id="canvas-almanac" class="alm-canvas" aria-label="Interactive 365-day season and weather calendar"></canvas>
+          </div>
+
+          <div class="alm-events-section">
+            <div class="alm-ev-tabs" id="alm-ev-tabs" role="tablist" aria-label="Filter almanac events">
+              <button type="button" class="alm-ev-tab is-active" data-ev-filter="all">All</button>
+              <button type="button" class="alm-ev-tab" data-ev-filter="holiday">Holidays</button>
+              <button type="button" class="alm-ev-tab is-unique" data-ev-filter="guest">★ Visitors</button>
+              <button type="button" class="alm-ev-tab is-unique" data-ev-filter="wildlife">★ Wildlife</button>
+              <button type="button" class="alm-ev-tab is-crop" data-ev-filter="crop">⚡ Crop Events</button>
+            </div>
+            <div class="alm-events-bar" id="alm-events-bar" role="group" aria-label="Rare holidays, plot visitors, wildlife, and annual crop events"></div>
+          </div>
         </div>
 
-        <div class="alm-events-section">
-          <div class="alm-ev-tabs" id="alm-ev-tabs" role="tablist" aria-label="Filter almanac events">
-            <button type="button" class="alm-ev-tab is-active" data-ev-filter="all">All</button>
-            <button type="button" class="alm-ev-tab" data-ev-filter="holiday">Holidays</button>
-            <button type="button" class="alm-ev-tab is-unique" data-ev-filter="guest">★ Visitors</button>
-            <button type="button" class="alm-ev-tab is-unique" data-ev-filter="wildlife">★ Wildlife</button>
+        <div id="alm-view-wallet" class="alm-view-panel alm-wallet-panel" hidden>
+          <div class="wallet-top-grid">
+            <div class="wallet-card wallet-card-hero">
+              <span class="wc-label">Farm Wallet Balance</span>
+              <strong id="wallet-balance" class="wc-val">$0</strong>
+              <span id="wallet-ytd-sub" class="wc-sub">YTD $0 · Live +$0</span>
+            </div>
+            <div class="wallet-card">
+              <span class="wc-label">Today's Stand Sales</span>
+              <strong id="wallet-today" class="wc-val">$0</strong>
+              <span id="wallet-avg-sub" class="wc-sub">Avg $0 / day</span>
+            </div>
+            <div class="wallet-card">
+              <span class="wc-label">Market Multiplier</span>
+              <strong id="wallet-mult" class="wc-val">1.00×</strong>
+              <span id="wallet-mult-sub" class="wc-sub">Clear · Summer</span>
+            </div>
+            <div class="wallet-card">
+              <span class="wc-label">Annual Crop Fates</span>
+              <strong id="wallet-fates" class="wc-val">3 Boons · 2 Mishaps</strong>
+              <span id="wallet-proj-sub" class="wc-sub">Est. $0 / yr</span>
+            </div>
           </div>
-          <div class="alm-events-bar" id="alm-events-bar" role="group" aria-label="Rare holidays, plot visitors, and wildlife"></div>
+
+          <div class="wallet-body-cols">
+            <div class="wallet-col">
+              <div class="wallet-sec-head">
+                <span class="wallet-sec-title">Roadside Farm Stand Stock</span>
+                <div class="wallet-sec-btns">
+                  <button type="button" id="btn-wallet-focus-stand" class="wallet-mini-btn" title="Zoom camera onto this farm's Roadside Farm Stand">Find Stand</button>
+                  <button type="button" id="btn-wallet-stock" class="wallet-mini-btn" title="Have a farmer stock fresh goods right now">+ Stock</button>
+                  <button type="button" id="btn-wallet-sell" class="wallet-mini-btn is-gold" title="Ring up a Roadside Farm Stand sale right now">🪙 Sell</button>
+                </div>
+              </div>
+              <div id="wallet-goods-list" class="wallet-goods-list"></div>
+            </div>
+
+            <div class="wallet-col">
+              <div class="wallet-sec-head">
+                <span class="wallet-sec-title">Recent Stand &amp; Harvest Log</span>
+                <span id="wallet-mod-pill" class="wallet-mod-pill">Weather &amp; Events live</span>
+              </div>
+              <div id="wallet-log-list" class="wallet-log-list"></div>
+            </div>
+          </div>
         </div>
 
         <div class="alm-foot">
@@ -321,6 +400,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=84"></script>
+    <script type="module" src="src/app.js?v=87"></script>
 </body>
 </html>

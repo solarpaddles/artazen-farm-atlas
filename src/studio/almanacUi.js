@@ -6,7 +6,7 @@ import {
   evaluateWeatherAtHour,
   formatDurationHM,
   formatHour12,
-} from '../core/almanac.js?v=26';
+} from '../core/almanac.js?v=27';
 
 /**
  * Botanical HiDPI Canvas Renderer & Pointer Scrubber for the 365-Day Farmer's Almanac.
@@ -269,6 +269,10 @@ export function createAlmanacGridController(canvas, callbacks = {}) {
             ? '#ffe566'
             : d.event.kind === 'wildlife'
             ? '#7ef5c8'
+            : d.event.kind === 'crop'
+            ? d.event.polarity === 'mishap'
+              ? '#ffb0a0'
+              : '#ffd866'
             : '#fffdf0';
         ctx.strokeStyle = d.event.accent || '#8c3b9e';
         ctx.lineWidth = 0.85;

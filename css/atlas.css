@@ -2004,3 +2004,412 @@ body {
     min-width: 0;
   }
 }
+
+/* ==================== Farm Economy Wallet & New Year's Rollover ==================== */
+.alm-year-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 3px;
+  border-radius: 999px;
+  background: rgba(48, 92, 62, 0.08);
+  border: 1px solid rgba(48, 92, 62, 0.18);
+}
+
+.alm-yr-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 800;
+  width: 18px;
+  height: 18px;
+  line-height: 1;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.alm-yr-btn:hover {
+  background: rgba(48, 92, 62, 0.14);
+}
+
+.alm-yr-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink);
+  padding: 0 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.alm-mode-seg {
+  margin-right: 2px;
+}
+
+.alm-mode-seg .seg {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.alm-wallet-tab {
+  font-variant-numeric: tabular-nums;
+}
+
+.alm-rollover-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(48, 92, 62, 0.06);
+  border: 1px solid rgba(48, 92, 62, 0.14);
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.alm-rollover-bar.is-rollover-active {
+  background: linear-gradient(90deg, rgba(246, 204, 82, 0.24), rgba(255, 232, 148, 0.34));
+  border-color: rgba(196, 134, 18, 0.55);
+  color: #5c3a04;
+  font-weight: 700;
+}
+
+.alm-roll-status {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.alm-roll-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.alm-roll-btn {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(48, 92, 62, 0.24);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.alm-roll-btn:hover {
+  background: #eef6ef;
+  border-color: var(--accent);
+}
+
+.alm-roll-btn.is-gold {
+  background: linear-gradient(180deg, #f6c94c, #d99518);
+  border-color: #a86c08;
+  color: #2b1800;
+  box-shadow: 0 1px 4px rgba(168, 108, 8, 0.28);
+}
+
+.alm-roll-btn.is-gold:hover {
+  filter: brightness(1.06);
+}
+
+.alm-ev-tab.is-crop {
+  color: #8c4f12;
+}
+
+.alm-ev-tab.is-crop.is-active {
+  background: #a85e16;
+  border-color: #a85e16;
+  color: #fffaf0;
+}
+
+.alm-ev-chip.is-crop-boon {
+  background: #fff9e8;
+  border-color: rgba(201, 140, 22, 0.42);
+}
+
+.alm-ev-chip.is-crop-mishap {
+  background: #fff3f0;
+  border-color: rgba(186, 78, 56, 0.38);
+}
+
+.alm-view-panel[hidden] {
+  display: none !important;
+}
+
+.alm-wallet-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.wallet-top-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.wallet-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #f8fbf6;
+  border: 1px solid rgba(48, 92, 62, 0.14);
+}
+
+.wallet-card-hero {
+  background: linear-gradient(135deg, #fffaf0, #fdf0cc);
+  border-color: rgba(196, 138, 28, 0.42);
+}
+
+.wc-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.wc-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.wallet-card-hero .wc-val {
+  color: #7c4704;
+}
+
+.wc-sub {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wallet-body-cols {
+  display: grid;
+  grid-template-columns: 1.12fr 1fr;
+  gap: 8px;
+}
+
+.wallet-col {
+  background: #fbfcf9;
+  border: 1px solid rgba(48, 92, 62, 0.13);
+  border-radius: 9px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wallet-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.wallet-sec-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #365742;
+}
+
+.wallet-sec-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wallet-mini-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(48, 92, 62, 0.22);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.wallet-mini-btn:hover {
+  background: #edf6ee;
+  border-color: var(--accent);
+}
+
+.wallet-mini-btn.is-gold {
+  background: #fff2c6;
+  border-color: #c98c16;
+  color: #6b3e02;
+}
+
+.wallet-mini-btn.is-gold:hover {
+  background: #ffe699;
+}
+
+.wallet-mod-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: #3b694a;
+  background: rgba(58, 122, 74, 0.1);
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 165px;
+}
+
+.wallet-goods-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wg-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid rgba(48, 92, 62, 0.1);
+}
+
+.wg-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.wg-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wg-name-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.wg-price {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #825009;
+  font-variant-numeric: tabular-nums;
+}
+
+.wg-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(48, 92, 62, 0.1);
+  overflow: hidden;
+}
+
+.wg-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.wg-qty {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(48, 92, 62, 0.08);
+  min-width: 34px;
+  text-align: center;
+}
+
+.wallet-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.wlog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(48, 92, 62, 0.09);
+  font-size: 11px;
+}
+
+.wlog-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.wlog-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wlog-time {
+  font-size: 9.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.wlog-amt {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #8c5308;
+  flex-shrink: 0;
+}
+
+.wlog-amt.is-stock {
+  color: #2f6e42;
+}
+
+.wlog-empty {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 12px 6px;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .wallet-top-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wallet-body-cols {
+    grid-template-columns: 1fr;
+  }
+}

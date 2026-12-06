@@ -27,7 +27,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from '../render/projection3d.js?v=29';
+} from '../render/projection3d.js?v=30';
 import { drawBedCrops } from '../render/crops.js?v=25';
 import {
   drawCat,
@@ -40,7 +40,7 @@ import {
   drawRabbit,
   drawSheep,
 } from '../render/fauna.js?v=42';
-import { drawFarmer } from '../render/farmers.js?v=46';
+import { drawFarmer } from '../render/farmers.js?v=47';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';

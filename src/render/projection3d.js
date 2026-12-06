@@ -1603,37 +1603,69 @@ export function buildFarmstandMesh(obj) {
       });
     }
   } else if (standKind === 'pumpkins') {
-    // Left tray: heirloom pumpkins; Right tray: glossy indigo berry baskets!
+    // Left tray: heirloom pumpkins; Right tray: honey jars + berry baskets!
     for (const [dx, dy, v] of [[-0.22, 0.14, 0], [0.20, 0.24, 1], [-0.02, 0.04, 2]]) {
       mesh.cargoItems.push({ kind: 'pumpkin', pt: mesh.put(-0.62 + dx, dy, 1.36), r: 0.22, variant: v });
     }
-    for (let i = 0; i < 8; i++) {
-      mesh.cargoItems.push({
-        kind: 'berry',
-        pt: mesh.put(0.62 + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
-        r: 0.12,
-      });
+    if (obj.withHoney) {
+      for (const dx of [-0.24, 0.02, 0.26]) {
+        mesh.cargoItems.push({ kind: 'honey_jar', pt: mesh.put(0.62 + dx, 0.18, 1.32), r: 0.155 });
+      }
+    } else {
+      for (let i = 0; i < 8; i++) {
+        mesh.cargoItems.push({
+          kind: 'berry',
+          pt: mesh.put(0.62 + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
+          r: 0.12,
+        });
+      }
     }
   } else if (standKind === 'dairy_mushrooms') {
-    // Left tray: gleaming milk churns; Right tray: crimson & golden woodland mushrooms!
+    // Left tray: gleaming milk churns or mushrooms; Right tray: honey jars + woodland mushrooms!
     for (const dx of [-0.22, 0.20]) {
       mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(-0.62 + dx, 0.18, 1.32), r: 0.19 });
     }
-    for (let i = 0; i < 6; i++) {
+    if (obj.withHoney) {
+      for (const dx of [-0.22, 0.04]) {
+        mesh.cargoItems.push({ kind: 'honey_jar', pt: mesh.put(0.62 + dx, 0.18, 1.32), r: 0.155 });
+      }
+      for (let i = 0; i < 3; i++) {
+        mesh.cargoItems.push({
+          kind: 'mushroom',
+          pt: mesh.put(0.62 + 0.24 + rng.range(-0.1, 0.1), rng.range(0.05, 0.32), 1.34),
+          r: 0.14,
+          variant: i % 3,
+        });
+      }
+    } else {
+      for (let i = 0; i < 6; i++) {
+        mesh.cargoItems.push({
+          kind: 'mushroom',
+          pt: mesh.put(0.62 + rng.range(-0.28, 0.28), rng.range(0.04, 0.34), 1.34),
+          r: 0.15,
+          variant: i % 3,
+        });
+      }
+    }
+  } else {
+    // Orchard / Vineyard Stand: fresh apples in left tray + golden honey jars in right tray (when on farm)!
+    for (let i = 0; i < 7; i++) {
       mesh.cargoItems.push({
-        kind: 'mushroom',
-        pt: mesh.put(0.62 + rng.range(-0.28, 0.28), rng.range(0.04, 0.34), 1.34),
-        r: 0.15,
+        kind: 'apple',
+        pt: mesh.put(-0.62 + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
+        r: 0.125,
         variant: i % 3,
       });
     }
-  } else {
-    // Orchard Stand: red & golden apples in both trays!
-    for (const bx of [-0.62, 0.62]) {
+    if (obj.withHoney) {
+      for (const dx of [-0.26, 0, 0.26]) {
+        mesh.cargoItems.push({ kind: 'honey_jar', pt: mesh.put(0.62 + dx, 0.18, 1.32), r: 0.16 });
+      }
+    } else {
       for (let i = 0; i < 7; i++) {
         mesh.cargoItems.push({
           kind: 'apple',
-          pt: mesh.put(bx + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
+          pt: mesh.put(0.62 + rng.range(-0.30, 0.30), rng.range(0.02, 0.34), 1.34),
           r: 0.125,
           variant: i % 3,
         });

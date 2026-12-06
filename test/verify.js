@@ -28,8 +28,16 @@ import {
   evaluateWeatherAtHour,
   generateFarmAlmanac,
   getFarmNowMoment,
+  isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
 } from '../src/core/almanac.js';
+import {
+  computeYearToDateEconomy,
+  createFarmEconomyRuntime,
+  evaluateEconomicModifiers,
+  getFarmGoodsCatalog,
+  ODD_CROP_EVENTS,
+} from '../src/core/economy.js';
 import { extractParcelTraits } from '../src/studio/traits.js';
 import { WORKBENCH_ITEMS } from '../src/studio/workbench.js';
 
@@ -555,6 +563,82 @@ function runChecks() {
   assert.ok(batchPonds >= 40, `At least 40/120 random farms should naturally form ponds (saw ${batchPonds})`);
   console.log(
     `✓ Check 12: Natural Ponds & Winter Ice Skating (${showcasePonds}/11 showcases & ${batchPonds}/120 random farms with ponds, ${skaterFrames} in-bounds skater frames, 0 pet pond hits)`
+  );
+
+  // Check 13: Living Farm Economy, Roadside Farm Stands, On/Off Ice Skater Cycles & New Year's Rollover
+  let standCount = 0;
+  let standWorkersTotal = 0;
+  let sawSkaterOnIce = false;
+  let sawSkaterOffIce = false;
+  for (const parcel of fixtures) {
+    assert.ok(parcel.farmstand && parcel.farmstand.position, `${parcel.seed} must have a Roadside Farm Stand`);
+    standCount++;
+    const workers = parcel.farmers.filter((f) => f.worksStand);
+    assert.ok(workers.length >= 1, `${parcel.seed} must have at least 1 farmer working the Farm Stand`);
+    standWorkersTotal += workers.length;
+
+    // Verify carrying -> stocking phases occur on the worker's route
+    let sawCarry = false;
+    let sawStock = false;
+    for (let t = 0; t < 120; t += 1.0) {
+      const st = evaluateFarmerState(workers[0], t);
+      if (st.carryingGood) sawCarry = true;
+      if (st.workPhase === 'stocking') sawStock = true;
+    }
+    assert.ok(sawCarry && sawStock, `${parcel.seed} stand worker must visibly carry goods and stock the Farm Stand`);
+
+    // Verify goods catalog always includes primary harvest + Wildflower Honey
+    const goods = getFarmGoodsCatalog(parcel);
+    assert.ok(goods.some((g) => g.role === 'primary'), `${parcel.seed} must produce its primary crop`);
+    assert.ok(goods.some((g) => g.role === 'honey'), `${parcel.seed} must produce Wildflower Honey`);
+  }
+
+  // Verify winter ice skaters cycle BOTH onto the ice AND back off onto the snowy bank
+  const pondParcel = generateParcel('WILLOW-07');
+  for (let t = 0; t < 44; t += 1.0) {
+    const sts = evaluateParcelFarmers(pondParcel, t, { skatingActive: true });
+    if (sts[0].skatePhase === 'on_ice') sawSkaterOnIce = true;
+    if (sts[0].skatePhase === 'shore_break' || sts[0].skatePhase === 'exiting_ice') sawSkaterOffIce = true;
+  }
+  assert.ok(sawSkaterOnIce && sawSkaterOffIce, 'Ice skating farmers must naturally cycle on & off the frozen pond');
+
+  // Verify Farm Stand live wallet runtime + weather/event economic modifiers
+  const runtime = createFarmEconomyRuntime(pondParcel, 2026);
+  const boomMods = evaluateEconomicModifiers(pondParcel, {
+    season: 'summer',
+    weather: 'clear',
+    tempC: 22,
+    activeEvent: ODD_CROP_EVENTS.golden_honey_bloom,
+  });
+  const mishapMods = evaluateEconomicModifiers(pondParcel, {
+    season: 'summer',
+    weather: 'rain',
+    tempC: 16,
+    activeEvent: ODD_CROP_EVENTS.crow_raid,
+  });
+  assert.ok(boomMods.combinedMult > mishapMods.combinedMult * 1.6, 'Golden Honey Boom on clear day must significantly out-earn Crow Raid in rain');
+  const startEarned = runtime.liveEarned;
+  runtime.recordDelivery({ farmerName: 'Bea', good: runtime.goods[1], qty: 2, timeSec: 1.0, hour: 13.5, standPos: pondParcel.farmstand.position });
+  const sale = runtime.recordSale({ timeSec: 2.0, hour: 13.5, standPos: pondParcel.farmstand.position, modifiers: boomMods, preferGoodId: 'wildflower_honey' });
+  assert.ok(sale && sale.revenue > 0 && runtime.liveEarned > startEarned, 'Farm Stand sales must earn money into the Farm Wallet');
+  assert.ok(runtime.log.length >= 2, 'Farm Stand deliveries & sales must log to the Wallet ledger');
+
+  // Verify strict 1-hour New Year's Rollover Window (Jan 1, 12:00–12:59 AM ONLY!) & year-seeded event regeneration
+  assert.equal(isNewYearsRolloverHour(1, 0.0), true, 'Jan 1 12:00 AM must open New Year rollover window');
+  assert.equal(isNewYearsRolloverHour(1, 0.75), true, 'Jan 1 12:45 AM must be inside New Year rollover window');
+  assert.equal(isNewYearsRolloverHour(1, 1.0), false, 'Jan 1 1:00 AM must lock annual events');
+  assert.equal(isNewYearsRolloverHour(2, 0.25), false, 'Jan 2 12:15 AM must stay locked');
+  const y2026r0 = generateFarmAlmanac(pondParcel, { year: 2026, rerollNonce: 0 });
+  const y2026r1 = generateFarmAlmanac(pondParcel, { year: 2026, rerollNonce: 1 });
+  const y2027r0 = generateFarmAlmanac(pondParcel, { year: 2027, rerollNonce: 0 });
+  const sig = (a) => (a.cropEvents || []).map((e) => `${e.id}@${e.dayOfYear}`).join(',');
+  assert.ok((y2026r0.cropEvents || []).length >= 4, 'Each year must roll at least 4 Odd Crop Events');
+  assert.notEqual(sig(y2026r0), sig(y2026r1), 'Re-rolling during New Year hour must regenerate annual events');
+  assert.notEqual(sig(y2026r0), sig(y2027r0), 'New calendar year must generate a fresh annual event calendar');
+  const ytd2026 = computeYearToDateEconomy(pondParcel, y2026r0, 200, 14.0);
+  assert.ok(ytd2026.ytdEarned > 500 && ytd2026.annualProjection > ytd2026.ytdEarned, 'YTD economy ledger must compute realistic earnings');
+  console.log(
+    `✓ Check 13: Farm Economy, Stands, On/Off Ice Cycles & New Year Rollover (${standCount}/11 stands, ${standWorkersTotal} stand workers, YTD $${ytd2026.ytdEarned}, ${y2026r0.cropEvents.length} crop events)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

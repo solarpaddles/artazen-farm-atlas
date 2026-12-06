@@ -3691,5 +3691,231 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       ctx.fill();
     }
     ctx.restore();
+  } else if (activeEvent.kind === 'crop') {
+    // Annual Odd Crop & Market Event Visual Atmosphere (centered over primary farm / apiary / stand!)
+    const primaryArea = parcel.farmAreas?.find((a) => a.role === 'primary') || parcel.farmAreas?.[0];
+    const apiaryArea = parcel.farmAreas?.find((a) => a.role === 'apiary') || primaryArea;
+    const focusCenter =
+      activeEvent.id === 'golden_honey_bloom' && apiaryArea
+        ? apiaryArea.center
+        : activeEvent.id === 'village_market_rush' && parcel.farmstand
+        ? parcel.farmstand.position
+        : primaryArea
+        ? primaryArea.center
+        : [0, 0];
+    const [fx, fy] = vp.projectGround(focusCenter);
+    const spanR = vp.scale * 7.2;
+    const eff = activeEvent.visualEffect;
+
+    ctx.save();
+    if (eff === 'golden_pollen' || eff === 'miracle_sparkle') {
+      // Shimmering golden harvest motes & four-point starlight sparkles rising over the crops/hives!
+      const glowGrad = ctx.createRadialGradient(fx, fy - vp.scale * 1.2, spanR * 0.1, fx, fy - vp.scale * 1.2, spanR * 1.35);
+      glowGrad.addColorStop(0, eff === 'golden_pollen' ? 'rgba(255, 208, 64, 0.22)' : 'rgba(130, 232, 146, 0.20)');
+      glowGrad.addColorStop(1, 'rgba(255, 220, 100, 0)');
+      ctx.fillStyle = glowGrad;
+      ctx.beginPath();
+      ctx.arc(fx, fy - vp.scale * 1.2, spanR * 1.35, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let i = 0; i < 24; i++) {
+        const life = (timeSec * 0.42 + i * 0.173) % 1;
+        const ang = i * 2.399 + timeSec * 0.25;
+        const rad = spanR * (0.18 + ((i * 37) % 100) / 115);
+        const px = fx + Math.cos(ang) * rad;
+        const py = fy + Math.sin(ang) * rad * 0.56 - life * vp.scale * 3.8;
+        const alpha = Math.sin(life * Math.PI) * 0.92;
+        const sz = (2.4 + (i % 3) * 1.1) * Math.min(1.5, vp.scale / 16);
+        ctx.fillStyle =
+          eff === 'golden_pollen'
+            ? `rgba(255, 214, 72, ${alpha})`
+            : i % 2 === 0
+            ? `rgba(255, 240, 128, ${alpha})`
+            : `rgba(146, 245, 168, ${alpha})`;
+        // Four-point storybook sparkle star
+        ctx.beginPath();
+        ctx.moveTo(px, py - sz * 1.5);
+        ctx.lineTo(px + sz * 0.45, py - sz * 0.45);
+        ctx.lineTo(px + sz * 1.5, py);
+        ctx.lineTo(px + sz * 0.45, py + sz * 0.45);
+        ctx.lineTo(px, py + sz * 1.5);
+        ctx.lineTo(px - sz * 0.45, py + sz * 0.45);
+        ctx.lineTo(px - sz * 1.5, py);
+        ctx.lineTo(px - sz * 0.45, py - sz * 0.45);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (eff === 'crows') {
+      // 7 cheeky black crows circling & swooping above the crop field with tiny ground shadows!
+      for (let i = 0; i < 7; i++) {
+        const orbit = timeSec * (0.85 + (i % 3) * 0.16) + i * 1.15;
+        const rx = spanR * (0.55 + (i % 3) * 0.22);
+        const ry = spanR * (0.32 + (i % 2) * 0.14);
+        const cx = fx + Math.cos(orbit) * rx;
+        const cy = fy - vp.scale * (2.6 + Math.sin(orbit * 1.7 + i) * 0.9) + Math.sin(orbit) * ry;
+        const dir = -Math.sin(orbit) >= 0 ? 1 : -1;
+        const flap = Math.sin(timeSec * 11 + i * 1.4) * 5.2;
+
+        // Ground shadow
+        ctx.fillStyle = 'rgba(20, 24, 28, 0.16)';
+        ctx.beginPath();
+        ctx.ellipse(cx + 8, cy + vp.scale * 2.8, 5.5, 2.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crow silhouette
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(dir, 1);
+        ctx.fillStyle = '#202630';
+        ctx.strokeStyle = '#0e1116';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.quadraticCurveTo(1, -3.5, -5, -7 + flap);
+        ctx.lineTo(-2.5, 0);
+        ctx.lineTo(-5.5, 6.5 - flap);
+        ctx.quadraticCurveTo(1, 3, 7, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Tiny yellow beak
+        ctx.fillStyle = '#e5a832';
+        ctx.beginPath();
+        ctx.moveTo(6.5, -1);
+        ctx.lineTo(9.5, 0);
+        ctx.lineTo(6.5, 1.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (eff === 'frost_mist') {
+      // Crystalline blue frost mist & drifting ice glints over the farm plot!
+      const frostGrad = ctx.createRadialGradient(fx, fy, spanR * 0.15, fx, fy, spanR * 1.45);
+      frostGrad.addColorStop(0, 'rgba(154, 214, 248, 0.28)');
+      frostGrad.addColorStop(0.65, 'rgba(186, 228, 252, 0.14)');
+      frostGrad.addColorStop(1, 'rgba(200, 236, 255, 0)');
+      ctx.fillStyle = frostGrad;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, spanR * 1.45, spanR * 0.95, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let i = 0; i < 18; i++) {
+        const ang = i * 1.9 + timeSec * 0.18;
+        const rad = spanR * (0.2 + ((i * 29) % 100) / 110);
+        const px = fx + Math.cos(ang) * rad;
+        const py = fy + Math.sin(ang) * rad * 0.56 - ((timeSec * 12 + i * 19) % 28);
+        const tw = 0.4 + 0.6 * Math.abs(Math.sin(timeSec * 3.6 + i));
+        ctx.strokeStyle = `rgba(232, 248, 255, ${tw * 0.85})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(px - 3.5, py);
+        ctx.lineTo(px + 3.5, py);
+        ctx.moveTo(px, py - 3.5);
+        ctx.lineTo(px, py + 3.5);
+        ctx.stroke();
+      }
+    } else if (eff === 'heat_shimmer') {
+      // Warm amber solar haze & wavy rising heat shimmer lines over the crops!
+      const heatGrad = ctx.createRadialGradient(fx, fy - vp.scale, spanR * 0.1, fx, fy, spanR * 1.5);
+      heatGrad.addColorStop(0, 'rgba(255, 162, 62, 0.22)');
+      heatGrad.addColorStop(1, 'rgba(255, 180, 90, 0)');
+      ctx.fillStyle = heatGrad;
+      ctx.beginPath();
+      ctx.arc(fx, fy, spanR * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 224, 152, 0.48)';
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 9; i++) {
+        const bx = fx + (i - 4) * spanR * 0.24;
+        const phase = (timeSec * 0.55 + i * 0.23) % 1;
+        const by = fy + spanR * 0.22 - phase * spanR * 0.9;
+        ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.72;
+        ctx.beginPath();
+        ctx.moveTo(bx - 12, by);
+        ctx.quadraticCurveTo(bx, by - 5 + Math.sin(timeSec * 5 + i) * 3, bx + 12, by);
+        ctx.stroke();
+      }
+    } else if (eff === 'soggy_mist') {
+      // Soft rolling damp mist clouds hovering over the wet meadow
+      for (let i = 0; i < 7; i++) {
+        const mx = fx + Math.sin(timeSec * 0.28 + i * 1.4) * spanR * 0.85;
+        const my = fy + Math.cos(timeSec * 0.22 + i * 1.9) * spanR * 0.42;
+        const mr = spanR * (0.42 + (i % 3) * 0.12);
+        const g = ctx.createRadialGradient(mx, my, mr * 0.1, mx, my, mr);
+        g.addColorStop(0, 'rgba(182, 206, 222, 0.22)');
+        g.addColorStop(1, 'rgba(182, 206, 222, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(mx, my, mr, mr * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
+}
+
+/**
+ * Festive Midnight Starburst Fireworks rendered during the special 1-hour
+ * New Year's Randomization Window (Jan 1 · 12:00 AM – 12:59 AM)!
+ */
+export function renderNewYearsRolloverFireworks(ctx, vp, timeSec = 0) {
+  const cssW = vp.canvasW || vp.width || 1200;
+  const cssH = vp.canvasH || vp.height || 675;
+  const palettes = [
+    ['#ffe066', '#ff9f43', '#fff7d6'],
+    ['#7ef5c8', '#38d39f', '#e0fff4'],
+    ['#ff8fb8', '#ff5e8a', '#ffe3ee'],
+    ['#92d4ff', '#4da8ff', '#e8f6ff'],
+  ];
+  ctx.save();
+  for (let b = 0; b < 5; b++) {
+    const period = 2.6 + (b % 3) * 0.45;
+    const life = ((timeSec + b * 0.72) % period) / period;
+    const cycleNum = Math.floor((timeSec + b * 0.72) / period);
+    const bx = cssW * (0.16 + (((b * 37 + cycleNum * 19) % 68) / 100));
+    const by = cssH * (0.14 + (((b * 23 + cycleNum * 13) % 28) / 100));
+    const cols = palettes[(b + cycleNum) % palettes.length];
+    const maxR = Math.min(cssW, cssH) * (0.065 + (b % 2) * 0.024);
+
+    if (life < 0.86) {
+      const p = life / 0.86;
+      const ease = 1 - Math.pow(1 - p, 2.6);
+      const alpha = p < 0.15 ? p / 0.15 : Math.max(0, 1 - (p - 0.15) / 0.85);
+      // Soft halo flash at burst center
+      if (p < 0.32) {
+        const g = ctx.createRadialGradient(bx, by, 1, bx, by, maxR * 0.85);
+        g.addColorStop(0, `rgba(255, 246, 200, ${(1 - p / 0.32) * 0.45})`);
+        g.addColorStop(1, 'rgba(255, 246, 200, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(bx, by, maxR * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const rays = 14;
+      for (let r = 0; r < rays; r++) {
+        const ang = (r / rays) * Math.PI * 2 + b * 0.4;
+        const dist = maxR * ease;
+        const drop = p * p * 18;
+        const px = bx + Math.cos(ang) * dist;
+        const py = by + Math.sin(ang) * dist + drop;
+        const tx = bx + Math.cos(ang) * Math.max(0, dist - 10);
+        const ty = by + Math.sin(ang) * Math.max(0, dist - 10) + drop * 0.75;
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.strokeStyle = cols[r % cols.length];
+        ctx.lineWidth = 1.8 * (1 - p * 0.5);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(px, py, 1.8 * (1 - p * 0.45), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
 }

@@ -405,7 +405,153 @@ export const RARE_EVENTS = {
     accent: '#6c7c8c',
     description: 'A classic V-formation flock of migrating wild geese glides across the golden sky.',
   },
+
+  // ---- ANNUAL ODD CROP & MARKET EVENTS (Year-Seeded · Regenerated ONLY during Jan 1 12:00–12:59 AM!) ----
+  golden_honey_bloom: {
+    id: 'golden_honey_bloom',
+    kind: 'crop',
+    polarity: 'boon',
+    name: 'Golden Honey Bloom',
+    shortName: 'Honey Boom',
+    icon: '🍯',
+    recommendedHour: 13.5,
+    accent: '#d99616',
+    yieldMult: 1.45,
+    priceMult: 1.2,
+    honeyMult: 1.85,
+    visualEffect: 'golden_pollen',
+    description: 'Clover nectar surges across the meadow—beehives overflow with prized golden honey (+85% honey)!',
+  },
+  bumper_harvest: {
+    id: 'bumper_harvest',
+    kind: 'crop',
+    polarity: 'boon',
+    name: 'Miracle Bumper Harvest',
+    shortName: 'Bumper Yield',
+    icon: '✨',
+    recommendedHour: 14.0,
+    accent: '#2e9e52',
+    yieldMult: 1.65,
+    priceMult: 1.15,
+    honeyMult: 1.2,
+    visualEffect: 'miracle_sparkle',
+    description: 'Sun-blessed soil yields oversized heirloom crops—farm stand crates brim with bounty (+65% yield)!',
+  },
+  prize_giant_crop: {
+    id: 'prize_giant_crop',
+    kind: 'crop',
+    polarity: 'boon',
+    name: 'County Fair Prize Crop',
+    shortName: 'Prize Crop',
+    icon: '🏆',
+    recommendedHour: 14.5,
+    accent: '#c9801e',
+    yieldMult: 1.25,
+    priceMult: 1.5,
+    honeyMult: 1.25,
+    visualEffect: 'miracle_sparkle',
+    description: 'A blue-ribbon showcase harvest draws eager buyers to the farm stand (+50% market prices)!',
+  },
+  village_market_rush: {
+    id: 'village_market_rush',
+    kind: 'crop',
+    polarity: 'boon',
+    name: 'Village Market Rush',
+    shortName: 'Market Rush',
+    icon: '🪙',
+    recommendedHour: 13.0,
+    accent: '#b87a1c',
+    yieldMult: 1.15,
+    priceMult: 1.45,
+    honeyMult: 1.35,
+    visualEffect: 'golden_pollen',
+    description: 'Festive travelers crowd the lane looking for fresh honey & farmstead goods (+45% stand prices)!',
+  },
+  crow_raid: {
+    id: 'crow_raid',
+    kind: 'crop',
+    polarity: 'mishap',
+    name: 'Cheeky Crow Raid',
+    shortName: 'Crow Raid',
+    icon: '🐦‍⬛',
+    recommendedHour: 14.0,
+    accent: '#545c6b',
+    yieldMult: 0.65,
+    priceMult: 1.1,
+    honeyMult: 1.0,
+    visualEffect: 'crows',
+    description: 'A mischievous flock of crows swoops over the crop beds—harvest yield drops (−35% crops, honey safe)!',
+  },
+  late_frost_nip: {
+    id: 'late_frost_nip',
+    kind: 'crop',
+    polarity: 'mishap',
+    name: 'Sudden Frost Snap',
+    shortName: 'Frost Snap',
+    icon: '🧊',
+    recommendedHour: 11.5,
+    accent: '#4888b8',
+    yieldMult: 0.62,
+    priceMult: 1.18,
+    honeyMult: 0.85,
+    visualEffect: 'frost_mist',
+    description: 'An unexpected cold snap dusts tender leaves with rime frost (−38% yield; scarce goods sell higher).',
+  },
+  heatwave_wilt: {
+    id: 'heatwave_wilt',
+    kind: 'crop',
+    polarity: 'mishap',
+    name: 'Scorching Heatwave',
+    shortName: 'Heatwave',
+    icon: '🌡',
+    recommendedHour: 15.0,
+    accent: '#cc5228',
+    yieldMult: 0.72,
+    priceMult: 1.08,
+    honeyMult: 1.12,
+    visualEffect: 'heat_shimmer',
+    description: 'Dry baking afternoon heat wilts field crops (−28% yield), though warm beehives stay humming!',
+  },
+  soggy_blight: {
+    id: 'soggy_blight',
+    kind: 'crop',
+    polarity: 'mishap',
+    name: 'Soggy Meadow Blight',
+    shortName: 'Soggy Blight',
+    icon: '🌧',
+    recommendedHour: 13.5,
+    accent: '#4a7091',
+    yieldMult: 0.68,
+    priceMult: 0.92,
+    honeyMult: 0.9,
+    mushroomBonus: 1.45,
+    visualEffect: 'soggy_mist',
+    description: 'A damp spell softens field crops (−32% yield), though woodland mushroom plots actually thrive!',
+  },
 };
+
+export const ODD_CROP_EVENT_IDS = [
+  'golden_honey_bloom',
+  'bumper_harvest',
+  'prize_giant_crop',
+  'village_market_rush',
+  'crow_raid',
+  'late_frost_nip',
+  'heatwave_wilt',
+  'soggy_blight',
+];
+
+export const ODD_CROP_EVENTS = Object.fromEntries(
+  ODD_CROP_EVENT_IDS.map((id) => [id, RARE_EVENTS[id]])
+);
+
+/**
+ * Returns true ONLY during the special 1-hour New Year's Midnight Randomization Window:
+ * Jan 1 (dayOfYear === 1) between 12:00 AM and 12:59 AM (0 <= hour < 1).
+ */
+export function isNewYearsRolloverHour(dayOfYear, hour) {
+  return Math.round(dayOfYear) === 1 && hour >= 0 && hour < 1;
+}
 
 export const GUEST_EVENT_IDS = [
   'traveling_merchant',
@@ -605,6 +751,7 @@ export function getFarmNowMoment(almanac, now = new Date()) {
   const rawHour = d.getUTCHours() + d.getUTCMinutes() / 60;
   const hour = Math.max(0, Math.min(23.75, Math.round(rawHour * 4) / 4));
   return {
+    year: d.getUTCFullYear(),
     dayOfYear,
     hour,
     exactHour: rawHour,
@@ -686,14 +833,25 @@ export function evaluateWeatherAtHour(dayInfo, hour) {
 }
 
 /**
- * Generates (and caches) a deterministic 365-day Farmer's Almanac for any parcel.
+ * Generates (and caches) a deterministic 365-day Farmer's Almanac for any parcel & calendar year.
+ * Random annual events (Odd Crop Events + yearly visitor/wildlife timings) are locked for the
+ * calendar year and regenerate ONLY for a new year or during the Jan 1 12:00–12:59 AM rollover hour!
  */
-export function generateFarmAlmanac(parcel) {
+export function generateFarmAlmanac(parcel, options = {}) {
   if (!parcel) return null;
-  const cached = almanacCache.get(parcel);
+  const year = Number.isFinite(options.year) ? Math.round(options.year) : new Date().getUTCFullYear();
+  const rerollNonce = Math.max(0, Math.round(options.rerollNonce || 0));
+  const cacheKey = `${year}:${rerollNonce}`;
+  let parcelMap = almanacCache.get(parcel);
+  if (!parcelMap) {
+    parcelMap = new Map();
+    almanacCache.set(parcel, parcelMap);
+  }
+  const cached = parcelMap.get(cacheKey);
   if (cached) return cached;
 
   const rng = createRng(`${parcel.seed}:ALMANAC-V1`);
+  const yearRng = createRng(`${parcel.seed}:ALMANAC-YEAR-${year}:ROLL-${rerollNonce}`);
   const climateId = SHOWCASE_CLIMATES[parcel.seed] || pickWeightedClimate(rng, parcel.primaryFarmId);
   const profile = CLIMATE_PROFILES[climateId] || CLIMATE_PROFILES.temperate_valley;
 
@@ -1057,14 +1215,16 @@ export function generateFarmAlmanac(parcel) {
   // Winter Starlight Eve on local Winter Solstice (Dec 21 North, Jun 21 South)
   assignEvent(winterSolsticeIdx, 'winter_starlight', { hourMode: 'twilight' });
 
-  // ---- PLOT-UNIQUE SIGNATURE TRAVELING VISITORS & RARE WILDLIFE ----
-  // Each seed rolls its own distinct roster of 3-4 Traveling Guests + 2-3 Rare Wildlife sightings!
-  const pickWeightedUnique = (items, count) => {
+  // ---- PLOT-UNIQUE SIGNATURE TRAVELING VISITORS & RARE WILDLIFE (Year-Seeded!) ----
+  // Each seed rolls its own distinct roster of 3-4 Traveling Guests + 2-3 Rare Wildlife sightings,
+  // and their annual visit dates (plus fresh rolls during Jan 1 12:00–12:59 AM New Year's hour!)
+  // regenerate each calendar year!
+  const pickWeightedUnique = (items, count, randFn = yearRng) => {
     const pool = items.map(([id, w]) => ({ id, w }));
     const chosen = [];
     while (chosen.length < count && pool.length > 0) {
       const total = pool.reduce((acc, it) => acc + it.w, 0);
-      let r = rng() * total;
+      let r = randFn() * total;
       let pickIdx = 0;
       for (let k = 0; k < pool.length; k++) {
         r -= pool[k].w;
@@ -1079,7 +1239,7 @@ export function generateFarmAlmanac(parcel) {
     return chosen;
   };
 
-  const curatedRoster = SHOWCASE_SIGNATURE_ROSTERS[parcel.seed];
+  const curatedRoster = rerollNonce === 0 ? SHOWCASE_SIGNATURE_ROSTERS[parcel.seed] : null;
   let chosenGuests;
   let chosenWildlife;
   if (curatedRoster) {
@@ -1100,13 +1260,13 @@ export function generateFarmAlmanac(parcel) {
       ['river_otters', parcel.archetype === 'pond-meadow' || parcel.archetype === 'oxbow-bend' ? 30 : 20],
       ['wild_geese', profile.id === 'amber_vale' || profile.id === 'misty_lowlands' ? 28 : 18],
     ];
-    chosenGuests = pickWeightedUnique(guestWeights, rng() < 0.45 ? 4 : 3);
-    chosenWildlife = pickWeightedUnique(wildlifeWeights, rng() < 0.42 ? 3 : 2);
+    chosenGuests = pickWeightedUnique(guestWeights, yearRng() < 0.45 ? 4 : 3, yearRng);
+    chosenWildlife = pickWeightedUnique(wildlifeWeights, yearRng() < 0.42 ? 3 : 2, yearRng);
   }
 
   const pickFreeDay = (candidates, fallback) => {
     const free = candidates.filter((i) => !rawDays[i].event);
-    if (free.length) return free[Math.floor(rng() * free.length)];
+    if (free.length) return free[Math.floor(yearRng() * free.length)];
     return fallback;
   };
 
@@ -1178,6 +1338,70 @@ export function generateFarmAlmanac(parcel) {
     }
   }
 
+  // ---- ANNUAL ODD CROP & MARKET EVENTS (5–6 rolled per calendar year, locked until next New Year's Hour!) ----
+  const boonPool = [
+    ['golden_honey_bloom', 28],
+    ['bumper_harvest', 30],
+    ['prize_giant_crop', 22],
+    ['village_market_rush', 24],
+  ];
+  const mishapPool = [
+    ['crow_raid', 26],
+    ['late_frost_nip', profile.id === 'alpine_highland' ? 30 : 22],
+    ['heatwave_wilt', profile.id === 'sunlit_coast' ? 30 : 20],
+    ['soggy_blight', profile.id === 'misty_lowlands' ? 30 : 20],
+  ];
+  const boonCount = yearRng() < 0.55 ? 3 : 2;
+  const mishapCount = yearRng() < 0.55 ? 3 : 2;
+  const chosenCropIds = [
+    ...pickWeightedUnique(boonPool, boonCount, yearRng),
+    ...pickWeightedUnique(mishapPool, mishapCount, yearRng),
+  ];
+
+  const cropEvents = [];
+  for (const cropId of chosenCropIds) {
+    let pool = [];
+    let fallback = 180;
+    if (cropId === 'golden_honey_bloom') {
+      pool = [...orderedBySeason.spring.slice(Math.floor(orderedBySeason.spring.length * 0.35)), ...orderedBySeason.summer.slice(0, Math.floor(orderedBySeason.summer.length * 0.5))];
+      fallback = 152;
+    } else if (cropId === 'bumper_harvest') {
+      pool = [...orderedBySeason.summer.slice(Math.floor(orderedBySeason.summer.length * 0.4)), ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.55))];
+      fallback = 236;
+    } else if (cropId === 'prize_giant_crop') {
+      pool = orderedBySeason.autumn.slice(Math.floor(orderedBySeason.autumn.length * 0.12), Math.floor(orderedBySeason.autumn.length * 0.78));
+      fallback = 276;
+    } else if (cropId === 'village_market_rush') {
+      pool = [...orderedBySeason.summer, ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.5))];
+      fallback = 202;
+    } else if (cropId === 'crow_raid') {
+      pool = [...orderedBySeason.summer, ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.55))];
+      fallback = 214;
+    } else if (cropId === 'late_frost_nip') {
+      pool = [
+        ...orderedBySeason.spring.slice(0, Math.max(8, Math.floor(orderedBySeason.spring.length * 0.38))),
+        ...orderedBySeason.autumn.slice(Math.floor(orderedBySeason.autumn.length * 0.65)),
+      ];
+      fallback = 96;
+    } else if (cropId === 'heatwave_wilt') {
+      pool = orderedBySeason.summer.slice(Math.floor(orderedBySeason.summer.length * 0.2), Math.floor(orderedBySeason.summer.length * 0.85));
+      fallback = 198;
+    } else {
+      pool = [...orderedBySeason.spring.slice(Math.floor(orderedBySeason.spring.length * 0.2)), ...orderedBySeason.autumn.slice(0, Math.floor(orderedBySeason.autumn.length * 0.6))];
+      fallback = 128;
+    }
+    const dayIdx = pickFreeDay(pool.length ? pool : orderedBySeason.summer, fallback);
+    const ev = assignEvent(dayIdx, cropId, {
+      preferClear: cropId !== 'soggy_blight',
+      hourMode: 'midday',
+    });
+    if (ev) {
+      rawDays[ev.dayOfYear - 1].cropEvent = ev;
+      cropEvents.push(ev);
+    }
+  }
+  cropEvents.sort((a, b) => a.dayOfYear - b.dayOfYear);
+
   milestones.sort((a, b) => a.dayOfYear - b.dayOfYear);
   events.sort((a, b) => a.dayOfYear - b.dayOfYear);
 
@@ -1192,6 +1416,8 @@ export function generateFarmAlmanac(parcel) {
   const latitudeLabel = `${Math.round(absLatitude)}°${hemisphere}`;
   const result = {
     seed: parcel.seed,
+    year,
+    rerollNonce,
     climateId: profile.id,
     climateName: profile.name,
     climateShort: profile.shortName,
@@ -1216,12 +1442,13 @@ export function generateFarmAlmanac(parcel) {
     },
     milestones,
     events,
+    cropEvents,
     signatureGuests: [...chosenGuests],
     signatureWildlife: [...chosenWildlife],
     days: rawDays,
   };
 
-  almanacCache.set(parcel, result);
+  parcelMap.set(cacheKey, result);
   return result;
 }
 

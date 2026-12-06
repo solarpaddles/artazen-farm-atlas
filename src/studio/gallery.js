@@ -7,10 +7,10 @@ import {
   formatHour12,
   generateFarmAlmanac,
   getFarmNowMoment,
-} from '../core/almanac.js?v=26';
+} from '../core/almanac.js?v=27';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=36';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=76';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=37';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=77';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 

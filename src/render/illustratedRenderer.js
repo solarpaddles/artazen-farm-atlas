@@ -8,7 +8,8 @@ import {
   collectEventDrawables,
   renderEventAtmosphere,
   renderEventGroundScatter,
-} from './events.js?v=31';
+  renderNewYearsRolloverFireworks,
+} from './events.js?v=33';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -44,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=29';
+} from './projection3d.js?v=30';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -59,7 +60,7 @@ import {
   evaluatePetState,
   renderWaterFauna,
 } from './fauna.js?v=42';
-import { drawFarmer, evaluateParcelFarmers, isIceSkatingActive } from './farmers.js?v=46';
+import { drawFarmer, evaluateParcelFarmers, isIceSkatingActive } from './farmers.js?v=47';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -74,7 +75,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=12';
+} from './lowPolyWorld.js?v=13';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -165,6 +166,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     lowPoly3D = false,
     floraTrial = false,
     forceSkating = false,
+    newYearsRollover = false,
+    economyPopups = null,
     width: overrideW,
     height: overrideH,
     dpr: overrideDpr,
@@ -555,6 +558,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         profileAmt: st.profileAmt ?? 0.5,
         strideAmp: st.strideAmp ?? 1,
         skateLean: st.skateLean ?? 0,
+        carryingGood: st.carryingGood || null,
         variant: f.variant,
         tool: f.tool,
         crateKind: f.crateKind,
@@ -701,6 +705,50 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       pixelArt,
       lowPoly3D,
     });
+  }
+  if (newYearsRollover) {
+    renderNewYearsRolloverFireworks(ctx, vp, renderTimeSec);
+  }
+  if (economyPopups && economyPopups.length && !isExport) {
+    ctx.save();
+    const visiblePops = economyPopups.filter((p) => {
+      const a = renderTimeSec - p.bornAt;
+      return a >= -0.05 && a <= 4.2;
+    });
+    visiblePops.forEach((pop, popIdx) => {
+      const age = Math.max(0, renderTimeSec - pop.bornAt);
+      const p = age / 4.2;
+      const alpha = p < 0.10 ? p / 0.10 : Math.max(0, 1 - (p - 0.68) / 0.32);
+      const [px, py] = vp.project(pop.worldPos || [0, 0, 3.2]);
+      const rise = p * 42 + (visiblePops.length - 1 - popIdx) * 26;
+      const fontSize = Math.max(11, Math.min(14, vp.scale * 0.42));
+      ctx.globalAlpha = alpha;
+      ctx.font = `800 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+      const tw = ctx.measureText(pop.text).width;
+      const padX = 8;
+      const bw = tw + padX * 2;
+      const bh = fontSize + 9;
+      const bx = px - bw * 0.5;
+      const by = py - rise - bh;
+
+      ctx.shadowColor = 'rgba(20, 34, 24, 0.22)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = pop.bg || 'rgba(255, 250, 232, 0.96)';
+      ctx.strokeStyle = pop.kind === 'sale' ? '#c98816' : '#3a7a4a';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.stroke();
+
+      ctx.fillStyle = pop.color || '#245232';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pop.text, px, by + bh * 0.52);
+    });
+    ctx.restore();
   }
 
   // 8. World-locked Stardew Pixel Art blit (zero AA blur, zero outline crunch at 1×, zero pan swim!)

@@ -60,7 +60,11 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
   const legSec = Math.max(2.0, totalDist / walkSpeed);
   const cycleSec = dwellHome + legSec + dwellDest + legSec;
   const phaseSec = ((farmer.phase || 0) * cycleSec) % cycleSec;
-  const t = (((timeSec + phaseSec) % cycleSec) + cycleSec) % cycleSec;
+  const totalT = timeSec + phaseSec;
+  const cycleIdx = Math.floor(totalT / cycleSec);
+  const t = ((totalT % cycleSec) + cycleSec) % cycleSec;
+  const worksStand = !!farmer.worksStand;
+  const standGoodRole = farmer.standGoodRole || 'primary';
 
   const sampleAlong = (distTarget, forward) => {
     let rem = Math.max(0, Math.min(totalDist, distTarget));
@@ -149,6 +153,9 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
       visible: true,
       opacity: 1,
       dwellProgress: t / dwellHome,
+      cycleIdx,
+      workPhase: worksStand ? 'gathering' : null,
+      carryingGood: null,
     };
   }
   if (t < dwellHome + legSec) {
@@ -168,6 +175,9 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
       visible: true,
       opacity: 1,
       dwellProgress: 0,
+      cycleIdx,
+      workPhase: worksStand ? 'carrying' : null,
+      carryingGood: worksStand ? standGoodRole : null,
     };
   }
   if (t < dwellHome + legSec + dwellDest) {
@@ -181,6 +191,9 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
       visible: true,
       opacity: 1,
       dwellProgress: (t - dwellHome - legSec) / dwellDest,
+      cycleIdx,
+      workPhase: worksStand ? 'stocking' : null,
+      carryingGood: null,
     };
   }
   const p = (t - dwellHome - legSec - dwellDest) / legSec;
@@ -198,6 +211,9 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
     visible: true,
     opacity: 1,
     dwellProgress: 0,
+    cycleIdx,
+    workPhase: worksStand ? 'returning' : null,
+    carryingGood: null,
   };
 }
 
@@ -222,72 +238,183 @@ export function isIceSkatingActive(parcel, season, phenology = null, forceSkatin
 }
 
 /**
- * Computes a graceful gliding figure-8 / sweeping oval ice-skating trajectory safely inside
- * a frozen pond's ice sheet, complete with smooth curve banking (`skateLean`) & long skate strides!
+ * Computes a natural winter pond skating rhythm where farmers glide figure-8s & sweeping ovals
+ * on the frozen ice, then periodically skate to the pond edge, step off onto the snowy bank
+ * to warm up & wave, lace back up, and glide smoothly back onto the ice!
  */
 function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
   const [cx, cy] = pond.center;
-  const rx = (pond.rx || 3.8) * (skaterSlot === 0 ? 0.62 : 0.54);
-  const ry = (pond.ry || 3.0) * (skaterSlot === 0 ? 0.62 : 0.54);
+  const pondRx = pond.rx || 3.8;
+  const pondRy = pond.ry || 3.0;
+  const rx = pondRx * (skaterSlot === 0 ? 0.62 : 0.54);
+  const ry = pondRy * (skaterSlot === 0 ? 0.62 : 0.54);
   const cosA = Math.cos(pond.angle || 0);
   const sinA = Math.sin(pond.angle || 0);
+  const toWorld = (lx, ly) => [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
 
   const omega = skaterSlot === 0 ? 0.56 : 0.52;
   const phase = skaterSlot === 0 ? (farmer.phase || 0) * 2.0 : Math.PI + (farmer.phase || 0) * 2.0;
-  const th = timeSec * omega + phase;
-  const dt = 0.04;
 
   const sampleLocal = (ang) => {
-    // Graceful lemniscate figure-8 for skater 0; wide sweeping oval for partner skater 1
     if (skaterSlot === 0) {
       return [Math.sin(ang) * rx, Math.sin(ang) * Math.cos(ang) * ry * 1.46];
     }
     return [Math.cos(ang) * rx * 0.92, Math.sin(ang) * ry * 0.88];
   };
 
-  const [lx0, ly0] = sampleLocal(th);
-  const [lx1, ly1] = sampleLocal(th + dt);
-  const [lx2, ly2] = sampleLocal(th + dt * 2);
-
-  const toWorld = (lx, ly) => [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
-  const [wx, wy] = toWorld(lx0, ly0);
-  const [nx, ny] = toWorld(lx1, ly1);
-  const [nx2, ny2] = toWorld(lx2, ly2);
-
-  const vx = (nx - wx) / dt;
-  const vy = (ny - wy) / dt;
-  const speed = Math.hypot(vx, vy) || 1;
-  const ux = vx / speed;
-  const uy = vy / speed;
-
-  // Compute screen-space velocity & banking curvature in Artazen's 40°/30° ortho view
-  const screenDx = 0.866 * ux - 0.5 * uy;
-  const screenToward = 0.5 * ux + 0.866 * uy;
-  const facing = screenDx >= 0 ? 1 : -1;
-  const backView = screenToward < -0.52;
-  const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58));
-
-  const vx2 = (nx2 - nx) / dt;
-  const vy2 = (ny2 - ny) / dt;
-  const cross = (vx * vy2 - vy * vx2) / (speed * speed + 0.5);
-  const skateLean = Math.max(-0.14, Math.min(0.14, cross * 0.16 * facing));
-  const screenHeading = Math.atan2(screenToward, screenDx);
+  // Natural 42s cycle staggered between skater 0 & skater 1 so at least one is always gliding
+  // on the ice while the partner periodically steps off onto the snowy bank and skates back on!
+  const skateDur = 25.0;
+  const exitDur = 3.2;
+  const restDur = 10.6;
+  const enterDur = 3.2;
+  const cycleSec = skateDur + exitDur + restDur + enterDur; // 42s
+  const slotOffset = skaterSlot === 0 ? 0 : 14.5;
+  const ct = (((timeSec + slotOffset) % cycleSec) + cycleSec) % cycleSec;
   const iceZ = pond.kind === 'meadow-pond' ? -0.30 : -0.34;
 
+  // Dry shoreline staging spot just outside the pond's rim (left bank for slot 0, right bank for slot 1)
+  const bankSign = skaterSlot === 0 ? 1 : -1;
+  const bankLocalX = bankSign * (pondRx * 1.18 + 0.55);
+  const bankLocalY = skaterSlot === 0 ? pondRy * 0.35 : -pondRy * 0.28;
+  const shorePt = toWorld(bankLocalX, bankLocalY);
+
+  const makeHeadingMetrics = (ux, uy) => {
+    const screenDx = 0.866 * ux - 0.5 * uy;
+    const screenToward = 0.5 * ux + 0.866 * uy;
+    return {
+      facing: screenDx >= 0 ? 1 : -1,
+      backView: screenToward < -0.52,
+      profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58)),
+      screenHeading: Math.atan2(screenToward, screenDx),
+      headingRad: Math.atan2(uy, ux),
+    };
+  };
+
+  // Phase 1: Actively ice skating inside the frozen pond!
+  if (ct < skateDur) {
+    const th = timeSec * omega + phase;
+    const dt = 0.04;
+    const [lx0, ly0] = sampleLocal(th);
+    const [lx1, ly1] = sampleLocal(th + dt);
+    const [lx2, ly2] = sampleLocal(th + dt * 2);
+    const [wx, wy] = toWorld(lx0, ly0);
+    const [nx, ny] = toWorld(lx1, ly1);
+    const [nx2, ny2] = toWorld(lx2, ly2);
+
+    const vx = (nx - wx) / dt;
+    const vy = (ny - wy) / dt;
+    const speed = Math.hypot(vx, vy) || 1;
+    const ux = vx / speed;
+    const uy = vy / speed;
+    const hm = makeHeadingMetrics(ux, uy);
+
+    const vx2 = (nx2 - nx) / dt;
+    const vy2 = (ny2 - ny) / dt;
+    const cross = (vx * vy2 - vy * vx2) / (speed * speed + 0.5);
+    const skateLean = Math.max(-0.14, Math.min(0.14, cross * 0.16 * hm.facing));
+
+    return {
+      pos: [wx, wy, iceZ],
+      ...hm,
+      isBridge: false,
+      walkCycle: timeSec * 3.1 + skaterSlot * 1.8,
+      strideAmp: 0.72,
+      speed,
+      state: 'skating',
+      skatePhase: 'on_ice',
+      isSkating: true,
+      skateLean,
+      visible: true,
+      opacity: 1,
+      dwellProgress: 0,
+    };
+  }
+
+  // Exact ice handoff point at the moment the skater breaks out of (or rejoins) their figure-8 loop
+  const cycleStartSec = timeSec - ct;
+  const exitIceAng = (cycleStartSec + skateDur) * omega + phase;
+  const enterIceAng = (cycleStartSec + cycleSec) * omega + phase;
+  const exitIcePt = toWorld(...sampleLocal(exitIceAng));
+  const enterIcePt = toWorld(...sampleLocal(enterIceAng));
+
+  // Phase 2: Gliding off the ice & stepping up onto the snowy shore!
+  if (ct < skateDur + exitDur) {
+    const p = (ct - skateDur) / exitDur;
+    const s = p * p * (3 - 2 * p);
+    const wx = lerp(exitIcePt[0], shorePt[0], s);
+    const wy = lerp(exitIcePt[1], shorePt[1], s);
+    const wz = lerp(iceZ, 0, Math.max(0, (s - 0.35) / 0.65));
+    const dx = shorePt[0] - exitIcePt[0];
+    const dy = shorePt[1] - exitIcePt[1];
+    const dLen = Math.hypot(dx, dy) || 1;
+    const hm = makeHeadingMetrics(dx / dLen, dy / dLen);
+    return {
+      pos: [wx, wy, wz],
+      ...hm,
+      isBridge: false,
+      walkCycle: timeSec * 5.8,
+      strideAmp: 0.68,
+      speed: dLen / exitDur,
+      state: 'walking',
+      skatePhase: 'exiting_ice',
+      isSkating: false,
+      skateLean: 0,
+      visible: true,
+      opacity: 1,
+      dwellProgress: 0,
+    };
+  }
+
+  // Phase 3: Cozy warm-up break on the snowy pond bank (watching the ice & catching their breath!)
+  if (ct < skateDur + exitDur + restDur) {
+    const restP = (ct - skateDur - exitDur) / restDur;
+    // Gentle little two-step sway along the snowy bank while facing the frozen pond!
+    const sway = Math.sin(restP * Math.PI * 2) * 0.42;
+    const wx = shorePt[0] - sinA * sway * 0.5;
+    const wy = shorePt[1] + cosA * sway * 0.5;
+    const dx = cx - wx;
+    const dy = cy - wy;
+    const dLen = Math.hypot(dx, dy) || 1;
+    const hm = makeHeadingMetrics(dx / dLen, dy / dLen);
+    return {
+      pos: [wx, wy, 0],
+      ...hm,
+      isBridge: false,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'tending',
+      skatePhase: 'shore_break',
+      isSkating: false,
+      skateLean: 0,
+      visible: true,
+      opacity: 1,
+      dwellProgress: restP,
+    };
+  }
+
+  // Phase 4: Stepping back onto the frozen pond to resume skating!
+  const p = (ct - skateDur - exitDur - restDur) / enterDur;
+  const s = p * p * (3 - 2 * p);
+  const wx = lerp(shorePt[0], enterIcePt[0], s);
+  const wy = lerp(shorePt[1], enterIcePt[1], s);
+  const wz = lerp(0, iceZ, Math.min(1, s / 0.65));
+  const dx = enterIcePt[0] - shorePt[0];
+  const dy = enterIcePt[1] - shorePt[1];
+  const dLen = Math.hypot(dx, dy) || 1;
+  const hm = makeHeadingMetrics(dx / dLen, dy / dLen);
   return {
-    pos: [wx, wy, iceZ],
-    facing,
-    backView,
-    profileAmt,
-    screenHeading,
-    headingRad: Math.atan2(uy, ux),
+    pos: [wx, wy, wz],
+    ...hm,
     isBridge: false,
-    walkCycle: timeSec * 3.1 + skaterSlot * 1.8, // Unhurried long gliding skating strokes!
-    strideAmp: 0.72,
-    speed,
-    state: 'skating',
-    isSkating: true,
-    skateLean,
+    walkCycle: timeSec * 5.8,
+    strideAmp: 0.7,
+    speed: dLen / enterDur,
+    state: 'walking',
+    skatePhase: 'entering_ice',
+    isSkating: false,
+    skateLean: 0,
     visible: true,
     opacity: 1,
     dwellProgress: 0,
@@ -4309,6 +4436,84 @@ function drawArtazenFarmer(ctx, sx, sy, scale, palette, spec, opts) {
 }
 
 /**
+ * Draws a charming miniature wooden harvest crate or golden honey-jar tray cradled
+ * in front of a farmer walking harvested goods to the Roadside Farm Stand!
+ */
+function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const bob = Math.abs(Math.sin((opts.walkCycle || 0) * 0.5)) * u * 0.9;
+  const cx = sx + facing * u * 3.1;
+  const cy = sy - u * 7.8 - bob;
+  const ink = palette?.ink || '#1d2d22';
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.lineWidth = Math.max(0.75, u * 0.48);
+  ctx.strokeStyle = ink;
+
+  // Small cedar delivery crate
+  ctx.fillStyle = '#b97e48';
+  ctx.beginPath();
+  ctx.roundRect(-u * 2.5, -u * 0.4, u * 5.0, u * 2.9, u * 0.45);
+  ctx.fill();
+  ctx.stroke();
+
+  // Horizontal slat line
+  ctx.strokeStyle = '#7e4e24';
+  ctx.lineWidth = Math.max(0.55, u * 0.34);
+  ctx.beginPath();
+  ctx.moveTo(-u * 2.3, u * 1.1);
+  ctx.lineTo(u * 2.3, u * 1.1);
+  ctx.stroke();
+
+  // Goods peeking happily above the crate rim!
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(0.6, u * 0.36);
+  if (opts.carryingGood === 'honey') {
+    // Two glowing golden honey jars with cream lids
+    for (const dx of [-u * 1.15, u * 1.05]) {
+      ctx.fillStyle = '#f2b129';
+      ctx.beginPath();
+      ctx.roundRect(dx - u * 0.85, -u * 2.1, u * 1.7, u * 2.0, u * 0.45);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff5dc';
+      ctx.fillRect(dx - u * 0.72, -u * 2.35, u * 1.44, u * 0.48);
+    }
+  } else {
+    const ck = opts.crateKind || 'apples';
+    const colors =
+      ck === 'flowers'
+        ? ['#f26a9b', '#ffd54f', '#9c6ae6']
+        : ck === 'pumpkins'
+        ? ['#e86f24', '#d9581a', '#f08b32']
+        : ck === 'grapes'
+        ? ['#6e3c96', '#8751b5', '#5a2d7e']
+        : ck === 'milk'
+        ? ['#f7f1e3', '#e8dec8', '#f7f1e3']
+        : ck === 'mushrooms'
+        ? ['#c7683e', '#e39a54', '#a84f2d']
+        : ck === 'produce'
+        ? ['#eb7d2d', '#4ea854', '#d9483b']
+        : ['#d93f32', '#f0b636', '#c42f29'];
+    const dots = [
+      [-u * 1.25, -u * 1.1],
+      [0, -u * 1.45],
+      [u * 1.25, -u * 1.05],
+    ];
+    dots.forEach(([dx, dy], i) => {
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.arc(dx, dy, u * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+  }
+  ctx.restore();
+}
+
+/**
  * Draws any official Artazen Farmer (`ARTAZEN_FARMERS`) or legacy farmer role
  * scaled cleanly in world meters.
  */
@@ -4408,10 +4613,16 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
     drawArtazenFarmer(ctx, sx, sy, scale, palette, artazenSpec, opts);
+    if (opts.carryingGood) {
+      drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
+    }
     return;
   }
   if (opts.assetId === 'farmer_gardener') {
     drawGardenerGirl(ctx, sx, sy, scale, palette, opts);
+    if (opts.carryingGood) {
+      drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
+    }
     return;
   }
   if (opts.assetId === 'farmer_hand') {

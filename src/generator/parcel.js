@@ -515,6 +515,16 @@ function mirrorParcelAcrossX(parcel) {
     };
   }
 
+  // 1c. Guaranteed Working Roadside Farm Stand
+  if (parcel.farmstand) {
+    parcel.farmstand = {
+      ...parcel.farmstand,
+      position: mirrorPt(parcel.farmstand.position),
+      frontPoint: mirrorPt(parcel.farmstand.frontPoint),
+      heading: -(parcel.farmstand.heading || 0),
+    };
+  }
+
   // 2. Paths
   for (const p of parcel.paths) {
     p.controlPoints = p.controlPoints.map(mirrorPt);
@@ -1604,14 +1614,103 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     return true;
   };
 
-  // ==================== SIGNATURE LANDMARKS (1–2 per seed) ====================
-  const landmarkCandidates = ['well_stone', 'cart_wooden', 'dock_creek', 'farmstand_timber'];
+  // ==================== GUARANTEED WORKING ROADSIDE FARM STAND ====================
+  // Every Artazen farm features a charming roadside Farm Stand where farmers deliver
+  // harvested crops & golden honey jars to earn coins for the Farm Wallet!
+  let farmstand = null;
+  {
+    const standVariant =
+      primaryFarmId === 'flower'
+        ? 1
+        : primaryFarmId === 'pumpkin' || primaryFarmId === 'vegetable'
+        ? 2
+        : primaryFarmId === 'dairy' || primaryFarmId === 'mushroom'
+        ? 3
+        : 0;
+    const anchors = [
+      primaryHub,
+      gateOutside,
+      cottageApproach,
+      apiaryAccess,
+    ].filter(Boolean);
+    const ringOffsets = [
+      [0, 3.3],
+      [-3.7, 2.9],
+      [3.7, 2.8],
+      [0, -3.5],
+      [-4.2, -2.8],
+      [4.2, -2.8],
+      [-5.2, 1.4],
+      [5.2, 1.4],
+      [0, 5.1],
+      [-5.6, 3.8],
+      [5.6, 3.8],
+    ];
+    outerStand: for (const anchor of anchors) {
+      for (const offset of ringOffsets) {
+        const pt = [anchor[0] + offset[0], anchor[1] + offset[1]];
+        const spec = {
+          id: 'landmark_farmstand',
+          assetId: 'farmstand_timber',
+          crateKind: primaryRecipe.crateVariant || 'apples',
+          position: pt,
+          heading: headingFacingPoint(pt, anchor),
+          scale: 1,
+          variant: standVariant,
+          withHoney: true,
+        };
+        if (tryPlaceLandmark(spec)) {
+          const frontPoint = resolveConnection2D(spec, 'front') || [pt[0], pt[1] + 1.55];
+          farmstand = {
+            id: spec.id,
+            position: pt,
+            frontPoint,
+            heading: spec.heading,
+            variant: standVariant,
+          };
+          break outerStand;
+        }
+      }
+    }
+    // Gentle wide meadow scan fallback so 100% of seeds ALWAYS place a clean unobstructed Farm Stand
+    if (!farmstand) {
+      for (let gx = bounds.minX + 6; gx <= bounds.maxX - 6 && !farmstand; gx += 3.2) {
+        for (let gy = bounds.minY + 5; gy <= bounds.maxY - 5 && !farmstand; gy += 3.2) {
+          const pt = [gx, gy];
+          const lookAt = primaryHub || cottageApproach;
+          const spec = {
+            id: 'landmark_farmstand',
+            assetId: 'farmstand_timber',
+            crateKind: primaryRecipe.crateVariant || 'apples',
+            position: pt,
+            heading: headingFacingPoint(pt, lookAt),
+            scale: 1,
+            variant: standVariant,
+            withHoney: true,
+          };
+          if (tryPlaceLandmark(spec)) {
+            const frontPoint = resolveConnection2D(spec, 'front') || [pt[0], pt[1] + 1.55];
+            farmstand = {
+              id: spec.id,
+              position: pt,
+              frontPoint,
+              heading: spec.heading,
+              variant: standVariant,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // ==================== SIGNATURE LANDMARKS (1–2 additional per seed) ====================
+  const landmarkCandidates = ['well_stone', 'cart_wooden', 'dock_creek'];
   for (let i = landmarkCandidates.length - 1; i > 0; i--) {
     const j = propRng.int(0, i);
     [landmarkCandidates[i], landmarkCandidates[j]] = [landmarkCandidates[j], landmarkCandidates[i]];
   }
 
-  const maxLandmarks = archetype === 'pond-meadow' || archetype === 'winding-brook' ? 2 : propRng.chance(0.72) ? 2 : 1;
+  const maxLandmarks = (farmstand ? 1 : 0) + (archetype === 'pond-meadow' || archetype === 'winding-brook' ? 2 : propRng.chance(0.72) ? 2 : 1);
 
   for (const lm of landmarkCandidates) {
     if (landmarks.length >= maxLandmarks) break;
@@ -1692,32 +1791,6 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
             heading: headingFacingPoint(pt, lookAt),
             scale: 1,
             variant: 0,
-          })
-        ) {
-          break;
-        }
-      }
-    } else if (lm === 'farmstand_timber' && primaryHub) {
-      // Charming roadside farmstand near the main lane junction with farm-matched striped awning & stock!
-      const standVariant =
-        primaryFarmId === 'flower'
-          ? 1
-          : primaryFarmId === 'pumpkin' || primaryFarmId === 'vegetable'
-          ? 2
-          : primaryFarmId === 'dairy' || primaryFarmId === 'mushroom'
-          ? 3
-          : 0;
-      for (const offset of [[0, 3.4], [-3.8, 3.0], [3.8, 2.8], [0, -3.5]]) {
-        const pt = [primaryHub[0] + offset[0], primaryHub[1] + offset[1]];
-        if (
-          tryPlaceLandmark({
-            id: 'landmark_farmstand',
-            assetId: 'farmstand_timber',
-            crateKind: primaryRecipe.crateVariant || 'apples',
-            position: pt,
-            heading: headingFacingPoint(pt, primaryHub),
-            scale: 1,
-            variant: standVariant,
           })
         ) {
           break;
@@ -2650,6 +2723,37 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     return route;
   };
 
+  // Build Farm Stand delivery routes so farmers actively gather honey & crops and stock the stand!
+  const standFrontPt =
+    farmstand && farmstand.frontPoint && !isPointInWater(creek, farmstand.frontPoint, 0.45)
+      ? farmstand.frontPoint
+      : null;
+
+  const appendStandFront = (route) => {
+    if (!standFrontPt || !route || route.length === 0) return route;
+    const last = route[route.length - 1];
+    // Verify the short final step from path edge to stand front stays completely dry!
+    const d = dist2(last, standFrontPt);
+    if (d <= 0.35) return route;
+    const steps = Math.max(2, Math.ceil(d / 0.5));
+    for (let k = 1; k <= steps; k++) {
+      const f = k / steps;
+      const p = [lerp(last[0], standFrontPt[0], f), lerp(last[1], standFrontPt[1], f)];
+      if (isPointInWater(creek, p, 0.35)) return route;
+    }
+    return [...route, [standFrontPt[0], standFrontPt[1], 0, 0]];
+  };
+
+  const buildStandDeliveryRoute = (sourcePt) => {
+    if (!standFrontPt || !sourcePt) return null;
+    const start = !isPointInWater(creek, sourcePt, 0.35) ? sourcePt : cottageApproach;
+    let route = buildPathGraphRoute(start, standFrontPt);
+    if (route.length >= 1) {
+      route = appendStandFront(route);
+    }
+    return route && route.length >= 2 ? route : null;
+  };
+
   const slotPhaseWindows = [
     [0.16, 0.38],
     [0.44, 0.68],
@@ -2664,18 +2768,45 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
 
     let route;
     let entersHouse = false;
+    let worksStand = false;
+    let standGoodRole = 'primary';
+
     if (idx === 0) {
       route = stewardRoute;
       entersHouse = true;
-    } else if (
-      idx === 1 &&
-      (assetId === 'farmer_bea_honeywell' || assetId === 'farmer_sunny_vale' || farmerRng.chance(0.55))
-    ) {
-      route = buildApiaryRoute();
-    } else if (idx === 1 || idx === 2) {
-      route = buildHeroRoute();
+      if (chosenFarmerIds.length === 1 && standFrontPt) {
+        worksStand = true;
+        standGoodRole = 'primary';
+      }
+    } else if (idx === 1) {
+      // Dedicated Apiary Honey -> Roadside Farm Stand runner (falls back to standard apiary route if needed)
+      const honeyStandRoute = buildStandDeliveryRoute(apiaryAccess);
+      if (honeyStandRoute) {
+        route = honeyStandRoute;
+        worksStand = true;
+        standGoodRole = 'honey';
+      } else {
+        route = buildApiaryRoute();
+      }
+    } else if (idx === 2) {
+      // Primary Crop Harvest -> Roadside Farm Stand runner!
+      const cropStandRoute = buildStandDeliveryRoute(gateOutside) || buildStandDeliveryRoute(heroDoorPt);
+      if (cropStandRoute) {
+        route = cropStandRoute;
+        worksStand = true;
+        standGoodRole = 'primary';
+      } else {
+        route = buildHeroRoute();
+      }
     } else {
-      route = buildLandmarkRoute();
+      const bonusStandRoute = buildStandDeliveryRoute(heroDoorPt);
+      if (bonusStandRoute) {
+        route = bonusStandRoute;
+        worksStand = true;
+        standGoodRole = 'bonus';
+      } else {
+        route = buildLandmarkRoute();
+      }
     }
 
     if (!route || route.length < 2) route = stewardRoute;
@@ -2690,9 +2821,11 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       crateKind: primaryRecipe.crateVariant || 'apples',
       variant: 0,
       entersHouse,
+      worksStand,
+      standGoodRole,
       walkSpeed: farmerRng.range(0.92, 1.16),
-      dwellHome: entersHouse ? farmerRng.range(5.2, 7.2) : farmerRng.range(3.6, 5.4),
-      dwellDest: farmerRng.range(3.2, 4.8),
+      dwellHome: entersHouse ? farmerRng.range(5.2, 7.2) : farmerRng.range(3.2, 4.8),
+      dwellDest: worksStand ? farmerRng.range(2.8, 4.2) : farmerRng.range(3.2, 4.8),
       phase: farmerRng.range(pMin, pMax),
       facing: idx % 2 === 0 ? 1 : -1,
       home: route[0] || cottageThreshold,
@@ -3170,6 +3303,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     bounds,
     creek,
     pond,
+    farmstand,
     bridge,
     paths,
     farmAreas,

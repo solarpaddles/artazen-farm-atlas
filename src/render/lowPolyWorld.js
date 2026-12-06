@@ -2191,7 +2191,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   let flameCam = null;
   for (const side of [-1, 1]) {
     const holdsLantern = carriesLantern && side === 1;
-    const holdsBasket = !carriesLantern && opts.showProp && side === 1;
+    const holdsBasket = !carriesLantern && (opts.showProp || !!st.carryingGood) && side === 1;
     const swing =
       holdsLantern || holdsBasket
         ? 0.42
@@ -2214,8 +2214,16 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       const bskM = matMul(armM, matMul(matT(0.3, -6.9, 0.2), matRZ(-swing)));
       pushBox(faces, matMul(bskM, matT(0, -0.5, 0)), 0.7, 1.3, 3.0, [148, 102, 54]);
       pushBox(faces, matMul(bskM, matT(0, -2.4, 0)), 3.3, 2.5, 3.7, [182, 130, 70], { botX: 0.82, botZ: 0.84 });
-      pushBox(faces, matMul(bskM, matT(0.3, -1.0, -0.6)), 1.5, 1.2, 1.5, [218, 72, 62]);
-      pushBox(faces, matMul(bskM, matT(-0.3, -1.0, 0.6)), 1.5, 1.2, 1.5, [242, 198, 66]);
+      if (st.carryingGood === 'honey') {
+        // Golden amber honey jars with cream lids!
+        pushBox(faces, matMul(bskM, matT(0.2, -0.8, -0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
+        pushBox(faces, matMul(bskM, matT(-0.2, -0.8, 0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
+        pushBox(faces, matMul(bskM, matT(0.2, 0.2, -0.8)), 1.3, 0.45, 1.3, [252, 242, 214]);
+        pushBox(faces, matMul(bskM, matT(-0.2, 0.2, 0.8)), 1.3, 0.45, 1.3, [252, 242, 214]);
+      } else {
+        pushBox(faces, matMul(bskM, matT(0.3, -1.0, -0.6)), 1.5, 1.2, 1.5, [218, 72, 62]);
+        pushBox(faces, matMul(bskM, matT(-0.3, -1.0, 0.6)), 1.5, 1.2, 1.5, [242, 198, 66]);
+      }
     }
   }
 

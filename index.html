@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=41" />
+  <link rel="stylesheet" href="css/atlas.css?v=43" />
 </head>
 <body>
   <header class="topbar">
@@ -20,63 +20,23 @@
     </div>
 
     <div class="controls">
-      <div class="control-group">
-        <button type="button" id="btn-view-gallery" class="btn" title="Browse all living farms at their real-time local seasons">Farms</button>
-        <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm at its live local time">New Farm</button>
-      </div>
+      <button type="button" id="btn-back-to-farm" class="btn btn-accent-outline" hidden title="Return to the live farm artwork">← Back to Farm</button>
 
-      <div class="control-group style-group" role="group" aria-label="World style and pixel filter">
+      <div id="gallery-style-group" class="control-group style-group" role="group" aria-label="Gallery style and pixel filter">
         <div class="segmented style-seg" role="group" aria-label="World style">
-          <button type="button" id="btn-style-classic" class="seg is-active" aria-pressed="true" title="Hand-illustrated storybook style">Classic</button>
-          <button type="button" id="btn-lowpoly-3d" class="seg" aria-pressed="false" title="Low-Poly 3D diorama style">Low-Poly</button>
+          <button type="button" id="btn-gal-classic" class="seg is-active" aria-pressed="true">Classic</button>
+          <button type="button" id="btn-gal-lowpoly" class="seg" aria-pressed="false">Low-Poly</button>
         </div>
         <span class="style-sep" aria-hidden="true"></span>
-        <label id="btn-pixel-art" class="pixel-check" for="chk-pixel-art" title="Apply crisp 16-bit Pixel filter on top of Classic or Low-Poly">
-          <input type="checkbox" id="chk-pixel-art" />
+        <label id="btn-gal-pixel" class="pixel-check" for="chk-gal-pixel">
+          <input type="checkbox" id="chk-gal-pixel" />
           <span>Pixel</span>
         </label>
       </div>
 
       <div class="control-group">
-        <div class="export-wrap">
-          <button type="button" id="btn-export-menu" class="btn btn-accent-outline" aria-haspopup="menu" aria-expanded="false">More ▾</button>
-          <div id="export-menu" class="export-menu" role="menu" hidden>
-            <div class="menu-section-label">View Mode</div>
-            <div class="menu-view-grid" role="group" aria-label="View mode">
-              <button type="button" id="btn-view-illustrated" class="menu-view-card is-active">
-                <span class="mv-title">Farm</span>
-                <span class="mv-sub">Full storybook scene</span>
-              </button>
-              <button type="button" id="btn-view-split" class="menu-view-card">
-                <span class="mv-title">Split</span>
-                <span class="mv-sub">Farm + overhead map</span>
-              </button>
-              <button type="button" id="btn-view-plan" class="menu-view-card">
-                <span class="mv-title">Plan</span>
-                <span class="mv-sub">2D blueprint map</span>
-              </button>
-              <button type="button" id="btn-view-workbench" class="menu-view-card">
-                <span class="mv-title">Workbench</span>
-                <span class="mv-sub">Inspect 3D models</span>
-              </button>
-            </div>
-            <button type="button" class="menu-item menu-item-compact" id="btn-traits" role="menuitem" aria-pressed="false">
-              <span class="menu-title">Farm Info Card</span>
-              <span class="menu-sub">Show Atlas Traits plaque</span>
-            </button>
-            <div class="menu-divider"></div>
-            <div class="menu-section-label">Export &amp; Share</div>
-            <div class="menu-export-grid">
-              <button type="button" class="menu-export-pill" id="btn-export-clean" role="menuitem" title="3840 × 2160 borderless PNG">4K Art</button>
-              <button type="button" class="menu-export-pill" id="btn-export-print" role="menuitem" title="3840 × 2160 matted collector print">4K Print</button>
-              <button type="button" class="menu-export-pill" id="btn-export-plan" role="menuitem" title="2400 × 1600 overhead blueprint PNG">2K Plan</button>
-              <button type="button" class="menu-export-pill" id="btn-export-asset" role="menuitem" title="2048 × 1536 Workbench specimen PNG">Asset PNG</button>
-            </div>
-            <button type="button" class="menu-share-btn" id="btn-copy-link" role="menuitem">Copy Share Link</button>
-            <div class="menu-divider"></div>
-            <button type="button" class="menu-share-btn menu-test-entry" id="btn-open-test-tab" role="menuitem">🧪 Open Test Mode</button>
-          </div>
-        </div>
+        <button type="button" id="btn-view-gallery" class="btn" title="Browse all living farms at their real-time local seasons">Farms</button>
+        <button type="button" id="btn-new" class="btn btn-primary" title="Generate a brand-new random farm at its live local time">New Farm</button>
       </div>
     </div>
   </header>
@@ -107,7 +67,7 @@
     <section class="panel panel-illustrated" aria-label="Illustrated view">
       <canvas id="canvas-illustrated"></canvas>
 
-      <section id="almanac-drawer" class="almanac-drawer" aria-label="Atlas Atmosphere & 365-Day Farmer's Almanac" hidden>
+      <section id="almanac-drawer" class="almanac-drawer" aria-label="Farm Collector Hub: Almanac, Farmers, Economy, Farm Details & Test Mode" hidden>
         <div class="alm-head">
           <div class="alm-title-wrap">
             <span id="alm-climate-badge" class="alm-badge">Temperate Valley · 45°N</span>
@@ -116,28 +76,29 @@
               <span id="alm-year-label" class="alm-yr-label">2026</span>
               <button type="button" id="btn-alm-year-next" class="alm-yr-btn" title="Next year (rolls fresh annual events!)">›</button>
             </div>
-            <div class="alm-season-pills" id="alm-season-pills"></div>
           </div>
           <div class="alm-actions">
-            <div class="segmented alm-mode-seg" role="tablist" aria-label="Almanac view">
-              <button type="button" id="btn-alm-tab-cal" class="seg is-active" role="tab" aria-selected="true">Calendar</button>
+            <div class="segmented alm-mode-seg" role="tablist" aria-label="Farm Hub sections">
+              <button type="button" id="btn-alm-tab-cal" class="seg is-active" role="tab" aria-selected="true">☀ Almanac</button>
+              <button type="button" id="btn-alm-tab-farmers" class="seg" role="tab" aria-selected="false">Farmers</button>
               <button type="button" id="btn-alm-tab-wallet" class="seg alm-wallet-tab" role="tab" aria-selected="false">🪙 <span id="alm-wallet-pill-bal">$0</span></button>
-              <button type="button" id="btn-alm-tab-test" class="seg alm-test-tab" role="tab" aria-selected="false" title="Studio Test Mode: atmosphere overrides &amp; interaction previews">🧪 Test</button>
+              <button type="button" id="btn-alm-tab-farm" class="seg" role="tab" aria-selected="false">🧭 Farm</button>
+              <button type="button" id="btn-alm-tab-test" class="seg alm-test-tab" role="tab" aria-selected="false" title="Studio Test Mode: all owner-restricted &amp; testing tools">🧪 Test</button>
             </div>
-            <button type="button" id="btn-alm-today" class="alm-act-btn" title="Jump to this farm's live current day &amp; time">Today</button>
-            <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play</button>
-            <button type="button" id="btn-alm-close" class="plaque-close" aria-label="Close Almanac">×</button>
+            <button type="button" id="btn-alm-close" class="plaque-close" aria-label="Close Farm Hub">×</button>
           </div>
         </div>
 
-        <div id="alm-rollover-bar" class="alm-rollover-bar">
-          <span id="alm-rollover-status" class="alm-roll-status">🔒 2026 random events locked · Re-rolls Jan 1, 12:00–12:59 AM</span>
-          <div class="alm-roll-actions">
-            <button type="button" id="btn-alm-reroll-year" class="alm-roll-btn is-gold" hidden title="Regenerate this year's odd crop events &amp; visitor schedule during the New Year's Hour!">🎲 Re-roll Year Events</button>
-          </div>
-        </div>
-
+        <!-- TAB 1: ALMANAC & WEATHER (Art-Holder Facing) -->
         <div id="alm-view-calendar" class="alm-view-panel">
+          <div id="alm-rollover-bar" class="alm-rollover-bar">
+            <span id="alm-rollover-status" class="alm-roll-status">🔒 2026 random events locked · Re-rolls Jan 1, 12:00–12:59 AM</span>
+            <div class="alm-roll-actions">
+              <div class="alm-season-pills" id="alm-season-pills"></div>
+              <button type="button" id="btn-alm-reroll-year" class="alm-roll-btn is-gold" hidden title="Regenerate this year's odd crop events &amp; visitor schedule during the New Year's Hour!">🎲 Re-roll Year</button>
+            </div>
+          </div>
+
           <div id="alm-weather-banner" class="alm-weather-banner" aria-label="Day weather forecast">
             <div class="alm-wx-left">
               <span id="alm-wx-icon" class="alm-wx-icon" aria-hidden="true">☀️</span>
@@ -166,8 +127,39 @@
             </div>
             <div class="alm-events-bar" id="alm-events-bar" role="group" aria-label="Rare holidays, plot visitors, wildlife, and annual crop events"></div>
           </div>
+
+          <div class="alm-day-summary">
+            <div class="alm-readout">
+              <strong id="alm-date-title">May 25 · Day 145/365</strong>
+              <span id="alm-date-sub">Early Summer · Clear Skies · 74°F</span>
+            </div>
+            <div class="alm-day-summary-right">
+              <span id="alm-solar-meta" class="alm-solar-meta">2:00 PM · Clear Skies · High Noon</span>
+              <button type="button" id="btn-alm-today" class="alm-act-btn" title="Jump back to this farm's live current date &amp; time">Live Today</button>
+            </div>
+          </div>
         </div>
 
+        <!-- TAB 2: FARMERS & CAMERA FOLLOW (Art-Holder Facing) -->
+        <div id="alm-view-farmers" class="alm-view-panel alm-farmers-panel" hidden>
+          <div class="farmers-cam-bar">
+            <div class="farmers-cam-copy">
+              <strong id="farmers-crew-title">Farm Crew</strong>
+              <span id="farmers-crew-sub">Personalities, today's mood &amp; live harvest pace</span>
+            </div>
+            <div class="farmers-cam-controls">
+              <div class="segmented cam-seg" id="cam-zoom-group" role="group" aria-label="Camera zoom">
+                <button type="button" class="seg is-active" data-cam-zoom="1">1×</button>
+                <button type="button" class="seg" data-cam-zoom="2">2×</button>
+                <button type="button" class="seg" data-cam-zoom="3.5">3.5×</button>
+              </div>
+              <button type="button" id="btn-cam-follow" class="cam-follow" aria-pressed="false" title="Zoom in and gently follow a farmer around the parcel">Follow Farmer</button>
+            </div>
+          </div>
+          <div id="wallet-crew-list" class="wallet-crew-list is-full"></div>
+        </div>
+
+        <!-- TAB 3: FARM ECONOMY & STAND (Art-Holder Facing) -->
         <div id="alm-view-wallet" class="alm-view-panel alm-wallet-panel" hidden>
           <div class="wallet-top-grid">
             <div class="wallet-card wallet-card-hero">
@@ -211,19 +203,29 @@
               <div id="wallet-log-list" class="wallet-log-list"></div>
             </div>
           </div>
-
-          <div class="wallet-crew-box">
-            <div class="wallet-sec-head">
-              <span class="wallet-sec-title">Farm Crew · Personality Gauges &amp; Today's Mood</span>
-            </div>
-            <div id="wallet-crew-list" class="wallet-crew-list"></div>
-          </div>
         </div>
 
+        <!-- TAB 4: FARM DETAILS & FUN LOCATION COMPASS (Art-Holder Facing) -->
+        <div id="alm-view-farm" class="alm-view-panel alm-farm-panel" hidden>
+          <div class="farm-compass-hero">
+            <div id="farm-compass-wrap" class="farm-compass-wrap" title="Live compass &amp; solar bearing for this farm's location"></div>
+            <div class="farm-loc-info">
+              <div class="farm-loc-kicker">ATLAS EDITION · <span id="plaque-seed">WILLOW-07</span></div>
+              <h2 id="plaque-title" class="farm-loc-title">Alder Meadow</h2>
+              <div id="farm-loc-coords" class="farm-loc-coords">45°N · 75°W · UTC−5 · Northern Hemisphere</div>
+              <div id="farm-loc-meta" class="farm-loc-meta">Temperate Valley · Creek flows North → South · Sun bearing SSW</div>
+              <div id="plaque-dims" class="farm-loc-dims">64m × 42m · Pure-Code v1.1.0</div>
+            </div>
+          </div>
+
+          <dl id="plaque-grid" class="plaque-grid farm-traits-grid"></dl>
+        </div>
+
+        <!-- TAB 5: STUDIO TEST MODE (All Testing & Non-Holder Controls!) -->
         <div id="alm-view-test" class="alm-view-panel alm-test-panel" hidden>
           <div class="test-mode-banner">
             <strong>🧪 Studio Test Mode</strong>
-            <span>Owner-restricted atmosphere overrides &amp; instant interaction previews (hidden from final collector view).</span>
+            <span>Owner-restricted overrides, time scrubber &amp; studio views — hidden from final art holders.</span>
           </div>
 
           <div class="alm-atmo-bar" role="group" aria-label="Lighting, season, and weather overrides">
@@ -255,6 +257,15 @@
             </div>
           </div>
 
+          <div class="test-time-bar">
+            <span class="alm-atmo-label">Time</span>
+            <div class="alm-solar-bar-wrap test-solar-wrap">
+              <div id="alm-solar-track" class="alm-solar-track"></div>
+              <input id="alm-hour-slider" class="alm-hour-slider" type="range" min="0" max="23.75" step="0.25" value="13.5" aria-label="Time of day" />
+            </div>
+            <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play Year</button>
+          </div>
+
           <div class="test-actions-grid">
             <button type="button" class="test-card-btn" id="btn-test-skate" aria-pressed="false">
               <span>⛸ Winter Ice Skating</span>
@@ -281,63 +292,70 @@
               <span class="mt-sub">Test happy vs glum</span>
             </button>
           </div>
+
+          <div class="test-views-row">
+            <span class="alm-atmo-label">Studio Views</span>
+            <div class="segmented alm-seg" role="group" aria-label="Studio view modes">
+              <button type="button" id="btn-view-illustrated" class="seg is-active">Farm</button>
+              <button type="button" id="btn-view-split" class="seg">Split</button>
+              <button type="button" id="btn-view-plan" class="seg">Plan</button>
+              <button type="button" id="btn-view-workbench" class="seg">Workbench</button>
+            </div>
+            <div class="test-dev-exports">
+              <button type="button" class="alm-act-btn" id="btn-export-plan" title="2400 × 1600 overhead blueprint PNG">2K Plan</button>
+              <button type="button" class="alm-act-btn" id="btn-export-asset" title="2048 × 1536 Workbench specimen PNG">Asset PNG</button>
+            </div>
+          </div>
         </div>
 
-        <div class="alm-foot">
-          <div class="alm-readout">
-            <strong id="alm-date-title">Dec 3 · Day 337/365</strong>
-            <span id="alm-date-sub">Early Winter · Snowfall · 29°F</span>
-          </div>
-          <div class="alm-solar-wrap">
-            <div class="alm-solar-bar-wrap">
-              <div id="alm-solar-track" class="alm-solar-track"></div>
-              <input id="alm-hour-slider" class="alm-hour-slider" type="range" min="0" max="23.75" step="0.25" value="13.5" aria-label="Time of day" />
+        <!-- PERSISTENT COMPACT COLLECTOR DOCK (Style, Pixel, Follow Farmer, More) -->
+        <div class="alm-dock-bar">
+          <div class="alm-dock-left">
+            <div class="style-group alm-dock-style" role="group" aria-label="World style and pixel filter">
+              <div class="segmented style-seg" role="group" aria-label="World style">
+                <button type="button" id="btn-style-classic" class="seg is-active" aria-pressed="true" title="Hand-illustrated storybook style">Classic</button>
+                <button type="button" id="btn-lowpoly-3d" class="seg" aria-pressed="false" title="Low-Poly 3D diorama style">Low-Poly</button>
+              </div>
+              <span class="style-sep" aria-hidden="true"></span>
+              <label id="btn-pixel-art" class="pixel-check" for="chk-pixel-art" title="Apply crisp 16-bit Pixel filter on top of Classic or Low-Poly">
+                <input type="checkbox" id="chk-pixel-art" />
+                <span>Pixel</span>
+              </label>
             </div>
-            <div id="alm-solar-meta" class="alm-solar-meta">1:30 PM · Clear Skies · Afternoon (9h 23m sun)</div>
+          </div>
+
+          <div class="alm-dock-right">
+            <button type="button" id="btn-dock-follow" class="alm-dock-btn" aria-pressed="false" title="Follow a farmer around the parcel">Follow Farmer</button>
+            <div class="export-wrap dock-more-wrap">
+              <button type="button" id="btn-export-menu" class="alm-dock-btn is-more" aria-haspopup="menu" aria-expanded="false">More ▴</button>
+              <div id="export-menu" class="export-menu is-upward" role="menu" hidden>
+                <div class="menu-section-label">Collector Keepsakes</div>
+                <div class="menu-export-grid">
+                  <button type="button" class="menu-export-pill" id="btn-export-clean" role="menuitem" title="3840 × 2160 borderless PNG">4K Art PNG</button>
+                  <button type="button" class="menu-export-pill" id="btn-export-print" role="menuitem" title="3840 × 2160 matted collector print">4K Print</button>
+                </div>
+                <button type="button" class="menu-share-btn" id="btn-copy-link" role="menuitem">Copy Share Link</button>
+                <div class="menu-divider"></div>
+                <button type="button" class="menu-share-btn" id="btn-more-gallery" role="menuitem">Browse All Farms</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <div class="cam-hud" role="group" aria-label="Illustrated farm zoom controls">
-        <div class="segmented cam-seg" id="cam-zoom-group">
-          <button type="button" class="seg is-active" data-cam-zoom="1">1×</button>
-          <button type="button" class="seg" data-cam-zoom="2">2×</button>
-          <button type="button" class="seg" data-cam-zoom="3.5">3.5×</button>
-        </div>
-        <button type="button" id="btn-cam-follow" class="cam-follow" aria-pressed="false" title="Zoom in and gently follow the farmer">Follow Farmer</button>
-      </div>
-
-      <button type="button" id="btn-traits-pill" class="traits-pill" title="Show farm traits & edition details">
-        Farm Details
-      </button>
-
-      <aside id="traits-plaque" class="traits-plaque is-hidden" aria-label="Atlas Traits collector card">
-        <div class="plaque-head">
-          <div>
-            <span class="plaque-kicker">ATLAS EDITION · <span id="plaque-seed">WILLOW-07</span></span>
-            <h2 id="plaque-title" class="plaque-title">Alder Meadow</h2>
-          </div>
-          <button type="button" id="btn-plaque-close" class="plaque-close" aria-label="Hide Atlas Traits">×</button>
-        </div>
-        <dl id="plaque-grid" class="plaque-grid"></dl>
-        <div class="plaque-foot">
-          <span id="plaque-dims">64m × 42m · Pure-Code v1.1.0</span>
-          <button type="button" id="btn-plaque-export" class="plaque-link">Save 4K Print →</button>
-        </div>
-      </aside>
-
+      <!-- THE ONE UNIFIED BOTTOM-RIGHT BUTTON ON THE ART -->
       <button
         type="button"
         id="almanac-date-pill"
         class="almanac-date-pill"
-        title="Open this date in the 365-Day Farmer's Almanac"
-        aria-label="Open current date in the 365-Day Almanac"
+        title="Open Farm Hub: Almanac, Weather, Farmers, Economy, Compass &amp; Style"
+        aria-label="Open Farm Collector Hub"
       >
         <span id="date-pill-seal" class="date-pill-seal" aria-hidden="true">☀</span>
         <span class="date-pill-body">
-          <span id="date-pill-kicker" class="date-pill-kicker">SUMMER · CLEAR</span>
-          <strong id="date-pill-main" class="date-pill-main">Jun 18 · 2:15 PM</strong>
-          <span id="date-pill-sub" class="date-pill-sub">Almanac · Day 169 →</span>
+          <span id="date-pill-kicker" class="date-pill-kicker">SUMMER · CLEAR · 74°F</span>
+          <strong id="date-pill-main" class="date-pill-main">May 25 · 2:00 PM</strong>
+          <span id="date-pill-sub" class="date-pill-sub">🧭 45°N · Almanac, Crew &amp; Style ▴</span>
         </span>
       </button>
     </section>
@@ -411,6 +429,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=96"></script>
+  <script type="module" src="src/app.js?v=97"></script>
 </body>
 </html>

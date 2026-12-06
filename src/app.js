@@ -66,6 +66,12 @@ const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
 const elBtnBrandHome = document.getElementById('btn-brand-home');
 const elBtnPinFarm = document.getElementById('btn-pin-farm');
+const elBtnBackToFarm = document.getElementById('btn-back-to-farm');
+const elGalleryStyleGroup = document.getElementById('gallery-style-group');
+const elBtnGalClassic = document.getElementById('btn-gal-classic');
+const elBtnGalLowPoly = document.getElementById('btn-gal-lowpoly');
+const elBtnGalPixel = document.getElementById('btn-gal-pixel');
+const elChkGalPixel = document.getElementById('chk-gal-pixel');
 const elBtnViewGallery = document.getElementById('btn-view-gallery');
 const elPanelGallery = document.getElementById('panel-gallery');
 const elSeedInput = document.getElementById('seed-input');
@@ -138,13 +144,24 @@ const elBtnAlmYearPrev = document.getElementById('btn-alm-year-prev');
 const elBtnAlmYearNext = document.getElementById('btn-alm-year-next');
 const elAlmYearLabel = document.getElementById('alm-year-label');
 const elBtnAlmTabCal = document.getElementById('btn-alm-tab-cal');
+const elBtnAlmTabFarmers = document.getElementById('btn-alm-tab-farmers');
 const elBtnAlmTabWallet = document.getElementById('btn-alm-tab-wallet');
+const elBtnAlmTabFarm = document.getElementById('btn-alm-tab-farm');
 const elBtnAlmTabTest = document.getElementById('btn-alm-tab-test');
 const elBtnOpenTestTab = document.getElementById('btn-open-test-tab');
 const elAlmWalletPillBal = document.getElementById('alm-wallet-pill-bal');
 const elAlmViewCalendar = document.getElementById('alm-view-calendar');
+const elAlmViewFarmers = document.getElementById('alm-view-farmers');
 const elAlmViewWallet = document.getElementById('alm-view-wallet');
+const elAlmViewFarm = document.getElementById('alm-view-farm');
 const elAlmViewTest = document.getElementById('alm-view-test');
+const elFarmersCrewTitle = document.getElementById('farmers-crew-title');
+const elFarmersCrewSub = document.getElementById('farmers-crew-sub');
+const elFarmCompassWrap = document.getElementById('farm-compass-wrap');
+const elFarmLocCoords = document.getElementById('farm-loc-coords');
+const elFarmLocMeta = document.getElementById('farm-loc-meta');
+const elBtnDockFollow = document.getElementById('btn-dock-follow');
+const elBtnMoreGallery = document.getElementById('btn-more-gallery');
 const elAlmWxIcon = document.getElementById('alm-wx-icon');
 const elAlmWxTitle = document.getElementById('alm-wx-title');
 const elAlmWxSub = document.getElementById('alm-wx-sub');
@@ -339,23 +356,108 @@ function syncHash() {
   history.replaceState(null, '', `#${next.toString()}`);
 }
 
+function buildFarmCompassSvg(parcel, almanac, hour) {
+  const isSouth = almanac?.hemisphere === 'S';
+  const dayInfo = almanac?.days?.[Math.max(0, Math.min(364, almanacState.dayOfYear - 1))];
+  const sr = dayInfo?.sunriseHour ?? 6;
+  const ss = dayInfo?.sunsetHour ?? 18;
+  const isDay = hour >= sr && hour <= ss;
+  // Compute real-time solar bearing (0° = North, 90° = East, 180° = South, 270° = West)
+  let sunBearingDeg = 180;
+  let bearingText = 'Night Sky';
+  if (isDay) {
+    const t = Math.max(0, Math.min(1, (hour - sr) / Math.max(1, ss - sr)));
+    // Northern Hemisphere: East (90°) -> South (180°) -> West (270°)
+    // Southern Hemisphere: East (90°) -> North (0° / 360°) -> West (270°)
+    sunBearingDeg = isSouth ? (90 - t * 180 + 360) % 360 : 90 + t * 180;
+    const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+    bearingText = `Sun ${dirs[Math.round(sunBearingDeg / 22.5) % 16]}`;
+  } else {
+    // Moon arcs gently opposite the sun
+    const nt = hour > ss ? (hour - ss) / Math.max(1, 24 - ss + sr) : (hour + (24 - ss)) / Math.max(1, 24 - ss + sr);
+    sunBearingDeg = isSouth ? (90 - nt * 180 + 360) % 360 : 90 + nt * 180;
+    bearingText = 'Moonlit Sky';
+  }
+  const rad = ((sunBearingDeg - 90) * Math.PI) / 180;
+  const orbX = (44 + Math.cos(rad) * 30).toFixed(1);
+  const orbY = (44 + Math.sin(rad) * 30).toFixed(1);
+  // Subtle isometric parcel orientation tilt (-28° or +28° when mirrored) for the magnetic compass rose
+  const needleTilt = parcel?.style?.mirrored ? 24 : -24;
+
+  const ticks = Array.from({ length: 12 }, (_, i) => {
+    const a = (i * 30 * Math.PI) / 180;
+    const r1 = i % 3 === 0 ? 31 : 33;
+    const r2 = 37;
+    return `<line x1="${(44 + Math.cos(a) * r1).toFixed(1)}" y1="${(44 + Math.sin(a) * r1).toFixed(1)}" x2="${(44 + Math.cos(a) * r2).toFixed(1)}" y2="${(44 + Math.sin(a) * r2).toFixed(1)}" stroke="#8a7448" stroke-width="${i % 3 === 0 ? 1.5 : 0.9}" opacity="0.72"/>`;
+  }).join('');
+
+  const svg = `<svg viewBox="0 0 88 88" width="82" height="82" aria-label="Farm location compass rose">
+    <defs>
+      <radialGradient id="compass-face" cx="45%" cy="38%" r="60%">
+        <stop offset="0%" stop-color="#fffdf6"/>
+        <stop offset="100%" stop-color="#efe6cf"/>
+      </radialGradient>
+      <linearGradient id="brass-rim" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#d7b36a"/>
+        <stop offset="50%" stop-color="#9c7532"/>
+        <stop offset="100%" stop-color="#c9a458"/>
+      </linearGradient>
+    </defs>
+    <circle cx="44" cy="44" r="41.5" fill="url(#brass-rim)" stroke="#5c4318" stroke-width="1.3"/>
+    <circle cx="44" cy="44" r="37.2" fill="url(#compass-face)" stroke="#8c6e38" stroke-width="1"/>
+    <circle cx="44" cy="44" r="24" fill="none" stroke="rgba(120,96,52,0.18)" stroke-width="0.9" stroke-dasharray="2 2"/>
+    ${ticks}
+    <text x="44" y="16.5" text-anchor="middle" font-size="8.5" font-weight="800" fill="#a83226" font-family="system-ui, sans-serif">N</text>
+    <text x="44" y="76.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#524631" font-family="system-ui, sans-serif">S</text>
+    <text x="74" y="46.8" text-anchor="middle" font-size="7.5" font-weight="700" fill="#524631" font-family="system-ui, sans-serif">E</text>
+    <text x="14" y="46.8" text-anchor="middle" font-size="7.5" font-weight="700" fill="#524631" font-family="system-ui, sans-serif">W</text>
+    <g transform="rotate(${needleTilt} 44 44)">
+      <polygon points="44,21 48.2,44 44,41 39.8,44" fill="#c43b2b" stroke="#611912" stroke-width="0.8"/>
+      <polygon points="44,67 48.2,44 44,47 39.8,44" fill="#3b5e47" stroke="#1e3325" stroke-width="0.8"/>
+      <circle cx="44" cy="44" r="3.4" fill="#e5c473" stroke="#5c4318" stroke-width="1"/>
+    </g>
+    <circle cx="${orbX}" cy="${orbY}" r="4.6" fill="${isDay ? '#f4b52d' : '#c8d7f0'}" stroke="${isDay ? '#8a5200' : '#3a4f78'}" stroke-width="1.1"/>
+  </svg>`;
+  return { svg, bearingText };
+}
+
 function renderTraitsPlaque() {
   if (!currentParcel) return;
   const traits = extractParcelTraits(currentParcel, lighting, season, weather, activeEvent, activePhenology);
-  elPlaqueSeed.textContent = traits.seed;
-  elPlaqueTitle.textContent = traits.title;
-  elPlaqueDims.textContent = `${traits.dimensions} · Pure-Code v${traits.version}`;
+  if (elPlaqueSeed) elPlaqueSeed.textContent = traits.seed;
+  if (elPlaqueTitle) elPlaqueTitle.textContent = traits.title;
+  if (elPlaqueDims) elPlaqueDims.textContent = `${traits.dimensions} · Pure-Code v${traits.version}`;
 
-  elPlaqueGrid.innerHTML = traits.rows
-    .map(
-      (r) =>
-        `<div class="plaque-row"><dt>${r.label}</dt><dd title="${r.value}">${r.value}</dd></div>`
-    )
-    .join('');
+  if (elPlaqueGrid) {
+    elPlaqueGrid.innerHTML = traits.rows
+      .map(
+        (r) =>
+          `<div class="plaque-row"><dt>${r.label}</dt><dd title="${r.value}">${r.value}</dd></div>`
+      )
+      .join('');
+  }
 
-  elTraitsPlaque.classList.toggle('is-hidden', !showTraits);
-  elBtnTraits.classList.toggle('is-active', showTraits);
-  elBtnTraits.setAttribute('aria-pressed', String(showTraits));
+  if (currentAlmanac && elFarmCompassWrap) {
+    const { svg, bearingText } = buildFarmCompassSvg(currentParcel, currentAlmanac, almanacState.hour);
+    elFarmCompassWrap.innerHTML = svg;
+    const utc = currentAlmanac.utcOffsetHours || 0;
+    const lonDeg = Math.abs(Math.round(utc * 15));
+    const lonLabel = utc === 0 ? '0°' : `${lonDeg}°${utc > 0 ? 'E' : 'W'}`;
+    const hemiName = currentAlmanac.hemisphere === 'S' ? 'Southern Hemisphere' : 'Northern Hemisphere';
+    if (elFarmLocCoords) {
+      elFarmLocCoords.textContent = `${currentAlmanac.latitudeLabel} · ${lonLabel} · ${currentAlmanac.timezoneLabel} · ${hemiName}`;
+    }
+    if (elFarmLocMeta) {
+      const flow = currentParcel.creek?.orientation === 'ew' ? 'East → West' : 'North → South';
+      elFarmLocMeta.textContent = `${currentAlmanac.climateName} · Creek flows ${flow} · ${bearingText}`;
+    }
+  }
+
+  if (elTraitsPlaque) elTraitsPlaque.classList.toggle('is-hidden', !showTraits);
+  if (elBtnTraits) {
+    elBtnTraits.classList.toggle('is-active', showTraits);
+    elBtnTraits.setAttribute('aria-pressed', String(showTraits));
+  }
   if (elBtnTraitsPill) {
     elBtnTraitsPill.hidden = showTraits;
   }
@@ -569,6 +671,22 @@ function updateUI() {
     elBtnLowPoly3D.classList.toggle('is-active', lowPoly3D);
     elBtnLowPoly3D.setAttribute('aria-pressed', String(lowPoly3D));
   }
+  if (elGalleryStyleGroup) {
+    elGalleryStyleGroup.hidden = viewMode !== 'gallery';
+  }
+  if (elBtnGalClassic) {
+    elBtnGalClassic.classList.toggle('is-active', !lowPoly3D);
+    elBtnGalClassic.setAttribute('aria-pressed', String(!lowPoly3D));
+  }
+  if (elBtnGalLowPoly) {
+    elBtnGalLowPoly.classList.toggle('is-active', lowPoly3D);
+    elBtnGalLowPoly.setAttribute('aria-pressed', String(lowPoly3D));
+  }
+  if (elBtnGalPixel) elBtnGalPixel.classList.toggle('is-active', pixelArt);
+  if (elChkGalPixel) elChkGalPixel.checked = pixelArt;
+  if (elBtnBackToFarm) {
+    elBtnBackToFarm.hidden = viewMode === 'gallery' || viewMode === 'illustrated';
+  }
   if (elEnvSeasonGroup) {
     for (const btn of elEnvSeasonGroup.querySelectorAll('[data-season]')) {
       btn.classList.toggle('is-active', btn.dataset.season === season);
@@ -657,14 +775,22 @@ function clampCameraPan(zoom, panU, panV) {
 }
 
 function updateCamUI() {
-  if (!elCamZoomGroup || !elBtnCamFollow) return;
-  for (const btn of elCamZoomGroup.querySelectorAll('[data-cam-zoom]')) {
-    const z = Number(btn.dataset.camZoom);
-    const active = Math.abs(camState.targetZoom - z) < 0.22;
-    btn.classList.toggle('is-active', active);
+  if (elCamZoomGroup) {
+    for (const btn of elCamZoomGroup.querySelectorAll('[data-cam-zoom]')) {
+      const z = Number(btn.dataset.camZoom);
+      const active = Math.abs(camState.targetZoom - z) < 0.22;
+      btn.classList.toggle('is-active', active);
+    }
   }
-  elBtnCamFollow.classList.toggle('is-active', camState.followFarmer);
-  elBtnCamFollow.setAttribute('aria-pressed', String(camState.followFarmer));
+  if (elBtnCamFollow) {
+    elBtnCamFollow.classList.toggle('is-active', camState.followFarmer);
+    elBtnCamFollow.setAttribute('aria-pressed', String(camState.followFarmer));
+  }
+  if (elBtnDockFollow) {
+    elBtnDockFollow.classList.toggle('is-active', camState.followFarmer);
+    elBtnDockFollow.setAttribute('aria-pressed', String(camState.followFarmer));
+    elBtnDockFollow.textContent = camState.followFarmer ? 'Following ✓' : 'Follow Farmer';
+  }
   canvasIllustrated.classList.toggle('is-pannable', camState.targetZoom > 1.02 && !camState.dragging);
   canvasIllustrated.classList.toggle('is-dragging', camState.dragging);
 }
@@ -856,27 +982,30 @@ function updateAlmanacReadout() {
 }
 
 function setAlmanacTab(tab) {
-  almanacState.tab = tab === 'wallet' ? 'wallet' : tab === 'test' ? 'test' : 'calendar';
-  if (elBtnAlmTabCal) {
-    elBtnAlmTabCal.classList.toggle('is-active', almanacState.tab === 'calendar');
-    elBtnAlmTabCal.setAttribute('aria-selected', String(almanacState.tab === 'calendar'));
+  const valid = ['calendar', 'farmers', 'wallet', 'farm', 'test'];
+  almanacState.tab = valid.includes(tab) ? tab : 'calendar';
+  const tabs = [
+    [elBtnAlmTabCal, elAlmViewCalendar, 'calendar'],
+    [elBtnAlmTabFarmers, elAlmViewFarmers, 'farmers'],
+    [elBtnAlmTabWallet, elAlmViewWallet, 'wallet'],
+    [elBtnAlmTabFarm, elAlmViewFarm, 'farm'],
+    [elBtnAlmTabTest, elAlmViewTest, 'test'],
+  ];
+  for (const [btn, panel, key] of tabs) {
+    const active = almanacState.tab === key;
+    if (btn) {
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    if (panel) panel.hidden = !active;
   }
-  if (elBtnAlmTabWallet) {
-    elBtnAlmTabWallet.classList.toggle('is-active', almanacState.tab === 'wallet');
-    elBtnAlmTabWallet.setAttribute('aria-selected', String(almanacState.tab === 'wallet'));
-  }
-  if (elBtnAlmTabTest) {
-    elBtnAlmTabTest.classList.toggle('is-active', almanacState.tab === 'test');
-    elBtnAlmTabTest.setAttribute('aria-selected', String(almanacState.tab === 'test'));
-  }
-  if (elAlmViewCalendar) elAlmViewCalendar.hidden = almanacState.tab !== 'calendar';
-  if (elAlmViewWallet) elAlmViewWallet.hidden = almanacState.tab !== 'wallet';
-  if (elAlmViewTest) elAlmViewTest.hidden = almanacState.tab !== 'test';
   if (almanacState.tab === 'calendar' && almanacGrid && currentAlmanac && almanacState.open) {
     requestAnimationFrame(() => {
       almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
       updateAlmanacReadout();
     });
+  } else if (almanacState.tab === 'farm') {
+    renderTraitsPlaque();
   } else {
     renderAlmanacRolloverAndWallet();
   }
@@ -1051,6 +1180,13 @@ function renderAlmanacRolloverAndWallet() {
       nightSleep,
       crewProfiles: crewProfile.crew,
     });
+    if (elFarmersCrewTitle) {
+      const n = crewProfile.crew.length;
+      elFarmersCrewTitle.textContent = `${n} ${n === 1 ? 'Farmer' : 'Farmers'} on ${currentParcel.title}`;
+    }
+    if (elFarmersCrewSub) {
+      elFarmersCrewSub.textContent = `Avg ${crewProfile.avgHarvestMult.toFixed(2)}× harvest pace today · Click any farmer to follow`;
+    }
     elWalletCrewList.innerHTML = crewProfile.crew
       .map((member, idx) => {
         const fObj = currentParcel.farmers?.[idx];
@@ -1081,6 +1217,7 @@ function renderAlmanacRolloverAndWallet() {
         const harvestPct = Math.max(12, Math.min(100, Math.round(((member.effectiveHarvestMult - 0.55) / 0.90) * 100)));
         const breakVal = Number.isFinite(member.breakShare) ? member.breakShare : (member.personality?.breakTendency ?? 0.5);
         const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
+        const isFollowingMe = camState.followFarmer && camState.followIdx === idx;
         const titleTip = `${member.personality.summary || ''} · Today: ${member.mood.label} (${member.mood.harvestMult.toFixed(2)}×)`;
         return `
           <div class="wcrew-card" title="${titleTip}">
@@ -1112,6 +1249,10 @@ function renderAlmanacRolloverAndWallet() {
                 </div>
                 <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
               </div>
+            </div>
+            <div class="wcrew-foot-row">
+              <span class="wcrew-bio">${member.personality.summary || ''}</span>
+              <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-follow-idx="${idx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
             </div>
           </div>
         `;
@@ -1203,7 +1344,7 @@ function updateDatePill() {
     elDatePillMain.textContent = `${formatDayOfYear(shownDay)} · ${formatHour12(shownHour)}`;
   }
   if (elDatePillSub) {
-    elDatePillSub.textContent = `${currentAlmanac.climateShort} · ${currentAlmanac.regionTag} ▴`;
+    elDatePillSub.textContent = `🧭 ${currentAlmanac.latitudeLabel} · ${currentAlmanac.climateShort} · Hub ▴`;
   }
 }
 
@@ -2218,11 +2359,59 @@ if (elBtnTestNewYear) {
 if (elBtnAlmTabCal) {
   elBtnAlmTabCal.addEventListener('click', () => setAlmanacTab('calendar'));
 }
+if (elBtnAlmTabFarmers) {
+  elBtnAlmTabFarmers.addEventListener('click', () => setAlmanacTab('farmers'));
+}
 if (elBtnAlmTabWallet) {
   elBtnAlmTabWallet.addEventListener('click', () => setAlmanacTab('wallet'));
 }
+if (elBtnAlmTabFarm) {
+  elBtnAlmTabFarm.addEventListener('click', () => setAlmanacTab('farm'));
+}
 if (elBtnAlmTabTest) {
   elBtnAlmTabTest.addEventListener('click', () => setAlmanacTab('test'));
+}
+if (elBtnBackToFarm) {
+  elBtnBackToFarm.addEventListener('click', () => setViewMode('illustrated'));
+}
+if (elBtnMoreGallery) {
+  elBtnMoreGallery.addEventListener('click', () => {
+    closeExportMenu();
+    setViewMode('gallery');
+  });
+}
+if (elBtnGalClassic) {
+  elBtnGalClassic.addEventListener('click', () => setLowPoly3D(false));
+}
+if (elBtnGalLowPoly) {
+  elBtnGalLowPoly.addEventListener('click', () => setLowPoly3D(true));
+}
+if (elChkGalPixel) {
+  elChkGalPixel.addEventListener('change', () => setPixelArt(elChkGalPixel.checked));
+}
+if (elWalletCrewList) {
+  elWalletCrewList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-follow-idx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.followIdx);
+    if (!Number.isFinite(idx)) return;
+    if (camState.followFarmer && camState.followIdx === idx) {
+      resetCamera(false);
+    } else {
+      camState.followFarmer = true;
+      camState.followIdx = idx;
+      if (camState.targetZoom < 2.2) camState.targetZoom = 2.6;
+      updateCamUI();
+      const fName = currentParcel?.farmers?.[idx]?.shortName || 'farmer';
+      showToast(`Following ${fName}`);
+    }
+    renderAlmanacRolloverAndWallet();
+  });
+}
+if (elBtnDockFollow) {
+  elBtnDockFollow.addEventListener('click', () => {
+    if (elBtnCamFollow) elBtnCamFollow.click();
+  });
 }
 if (elBtnAlmYearPrev) {
   elBtnAlmYearPrev.addEventListener('click', () => setAlmanacYear(almanacState.year - 1));
@@ -2242,25 +2431,33 @@ if (elBtnWalletFocusStand) {
   });
 }
 
-elBtnTraits.addEventListener('click', () => {
-  closeExportMenu();
-  if (viewMode === 'plan' || viewMode === 'workbench' || viewMode === 'gallery') {
-    setViewMode('illustrated');
-    setShowTraits(true);
-  } else {
-    setShowTraits(!showTraits);
-  }
-});
-if (elBtnTraitsPill) {
-  elBtnTraitsPill.addEventListener('click', () => setShowTraits(true));
+if (elBtnTraits) {
+  elBtnTraits.addEventListener('click', () => {
+    closeExportMenu();
+    if (viewMode === 'plan' || viewMode === 'workbench' || viewMode === 'gallery') {
+      setViewMode('illustrated');
+    }
+    toggleAlmanac(true);
+    setAlmanacTab('farm');
+  });
 }
-elBtnPlaqueClose.addEventListener('click', () => setShowTraits(false));
-elBtnPlaqueExport.addEventListener('click', async () => {
-  showToast('Rendering 4K Collector Print (3840 × 2160)…');
-  const timeSec = (performance.now() - startTime) * 0.001;
-  await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
-  showToast('Saved 4K Collector Print PNG!');
-});
+if (elBtnTraitsPill) {
+  elBtnTraitsPill.addEventListener('click', () => {
+    toggleAlmanac(true);
+    setAlmanacTab('farm');
+  });
+}
+if (elBtnPlaqueClose) {
+  elBtnPlaqueClose.addEventListener('click', () => setShowTraits(false));
+}
+if (elBtnPlaqueExport) {
+  elBtnPlaqueExport.addEventListener('click', async () => {
+    showToast('Rendering 4K Collector Print (3840 × 2160)…');
+    const timeSec = (performance.now() - startTime) * 0.001;
+    await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
+    showToast('Saved 4K Collector Print PNG!');
+  });
+}
 
 // Farms showcase dropdown popover
 if (elBtnFarmsMenu && elFarmsMenu) {

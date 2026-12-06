@@ -85,7 +85,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=22';
+} from './lowPolyWorld.js?v=23';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -151,6 +151,8 @@ function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D) {
   ctx.restore();
 }
 
+let lightFadeCanvas = null;
+
 function getFarmOffscreen(existing, w, h) {
   const c = existing || document.createElement('canvas');
   if (c.width !== w || c.height !== h) {
@@ -214,6 +216,52 @@ function buildFinalizedStructures(parcel, vp, isObjVisible) {
 }
 
 export function renderIllustratedView(canvas, parcel, options = {}) {
+  // Seamless synchronized daylight crossfade (e.g. Day <-> Golden <-> Moonlit over ~0.72s):
+  // renders both lighting states at the exact same animation timestamp so moving farmers,
+  // animals, water, clouds, window glows, stars & fireflies dissolve smoothly with zero ghosting!
+  if (
+    options.lightingFrom &&
+    options.lightingFrom !== options.lighting &&
+    typeof options.lightingBlend === 'number' &&
+    options.lightingBlend < 0.995 &&
+    options.width === undefined &&
+    !options.isFadePass
+  ) {
+    // Frame 0 (blend ≈ 0): draw previous lighting cleanly with zero 1-frame flash!
+    if (options.lightingBlend <= 0.005) {
+      renderIllustratedView(canvas, parcel, {
+        ...options,
+        lighting: options.lightingFrom,
+        lightingFrom: null,
+        lightingBlend: 1,
+        isFadePass: true,
+      });
+      return;
+    }
+    renderIllustratedView(canvas, parcel, { ...options, lightingFrom: null, lightingBlend: 1 });
+    const cssW = canvas.clientWidth || 1200;
+    const cssH = canvas.clientHeight || 675;
+    const dpr = canvas.width / Math.max(1, cssW);
+    lightFadeCanvas = getFarmOffscreen(lightFadeCanvas, canvas.width, canvas.height);
+    renderIllustratedView(lightFadeCanvas, parcel, {
+      ...options,
+      lighting: options.lightingFrom,
+      lightingFrom: null,
+      lightingBlend: 1,
+      isFadePass: true,
+      width: cssW,
+      height: cssH,
+      dpr,
+    });
+    const dCtx = canvas.getContext('2d');
+    dCtx.save();
+    dCtx.setTransform(1, 0, 0, 1, 0, 0);
+    dCtx.globalAlpha = Math.max(0, Math.min(1, 1 - options.lightingBlend));
+    dCtx.drawImage(lightFadeCanvas, 0, 0);
+    dCtx.restore();
+    return;
+  }
+
   const {
     lighting = 'day',
     season = 'summer',
@@ -225,7 +273,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     panU = 0,
     panV = 0,
     pixelArt = false,
-    lowPoly3D = false,
+    lowPoly3D = true,
     floraTrial = false,
     forceSkating = false,
     forceFishing = false,
@@ -233,6 +281,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     hour = null,
     newYearsRollover = false,
     economyPopups = null,
+    isFadePass = false,
     width: overrideW,
     height: overrideH,
     dpr: overrideDpr,
@@ -262,7 +311,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   displayCtx.globalCompositeOperation = 'source-over';
 
   const clampedZoom = Math.max(1, Math.min(4.5, zoom));
-  const isExport = overrideW !== undefined || overrideH !== undefined;
+  const isExport = !isFadePass && (overrideW !== undefined || overrideH !== undefined);
 
   const baseVp = createIllustratedViewport(parcel.bounds, cssW, cssH, 1, 0, 0);
   const vp =
@@ -304,7 +353,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
 
     const cacheKey = `${parcel.seed}|${lighting}|${season}|${weather}|${phenoKey}|${cssW}|${cssH}|${pixSize}|${clampedZoom.toFixed(4)}|${panU.toFixed(4)}|${panV.toFixed(4)}|${animTick}|${floraTrial || ''}|${lowPoly3D ? 'lp' : ''}`;
-    if (!isExport && farmPixelOutCanvas && farmPixelCacheKey === cacheKey) {
+    if (!isExport && !isFadePass && farmPixelOutCanvas && farmPixelCacheKey === cacheKey) {
       displayCtx.save();
       displayCtx.imageSmoothingEnabled = false;
       const drawX = pixSize <= 1 ? 0 : phaseX - pixSize;
@@ -1055,7 +1104,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       lighting,
       season,
     });
-    if (!isExport) {
+    if (!isExport && !isFadePass) {
       farmPixelCacheKey = `${parcel.seed}|${lighting}|${season}|${weather}|${phenoKey}|${cssW}|${cssH}|${pixSize}|${clampedZoom.toFixed(4)}|${panU.toFixed(4)}|${panV.toFixed(4)}|${animTick}|${floraTrial || ''}|${lowPoly3D ? 'lp' : ''}`;
     }
     displayCtx.save();

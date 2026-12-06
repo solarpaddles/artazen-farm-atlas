@@ -28,7 +28,7 @@ import {
 } from './core/economy.js?v=9';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=41';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=92';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=94';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -72,8 +72,6 @@ const elBtnBrandHome = document.getElementById('btn-brand-home');
 const elBtnPinFarm = document.getElementById('btn-pin-farm');
 const elBtnBackToFarm = document.getElementById('btn-back-to-farm');
 const elGalleryStyleGroup = document.getElementById('gallery-style-group');
-const elBtnGalClassic = document.getElementById('btn-gal-classic');
-const elBtnGalLowPoly = document.getElementById('btn-gal-lowpoly');
 const elBtnGalPixel = document.getElementById('btn-gal-pixel');
 const elChkGalPixel = document.getElementById('chk-gal-pixel');
 const elBtnViewGallery = document.getElementById('btn-view-gallery');
@@ -84,10 +82,8 @@ const elBtnNew = document.getElementById('btn-new');
 const elBtnDay = document.getElementById('btn-day');
 const elBtnGolden = document.getElementById('btn-golden');
 const elBtnMoonlit = document.getElementById('btn-moonlit');
-const elBtnStyleClassic = document.getElementById('btn-style-classic');
 const elBtnPixelArt = document.getElementById('btn-pixel-art');
 const elChkPixelArt = document.getElementById('chk-pixel-art');
-const elBtnLowPoly3D = document.getElementById('btn-lowpoly-3d');
 const elBtnViewIllustrated = document.getElementById('btn-view-illustrated');
 const elBtnViewSplit = document.getElementById('btn-view-split');
 const elBtnViewPlan = document.getElementById('btn-view-plan');
@@ -126,7 +122,6 @@ const elWbVariantGroup = document.getElementById('wb-variant-group');
 const elWbZoomGroup = document.getElementById('wb-zoom-group');
 const elWbSeasonGroup = document.getElementById('wb-season-group');
 const elWbBtnPixel = document.getElementById('wb-btn-pixel');
-const elWbBtnLowPoly = document.getElementById('wb-btn-lowpoly');
 const elWbBtnGrid = document.getElementById('wb-btn-grid');
 const elWbBtnGuides = document.getElementById('wb-btn-guides');
 const elWbSpecBar = document.getElementById('wb-spec-bar');
@@ -230,22 +225,43 @@ let viewMode = hasExplicitHashView
   : 'gallery';
 let showTraits = hashParams.get('traits') === '1';
 let pixelArt = hashParams.get('pixel') === '1';
-let lowPoly3D = hashParams.get('lowpoly') === '1';
+const lowPoly3D = true;
+const lightingFade = {
+  from: null,
+  to: lighting,
+  startMs: 0,
+  durationMs: 720,
+};
+function transitionLightingTo(nextLight, { animate = true } = {}) {
+  const prev = lighting;
+  lighting = nextLight;
+  if (animate && prev && nextLight && prev !== nextLight && viewMode !== 'gallery') {
+    lightingFade.from = prev;
+    lightingFade.to = nextLight;
+    lightingFade.startMs = performance.now();
+  } else {
+    lightingFade.from = null;
+    lightingFade.to = nextLight;
+    lightingFade.startMs = 0;
+  }
+}
+function getLightingFadeState(nowMs = performance.now()) {
+  if (!lightingFade.from || lightingFade.from === lighting || !lightingFade.startMs) {
+    return { lightingFrom: null, lightingBlend: 1 };
+  }
+  const raw = (nowMs - lightingFade.startMs) / lightingFade.durationMs;
+  if (raw >= 1) {
+    lightingFade.from = null;
+    return { lightingFrom: null, lightingBlend: 1 };
+  }
+  const clamped = Math.max(0, Math.min(1, raw));
+  const eased = clamped * clamped * (3 - 2 * clamped);
+  return { lightingFrom: lightingFade.from, lightingBlend: eased };
+}
 let forceSkating = false;
 let forceFishing = false;
 let moodNonce = 0;
-function readFloraTrialFromHash() {
-  const p = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('trial');
-  return p === 'flora' || p === 'flora-code' || p === 'flora-stack' || p === 'flora-lowpoly' ? p : null;
-}
-let floraTrial = readFloraTrialFromHash();
-window.addEventListener('hashchange', () => {
-  const nextTrial = readFloraTrialFromHash();
-  if (nextTrial !== floraTrial) {
-    floraTrial = nextTrial;
-    drawIllustratedFrame();
-  }
-});
+let floraTrial = null;
 
 const parsedHashDay = Number(hashParams.get('day'));
 const parsedHashHour = Number(hashParams.get('hour'));
@@ -332,7 +348,6 @@ function syncHash() {
   if (viewMode === 'gallery') {
     const params = { view: 'gallery' };
     if (pixelArt) params.pixel = '1';
-    if (lowPoly3D) params.lowpoly = '1';
     const next = new URLSearchParams(params);
     history.replaceState(null, '', `#${next.toString()}`);
     return;
@@ -352,7 +367,6 @@ function syncHash() {
   }
   if (showTraits) params.traits = '1';
   if (pixelArt) params.pixel = '1';
-  if (lowPoly3D) params.lowpoly = '1';
   if (floraTrial) params.trial = floraTrial;
   if (viewMode === 'workbench') params.asset = wbState.assetId;
   const next = new URLSearchParams(params);
@@ -537,10 +551,6 @@ function updateWorkbenchUI() {
     elWbBtnPixel.classList.toggle('is-active', wbState.pixelArt);
     elWbBtnPixel.setAttribute('aria-pressed', String(wbState.pixelArt));
   }
-  if (elWbBtnLowPoly) {
-    elWbBtnLowPoly.classList.toggle('is-active', wbState.lowPoly3D);
-    elWbBtnLowPoly.setAttribute('aria-pressed', String(wbState.lowPoly3D));
-  }
   elWbBtnGrid.classList.toggle('is-active', wbState.showGrid);
   elWbBtnGuides.classList.toggle('is-active', wbState.showGuides);
 
@@ -650,31 +660,14 @@ function updateUI() {
   elBtnDay.classList.toggle('is-active', lighting === 'day');
   elBtnGolden.classList.toggle('is-active', lighting === 'golden');
   elBtnMoonlit.classList.toggle('is-active', lighting === 'moonlit');
-  if (elBtnStyleClassic) {
-    const isClassic = !lowPoly3D;
-    elBtnStyleClassic.classList.toggle('is-active', isClassic);
-    elBtnStyleClassic.setAttribute('aria-pressed', String(isClassic));
-  }
   if (elBtnPixelArt) {
     elBtnPixelArt.classList.toggle('is-active', pixelArt);
   }
   if (elChkPixelArt) {
     elChkPixelArt.checked = pixelArt;
   }
-  if (elBtnLowPoly3D) {
-    elBtnLowPoly3D.classList.toggle('is-active', lowPoly3D);
-    elBtnLowPoly3D.setAttribute('aria-pressed', String(lowPoly3D));
-  }
   if (elGalleryStyleGroup) {
     elGalleryStyleGroup.hidden = viewMode !== 'gallery';
-  }
-  if (elBtnGalClassic) {
-    elBtnGalClassic.classList.toggle('is-active', !lowPoly3D);
-    elBtnGalClassic.setAttribute('aria-pressed', String(!lowPoly3D));
-  }
-  if (elBtnGalLowPoly) {
-    elBtnGalLowPoly.classList.toggle('is-active', lowPoly3D);
-    elBtnGalLowPoly.setAttribute('aria-pressed', String(lowPoly3D));
   }
   if (elBtnGalPixel) elBtnGalPixel.classList.toggle('is-active', pixelArt);
   if (elChkGalPixel) elChkGalPixel.checked = pixelArt;
@@ -1017,7 +1010,7 @@ function setAlmanacTab(tab) {
 
 const FARMER_SPEC_BY_ID = new Map(ARTAZEN_FARMERS.map((f) => [f.id, f]));
 
-function buildFarmerAvatarSvg(assetId, isLowPoly = lowPoly3D) {
+function buildFarmerAvatarSvg(assetId) {
   const s = FARMER_SPEC_BY_ID.get(assetId) || ARTAZEN_FARMERS[0];
   const skin = s.skin || '#f0c49b';
   const hair = s.hair || '#4a2e1b';
@@ -1027,65 +1020,44 @@ function buildFarmerAvatarSvg(assetId, isLowPoly = lowPoly3D) {
   const shirt = s.shirt || '#ece2cc';
   const main = s.main || '#4a6442';
   const hasHat = s.hat && s.hat !== 'none';
-
-  if (isLowPoly) {
-    const hs = s.hairStyle || '';
-    const hatSvg = hasHat
-      ? `<polygon points="3.5,10 14,7.4 24.5,10 23.2,11.6 4.8,11.6" fill="${hat}" stroke="#202e24" stroke-width="1.05" stroke-linejoin="round"/>
-         <polygon points="8.6,10 10,4.8 18,4.8 19.4,10" fill="${hat}" stroke="#202e24" stroke-width="1.05" stroke-linejoin="round"/>
-         <rect x="8.9" y="8.1" width="10.2" height="1.7" fill="${hatAcc}" stroke="#202e24" stroke-width="0.7"/>`
-      : hs === 'high_bun_ribbon'
-      ? `<rect x="10.6" y="3.2" width="6.8" height="4.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
-         <rect x="10.2" y="6.2" width="7.6" height="1.6" fill="${hat}" stroke="#202e24" stroke-width="0.75"/>
-         <polygon points="7.6,11.4 8.2,7.2 19.8,7.2 20.4,11.4 14,10.2" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>`
-      : hs === 'curly_undercut'
-      ? `<rect x="8" y="5.6" width="12" height="5.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
-         <rect x="9.5" y="4.2" width="4.4" height="2.4" fill="${hairLight}" stroke="#202e24" stroke-width="0.8"/>
-         <rect x="14.2" y="4.5" width="4.2" height="2.2" fill="${hair}" stroke="#202e24" stroke-width="0.8"/>`
-      : hs === 'twin_braids'
-      ? `<polygon points="7.5,11.4 8.2,6.8 19.8,6.8 20.5,11.4 14,9.8" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>
-         <rect x="6.0" y="13.2" width="2.4" height="6.2" fill="${hairLight}" stroke="#202e24" stroke-width="0.9"/>
-         <rect x="19.6" y="13.2" width="2.4" height="6.2" fill="${hairLight}" stroke="#202e24" stroke-width="0.9"/>`
-      : `<polygon points="7.5,11.4 8.3,6.6 19.7,6.6 20.5,11.4 14,10.1" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>`;
-
-    return `<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
-      <rect x="0" y="0" width="28" height="28" fill="#ebf3e8"/>
-      <polygon points="0,0 16,0 0,14" fill="#f3f8f1"/>
-      <polygon points="28,28 14,28 28,15" fill="#dfeadd"/>
-      <rect x="5.2" y="19.8" width="17.6" height="8.2" fill="${shirt}" stroke="#202e24" stroke-width="1.15"/>
-      <rect x="9.2" y="20.4" width="9.6" height="7.6" fill="${main}" stroke="#202e24" stroke-width="1.05"/>
-      <rect x="9.5" y="19.6" width="2.1" height="2.4" fill="${main}" stroke="#202e24" stroke-width="0.8"/>
-      <rect x="16.4" y="19.6" width="2.1" height="2.4" fill="${main}" stroke="#202e24" stroke-width="0.8"/>
-      <rect x="7.4" y="9.2" width="13.2" height="10.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
-      <rect x="8.6" y="9.4" width="10.8" height="10.2" fill="${skin}" stroke="#202e24" stroke-width="1.15"/>
-      <polygon points="17.4,9.4 19.4,9.4 19.4,19.6 17.4,19.6" fill="rgba(32,20,12,0.12)"/>
-      <rect x="10.4" y="13.0" width="2.1" height="2.5" fill="#1f1410"/>
-      <rect x="15.5" y="13.0" width="2.1" height="2.5" fill="#1f1410"/>
-      <rect x="10.7" y="13.3" width="0.85" height="0.85" fill="#f8f4ec"/>
-      <rect x="15.8" y="13.3" width="0.85" height="0.85" fill="#f8f4ec"/>
-      <rect x="9.3" y="15.8" width="1.9" height="1.3" fill="#e27664"/>
-      <rect x="16.8" y="15.8" width="1.9" height="1.3" fill="#e27664"/>
-      <rect x="13.4" y="15.2" width="1.2" height="1.2" fill="rgba(90,48,26,0.35)"/>
-      ${hatSvg}
-    </svg>`;
-  }
+  const hs = s.hairStyle || '';
+  const hatSvg = hasHat
+    ? `<polygon points="3.5,10 14,7.4 24.5,10 23.2,11.6 4.8,11.6" fill="${hat}" stroke="#202e24" stroke-width="1.05" stroke-linejoin="round"/>
+       <polygon points="8.6,10 10,4.8 18,4.8 19.4,10" fill="${hat}" stroke="#202e24" stroke-width="1.05" stroke-linejoin="round"/>
+       <rect x="8.9" y="8.1" width="10.2" height="1.7" fill="${hatAcc}" stroke="#202e24" stroke-width="0.7"/>`
+    : hs === 'high_bun_ribbon'
+    ? `<rect x="10.6" y="3.2" width="6.8" height="4.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
+       <rect x="10.2" y="6.2" width="7.6" height="1.6" fill="${hat}" stroke="#202e24" stroke-width="0.75"/>
+       <polygon points="7.6,11.4 8.2,7.2 19.8,7.2 20.4,11.4 14,10.2" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>`
+    : hs === 'curly_undercut'
+    ? `<rect x="8" y="5.6" width="12" height="5.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
+       <rect x="9.5" y="4.2" width="4.4" height="2.4" fill="${hairLight}" stroke="#202e24" stroke-width="0.8"/>
+       <rect x="14.2" y="4.5" width="4.2" height="2.2" fill="${hair}" stroke="#202e24" stroke-width="0.8"/>`
+    : hs === 'twin_braids'
+    ? `<polygon points="7.5,11.4 8.2,6.8 19.8,6.8 20.5,11.4 14,9.8" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>
+       <rect x="6.0" y="13.2" width="2.4" height="6.2" fill="${hairLight}" stroke="#202e24" stroke-width="0.9"/>
+       <rect x="19.6" y="13.2" width="2.4" height="6.2" fill="${hairLight}" stroke="#202e24" stroke-width="0.9"/>`
+    : `<polygon points="7.5,11.4 8.3,6.6 19.7,6.6 20.5,11.4 14,10.1" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>`;
 
   return `<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
-    <rect x="0" y="0" width="28" height="28" fill="#eef5ec"/>
-    <path d="M5 28 C5 21 9 19 14 19 C19 19 23 21 23 28 Z" fill="${shirt}" stroke="#223026" stroke-width="1.2"/>
-    <rect x="9" y="20.5" width="10" height="7.5" rx="1.5" fill="${main}" stroke="#223026" stroke-width="1.1"/>
-    <circle cx="14" cy="13.5" r="6.4" fill="${hair}"/>
-    <circle cx="14" cy="14" r="5.3" fill="${skin}" stroke="#223026" stroke-width="1.15"/>
-    <circle cx="12.1" cy="14" r="0.85" fill="#1f1612"/>
-    <circle cx="15.9" cy="14" r="0.85" fill="#1f1612"/>
-    <path d="M12.6 16.4 Q14 17.5 15.4 16.4" fill="none" stroke="#854836" stroke-width="1" stroke-linecap="round"/>
-    ${
-      hasHat
-        ? `<ellipse cx="14" cy="9.2" rx="8.6" ry="2.4" fill="${hat}" stroke="#223026" stroke-width="1.1"/>
-           <path d="M9.5 9.2 C9.5 5.6 11.4 4.8 14 4.8 C16.6 4.8 18.5 5.6 18.5 9.2 Z" fill="${hat}" stroke="#223026" stroke-width="1.1"/>
-           <rect x="9.6" y="7.5" width="8.8" height="1.5" fill="${hatAcc}"/>`
-        : `<path d="M8.4 12.2 C8.8 7.6 11.4 6.5 14 6.5 C16.6 6.5 19.2 7.6 19.6 12.2 C17.5 10.6 15.8 10.4 14 10.8 C12.2 10.4 10.5 10.6 8.4 12.2 Z" fill="${hair}" stroke="#223026" stroke-width="1"/>`
-    }
+    <rect x="0" y="0" width="28" height="28" fill="#ebf3e8"/>
+    <polygon points="0,0 16,0 0,14" fill="#f3f8f1"/>
+    <polygon points="28,28 14,28 28,15" fill="#dfeadd"/>
+    <rect x="5.2" y="19.8" width="17.6" height="8.2" fill="${shirt}" stroke="#202e24" stroke-width="1.15"/>
+    <rect x="9.2" y="20.4" width="9.6" height="7.6" fill="${main}" stroke="#202e24" stroke-width="1.05"/>
+    <rect x="9.5" y="19.6" width="2.1" height="2.4" fill="${main}" stroke="#202e24" stroke-width="0.8"/>
+    <rect x="16.4" y="19.6" width="2.1" height="2.4" fill="${main}" stroke="#202e24" stroke-width="0.8"/>
+    <rect x="7.4" y="9.2" width="13.2" height="10.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
+    <rect x="8.6" y="9.4" width="10.8" height="10.2" fill="${skin}" stroke="#202e24" stroke-width="1.15"/>
+    <polygon points="17.4,9.4 19.4,9.4 19.4,19.6 17.4,19.6" fill="rgba(32,20,12,0.12)"/>
+    <rect x="10.4" y="13.0" width="2.1" height="2.5" fill="#1f1410"/>
+    <rect x="15.5" y="13.0" width="2.1" height="2.5" fill="#1f1410"/>
+    <rect x="10.7" y="13.3" width="0.85" height="0.85" fill="#f8f4ec"/>
+    <rect x="15.8" y="13.3" width="0.85" height="0.85" fill="#f8f4ec"/>
+    <rect x="9.3" y="15.8" width="1.9" height="1.3" fill="#e27664"/>
+    <rect x="16.8" y="15.8" width="1.9" height="1.3" fill="#e27664"/>
+    <rect x="13.4" y="15.2" width="1.2" height="1.2" fill="rgba(90,48,26,0.35)"/>
+    ${hatSvg}
   </svg>`;
 }
 
@@ -1679,7 +1651,7 @@ function renderAlmanacHeader() {
   renderAlmanacEventsBar();
 }
 
-function applyAlmanacMomentToScene({ syncUrl = true } = {}) {
+function applyAlmanacMomentToScene({ syncUrl = true, animateLighting = true } = {}) {
   if (!currentAlmanac) return;
   const idx = Math.max(0, Math.min(364, Math.round(almanacState.dayOfYear) - 1));
   const dayInfo = currentAlmanac.days[idx];
@@ -1687,7 +1659,7 @@ function applyAlmanacMomentToScene({ syncUrl = true } = {}) {
   const temp = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
   season = dayInfo.season;
   weather = evaluateWeatherAtHour(dayInfo, almanacState.hour);
-  lighting = nextLight;
+  transitionLightingTo(nextLight, { animate: animateLighting });
   activePhenology = {
     blossomActive: dayInfo.blossomActive,
     snowOnRoofs: dayInfo.snowOnRoofs,
@@ -1815,7 +1787,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
     almanacState.liveNow = true;
   }
   if (almanacState.driven) {
-    applyAlmanacMomentToScene({ syncUrl: true });
+    applyAlmanacMomentToScene({ syncUrl: true, animateLighting: false });
     requestAnimationFrame(() => {
       if (almanacGrid && almanacState.open) {
         almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
@@ -1844,7 +1816,7 @@ function findRepresentativeDayForSeason(almanac, targetSeason) {
 }
 
 function setLighting(mode) {
-  lighting = mode;
+  transitionLightingTo(mode, { animate: true });
   almanacState.driven = false;
   almanacState.liveNow = false;
   almanacState.playing = false;
@@ -1896,21 +1868,6 @@ function setPixelArt(enabled) {
   pixelArt = !!enabled;
   wbState.pixelArt = pixelArt;
   updateUI();
-  syncHash();
-  if (viewMode === 'gallery') {
-    renderGalleryView();
-  } else {
-    drawIllustratedFrame();
-    drawWorkbenchFrame();
-  }
-}
-
-function setLowPoly3D(enabled) {
-  lowPoly3D = !!enabled;
-  wbState.lowPoly3D = lowPoly3D;
-  if (lowPoly3D) floraTrial = null;
-  updateUI();
-  renderAlmanacRolloverAndWallet();
   syncHash();
   if (viewMode === 'gallery') {
     renderGalleryView();
@@ -2136,8 +2093,11 @@ function drawIllustratedFrame() {
   const crewProfile = getCurrentCrewProfile();
   const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
   const tempNow = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
+  const { lightingFrom, lightingBlend } = getLightingFadeState();
   renderIllustratedView(canvasIllustrated, currentParcel, {
     lighting,
+    lightingFrom,
+    lightingBlend,
     season,
     weather,
     tempC: tempNow?.tempC,
@@ -2276,12 +2236,6 @@ if (elBtnPinFarm) {
 elBtnDay.addEventListener('click', () => setLighting('day'));
 elBtnGolden.addEventListener('click', () => setLighting('golden'));
 elBtnMoonlit.addEventListener('click', () => setLighting('moonlit'));
-if (elBtnStyleClassic) {
-  elBtnStyleClassic.addEventListener('click', () => setLowPoly3D(false));
-}
-if (elBtnLowPoly3D) {
-  elBtnLowPoly3D.addEventListener('click', () => setLowPoly3D(true));
-}
 if (elBtnPixelArt) {
   if (elChkPixelArt) {
     elChkPixelArt.addEventListener('change', () => setPixelArt(elChkPixelArt.checked));
@@ -2337,7 +2291,7 @@ function previewIceSkating(toggle = true) {
     setAlmanacMoment(dayNum, 13.5, { openDrawer: false, syncUrl: true, isLiveNow: false });
   } else {
     season = 'winter';
-    lighting = 'day';
+    transitionLightingTo('day', { animate: true });
     weather = 'clear';
     updateUI();
     drawIllustratedFrame();
@@ -2426,7 +2380,7 @@ function previewPondFishing(toggle = true) {
     setAlmanacMoment(dayNum, 15.0, { openDrawer: false, syncUrl: true, isLiveNow: false });
   } else {
     season = 'summer';
-    lighting = 'day';
+    transitionLightingTo('day', { animate: true });
     weather = 'clear';
     updateUI();
     drawIllustratedFrame();
@@ -2653,12 +2607,6 @@ if (elBtnMoreGallery) {
     closeExportMenu();
     setViewMode('gallery');
   });
-}
-if (elBtnGalClassic) {
-  elBtnGalClassic.addEventListener('click', () => setLowPoly3D(false));
-}
-if (elBtnGalLowPoly) {
-  elBtnGalLowPoly.addEventListener('click', () => setLowPoly3D(true));
 }
 if (elChkGalPixel) {
   elChkGalPixel.addEventListener('change', () => setPixelArt(elChkGalPixel.checked));
@@ -2906,12 +2854,6 @@ canvasWorkbench.addEventListener('dblclick', () => {
 if (elWbBtnPixel) {
   elWbBtnPixel.addEventListener('click', () => {
     setPixelArt(!pixelArt);
-  });
-}
-
-if (elWbBtnLowPoly) {
-  elWbBtnLowPoly.addEventListener('click', () => {
-    setLowPoly3D(!lowPoly3D);
   });
 }
 

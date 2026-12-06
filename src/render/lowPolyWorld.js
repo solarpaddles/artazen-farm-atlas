@@ -466,24 +466,32 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
   const mixCol = (a, b, f) =>
     `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
 
-  ctx.save();
-  ctx.lineJoin = 'round';
-  const facetStroke = night ? 'rgba(26, 40, 48, 0.34)' : 'rgba(68, 48, 30, 0.26)';
-  const edgeStroke = night ? 'rgba(22, 34, 42, 0.55)' : 'rgba(54, 34, 18, 0.48)';
+  const rawPaths = (parcel.paths || []).filter((p) => (p.samples || []).length >= 2);
+  if (rawPaths.length === 0) return;
 
-  // Pass 1: Angular low-poly triangulated roadbed strips (step=2 for crisp polygonal turns!)
-  for (const path of parcel.paths || []) {
-    const raw = path.samples || [];
-    if (raw.length < 2) continue;
+  // Point-to-segment distance helper in world coordinates (meters)
+  const ptSegDist = (px, py, ax, ay, bx, by) => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 > 1e-6 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
+
+  // Precompute deterministic low-poly ribbon geometry for every path
+  const built = [];
+  for (const path of rawPaths) {
+    const raw = path.samples;
     const pRng = createRng(`${parcel.seed}:lp-path:${path.id}`);
     const samples = [];
     for (let i = 0; i < raw.length; i += 2) samples.push(raw[i]);
     if (samples[samples.length - 1] !== raw[raw.length - 1]) samples.push(raw[raw.length - 1]);
 
     const halfW = (path.width || 2.1) * 0.46;
-    const leftPts = [];
-    const rightPts = [];
-    const midPts = [];
+    const leftW = [];
+    const rightW = [];
+    const midW = [];
     for (let i = 0; i < samples.length; i++) {
       const prev = samples[Math.max(0, i - 1)];
       const next = samples[Math.min(samples.length - 1, i + 1)];
@@ -492,38 +500,155 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
       const len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len;
       const ny = dx / len;
-      const jL = halfW * (0.94 + pRng() * 0.16);
-      const jR = halfW * (0.94 + pRng() * 0.16);
-      leftPts.push(vp.projectGround([samples[i][0] + nx * jL, samples[i][1] + ny * jL]));
-      rightPts.push(vp.projectGround([samples[i][0] - nx * jR, samples[i][1] - ny * jR]));
-      midPts.push(vp.projectGround([samples[i][0] + nx * (pRng() - 0.5) * 0.22, samples[i][1] + ny * (pRng() - 0.5) * 0.22]));
+      const jL = halfW * (0.94 + pRng() * 0.14);
+      const jR = halfW * (0.94 + pRng() * 0.14);
+      leftW.push([samples[i][0] + nx * jL, samples[i][1] + ny * jL]);
+      rightW.push([samples[i][0] - nx * jR, samples[i][1] - ny * jR]);
+      midW.push([samples[i][0] + nx * (pRng() - 0.5) * 0.2, samples[i][1] + ny * (pRng() - 0.5) * 0.2]);
     }
+    built.push({
+      path,
+      pRng,
+      samples,
+      halfW,
+      leftW,
+      rightW,
+      midW,
+      leftPts: leftW.map((pt) => vp.projectGround(pt)),
+      rightPts: rightW.map((pt) => vp.projectGround(pt)),
+      midPts: midW.map((pt) => vp.projectGround(pt)),
+      centerPts: samples.map((pt) => vp.projectGround(pt)),
+    });
+  }
 
-    // Outer chiseled earth shoulder rim
-    ctx.fillStyle = pathPal.edge;
-    ctx.strokeStyle = edgeStroke;
-    ctx.lineWidth = Math.max(0.8, Math.min(1.6, vp.scale * 0.04));
+  // Detect true path-to-path T-junctions & crossings so intersections merge smoothly without overlapping end-caps!
+  const junctions = [];
+  const addJunction = (wx, wy, rad) => {
+    for (const j of junctions) {
+      if (Math.hypot(j.x - wx, j.y - wy) < 1.8) {
+        j.x = (j.x + wx) * 0.5;
+        j.y = (j.y + wy) * 0.5;
+        j.r = Math.max(j.r, rad);
+        return;
+      }
+    }
+    junctions.push({ x: wx, y: wy, r: rad });
+  };
+
+  for (let a = 0; a < built.length; a++) {
+    const pa = built[a];
+    for (let b = 0; b < built.length; b++) {
+      if (a === b) continue;
+      const pb = built[b];
+      // Check if either endpoint of path A terminates on or near path B (T-junction)
+      for (const endIdx of [0, pa.samples.length - 1]) {
+        const ep = pa.samples[endIdx];
+        for (let k = 0; k < pb.samples.length - 1; k++) {
+          const d = ptSegDist(ep[0], ep[1], pb.samples[k][0], pb.samples[k][1], pb.samples[k + 1][0], pb.samples[k + 1][1]);
+          if (d <= Math.max(pa.halfW, pb.halfW) * 1.45) {
+            addJunction(ep[0], ep[1], Math.max(pa.halfW, pb.halfW) * 1.08);
+            break;
+          }
+        }
+      }
+      // Check mid-path crossings (X-crossings) once per pair (a < b)
+      if (a < b) {
+        for (let i = 1; i < pa.samples.length - 1; i++) {
+          const sp = pa.samples[i];
+          for (let k = 0; k < pb.samples.length - 1; k++) {
+            const d = ptSegDist(sp[0], sp[1], pb.samples[k][0], pb.samples[k][1], pb.samples[k + 1][0], pb.samples[k + 1][1]);
+            if (d <= (pa.halfW + pb.halfW) * 0.72) {
+              addJunction(sp[0], sp[1], Math.max(pa.halfW, pb.halfW) * 1.12);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Helper to project a neat rounded low-poly octagon in world space around a junction/endcap
+  const makeOctagon = (wx, wy, rad) => {
+    const pts = [];
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2 + 0.2;
+      pts.push(vp.projectGround([wx + Math.cos(ang) * rad, wy + Math.sin(ang) * rad]));
+    }
+    return pts;
+  };
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const borderW = Math.max(0.95, Math.min(1.85, vp.scale * 0.044));
+  const facetStroke = night ? 'rgba(26, 40, 48, 0.24)' : 'rgba(68, 48, 30, 0.18)';
+  const edgeStroke = night ? 'rgba(22, 34, 42, 0.58)' : 'rgba(54, 34, 18, 0.50)';
+
+  const traceRibbon = (b) => {
     ctx.beginPath();
-    leftPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
-    for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i][0], rightPts[i][1]);
+    b.leftPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    for (let i = b.rightPts.length - 1; i >= 0; i--) ctx.lineTo(b.rightPts[i][0], b.rightPts[i][1]);
+    ctx.closePath();
+  };
+
+  // PASS 1: Unified Exterior Dark Border across ALL paths & junction hubs FIRST.
+  // Because Pass 2 fills all interiors on top, dark outlines ONLY survive on the true outer
+  // perimeter of the merged path network — ZERO overlapping border seams across intersections!
+  ctx.strokeStyle = edgeStroke;
+  ctx.fillStyle = edgeStroke;
+  ctx.lineWidth = borderW * 2.1;
+  for (const b of built) {
+    traceRibbon(b);
+    ctx.stroke();
+  }
+  for (const j of junctions) {
+    const oct = makeOctagon(j.x, j.y, j.r);
+    ctx.beginPath();
+    oct.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  // PASS 2: Unified Seamless Earth Roadbed Fill (completely erases every interior junction seam!)
+  ctx.fillStyle = pathPal.base;
+  for (const b of built) {
+    traceRibbon(b);
+    ctx.fill();
+  }
+  for (const j of junctions) {
+    const oct = makeOctagon(j.x, j.y, j.r);
+    ctx.beginPath();
+    oct.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
     ctx.closePath();
     ctx.fill();
-    ctx.stroke();
+  }
 
-    // Crisp triangulated sunlit/shaded gravel facets along the lane!
-    ctx.lineWidth = Math.max(0.45, Math.min(0.95, vp.scale * 0.025));
-    for (let i = 0; i < samples.length - 1; i++) {
-      const aL = leftPts[i], bL = leftPts[i + 1];
-      const aM = midPts[i], bM = midPts[i + 1];
-      const aR = rightPts[i], bR = rightPts[i + 1];
+  // PASS 3: Soft Faceted Low-Poly Gravel Triangulation + Unified Radial Crossroads Hubs!
+  // Clip facets strictly inside the merged union silhouette and skip overlapping end triangles
+  // inside junction hubs so T-junctions & crossings blend cleanly without square cut lines.
+  const inAnyJunction = (wx, wy, pad = 0.85) =>
+    junctions.some((j) => Math.hypot(wx - j.x, wy - j.y) < j.r * pad);
+
+  ctx.lineWidth = Math.max(0.45, Math.min(0.9, vp.scale * 0.022));
+  for (const b of built) {
+    for (let i = 0; i < b.samples.length - 1; i++) {
+      const aL = b.leftPts[i], bL = b.leftPts[i + 1];
+      const aM = b.midPts[i], bM = b.midPts[i + 1];
+      const aR = b.rightPts[i], bR = b.rightPts[i + 1];
+      const wL0 = b.leftW[i], wL1 = b.leftW[i + 1];
+      const wM0 = b.midW[i], wM1 = b.midW[i + 1];
+      const wR0 = b.rightW[i], wR1 = b.rightW[i + 1];
       const tris = [
-        [aL, bL, aM, 0.28 + (i % 2) * 0.18],
-        [bL, bM, aM, 0.62 - (i % 2) * 0.16],
-        [aM, bM, aR, 0.72 - (i % 2) * 0.2],
-        [bM, bR, aR, 0.18 + (i % 2) * 0.16],
+        [aL, bL, aM, wL0, wL1, wM0, 0.34 + (i % 2) * 0.14],
+        [bL, bM, aM, wL1, wM1, wM0, 0.60 - (i % 2) * 0.14],
+        [aM, bM, aR, wM0, wM1, wR0, 0.68 - (i % 2) * 0.16],
+        [bM, bR, aR, wM1, wR1, wR0, 0.28 + (i % 2) * 0.14],
       ];
-      for (const [p0, p1, p2, tone] of tris) {
-        ctx.fillStyle = tone > 0.5 ? mixCol(baseRgb, lightRgb, (tone - 0.5) * 1.4) : mixCol(edgeRgb, baseRgb, tone * 2);
+      for (const [p0, p1, p2, w0, w1, w2, tone] of tris) {
+        const cx = (w0[0] + w1[0] + w2[0]) / 3;
+        const cy = (w0[1] + w1[1] + w2[1]) / 3;
+        if (inAnyJunction(cx, cy, 0.92)) continue;
+        ctx.fillStyle = tone > 0.5 ? mixCol(baseRgb, lightRgb, (tone - 0.5) * 1.2) : mixCol(edgeRgb, baseRgb, tone * 1.85);
         ctx.strokeStyle = facetStroke;
         ctx.beginPath();
         ctx.moveTo(p0[0], p0[1]);
@@ -534,9 +659,33 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
         ctx.stroke();
       }
     }
+  }
 
-    // Pass 2: Raised 3D beveled flat-shaded flagstone slabs!
-    const bevelH = Math.max(1.6, vp.scale * 0.09);
+  // Faceted octagonal low-poly crossroads hubs seamlessly stitching every junction!
+  for (const j of junctions) {
+    const oct = makeOctagon(j.x, j.y, j.r * 0.96);
+    const center = vp.projectGround([j.x, j.y]);
+    for (let k = 0; k < 8; k++) {
+      const p0 = oct[k];
+      const p1 = oct[(k + 1) % 8];
+      const tone = 0.42 + ((k % 3) * 0.11);
+      ctx.fillStyle = tone > 0.5 ? mixCol(baseRgb, lightRgb, (tone - 0.5) * 1.1) : mixCol(edgeRgb, baseRgb, tone * 1.85);
+      ctx.strokeStyle = facetStroke;
+      ctx.beginPath();
+      ctx.moveTo(center[0], center[1]);
+      ctx.lineTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // PASS 4: De-duplicated Raised 3D Beveled Flagstone Slabs cleanly on top of ALL merged paths!
+  const bevelH = Math.max(1.6, vp.scale * 0.09);
+  const placedStoneCenters = [];
+  for (const b of built) {
+    const { samples, halfW, pRng } = b;
     for (let i = 1; i < samples.length - 1; i++) {
       const prev = samples[i - 1];
       const next = samples[i + 1];
@@ -550,8 +699,12 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
       const cy = samples[i][1] + ny * lat;
       const sw = halfW * pRng.range(0.32, 0.48);
       const sd = halfW * pRng.range(0.24, 0.36);
+      const brightTop = pRng.chance(0.48);
 
-      // Angular hexagonal low-poly stone polygon
+      // Skip overlapping/piled-up stones right on top of another path's stone at crossings!
+      if (placedStoneCenters.some((sc) => Math.hypot(sc[0] - cx, sc[1] - cy) < 1.05)) continue;
+      placedStoneCenters.push([cx, cy]);
+
       const poly = [
         [cx - ux * sw - nx * sd * 0.7, cy - uy * sw - ny * sd * 0.7],
         [cx + ux * sw * 0.85 - nx * sd, cy + uy * sw * 0.85 - ny * sd],
@@ -571,7 +724,7 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
       ctx.stroke();
 
       // Bright sunlit flat top stone slab!
-      ctx.fillStyle = pRng.chance(0.48) ? mixCol(stoneRgb, lightRgb, 0.55) : mixCol(baseRgb, stoneRgb, 0.65);
+      ctx.fillStyle = brightTop ? mixCol(stoneRgb, lightRgb, 0.55) : mixCol(baseRgb, stoneRgb, 0.65);
       ctx.beginPath();
       poly.forEach((p, k) => (k === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
       ctx.closePath();

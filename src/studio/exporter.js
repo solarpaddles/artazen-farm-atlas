@@ -1,4 +1,4 @@
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=92';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=93';
 import { renderOverheadPlan } from '../render/planRenderer.js?v=2';
 import { renderAssetWorkbench } from './workbench.js?v=70';
 import { extractParcelTraits } from './traits.js?v=35';
@@ -37,7 +37,7 @@ function slug(str) {
  */
 export async function exportClean4K(
   parcel,
-  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = false } = {}
+  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = true } = {}
 ) {
   const off = document.createElement('canvas');
   renderIllustratedView(off, parcel, {
@@ -65,7 +65,7 @@ export async function exportClean4K(
  */
 export async function exportCollectorPrint4K(
   parcel,
-  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = false } = {}
+  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = true } = {}
 ) {
   const W = 3840;
   const H = 2160;

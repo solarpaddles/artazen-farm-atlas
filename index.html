@@ -22,13 +22,8 @@
     <div class="controls">
       <button type="button" id="btn-back-to-farm" class="btn btn-accent-outline" hidden title="Return to the live farm artwork">← Back to Farm</button>
 
-      <div id="gallery-style-group" class="control-group style-group" role="group" aria-label="Gallery style and pixel filter">
-        <div class="segmented style-seg" role="group" aria-label="World style">
-          <button type="button" id="btn-gal-classic" class="seg is-active" aria-pressed="true">Classic</button>
-          <button type="button" id="btn-gal-lowpoly" class="seg" aria-pressed="false">Low-Poly</button>
-        </div>
-        <span class="style-sep" aria-hidden="true"></span>
-        <label id="btn-gal-pixel" class="pixel-check" for="chk-gal-pixel">
+      <div id="gallery-style-group" class="control-group style-group" role="group" aria-label="Pixel art filter">
+        <label id="btn-gal-pixel" class="pixel-check" for="chk-gal-pixel" title="Toggle 16-bit Pixel filter">
           <input type="checkbox" id="chk-gal-pixel" />
           <span>Pixel</span>
         </label>
@@ -309,16 +304,11 @@
           </div>
         </div>
 
-        <!-- PERSISTENT COMPACT COLLECTOR DOCK (Style, Pixel, Follow Farmer, More) -->
+        <!-- PERSISTENT COMPACT COLLECTOR DOCK (Pixel Toggle, More) -->
         <div class="alm-dock-bar">
           <div class="alm-dock-left">
-            <div class="style-group alm-dock-style" role="group" aria-label="World style and pixel filter">
-              <div class="segmented style-seg" role="group" aria-label="World style">
-                <button type="button" id="btn-style-classic" class="seg is-active" aria-pressed="true" title="Hand-illustrated storybook style">Classic</button>
-                <button type="button" id="btn-lowpoly-3d" class="seg" aria-pressed="false" title="Low-Poly 3D diorama style">Low-Poly</button>
-              </div>
-              <span class="style-sep" aria-hidden="true"></span>
-              <label id="btn-pixel-art" class="pixel-check" for="chk-pixel-art" title="Apply crisp 16-bit Pixel filter on top of Classic or Low-Poly">
+            <div class="style-group alm-dock-style" role="group" aria-label="Pixel art filter">
+              <label id="btn-pixel-art" class="pixel-check" for="chk-pixel-art" title="Apply crisp 16-bit Pixel filter on top of Low-Poly 3D">
                 <input type="checkbox" id="chk-pixel-art" />
                 <span>Pixel</span>
               </label>
@@ -413,7 +403,6 @@
 
           <div class="wb-toolgroup wb-toggles">
             <button type="button" id="wb-btn-pixel" class="btn btn-sm" aria-pressed="false" title="Preview this specimen in crisp 16-bit pixel art">Pixel Art</button>
-            <button type="button" id="wb-btn-lowpoly" class="btn btn-sm" aria-pressed="false" title="Preview this specimen in Low-Poly 3D Artazen Edged">Low-Poly 3D</button>
             <button type="button" id="wb-btn-grid" class="btn btn-sm is-active">Grid</button>
             <button type="button" id="wb-btn-guides" class="btn btn-sm is-active">Guides</button>
           </div>
@@ -429,6 +418,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=116"></script>
+  <script type="module" src="src/app.js?v=118"></script>
 </body>
 </html>

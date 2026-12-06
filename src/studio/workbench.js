@@ -51,7 +51,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=21';
+} from '../render/lowPolyWorld.js?v=23';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -348,7 +348,7 @@ export function renderAssetWorkbench(canvas, options = {}) {
     showGrid = true,
     showGuides = true,
     pixelArt = false,
-    lowPoly3D = false,
+    lowPoly3D = true,
     timeSec = 0,
     width: overrideW,
     height: overrideH,

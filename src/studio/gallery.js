@@ -11,7 +11,7 @@ import {
 import { getSavedYearRollNonce } from '../core/economy.js?v=9';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=41';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=92';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=93';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 
@@ -151,7 +151,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
   const elBtnNew = rootEl.querySelector('#btn-gallery-new');
 
   let activeFilter = 'all';
-  let styleState = { lowPoly3D: false, pixelArt: false };
+  let styleState = { lowPoly3D: true, pixelArt: false };
   let activeSeed = '';
   let renderSeq = 0;
   let rafId = 0;
@@ -326,13 +326,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
     if (elSub) {
       const distinctSeasons = new Set(snapshots.map((s) => s.season)).size;
       const distinctLights = new Set(snapshots.map((s) => s.lighting)).size;
-      const styleLabel = styleState.lowPoly3D
-        ? styleState.pixelArt
-          ? 'Low-Poly Pixel'
-          : 'Low-Poly 3D'
-        : styleState.pixelArt
-        ? 'Classic Pixel'
-        : 'Classic Illustrated';
+      const styleLabel = styleState.pixelArt ? 'Low-Poly Pixel' : 'Low-Poly 3D';
       elSub.textContent = `${snapshots.length} living parcels · ${distinctSeasons} seasons & ${distinctLights} skies active right now · ${styleLabel}`;
     }
 

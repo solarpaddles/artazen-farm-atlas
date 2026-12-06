@@ -9,10 +9,21 @@
 import { lerp } from '../core/geometry.js';
 
 /**
+ * Returns true when farmers should be tucked inside the farmhouse cottage sleeping
+ * (late evening 9:00 PM through pre-dawn 5:45 AM, or explicit Moonlit Dusk mode).
+ */
+export function isNightSleepHour(hour = null, lighting = 'day') {
+  if (typeof hour === 'number' && Number.isFinite(hour)) {
+    return hour >= 21.0 || hour < 5.75;
+  }
+  return lighting === 'moonlit';
+}
+
+/**
  * Evaluates a farmer's live world position, facing direction, walking stride,
  * and cozy tending state along their deterministic route.
  */
-export function evaluateFarmerState(farmer, timeSec = 0) {
+export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
   const pts = farmer.waypoints || [];
   if (pts.length === 0) {
     const p = farmer.home || [0, 0, 0];
@@ -47,7 +58,9 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
 
   // Build ping-pong timeline (forward leg -> dwell at destination -> return leg -> dwell at home)
   const walkSpeed = farmer.walkSpeed || 1.12; // leisurely storybook stroll (m/s)
-  const dwellHome = farmer.dwellHome ?? 3.4;
+  const baseDwellHome = farmer.dwellHome ?? 3.4;
+  const houseBreakMult = farmer.entersHouse ? (options.houseBreakMult ?? 1.0) : 1.0;
+  const dwellHome = Math.max(1.8, baseDwellHome * houseBreakMult);
   const dwellDest = farmer.dwellDest ?? 3.8;
 
   const segLens = [];
@@ -124,6 +137,8 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
           strideAmp: 0,
           speed: 0,
           state: 'indoors',
+          indoors: true,
+          indoorsReason: 'break',
           visible: false,
           opacity: 0,
           dwellProgress: t / dwellHome,
@@ -561,9 +576,44 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   if (farmers.length === 0) return [];
 
   const crewProfiles = options.crewProfiles || null;
+  const nightSleep = Boolean(options.nightSleep);
+  const cottagePos =
+    parcel.objects?.find((o) => o.id === 'cottage_main')?.position ||
+    farmers[0]?.home ||
+    [0, 0];
+
+  // Nighttime sleep: every farmer tucks cozily inside the farmhouse cottage until dawn!
+  if (nightSleep) {
+    return farmers.map((f) => ({
+      pos: [cottagePos[0], cottagePos[1], 0],
+      facing: f.facing || 1,
+      backView: false,
+      profileAmt: 0.5,
+      screenHeading: 0,
+      isBridge: false,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'sleeping',
+      indoors: true,
+      indoorsReason: 'sleep',
+      visible: false,
+      opacity: 0,
+      dwellProgress: 0.5,
+    }));
+  }
+
   const skatingActive = Boolean(options.skatingActive && parcel.pond);
   const fishingActive = Boolean(!skatingActive && options.fishingActive && findFishingSpot(parcel));
   const forceFishing = Boolean(options.forceFishing);
+
+  const getHouseBreakMult = (idx) => {
+    const p = crewProfiles?.[idx];
+    if (!p) return 1.0;
+    const share = p.effectiveBreakShare ?? p.breakShare ?? 0.5;
+    // Diligent (~0.25) -> 0.72× shorter indoor break; Laid-Back/Daydreamer (~0.85) -> 1.92× longer indoor tea break!
+    return Math.max(0.55, Math.min(2.2, 0.38 + share * 1.8));
+  };
 
   const skaterMap = new Map();
   if (skatingActive) {
@@ -616,8 +666,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   sim.lastTime = timeSec;
 
   // Evaluate current positions & short lookahead (~1.0s) along each farmer's route
-  const cur = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i]));
-  const ahead = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i] + 1.05));
+  const cur = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i], { houseBreakMult: getHouseBreakMult(i) }));
+  const ahead = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i] + 1.05, { houseBreakMult: getHouseBreakMult(i) }));
 
   const nextYielding = farmers.map(() => false);
   const greetTarget = farmers.map(() => null);
@@ -671,7 +721,32 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       });
       if (fState) return fState;
     }
-    const st = evaluateFarmerState(f, sim.localTimes[i]);
+    const st = evaluateFarmerState(f, sim.localTimes[i], { houseBreakMult: getHouseBreakMult(i) });
+
+    // Personality-driven daytime house rest breaks for outdoor/stand farmers too!
+    // (Skip when carrying goods to the Farm Stand so deliveries are never interrupted mid-walk.)
+    if (!f.entersHouse && !st.carryingGood && st.workPhase !== 'stocking' && crewProfiles?.[i]) {
+      const share = crewProfiles[i].effectiveBreakShare ?? crewProfiles[i].breakShare ?? 0.45;
+      const breakCycle = 48.0;
+      const breakFrac = Math.max(0.08, Math.min(0.36, share * 0.40));
+      const p = (((timeSec + (f.phase || 0) * breakCycle + i * 15.7) % breakCycle) + breakCycle) % breakCycle / breakCycle;
+      if (p < breakFrac) {
+        return {
+          ...st,
+          pos: [cottagePos[0], cottagePos[1], 0],
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'indoors',
+          indoors: true,
+          indoorsReason: 'break',
+          visible: false,
+          opacity: 0,
+          dwellProgress: p / breakFrac,
+        };
+      }
+    }
+
     if (nextYielding[i]) {
       // Face politely toward the passing farmer!
       let facing = st.facing;

@@ -10,7 +10,7 @@ import {
 } from '../core/almanac.js?v=27';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=37';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=80';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=82';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 
@@ -388,6 +388,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
           weather: snap.weather,
           phenology: snap.phenology,
           activeEvent: snap.activeEvent,
+          hour: snap.hour,
           timeSec,
           zoom: 1,
           panU: 0,

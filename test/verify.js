@@ -8,6 +8,7 @@ import {
   findFishingSpot,
   isFishingBreakActive,
   isIceSkatingActive,
+  isNightSleepHour,
 } from '../src/render/farmers.js';
 import { pointInConvexPoly } from '../src/core/geometry.js';
 import {
@@ -627,9 +628,13 @@ function runChecks() {
   });
   assert.ok(boomMods.combinedMult > mishapMods.combinedMult * 1.6, 'Golden Honey Boom on clear day must significantly out-earn Crow Raid in rain');
   const startEarned = runtime.liveEarned;
+  // Stand starts strictly EMPTY and MUST NOT earn money before a farmer drops goods off!
+  const emptySale = runtime.recordSale({ timeSec: 0.5, hour: 13.5, standPos: pondParcel.farmstand.position, modifiers: boomMods });
+  assert.equal(emptySale, null, 'Farm Stand must NOT earn money before a farmer drops goods off');
+  assert.equal(runtime.liveEarned, startEarned, 'Wallet balance must stay $0 while stand is empty');
   runtime.recordDelivery({ farmerName: 'Bea', good: runtime.goods[1], qty: 2, timeSec: 1.0, hour: 13.5, standPos: pondParcel.farmstand.position });
   const sale = runtime.recordSale({ timeSec: 2.0, hour: 13.5, standPos: pondParcel.farmstand.position, modifiers: boomMods, preferGoodId: 'wildflower_honey' });
-  assert.ok(sale && sale.revenue > 0 && runtime.liveEarned > startEarned, 'Farm Stand sales must earn money into the Farm Wallet');
+  assert.ok(sale && sale.revenue > 0 && runtime.liveEarned > startEarned, 'Farm Stand sales must earn money once a farmer drops goods off');
   assert.ok(runtime.log.length >= 2, 'Farm Stand deliveries & sales must log to the Wallet ledger');
 
   // Verify strict 1-hour New Year's Rollover Window (Jan 1, 12:00–12:59 AM ONLY!) & year-seeded event regeneration
@@ -737,6 +742,36 @@ function runChecks() {
   );
   console.log(
     `✓ Check 14: Personalities, Daily Moods & Summer Pond Fishing (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${minHarvest.toFixed(2)}×–${maxHarvest.toFixed(2)}× harvest range, ${fishingSpotFarms}/11 fishable farms, caught ${caught.fish.name} +$${caught.amount})`
+  );
+
+  // Check 15: Nighttime Cottage Sleep & Personality-Driven Daytime House Breaks
+  assert.equal(isNightSleepHour(22.5, 'moonlit'), true, '10:30 PM must be nighttime sleep hour');
+  assert.equal(isNightSleepHour(3.0, 'moonlit'), true, '3:00 AM must be nighttime sleep hour');
+  assert.equal(isNightSleepHour(13.5, 'day'), false, '1:30 PM must be daytime awake hour');
+  const sleepStates = evaluateParcelFarmers(pondParcel, 10.0, { nightSleep: true });
+  assert.equal(sleepStates.length, pondParcel.farmers.length);
+  for (const st of sleepStates) {
+    assert.equal(st.state, 'sleeping', 'All farmers must sleep inside cottage at night');
+    assert.equal(st.indoors, true, 'Sleeping farmers must be marked indoors');
+    assert.equal(st.visible, false, 'Sleeping farmers must be inside the cottage, not walking outside');
+  }
+  // Verify higher break-tendency personalities spend more daytime frames resting inside the house!
+  const diligentCrew = pondParcel.farmers.map(() => ({ effectiveBreakShare: 0.22 }));
+  const laidBackCrew = pondParcel.farmers.map(() => ({ effectiveBreakShare: 0.85 }));
+  let diligentIndoors = 0;
+  let laidBackIndoors = 0;
+  for (let t = 0; t < 160; t += 0.5) {
+    const dSts = evaluateParcelFarmers(pondParcel, t, { crewProfiles: diligentCrew });
+    const lSts = evaluateParcelFarmers(pondParcel, t, { crewProfiles: laidBackCrew });
+    diligentIndoors += dSts.filter((s) => s.state === 'indoors').length;
+    laidBackIndoors += lSts.filter((s) => s.state === 'indoors').length;
+  }
+  assert.ok(
+    laidBackIndoors > diligentIndoors * 1.4,
+    `Laid-Back personalities must take significantly longer house breaks than Diligent ones (${laidBackIndoors} vs ${diligentIndoors} indoor samples)`
+  );
+  console.log(
+    `✓ Check 15: Nighttime Sleep & Personality House Breaks (${sleepStates.length}/${sleepStates.length} sleeping at night, Laid-Back ${laidBackIndoors} vs Diligent ${diligentIndoors} indoor break frames)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

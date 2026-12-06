@@ -523,7 +523,7 @@ function safeStorage() {
 }
 
 const ROLL_STORAGE_KEY = 'artazen_almanac_rolls_v1';
-const WALLET_STORAGE_KEY = 'artazen_farm_wallet_v1';
+const WALLET_STORAGE_KEY = 'artazen_farm_wallet_v2';
 
 export function getSavedYearRollNonce(seed, year) {
   const ls = safeStorage();
@@ -553,19 +553,23 @@ export function incrementYearRollNonce(seed, year) {
 
 export function loadLiveWalletBonus(seed, year) {
   const ls = safeStorage();
-  if (!ls) return { liveEarned: 0, soldCount: 0, stockedCount: 0, log: [] };
+  const empty = { liveEarned: 0, soldCount: 0, stockedCount: 0, deliveredCount: 0, fishCount: 0, stock: null, log: [] };
+  if (!ls) return empty;
   try {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
     const rec = raw[`${seed}:${year}`];
-    if (!rec) return { liveEarned: 0, soldCount: 0, stockedCount: 0, log: [] };
+    if (!rec) return empty;
     return {
       liveEarned: Number(rec.liveEarned || 0),
       soldCount: Number(rec.soldCount || 0),
       stockedCount: Number(rec.stockedCount || 0),
+      deliveredCount: Number(rec.deliveredCount || 0),
+      fishCount: Number(rec.fishCount || 0),
+      stock: rec.stock && typeof rec.stock === 'object' ? rec.stock : null,
       log: Array.isArray(rec.log) ? rec.log.slice(0, 10) : [],
     };
   } catch {
-    return { liveEarned: 0, soldCount: 0, stockedCount: 0, log: [] };
+    return empty;
   }
 }
 
@@ -578,6 +582,9 @@ export function saveLiveWalletBonus(seed, year, data) {
       liveEarned: Math.round(data.liveEarned || 0),
       soldCount: Math.round(data.soldCount || 0),
       stockedCount: Math.round(data.stockedCount || 0),
+      deliveredCount: Math.round(data.deliveredCount || 0),
+      fishCount: Math.round(data.fishCount || 0),
+      stock: data.stock ? { ...data.stock } : {},
       log: (data.log || []).slice(0, 10),
     };
     ls.setItem(WALLET_STORAGE_KEY, JSON.stringify(raw));
@@ -590,16 +597,18 @@ export function saveLiveWalletBonus(seed, year, data) {
  * Live Farm Stand & Wallet Runtime Controller (one per loaded farm + year).
  * Tracks real-time farmer stocking deliveries, stand inventory counts, customer sales,
  * world-space floating coin/goods popups, and recent ledger entries!
+ *
+ * The Roadside Farm Stand starts EMPTY (0 stock) and ONLY sells & earns money
+ * from goods that farmers actually carry over and drop off!
  */
 export function createFarmEconomyRuntime(parcel, year) {
   const goods = getFarmGoodsCatalog(parcel);
   const saved = loadLiveWalletBonus(parcel.seed, year);
-  const initRng = createRng(`${parcel.seed}:stand-init:${year}`);
 
-  // Start each stand pleasantly stocked with a few baskets/jars so it always feels alive
+  // Start shelves strictly at 0 unless restored from real prior farmer deliveries!
   const stock = {};
   for (const g of goods) {
-    stock[g.id] = initRng.int(2, 5);
+    stock[g.id] = saved.stock && saved.deliveredCount > 0 ? Math.max(0, Number(saved.stock[g.id] || 0)) : 0;
   }
 
   return {
@@ -610,7 +619,8 @@ export function createFarmEconomyRuntime(parcel, year) {
     liveEarned: saved.liveEarned,
     soldCount: saved.soldCount,
     stockedCount: saved.stockedCount,
-    fishCount: 0,
+    deliveredCount: saved.deliveredCount,
+    fishCount: saved.fishCount,
     log: [...saved.log],
     popups: [], // { text, color, kind: 'stock'|'sale', bornAt, worldPos, offsetY }
     lastSaleSec: -10,
@@ -630,6 +640,7 @@ export function createFarmEconomyRuntime(parcel, year) {
       const maxCap = 12;
       this.stock[g.id] = Math.min(maxCap, (this.stock[g.id] || 0) + qty);
       this.stockedCount += qty;
+      this.deliveredCount += qty;
       this.popups.push({
         text: `+${qty} ${g.icon} ${g.shortName}`,
         color: '#2e6b3f',
@@ -678,7 +689,8 @@ export function createFarmEconomyRuntime(parcel, year) {
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {
-      // Pick an in-stock good (prefer highest stock or specified good)
+      // Strictly ONLY sell goods that farmers have actually dropped off at the Farm Stand!
+      if (this.deliveredCount <= 0) return null;
       const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
       if (!stocked.length) return null;
       let picked = preferGoodId ? stocked.find((g) => g.id === preferGoodId) : null;

@@ -2283,3 +2283,179 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : [sx, sy - scale * 0.42];
   return { flame: flameScreen, lanternPower: night ? flamePower : 0 };
 }
+
+/**
+ * Faceted 3D Low-Poly Hot Air Balloon (Artazen Edged) with 10 rotating patchwork gores,
+ * golden equatorial band, flickering burner flame, angled suspension struts & wicker gondola!
+ */
+export function drawLowPolyHotAirBalloon(ctx, bx, by, scale, pal, timeSec = 0, lighting = 'day') {
+  const u = Math.max(0.85, scale / 14.0);
+  const faces = [];
+  const spin = timeSec * 0.24;
+  const tilt = Math.sin(timeSec * 0.85) * 0.055;
+  const root = matMul(matRZ(tilt), matRY(spin));
+
+  // Latitudinal rings forming an iconic faceted teardrop hot-air balloon (y grows upward)
+  const rings = [
+    { y: 12, r: 6.0 },  // throat rim
+    { y: 20, r: 12.2 }, // lower skirt
+    { y: 30, r: 18.4 }, // lower belly
+    { y: 38, r: 19.6 }, // equatorial band bottom
+    { y: 44, r: 18.6 }, // equatorial band top
+    { y: 53, r: 13.4 }, // upper dome
+    { y: 59, r: 5.5 },  // crown cap
+  ];
+  const segs = 10;
+  const crimson = [214, 69, 69];
+  const cream = [252, 243, 222];
+  const teal = [51, 138, 133];
+  const gold = [242, 193, 78];
+  const wicker = [196, 138, 71];
+  const wickerDark = [148, 96, 44];
+  const ropeCol = [94, 66, 40];
+  const flameCol = [255, 206, 92];
+  const gorePalette = [crimson, cream, teal, cream, crimson, cream, teal, cream, crimson, cream];
+
+  const ringPts = rings.map((rg) => {
+    const arr = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * TAU;
+      arr.push(xfPt(root, [Math.cos(a) * rg.r, rg.y, Math.sin(a) * rg.r]));
+    }
+    return arr;
+  });
+
+  // Faceted vertical gores + bright golden equatorial sash
+  for (let r = 0; r < rings.length - 1; r++) {
+    const isBand = r === 3;
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const col = isBand ? gold : gorePalette[i % gorePalette.length];
+      pushFace(faces, [ringPts[r][i], ringPts[r][j], ringPts[r + 1][j], ringPts[r + 1][i]], col);
+    }
+  }
+  // Crown apex pyramid cap
+  const apex = xfPt(root, [0, 61.5, 0]);
+  const topRing = ringPts[ringPts.length - 1];
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    pushFace(faces, [topRing[i], topRing[j], apex], gold);
+  }
+
+  // Flickering 3D burner flame nested inside throat!
+  const flamePower = 0.78 + 0.22 * Math.sin(timeSec * 7.5);
+  pushCrystal(faces, matMul(root, matT(0, 10.6, 0)), 3.2, 3.8, 3.2, flameCol);
+  const flameCam = xfPt(root, [0, 10.6, 0]);
+
+  // 4 suspension rope struts connecting throat rim to wicker gondola corners
+  for (const sxSign of [-1, 1]) {
+    for (const szSign of [-1, 1]) {
+      const strutM = matMul(
+        root,
+        matMul(matT(sxSign * 4.2, 6.2, szSign * 4.2), matMul(matRZ(sxSign * 0.14), matRX(-szSign * 0.14)))
+      );
+      pushBox(faces, strutM, 0.85, 11.5, 0.85, ropeCol);
+    }
+  }
+
+  // Woven 3D wicker gondola basket with darker top rim & base
+  pushBox(faces, matMul(root, matT(0, -1.5, 0)), 10.8, 7.6, 10.8, wicker, { botX: 0.84, botZ: 0.84 });
+  pushBox(faces, matMul(root, matT(0, 2.5, 0)), 11.6, 1.4, 11.6, wickerDark);
+  pushBox(faces, matMul(root, matT(0, -5.6, 0)), 9.4, 1.1, 9.4, wickerDark);
+
+  ctx.save();
+  flushFaces(ctx, faces, bx, by, u, lighting, {
+    edged: true,
+    edgeAlpha: 0.52,
+    lanternCamPos: flameCam,
+    lanternStrength: 0.65 * flamePower,
+  });
+  ctx.restore();
+}
+
+/**
+ * Faceted 3D Low-Poly Woodland Herbalist (Artazen Edged) matching our Low-Poly 3D farmers!
+ * Features a layered moss-green cloak, pointed 3D hood, gnarled oak staff & woven herb/mushroom basket.
+ */
+export function drawLowPolyWoodlandHerbalist(ctx, sx, sy, scale, pal, opts = {}) {
+  const { facing = 1, walkCycle = 0, walking = true, lighting = 'day', timeSec = 0 } = opts;
+  const headingRad = ((facing >= 0 ? 270 : 90) + 90) * (Math.PI / 180);
+  const u = (scale * 1.46) / 30.0;
+  const t = walkCycle || timeSec * 4.8;
+  const bob = walking ? Math.abs(Math.sin(t)) * 1.25 : Math.sin(timeSec * 2.0) * 0.2;
+  const faces = [];
+
+  const cloak = [59, 107, 69];
+  const cloakDark = [43, 82, 52];
+  const hoodCol = [47, 89, 56];
+  const skin = [242, 204, 166];
+  const cheek = [224, 136, 118];
+  const darkEye = [32, 20, 14];
+  const white = [248, 244, 236];
+  const leather = [117, 75, 39];
+  const boot = [92, 56, 31];
+  const staffWood = [99, 61, 32];
+  const basketCol = [196, 141, 73];
+  const lavender = [180, 120, 230];
+  const chanterelle = [242, 164, 56];
+  const herbLeaf = [106, 168, 86];
+
+  const root = matMul(matT(0, bob, 0), matRY(-headingRad));
+
+  // Boots stepping smoothly under the flared moss cloak
+  for (let li = 0; li < 2; li++) {
+    const side = li ? 1 : -1;
+    const stride = walking ? Math.sin(t + li * Math.PI) * 1.5 : 0;
+    pushBox(faces, matMul(root, matT(stride, 1.8, side * 2.1)), 4.2, 3.2, 3.0, boot);
+  }
+
+  // Flared woodland cloak + shoulder mantle + leather herb belt
+  pushBox(faces, matMul(root, matT(0, 9.2, 0)), 7.2, 12.2, 8.8, cloak, { topX: 0.72, topZ: 0.78, botX: 1.16, botZ: 1.14 });
+  pushBox(faces, matMul(root, matT(0, 14.2, 0)), 6.6, 3.8, 8.2, cloakDark, { topX: 0.82, topZ: 0.86, botX: 1.12, botZ: 1.12 });
+  pushBox(faces, matMul(root, matT(0.2, 10.6, 0)), 6.6, 1.3, 8.0, leather, { depthBias: 0.6 });
+
+  // Warm face & expressive eyes peeking out beneath the pointed 3D woodland hood!
+  const head = matMul(root, matT(0.2, 16.4, 0));
+  pushBox(faces, matMul(head, matT(0.5, 4.2, 0)), 7.4, 7.8, 8.0, skin, { topX: 0.92, topZ: 0.92 });
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(head, matT(4.2, 2.9, side * 2.5)), 0.5, 1.1, 1.4, cheek, { depthBias: 1.8 });
+    pushBox(faces, matMul(head, matT(4.25, 4.5, side * 1.8)), 0.5, 1.7, 1.5, darkEye, { depthBias: 2.1 });
+    pushBox(faces, matMul(head, matT(4.48, 4.85, side * 1.55)), 0.28, 0.55, 0.55, white, { depthBias: 2.5 });
+  }
+  // Pointed hooded cowl framing back, sides, and peak
+  pushBox(faces, matMul(head, matT(-1.4, 4.4, 0)), 6.8, 8.8, 9.4, hoodCol);
+  pushPyramid(faces, matMul(head, matT(-0.6, 8.4, 0)), 8.6, 6.2, 9.2, hoodCol, -2.6, 0);
+
+  // Left arm holding gnarled oak walking staff with glowing herb charm!
+  const leftSwing = walking ? Math.cos(t) * 0.34 : 0;
+  const leftArm = matMul(root, matMul(matT(0.4, 14.0, -4.6), matRZ(leftSwing)));
+  pushBox(faces, matMul(leftArm, matT(0, -2.6, 0)), 2.8, 5.2, 2.8, cloakDark);
+  pushBox(faces, matMul(leftArm, matT(0.2, -5.6, 0)), 1.9, 2.2, 1.9, skin);
+  // Tall wooden staff reaching from ground to above hood
+  const staffM = matMul(leftArm, matMul(matT(1.1, -3.0, -0.6), matRZ(-leftSwing * 0.65 + 0.08)));
+  pushBox(faces, matMul(staffM, matT(0, 0.5, 0)), 1.35, 22.0, 1.35, staffWood);
+  pushCrystal(faces, matMul(staffM, matT(0.3, 12.0, 0)), 1.8, 2.2, 1.8, [186, 245, 160]);
+
+  // Right arm carrying 3D woven herb & golden chanterelle mushroom basket!
+  const rightArm = matMul(root, matMul(matT(0.6, 13.8, 4.6), matRZ(0.36)));
+  pushBox(faces, matMul(rightArm, matT(0, -2.4, 0)), 2.8, 4.8, 2.8, cloakDark);
+  pushBox(faces, matMul(rightArm, matT(0.2, -5.0, 0)), 1.9, 2.0, 1.9, skin);
+  const bskM = matMul(rightArm, matMul(matT(0.8, -6.5, 0.4), matRZ(-0.36)));
+  pushBox(faces, matMul(bskM, matT(0, -0.5, 0)), 0.7, 1.6, 3.6, leather);
+  pushBox(faces, matMul(bskM, matT(0, -2.6, 0)), 4.2, 3.0, 4.6, basketCol, { botX: 0.82, botZ: 0.84 });
+  // Lavender sprigs, green herbs & golden chanterelle mushrooms peeking out!
+  pushBox(faces, matMul(bskM, matT(-0.6, -0.5, -0.9)), 1.7, 2.0, 1.7, lavender);
+  pushBox(faces, matMul(bskM, matT(0.8, -0.6, 0.9)), 1.8, 1.7, 1.8, chanterelle);
+  pushBox(faces, matMul(bskM, matT(0.2, -0.8, -0.1)), 1.6, 1.4, 1.6, herbLeaf);
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 5.6, u * 5.6 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, {
+    edged: true,
+    edgeAlpha: 0.54,
+  });
+  ctx.restore();
+}

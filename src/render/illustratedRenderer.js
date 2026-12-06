@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=33';
+} from './events.js?v=35';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -66,7 +66,8 @@ import {
   evaluateParcelFarmers,
   isFishingBreakActive,
   isIceSkatingActive,
-} from './farmers.js?v=48';
+  isNightSleepHour,
+} from './farmers.js?v=49';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -81,7 +82,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=13';
+} from './lowPolyWorld.js?v=15';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -174,6 +175,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     forceSkating = false,
     forceFishing = false,
     crewProfiles = null,
+    hour = null,
     newYearsRollover = false,
     economyPopups = null,
     width: overrideW,
@@ -181,8 +183,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     dpr: overrideDpr,
   } = options;
   const night = lighting === 'moonlit';
-  const skatingActive = isIceSkatingActive(parcel, season, phenology, forceSkating);
-  const fishingActive = !skatingActive && isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
+  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(hour, lighting);
+  const skatingActive = !nightSleep && isIceSkatingActive(parcel, season, phenology, forceSkating);
+  const fishingActive =
+    !nightSleep && !skatingActive && isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
   const pal = getSeasonalPalette(lighting, season, phenology);
   const phenoKey = `${phenology ? (phenology.blossomActive ? 1 : 0) : 'm'}${
     phenology && phenology.snowOnRoofs ? 1 : 0
@@ -452,16 +456,24 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   }
   let farmerIndoors = false;
+  const indoorsFarmers = [];
   const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
     skatingActive,
     fishingActive,
     forceFishing,
+    nightSleep,
     crewProfiles,
   });
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
     if (!st) return;
-    if (st.state === 'indoors') farmerIndoors = true;
+    if (st.state === 'indoors' || st.state === 'sleeping') {
+      farmerIndoors = true;
+      indoorsFarmers.push({
+        name: fObj.shortName || fObj.name || 'Farmer',
+        sleeping: st.state === 'sleeping',
+      });
+    }
     if (!st.visible || st.opacity <= 0.01) return;
     const [fx, fy] = vp.project(st.pos);
     if (!inScreen(fx, fy, objMargin)) return;
@@ -737,6 +749,68 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
   if (newYearsRollover) {
     renderNewYearsRolloverFireworks(ctx, vp, renderTimeSec);
+  }
+  // Cozy world-anchored "Inside House" badge above the farmhouse cottage whenever farmers are resting or sleeping indoors!
+  if (indoorsFarmers.length > 0 && !isExport) {
+    const cottage = parcel.objects?.find((o) => o.id === 'cottage_main');
+    if (cottage?.position) {
+      const allSleeping = indoorsFarmers.every((f) => f.sleeping);
+      const bob = Math.sin(renderTimeSec * 2.1) * 2.2;
+      const [hx, hy] = vp.project([cottage.position[0], cottage.position[1], 5.15]);
+      const namesTxt = indoorsFarmers.map((f) => f.name).join(', ');
+      const label = allSleeping ? `🏠 💤 ${namesTxt}` : `🏠 ☕ ${namesTxt}`;
+      const fontSize = Math.max(10.5, Math.min(13, vp.scale * 0.36));
+
+      ctx.save();
+      ctx.font = `700 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const padX = 8.5;
+      const bw = tw + padX * 2;
+      const bh = fontSize + 8;
+      const bx = hx - bw * 0.5;
+      const by = hy - bh - 4 + bob;
+
+      // Soft shadow & crisp rounded pill
+      ctx.shadowColor = 'rgba(16, 26, 20, 0.24)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = allSleeping ? 'rgba(26, 36, 62, 0.90)' : 'rgba(255, 251, 240, 0.94)';
+      ctx.strokeStyle = allSleeping ? 'rgba(245, 214, 128, 0.85)' : 'rgba(62, 114, 76, 0.65)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.stroke();
+
+      // Tiny speech pointer down toward the cottage roof
+      ctx.fillStyle = allSleeping ? 'rgba(26, 36, 62, 0.90)' : 'rgba(255, 251, 240, 0.94)';
+      ctx.beginPath();
+      ctx.moveTo(hx - 4.5, by + bh - 0.5);
+      ctx.lineTo(hx + 4.5, by + bh - 0.5);
+      ctx.lineTo(hx, by + bh + 5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = allSleeping ? '#fff3c4' : '#24452e';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, hx, by + bh * 0.52);
+
+      // Gentle drifting Zzz letters rising above the sleeping cottage!
+      if (allSleeping) {
+        for (let zi = 0; zi < 3; zi++) {
+          const zp = (renderTimeSec * 0.42 + zi * 0.33) % 1;
+          const zx = hx + bw * 0.35 + Math.sin(zp * Math.PI * 2 + zi) * 5 + zp * 8;
+          const zy = by - 3 - zp * 22;
+          ctx.globalAlpha = Math.sin(zp * Math.PI) * 0.9;
+          ctx.fillStyle = '#ffe99c';
+          ctx.font = `800 ${(9 + zi * 1.6).toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.fillText(zi === 2 ? 'Z' : 'z', zx, zy);
+        }
+      }
+      ctx.restore();
+    }
   }
   if (economyPopups && economyPopups.length && !isExport) {
     ctx.save();

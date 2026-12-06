@@ -3,6 +3,10 @@ import { lerp, localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
 import { isPointInWater } from '../generator/validate.js?v=2';
 import { evaluateDuckState } from './fauna.js';
+import {
+  drawLowPolyHotAirBalloon,
+  drawLowPolyWoodlandHerbalist,
+} from './lowPolyWorld.js?v=15';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -2593,7 +2597,13 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
   } else if (id === 'woodland_herbalist') {
     const herb = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.27 });
     pushVisitor(herb, (ctx, sx, sy, st) =>
-      drawWoodlandHerbalist(ctx, sx, sy, vp.scale, pal, st)
+      lowPoly3D
+        ? drawLowPolyWoodlandHerbalist(ctx, sx, sy, vp.scale, pal, {
+            ...st,
+            lighting: night ? 'moonlit' : 'day',
+            timeSec,
+          })
+        : drawWoodlandHerbalist(ctx, sx, sy, vp.scale, pal, st)
     );
   } else if (id === 'blossom_festival') {
     const bard = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.92, phase: 0.28 });
@@ -3354,29 +3364,46 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     }
     ctx.restore();
   } else if (id === 'rainbow_day') {
-    // Luminous Translucent Storybook Rainbow arching serenely over the farm + golden dragonflies!
+    // Luminous World-Anchored Storybook Rainbow arching serenely across the farm sky
+    // (stays locked to the exact farm coordinates as you zoom & pan!) + golden dragonflies!
     ctx.save();
-    const cx = cssW * 0.50;
-    const cy = cssH * 0.62;
-    const baseR = Math.min(cssW * 0.44, cssH * 0.54);
-    const bandW = Math.max(5.5, baseR * 0.036);
+    const halfX = parcel?.bounds?.halfX || 24;
+    const halfY = parcel?.bounds?.halfY || 18;
+    // Anchor base center in farm world space so zooming/panning moves right under the rainbow!
+    const [cx, cy] = vp.project([0, halfY * 0.24, 0.2]);
+    const baseR = vp.scale * (halfX * 0.72);
+    const bandW = Math.max(4.8, vp.scale * 0.62);
     const spectral = [
-      'rgba(255, 102, 102, 0.22)',
-      'rgba(255, 178, 84, 0.22)',
-      'rgba(255, 236, 110, 0.22)',
-      'rgba(116, 224, 148, 0.22)',
-      'rgba(104, 198, 255, 0.22)',
-      'rgba(176, 138, 255, 0.20)',
+      'rgba(255, 96, 96, 0.26)',
+      'rgba(255, 174, 78, 0.26)',
+      'rgba(255, 236, 106, 0.26)',
+      'rgba(108, 224, 144, 0.25)',
+      'rgba(96, 196, 255, 0.25)',
+      'rgba(174, 134, 255, 0.23)',
     ];
     ctx.lineCap = 'round';
     spectral.forEach((col, idx) => {
       ctx.strokeStyle = col;
       ctx.lineWidth = bandW;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseR - idx * bandW * 0.85, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.arc(cx, cy, Math.max(8, baseR - idx * bandW * 0.86), Math.PI * 1.08, Math.PI * 1.92);
       ctx.stroke();
     });
-    // Shimmering golden dragonflies zipping gently above the meadow & creek
+    // Subtle shimmering mist glow where the rainbow ends kiss the meadow!
+    for (const endAng of [Math.PI * 1.09, Math.PI * 1.91]) {
+      const ex = cx + Math.cos(endAng) * (baseR - bandW * 2.2);
+      const ey = cy + Math.sin(endAng) * (baseR - bandW * 2.2);
+      const mistR = bandW * 3.4;
+      const g = ctx.createRadialGradient(ex, ey, 1, ex, ey, mistR);
+      g.addColorStop(0, 'rgba(255, 252, 236, 0.28)');
+      g.addColorStop(1, 'rgba(255, 252, 236, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(ex, ey, mistR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Shimmering golden dragonflies zipping gently above the meadow & creek (world-scaled!)
+    const dfS = Math.max(0.75, vp.scale / 22);
     for (let i = 0; i < 10; i++) {
       const a = timeSec * (0.75 + (i % 3) * 0.2) + i * 1.7;
       const wx = Math.cos(a) * (10 + (i % 4) * 3.5);
@@ -3384,12 +3411,12 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       const [dx, dy] = vp.project([wx, wy, 2.2 + Math.sin(a * 2) * 0.4]);
       ctx.fillStyle = '#ffe97d';
       ctx.beginPath();
-      ctx.ellipse(dx, dy, 4.2, 1.4, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(dx, dy, 4.2 * dfS, 1.4 * dfS, -0.3, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = 'rgba(215, 245, 255, 0.82)';
       ctx.beginPath();
-      ctx.ellipse(dx - 1, dy - 2.4, 3.6, 1.3, 0.5, 0, Math.PI * 2);
-      ctx.ellipse(dx + 1, dy + 2.4, 3.6, 1.3, -0.5, 0, Math.PI * 2);
+      ctx.ellipse(dx - 1 * dfS, dy - 2.4 * dfS, 3.6 * dfS, 1.3 * dfS, 0.5, 0, Math.PI * 2);
+      ctx.ellipse(dx + 1 * dfS, dy + 2.4 * dfS, 3.6 * dfS, 1.3 * dfS, -0.5, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -3551,52 +3578,65 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     ctx.restore();
     ctx.restore();
   } else if (id === 'hot_air_balloon') {
-    // Vintage Striped Patchwork Hot-Air Balloon drifting serenely across the farm with ground shadow!
+    // Vintage Striped Patchwork Hot-Air Balloon drifting serenely in world space above the farm
+    // (with full Low-Poly 3D faceted envelope + wicker basket when Low-Poly 3D is active!)
     ctx.save();
-    const cycle = (timeSec * 0.032 + 0.35) % 1;
-    const bx = cssW * (-0.10 + cycle * 1.20);
-    const by = cssH * (0.23 + Math.sin(timeSec * 0.55) * 0.045);
+    const halfX = parcel?.bounds?.halfX || 24;
+    const halfY = parcel?.bounds?.halfY || 18;
+    const cycle = (timeSec * 0.026 + 0.42) % 1;
+    const wx = lerp(-halfX * 1.08, halfX * 1.08, cycle);
+    const wy = -halfY * 0.14 + Math.sin(timeSec * 0.35) * 3.2;
+    const wz = 8.4 + Math.sin(timeSec * 0.7) * 0.85;
+    const [bx, by] = vp.project([wx, wy, wz]);
+    const [shX, shY] = vp.project([wx + 1.8, wy + 1.5, 0.05]);
+    const bScale = Math.max(0.65, vp.scale / 22);
 
     // Soft oval cloud-like shadow gliding far below over the farm
     ctx.fillStyle = 'rgba(20, 32, 24, 0.16)';
     ctx.beginPath();
-    ctx.ellipse(bx + 26, Math.min(cssH * 0.86, by + 235), 26, 11, -0.12, 0, Math.PI * 2);
+    ctx.ellipse(shX, shY, 24 * bScale, 10.5 * bScale, -0.12, 0, Math.PI * 2);
     ctx.fill();
 
+    if (lowPoly3D) {
+      drawLowPolyHotAirBalloon(ctx, bx, by + 18 * bScale, vp.scale, pal, timeSec, lighting);
+      ctx.restore();
+      return;
+    }
+
     ctx.translate(bx, by);
-    const R = 28;
+    const R = 28 * bScale;
     // Braided suspension ropes + woven wicker basket
     ctx.strokeStyle = '#5c4128';
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 1.25 * bScale;
     ctx.beginPath();
-    ctx.moveTo(-8, R * 0.92);
-    ctx.lineTo(-6, R * 1.38);
-    ctx.moveTo(8, R * 0.92);
-    ctx.lineTo(6, R * 1.38);
+    ctx.moveTo(-8 * bScale, R * 0.92);
+    ctx.lineTo(-6 * bScale, R * 1.38);
+    ctx.moveTo(8 * bScale, R * 0.92);
+    ctx.lineTo(6 * bScale, R * 1.38);
     ctx.stroke();
 
     // Warm flickering burner glow inside envelope throat!
     const flame = 0.72 + 0.28 * Math.sin(timeSec * 7.5);
     ctx.fillStyle = `rgba(255, 206, 92, ${flame})`;
     ctx.beginPath();
-    ctx.arc(0, R * 0.98, 5.5, 0, Math.PI * 2);
+    ctx.arc(0, R * 0.98, 5.5 * bScale, 0, Math.PI * 2);
     ctx.fill();
 
     // Wicker gondola basket
     ctx.fillStyle = '#c48a47';
     ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = 1.35;
+    ctx.lineWidth = 1.35 * bScale;
     ctx.beginPath();
-    ctx.roundRect(-8.5, R * 1.34, 17, 12, 3);
+    ctx.roundRect(-8.5 * bScale, R * 1.34, 17 * bScale, 12 * bScale, 3 * bScale);
     ctx.fill();
     ctx.stroke();
 
     // Iconic bulbous balloon envelope with vertical vintage patchwork gores!
     const buildEnvelopePath = () => {
       ctx.beginPath();
-      ctx.moveTo(-9, R * 0.95);
+      ctx.moveTo(-9 * bScale, R * 0.95);
       ctx.bezierCurveTo(-R * 1.15, R * 0.25, -R * 1.05, -R * 1.05, 0, -R * 1.08);
-      ctx.bezierCurveTo(R * 1.05, -R * 1.05, R * 1.15, R * 0.25, 9, R * 0.95);
+      ctx.bezierCurveTo(R * 1.05, -R * 1.05, R * 1.15, R * 0.25, 9 * bScale, R * 0.95);
       ctx.closePath();
     };
     ctx.save();
@@ -3623,7 +3663,7 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     // Crisp storybook ink outline around envelope
     buildEnvelopePath();
     ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = 1.65;
+    ctx.lineWidth = 1.65 * bScale;
     ctx.stroke();
     ctx.restore();
   } else if (id === 'monarch_migration') {

@@ -22,16 +22,17 @@ import {
   evaluateParcelCrewProfile,
   getSavedYearRollNonce,
   incrementYearRollNonce,
-} from './core/economy.js?v=3';
+} from './core/economy.js?v=4';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=37';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=80';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=82';
 import {
   evaluateParcelFarmers,
   findFishingSpot,
   isFishingBreakActive,
   isIceSkatingActive,
-} from './render/farmers.js?v=48';
+  isNightSleepHour,
+} from './render/farmers.js?v=49';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -732,14 +733,16 @@ function getCurrentCrewProfile() {
 
 function getHeroFarmerTarget(timeSec) {
   if (!currentParcel || !currentParcel.farmers?.length) return null;
-  const skatingActive = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const skatingActive = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
   const fishingActive =
-    !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+    !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
     skatingActive,
     fishingActive,
     forceFishing,
+    nightSleep,
     crewProfiles: crewProfile.crew,
   });
   // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
@@ -866,16 +869,24 @@ function renderAlmanacRolloverAndWallet() {
     almanacState.hour,
     activeEvent?.kind === 'crop' ? activeEvent : null
   );
-  const totalBalance = ytd.ytdEarned + economyRuntime.liveEarned;
+  const totalStock = economyRuntime.goods.reduce((sum, g) => sum + (economyRuntime.stock[g.id] || 0), 0);
+  const totalBalance = economyRuntime.liveEarned;
   const fmtMoney = (n) => `$${Math.round(n).toLocaleString()}`;
 
   if (elAlmWalletPillBal) elAlmWalletPillBal.textContent = fmtMoney(totalBalance);
   if (elWalletBalance) elWalletBalance.textContent = fmtMoney(totalBalance);
   if (elWalletYtdSub) {
-    elWalletYtdSub.textContent = `YTD ${fmtMoney(ytd.ytdEarned)} · Stand Live +${fmtMoney(economyRuntime.liveEarned)}`;
+    elWalletYtdSub.textContent =
+      totalStock > 0
+        ? `${totalStock} stocked by farmers · ${economyRuntime.soldCount} sold`
+        : economyRuntime.deliveredCount > 0
+        ? `Sold out! Waiting for next farmer drop-off`
+        : `Stand empty — farmers must drop off goods to earn`;
   }
-  if (elWalletToday) elWalletToday.textContent = fmtMoney(ytd.todaySoFar + economyRuntime.liveEarned);
-  if (elWalletAvgSub) elWalletAvgSub.textContent = `Avg ${fmtMoney(ytd.avgDaily)} / day`;
+  if (elWalletToday) elWalletToday.textContent = `${economyRuntime.deliveredCount} dropped off`;
+  if (elWalletAvgSub) {
+    elWalletAvgSub.textContent = `${economyRuntime.soldCount} stand sales · ${economyRuntime.fishCount} fish caught`;
+  }
   if (elWalletMult) {
     elWalletMult.textContent = `${mods.combinedMult.toFixed(2)}×`;
     elWalletMult.style.color =
@@ -948,20 +959,26 @@ function renderAlmanacRolloverAndWallet() {
 
   if (elWalletCrewList) {
     const timeSec = (performance.now() - startTime) * 0.001;
-    const skatingNow = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+    const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
+    const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
     const fishingNow =
-      !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+      !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
     const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
       skatingActive: skatingNow,
       fishingActive: fishingNow,
       forceFishing,
+      nightSleep,
       crewProfiles: crewProfile.crew,
     });
     elWalletCrewList.innerHTML = crewProfile.crew
       .map((member, idx) => {
         const st = liveStates[idx];
         const actLabel =
-          st?.state === 'fishing'
+          st?.state === 'sleeping'
+            ? '💤 Sleeping'
+            : st?.state === 'indoors'
+            ? '🏠 In House'
+            : st?.state === 'fishing'
             ? '🎣 Fishing'
             : st?.state === 'skating'
             ? '⛸ Skating'
@@ -1455,14 +1472,16 @@ function drawStaticPlan() {
 
 function stepFarmEconomy(timeSec) {
   if (!currentParcel || !currentAlmanac || !economyRuntime || !currentParcel.farmstand) return;
-  const skatingActive = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const skatingActive = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
   const fishingActive =
-    !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+    !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
     skatingActive,
     fishingActive,
     forceFishing,
+    nightSleep,
     crewProfiles: crewProfile.crew,
   });
   const standPos = currentParcel.farmstand.position;
@@ -1524,10 +1543,13 @@ function stepFarmEconomy(timeSec) {
     }
   });
 
-  // 2. Periodic Roadside Farm Stand sales (faster on sunny/event days, quieter in rain/night!)
+  // 2. Periodic Roadside Farm Stand sales — ONLY when farmers have actually dropped goods off!
   const isStandOpenHour = almanacState.hour >= 6.5 && almanacState.hour <= 20.5;
+  const hasFarmerStock =
+    economyRuntime.deliveredCount > 0 &&
+    economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);
   const saleInterval = Math.max(7.5, Math.min(22, 13.5 / Math.max(0.55, mods.demandMult)));
-  if (isStandOpenHour && timeSec - economyRuntime.lastSaleSec >= saleInterval) {
+  if (isStandOpenHour && hasFarmerStock && timeSec - economyRuntime.lastSaleSec >= saleInterval) {
     economyRuntime.recordSale({
       timeSec,
       hour: almanacState.hour,
@@ -1593,6 +1615,7 @@ function drawIllustratedFrame() {
     forceSkating,
     forceFishing,
     crewProfiles: crewProfile.crew,
+    hour: almanacState.hour,
     newYearsRollover: rolloverNow,
     economyPopups: economyRuntime?.popups || null,
   });
@@ -1928,20 +1951,15 @@ function triggerStandSaleNow() {
   const timeSec = (performance.now() - startTime) * 0.001;
   const mods = getActiveEconomicModifiers();
   const standPos = currentParcel.farmstand?.position || [0, 0];
-  let sale = economyRuntime.recordSale({
+  const sale = economyRuntime.recordSale({
     timeSec,
     hour: almanacState.hour,
     standPos,
     modifiers: mods,
   });
   if (!sale) {
-    triggerStandStockNow();
-    sale = economyRuntime.recordSale({
-      timeSec,
-      hour: almanacState.hour,
-      standPos,
-      modifiers: mods,
-    });
+    showToast('🧺 Stand is empty — a farmer must drop off goods before it can earn money!');
+    return null;
   }
   renderAlmanacRolloverAndWallet();
   return sale;
@@ -1966,11 +1984,7 @@ function previewFarmStand() {
   if (currentParcel?.farmstand?.position) {
     requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.farmstand.position, 2.2));
   }
-  triggerStandStockNow('honey');
-  setTimeout(() => {
-    triggerStandSaleNow();
-  }, 650);
-  showToast(`🧺 Visiting ${currentParcel.title}'s Roadside Farm Stand & Wallet!`);
+  showToast(`🧺 Watching ${currentParcel.title}'s Roadside Farm Stand — sales earn coins once a farmer drops off harvests!`);
 }
 
 function previewOddCropEvent(specificId = null) {

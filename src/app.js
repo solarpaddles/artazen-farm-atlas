@@ -157,6 +157,7 @@ const elFarmLocCoords = document.getElementById('farm-loc-coords');
 const elFarmLocMeta = document.getElementById('farm-loc-meta');
 const elBtnDockFollow = document.getElementById('btn-dock-follow');
 const elBtnMoreGallery = document.getElementById('btn-more-gallery');
+const elFarmerFocusCard = document.getElementById('farmer-focus-card');
 const elAlmWxIcon = document.getElementById('alm-wx-icon');
 const elAlmWxTitle = document.getElementById('alm-wx-title');
 const elAlmWxSub = document.getElementById('alm-wx-sub');
@@ -313,6 +314,7 @@ const wbState = {
 };
 
 let currentParcel = null;
+let selectedFarmerIdx = -1;
 let startTime = performance.now();
 let toastTimer = null;
 
@@ -1319,7 +1321,169 @@ function renderAlmanacRolloverAndWallet() {
       })
       .join('');
   }
+  renderSelectedFarmerCard();
   lastRenderedWalletVersion = economyRuntime.version;
+}
+
+function getFarmerActivityLabel(st) {
+  return st?.state === 'sleeping'
+    ? '💤 Sleeping'
+    : st?.state === 'indoors'
+    ? '🏠 In House'
+    : st?.state === 'fishing'
+    ? '🎣 Fishing'
+    : st?.fishingPhase === 'walk_to_pond'
+    ? '🎣 To Pond'
+    : st?.carryingGood === 'fish'
+    ? '🐟 To Stand'
+    : st?.state === 'skating'
+    ? '⛸ Skating'
+    : st?.state === 'harvesting'
+    ? '🌾 Harvesting'
+    : st?.carryingGood
+    ? '🧺 Carrying'
+    : '🌿 Tending';
+}
+
+function getLiveFarmerStatesNow() {
+  if (!currentParcel) return [];
+  const tSec = (performance.now() - startTime) * 0.001;
+  const crewProfile = getCurrentCrewProfile();
+  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const fishingNow =
+    !nightSleep &&
+    !skatingNow &&
+    isFishingBreakActive(currentParcel, season, activePhenology, forceFishing);
+  return evaluateParcelFarmers(currentParcel, tSec, {
+    skatingActive: skatingNow,
+    fishingActive: fishingNow,
+    forceFishing,
+    nightSleep,
+    crewProfiles: crewProfile.crew,
+  });
+}
+
+function renderSelectedFarmerCard({ statusOnly = false } = {}) {
+  if (!elFarmerFocusCard) return;
+  if (
+    viewMode !== 'illustrated' ||
+    !currentParcel ||
+    selectedFarmerIdx < 0 ||
+    selectedFarmerIdx >= (currentParcel.farmers?.length || 0)
+  ) {
+    elFarmerFocusCard.hidden = true;
+    elFarmerFocusCard.dataset.renderedKey = '';
+    return;
+  }
+  const fObj = currentParcel.farmers[selectedFarmerIdx];
+  const crewProfile = getCurrentCrewProfile();
+  const member = crewProfile.crew?.[selectedFarmerIdx];
+  if (!fObj || !member) {
+    elFarmerFocusCard.hidden = true;
+    elFarmerFocusCard.dataset.renderedKey = '';
+    return;
+  }
+  const liveStates = getLiveFarmerStatesNow();
+  const st = liveStates[selectedFarmerIdx];
+  const actLabel = getFarmerActivityLabel(st);
+  const isFollowingMe = camState.followFarmer && camState.followIdx === selectedFarmerIdx;
+  const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.effectiveHarvestMult.toFixed(2)}`;
+
+  if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
+    const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
+    if (actEl && actEl.textContent !== actLabel) actEl.textContent = actLabel;
+    return;
+  }
+
+  const effClass =
+    member.effectiveHarvestMult >= 1.12
+      ? 'is-high'
+      : member.effectiveHarvestMult <= 0.88
+      ? 'is-low'
+      : '';
+  const harvestPct = Math.max(12, Math.min(100, Math.round(((member.effectiveHarvestMult - 0.55) / 0.90) * 100)));
+  const breakVal = Number.isFinite(member.breakShare) ? member.breakShare : (member.personality?.breakTendency ?? 0.5);
+  const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
+
+  elFarmerFocusCard.hidden = false;
+  elFarmerFocusCard.dataset.renderedKey = renderKey;
+  elFarmerFocusCard.innerHTML = `
+    <div class="ffc-top">
+      <span class="ffc-avatar">${buildFarmerAvatarSvg(fObj.assetId)}</span>
+      <div class="ffc-head-main">
+        <div class="ffc-name-row">
+          <strong class="ffc-name">${fObj.name || member.shortName}</strong>
+          <button type="button" class="ffc-close" data-focus-close aria-label="Close farmer card">×</button>
+        </div>
+        <div class="ffc-meta-row">
+          <span class="wcrew-pers">${member.personality.emoji || ''} ${member.personality.label}</span>
+          <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
+          <span class="wcrew-wage">$${member.biweeklyWage}/2wk</span>
+          <span class="wcrew-act">${actLabel}</span>
+        </div>
+      </div>
+    </div>
+    <div class="ffc-gauges">
+      <div class="wcrew-gauge">
+        <div class="wcrew-g-head">
+          <span>Harvest</span>
+          <span class="wcrew-g-val ${effClass}">${member.effectiveHarvestMult.toFixed(2)}×</span>
+        </div>
+        <div class="wcrew-g-track"><div class="wcrew-g-fill is-harvest ${effClass}" style="width:${harvestPct}%"></div></div>
+      </div>
+      <div class="wcrew-gauge">
+        <div class="wcrew-g-head">
+          <span>Breaks</span>
+          <span class="wcrew-g-val">${breakPct}%</span>
+        </div>
+        <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
+      </div>
+    </div>
+    <div class="ffc-foot">
+      <span class="ffc-bio">${member.personality.summary || ''}</span>
+      <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow="${selectedFarmerIdx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+    </div>
+  `;
+}
+
+function hitTestFarmerAtClientPoint(clientX, clientY) {
+  if (!currentParcel || !currentParcel.farmers?.length || viewMode !== 'illustrated') return -1;
+  const rect = canvasIllustrated.getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  if (px < 0 || py < 0 || px > rect.width || py > rect.height) return -1;
+
+  const vp = createIllustratedViewport(
+    currentParcel.bounds,
+    rect.width || 1200,
+    rect.height || 675,
+    camState.zoom,
+    camState.panU,
+    camState.panV
+  );
+  const states = getLiveFarmerStatesNow();
+  const halfW = Math.max(28, vp.scale * 1.15);
+  const headH = Math.max(54, vp.scale * 2.55);
+  const footPad = Math.max(14, vp.scale * 0.55);
+  let bestIdx = -1;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < states.length; i++) {
+    const st = states[i];
+    if (!st || !st.visible || (st.opacity ?? 1) <= 0.1) continue;
+    const [sx, sy] = vp.project(st.pos);
+    const dx = px - sx;
+    const dy = py - (sy - headH * 0.42);
+    if (Math.abs(dx) <= halfW && py >= sy - headH && py <= sy + footPad) {
+      const d = Math.hypot(dx, dy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
 }
 
 function updateDatePill() {
@@ -1600,6 +1764,7 @@ function rerollCurrentYearEvents() {
 function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) {
   forceSkating = false;
   forceFishing = false;
+  selectedFarmerIdx = -1;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
   // First resolve the farm's real local year from its timezone before building the year-seeded Almanac
@@ -1983,6 +2148,8 @@ function drawWorkbenchFrame() {
   });
 }
 
+let lastFocusCardRefreshMs = 0;
+
 function tick(nowMs = performance.now()) {
   requestAnimationFrame(tick);
   try {
@@ -2004,6 +2171,10 @@ function tick(nowMs = performance.now()) {
 
     if (viewMode === 'illustrated' || viewMode === 'split') {
       drawIllustratedFrame();
+      if (selectedFarmerIdx >= 0 && nowMs - lastFocusCardRefreshMs > 850) {
+        lastFocusCardRefreshMs = nowMs;
+        renderSelectedFarmerCard({ statusOnly: true });
+      }
     } else if (viewMode === 'workbench') {
       drawWorkbenchFrame();
     }
@@ -2841,18 +3012,69 @@ canvasIllustrated.addEventListener('dblclick', (e) => {
   }
 });
 
+if (elFarmerFocusCard) {
+  elFarmerFocusCard.addEventListener('click', (e) => {
+    if (e.target.closest('[data-focus-close]')) {
+      selectedFarmerIdx = -1;
+      renderSelectedFarmerCard();
+      return;
+    }
+    const followBtn = e.target.closest('[data-focus-follow]');
+    if (!followBtn || !currentParcel) return;
+    const idx = Number(followBtn.dataset.focusFollow);
+    if (!Number.isFinite(idx) || idx < 0 || idx >= (currentParcel.farmers?.length || 0)) return;
+    if (camState.followFarmer && camState.followIdx === idx) {
+      camState.followFarmer = false;
+      camState.followIdx = -1;
+      camState.targetZoom = 1;
+      camState.targetPanU = 0;
+      camState.targetPanV = 0;
+    } else {
+      camState.followFarmer = true;
+      camState.followIdx = idx;
+      if (camState.targetZoom < 2.2) camState.targetZoom = 2.4;
+      updateFollowFarmerCamera();
+    }
+    updateCamUI();
+    renderAlmanacRolloverAndWallet();
+  });
+}
+
+let pointerDownInfo = null;
+
 canvasIllustrated.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || camState.targetZoom <= 1.02) return;
-  camState.dragging = true;
-  camState.followFarmer = false;
+  if (e.button !== 0) return;
+  pointerDownInfo = {
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    moved: false,
+  };
   camState.lastClientX = e.clientX;
   camState.lastClientY = e.clientY;
-  canvasIllustrated.setPointerCapture(e.pointerId);
-  updateCamUI();
 });
 
 canvasIllustrated.addEventListener('pointermove', (e) => {
-  if (!camState.dragging || !currentParcel) return;
+  if (!currentParcel) return;
+  if (pointerDownInfo && pointerDownInfo.pointerId === e.pointerId) {
+    const moveDist = Math.hypot(e.clientX - pointerDownInfo.startX, e.clientY - pointerDownInfo.startY);
+    if (!camState.dragging && moveDist >= 6 && camState.targetZoom > 1.02) {
+      pointerDownInfo.moved = true;
+      camState.dragging = true;
+      camState.followFarmer = false;
+      canvasIllustrated.setPointerCapture(e.pointerId);
+      updateCamUI();
+    } else if (moveDist >= 6) {
+      pointerDownInfo.moved = true;
+    }
+  }
+
+  if (!camState.dragging) {
+    const hitIdx = hitTestFarmerAtClientPoint(e.clientX, e.clientY);
+    canvasIllustrated.classList.toggle('is-farmer-hover', hitIdx >= 0);
+    return;
+  }
+
   const dx = e.clientX - camState.lastClientX;
   const dy = e.clientY - camState.lastClientY;
   camState.lastClientX = e.clientX;
@@ -2876,10 +3098,24 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
   camState.targetPanV = c.panV;
 });
 
-const endPan = () => {
-  if (!camState.dragging) return;
-  camState.dragging = false;
-  updateCamUI();
+const endPan = (e) => {
+  const wasDragging = camState.dragging;
+  if (wasDragging) {
+    camState.dragging = false;
+    updateCamUI();
+  }
+  const info = pointerDownInfo;
+  pointerDownInfo = null;
+  if (e && e.type === 'pointerup' && info && !info.moved && !wasDragging) {
+    const hitIdx = hitTestFarmerAtClientPoint(e.clientX, e.clientY);
+    if (hitIdx >= 0) {
+      selectedFarmerIdx = hitIdx;
+      renderSelectedFarmerCard();
+    } else if (selectedFarmerIdx >= 0) {
+      selectedFarmerIdx = -1;
+      renderSelectedFarmerCard();
+    }
+  }
 };
 canvasIllustrated.addEventListener('pointerup', endPan);
 canvasIllustrated.addEventListener('pointercancel', endPan);

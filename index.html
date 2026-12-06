@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=51" />
+  <link rel="stylesheet" href="css/atlas.css?v=52" />
 </head>
 <body>
   <header class="topbar">
@@ -66,6 +66,8 @@
 
     <section class="panel panel-illustrated" aria-label="Illustrated view">
       <canvas id="canvas-illustrated"></canvas>
+
+      <aside id="farmer-focus-card" class="farmer-focus-card" aria-label="Selected farmer info and follow" hidden></aside>
 
       <section id="almanac-drawer" class="almanac-drawer" aria-label="Farm Collector Hub: Almanac, Farmers, Economy, Farm Details & Test Mode" hidden>
         <div class="alm-head">
@@ -427,6 +429,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=107"></script>
+  <script type="module" src="src/app.js?v=111"></script>
 </body>
 </html>

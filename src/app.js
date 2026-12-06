@@ -28,7 +28,7 @@ import {
 } from './core/economy.js?v=8';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=38';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=84';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=86';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -36,7 +36,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=50';
+} from './render/farmers.js?v=52';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -87,14 +87,10 @@ const elBtnStyleClassic = document.getElementById('btn-style-classic');
 const elBtnPixelArt = document.getElementById('btn-pixel-art');
 const elChkPixelArt = document.getElementById('chk-pixel-art');
 const elBtnLowPoly3D = document.getElementById('btn-lowpoly-3d');
-const elBtnFarmsMenu = document.getElementById('btn-farms-menu');
-const elFarmsMenu = document.getElementById('farms-menu');
 const elBtnViewIllustrated = document.getElementById('btn-view-illustrated');
 const elBtnViewSplit = document.getElementById('btn-view-split');
 const elBtnViewPlan = document.getElementById('btn-view-plan');
 const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
-const elBtnTraits = document.getElementById('btn-traits');
-const elBtnTraitsPill = document.getElementById('btn-traits-pill');
 const elBtnTestSkate = document.getElementById('btn-test-skate');
 const elBtnTestFish = document.getElementById('btn-test-fish');
 const elBtnTestStand = document.getElementById('btn-test-stand');
@@ -114,14 +110,11 @@ const canvasPlan = document.getElementById('canvas-plan');
 const canvasWorkbench = document.getElementById('canvas-workbench');
 const fixtureChips = Array.from(document.querySelectorAll('.chip[data-seed]'));
 
-// Atlas Traits plaque elements
-const elTraitsPlaque = document.getElementById('traits-plaque');
+// Farm Details & Atlas Traits elements (inside unified Farm tab)
 const elPlaqueSeed = document.getElementById('plaque-seed');
 const elPlaqueTitle = document.getElementById('plaque-title');
 const elPlaqueGrid = document.getElementById('plaque-grid');
 const elPlaqueDims = document.getElementById('plaque-dims');
-const elBtnPlaqueClose = document.getElementById('btn-plaque-close');
-const elBtnPlaqueExport = document.getElementById('btn-plaque-export');
 
 // Workbench elements
 const elWbCatalog = document.getElementById('wb-catalog');
@@ -151,7 +144,6 @@ const elBtnAlmTabFarmers = document.getElementById('btn-alm-tab-farmers');
 const elBtnAlmTabWallet = document.getElementById('btn-alm-tab-wallet');
 const elBtnAlmTabFarm = document.getElementById('btn-alm-tab-farm');
 const elBtnAlmTabTest = document.getElementById('btn-alm-tab-test');
-const elBtnOpenTestTab = document.getElementById('btn-open-test-tab');
 const elAlmWalletPillBal = document.getElementById('alm-wallet-pill-bal');
 const elAlmViewCalendar = document.getElementById('alm-view-calendar');
 const elAlmViewFarmers = document.getElementById('alm-view-farmers');
@@ -459,15 +451,6 @@ function renderTraitsPlaque() {
       const flow = currentParcel.creek?.orientation === 'ew' ? 'East → West' : 'North → South';
       elFarmLocMeta.textContent = `${currentAlmanac.climateName} · Creek flows ${flow} · ${bearingText}`;
     }
-  }
-
-  if (elTraitsPlaque) elTraitsPlaque.classList.toggle('is-hidden', !showTraits);
-  if (elBtnTraits) {
-    elBtnTraits.classList.toggle('is-active', showTraits);
-    elBtnTraits.setAttribute('aria-pressed', String(showTraits));
-  }
-  if (elBtnTraitsPill) {
-    elBtnTraitsPill.hidden = showTraits;
   }
 }
 
@@ -1691,7 +1674,6 @@ function setLowPoly3D(enabled) {
 }
 
 function generateAndOpenNewFarm() {
-  closeFarmsMenu();
   let candidate = randomSeedString();
   if (candidate === currentSeed) candidate = randomSeedString(Date.now() + 997);
   if (viewMode === 'gallery' || viewMode === 'workbench') {
@@ -1986,17 +1968,10 @@ function closeExportMenu() {
   elBtnExportMenu.setAttribute('aria-expanded', 'false');
 }
 
-function closeFarmsMenu() {
-  if (!elFarmsMenu || !elBtnFarmsMenu) return;
-  elFarmsMenu.hidden = true;
-  elBtnFarmsMenu.setAttribute('aria-expanded', 'false');
-}
-
 // ==================== Event Bindings ====================
 if (elSeedForm) {
   elSeedForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    closeFarmsMenu();
     if (viewMode === 'gallery' || viewMode === 'workbench') viewMode = 'illustrated';
     loadSeed(elSeedInput.value, { snapToFarmNow: true });
   });
@@ -2008,7 +1983,6 @@ elBtnNew.addEventListener('click', () => {
 
 if (elBtnBrandHome) {
   elBtnBrandHome.addEventListener('click', () => {
-    closeFarmsMenu();
     closeExportMenu();
     setViewMode('gallery');
   });
@@ -2016,7 +1990,6 @@ if (elBtnBrandHome) {
 
 if (elBtnViewGallery) {
   elBtnViewGallery.addEventListener('click', () => {
-    closeFarmsMenu();
     closeExportMenu();
     setViewMode(viewMode === 'gallery' ? 'illustrated' : 'gallery');
   });
@@ -2374,16 +2347,6 @@ if (elBtnWalletShuffleMoods) {
     shuffleCrewMoods();
   });
 }
-if (elBtnOpenTestTab) {
-  elBtnOpenTestTab.addEventListener('click', () => {
-    closeExportMenu();
-    if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
-      setViewMode('illustrated');
-    }
-    toggleAlmanac(true);
-    setAlmanacTab('test');
-  });
-}
 if (elBtnTestStand) {
   elBtnTestStand.addEventListener('click', () => {
     closeExportMenu();
@@ -2516,49 +2479,9 @@ if (elBtnWalletFocusStand) {
   });
 }
 
-if (elBtnTraits) {
-  elBtnTraits.addEventListener('click', () => {
-    closeExportMenu();
-    if (viewMode === 'plan' || viewMode === 'workbench' || viewMode === 'gallery') {
-      setViewMode('illustrated');
-    }
-    toggleAlmanac(true);
-    setAlmanacTab('farm');
-  });
-}
-if (elBtnTraitsPill) {
-  elBtnTraitsPill.addEventListener('click', () => {
-    toggleAlmanac(true);
-    setAlmanacTab('farm');
-  });
-}
-if (elBtnPlaqueClose) {
-  elBtnPlaqueClose.addEventListener('click', () => setShowTraits(false));
-}
-if (elBtnPlaqueExport) {
-  elBtnPlaqueExport.addEventListener('click', async () => {
-    showToast('Rendering 4K Collector Print (3840 × 2160)…');
-    const timeSec = (performance.now() - startTime) * 0.001;
-    await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
-    showToast('Saved 4K Collector Print PNG!');
-  });
-}
-
-// Farms showcase dropdown popover
-if (elBtnFarmsMenu && elFarmsMenu) {
-  elBtnFarmsMenu.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeExportMenu();
-    const willOpen = elFarmsMenu.hidden;
-    elFarmsMenu.hidden = !willOpen;
-    elBtnFarmsMenu.setAttribute('aria-expanded', String(willOpen));
-  });
-}
-
-// More / Export dropdown popover
+// More / Export dropdown popover (upward from Collector Dock)
 elBtnExportMenu.addEventListener('click', (e) => {
   e.stopPropagation();
-  closeFarmsMenu();
   const willOpen = elExportMenu.hidden;
   elExportMenu.hidden = !willOpen;
   elBtnExportMenu.setAttribute('aria-expanded', String(willOpen));
@@ -2568,15 +2491,11 @@ document.addEventListener('click', (e) => {
   if (!elExportMenu.hidden && !elExportMenu.contains(e.target) && e.target !== elBtnExportMenu) {
     closeExportMenu();
   }
-  if (elFarmsMenu && !elFarmsMenu.hidden && !elFarmsMenu.contains(e.target) && e.target !== elBtnFarmsMenu) {
-    closeFarmsMenu();
-  }
 });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeExportMenu();
-    closeFarmsMenu();
   }
 });
 
@@ -2745,7 +2664,6 @@ elWbBtnGuides.addEventListener('click', () => {
 
 for (const chip of fixtureChips) {
   chip.addEventListener('click', () => {
-    closeFarmsMenu();
     if (viewMode === 'gallery' || viewMode === 'workbench') viewMode = 'illustrated';
     loadSeed(chip.dataset.seed, { snapToFarmNow: true });
   });

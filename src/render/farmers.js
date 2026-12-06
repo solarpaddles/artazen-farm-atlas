@@ -4875,10 +4875,10 @@ export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) 
 
     // 1. Geometric hexagonal water ripples expanding across the faceted pond triangles!
     const rippleRate = catching ? 2.8 : nibbling ? 2.2 : 0.75;
-    for (let r = 0; r < 2; r++) {
-      const rp = (timeSec * rippleRate + r * 0.5) % 1;
-      const rad = u * 1.8 + rp * u * (catching ? 11.5 : nibbling ? 8.5 : 6.4);
-      ctx.strokeStyle = `rgba(235, 250, 255, ${(1 - rp) * (catching ? 0.85 : 0.62)})`;
+    for (let r = 0; r < 3; r++) {
+      const rp = (timeSec * rippleRate + r * 0.333) % 1;
+      const rad = u * 1.8 + rp * u * (catching ? 12.5 : nibbling ? 9.2 : 7.0);
+      ctx.strokeStyle = `rgba(235, 250, 255, ${(1 - rp) * (catching ? 0.88 : nibbling ? 0.72 : 0.60)})`;
       ctx.lineWidth = Math.max(0.95, u * 0.48);
       ctx.beginPath();
       for (let k = 0; k < 6; k++) {
@@ -5040,10 +5040,10 @@ export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) 
   ctx.save();
   // 1. Concentric rippling water rings around the bobber
   const rippleRate = catching ? 2.8 : nibbling ? 2.2 : 0.75;
-  for (let r = 0; r < 2; r++) {
-    const rp = (timeSec * rippleRate + r * 0.5) % 1;
-    const rad = (u * 1.4 + rp * u * (catching ? 11 : nibbling ? 8.5 : 6.2));
-    ctx.strokeStyle = `rgba(235, 250, 255, ${(1 - rp) * (catching ? 0.82 : 0.58)})`;
+  for (let r = 0; r < 3; r++) {
+    const rp = (timeSec * rippleRate + r * 0.333) % 1;
+    const rad = (u * 1.4 + rp * u * (catching ? 12.2 : nibbling ? 9.0 : 6.8));
+    ctx.strokeStyle = `rgba(235, 250, 255, ${(1 - rp) * (catching ? 0.85 : nibbling ? 0.70 : 0.58)})`;
     ctx.lineWidth = Math.max(0.85, u * 0.45);
     ctx.beginPath();
     ctx.ellipse(bobX, bobY, rad, rad * 0.55, 0, 0, Math.PI * 2);
@@ -5234,6 +5234,195 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
   ctx.restore();
 }
 
+const UMBRELLA_SWATCHES = [
+  { main: '#c94b3b', hi: '#e36f5d', shade: '#993428' }, // berry red
+  { main: '#d89c36', hi: '#eec060', shade: '#a67420' }, // honey mustard
+  { main: '#3e7d58', hi: '#5ea178', shade: '#2a5a3e' }, // sage forest
+  { main: '#4872a3', hi: '#6a96c7', shade: '#31527a' }, // cornflower slate
+  { main: '#965588', hi: '#b876a9', shade: '#6f3a63' }, // heather plum
+];
+
+/**
+ * Draws a charming rain umbrella held above a farmer during showers.
+ * Supports both Classic Illustrated (smooth scalloped canopy) and Low-Poly 3D (faceted dome panels).
+ */
+export function drawFarmerUmbrella(ctx, sx, sy, scale, palette, opts = {}) {
+  const opacity = opts.opacity ?? 1;
+  if (opacity <= 0.02) return;
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const timeSec = opts.timeSec ?? 0;
+  const phase = opts.phase ?? 0;
+  const lowPoly3D = !!opts.lowPoly3D;
+  const ink = palette?.ink || '#1d2b20';
+  const swIdx = Math.abs(Math.round(phase * 17)) % UMBRELLA_SWATCHES.length;
+  const sw = UMBRELLA_SWATCHES[swIdx];
+
+  const sway = Math.sin(timeSec * 3.1 + phase * 6) * u * 0.45;
+  const handX = sx + facing * u * 2.8;
+  const handY = sy - u * (lowPoly3D ? 11.0 : 8.6);
+  const topX = sx + facing * u * 1.1 + sway;
+  const topY = sy - u * (lowPoly3D ? 28.0 : 24.4);
+  const rX = u * (lowPoly3D ? 10.6 : 9.8);
+  const rY = u * (lowPoly3D ? 5.6 : 5.2);
+
+  ctx.save();
+  ctx.globalAlpha = opacity;
+
+  // Wooden shaft & curved J-handle
+  ctx.strokeStyle = '#6b4322';
+  ctx.lineWidth = Math.max(1.2, u * 0.72);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(handX, handY + u * 1.0);
+  ctx.lineTo(topX, topY - u * 1.1);
+  ctx.stroke();
+
+  if (lowPoly3D) {
+    // True Faceted Low-Poly 3D 4-panel polygonal umbrella dome (Artazen Edged!)
+    const rimY = topY + rY;
+    const pts = [
+      [topX - rX, rimY + u * 0.6],
+      [topX - rX * 0.46, rimY + u * 1.4],
+      [topX + rX * 0.14, rimY + u * 1.5],
+      [topX + rX * 0.68, rimY + u * 1.1],
+      [topX + rX, rimY + u * 0.4],
+    ];
+    const panelColors = [sw.hi, sw.main, sw.shade, sw.main];
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.95, u * 0.46);
+    for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = panelColors[i];
+      ctx.beginPath();
+      ctx.moveTo(topX, topY);
+      ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    // Finial tip
+    ctx.fillStyle = '#e6c373';
+    ctx.beginPath();
+    ctx.moveTo(topX, topY - u * 1.5);
+    ctx.lineTo(topX + u * 0.75, topY);
+    ctx.lineTo(topX - u * 0.75, topY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Classic Illustrated scalloped storybook dome
+    const rimY = topY + rY;
+    ctx.fillStyle = sw.main;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(1.0, u * 0.52);
+    ctx.beginPath();
+    ctx.moveTo(topX - rX, rimY);
+    ctx.quadraticCurveTo(topX - rX * 0.75, topY - u * 0.6, topX, topY - u * 0.4);
+    ctx.quadraticCurveTo(topX + rX * 0.75, topY - u * 0.6, topX + rX, rimY);
+    // 3 cozy scalloped arches along bottom rim
+    ctx.quadraticCurveTo(topX + rX * 0.66, rimY - u * 1.2, topX + rX * 0.33, rimY + u * 0.35);
+    ctx.quadraticCurveTo(topX, rimY - u * 1.15, topX - rX * 0.33, rimY + u * 0.35);
+    ctx.quadraticCurveTo(topX - rX * 0.66, rimY - u * 1.2, topX - rX, rimY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Sunlit left canopy highlight + rib lines
+    ctx.fillStyle = sw.hi;
+    ctx.globalAlpha = opacity * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(topX - rX * 0.85, rimY - u * 0.4);
+    ctx.quadraticCurveTo(topX - rX * 0.55, topY + u * 0.2, topX, topY - u * 0.1);
+    ctx.quadraticCurveTo(topX - rX * 0.25, rimY - u * 1.5, topX - rX * 0.33, rimY + u * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = opacity;
+
+    ctx.strokeStyle = 'rgba(28, 36, 30, 0.32)';
+    ctx.lineWidth = Math.max(0.7, u * 0.34);
+    for (const frac of [-0.33, 0.33]) {
+      ctx.beginPath();
+      ctx.moveTo(topX, topY - u * 0.2);
+      ctx.quadraticCurveTo(topX + rX * frac * 0.9, topY + rY * 0.45, topX + rX * frac, rimY + u * 0.2);
+      ctx.stroke();
+    }
+    // Brass finial knob
+    ctx.fillStyle = '#e6c373';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.7, u * 0.38);
+    ctx.beginPath();
+    ctx.arc(topX, topY - u * 0.85, Math.max(1.1, u * 0.65), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Tiny shimmering rain droplets bouncing off the umbrella canopy!
+  for (let d = 0; d < 2; d++) {
+    const dp = (timeSec * 2.4 + phase * 3 + d * 0.5) % 1;
+    const dx = topX + (d === 0 ? -rX * 0.55 : rX * 0.48) + (d === 0 ? -dp : dp) * u * 2.4;
+    const dy = topY + rY * 0.35 - Math.sin(dp * Math.PI) * u * 2.5;
+    ctx.fillStyle = `rgba(220, 240, 255, ${(1 - dp) * 0.85})`;
+    ctx.beginPath();
+    ctx.arc(dx, dy, Math.max(0.85, u * 0.48), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawWinterScarfClassic(ctx, sx, sy, scale, palette, opts = {}) {
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const timeSec = opts.timeSec ?? 0;
+  const phase = opts.phase ?? 0;
+  const colors = ['#cc433b', '#2e7048', '#c88d2c', '#6e4c86'];
+  const scarfCol = colors[Math.abs(Math.round(phase * 13)) % colors.length];
+  const flutter = Math.sin(timeSec * 5.2 + phase * 5) * u * 0.95;
+
+  ctx.save();
+  ctx.globalAlpha = opts.opacity ?? 1;
+  ctx.fillStyle = scarfCol;
+  ctx.strokeStyle = palette?.ink || '#1d2b20';
+  ctx.lineWidth = Math.max(0.65, u * 0.42);
+
+  // Cozy neck wrap
+  ctx.beginPath();
+  ctx.roundRect(sx - u * 2.5, sy - u * 11.4, u * 5.0, u * 1.85, u * 0.8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Fluttering trailing knit tail
+  ctx.beginPath();
+  ctx.moveTo(sx - facing * u * 1.4, sy - u * 10.6);
+  ctx.quadraticCurveTo(
+    sx - facing * u * 4.4,
+    sy - u * 10.8 + flutter * 0.5,
+    sx - facing * u * 6.4,
+    sy - u * 8.6 + flutter
+  );
+  ctx.lineTo(sx - facing * u * 5.2, sy - u * 7.5 + flutter);
+  ctx.quadraticCurveTo(
+    sx - facing * u * 3.4,
+    sy - u * 9.3 + flutter * 0.5,
+    sx - facing * u * 1.1,
+    sy - u * 9.5
+  );
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Cream knit stripe near tip
+  ctx.strokeStyle = '#f8eedc';
+  ctx.lineWidth = Math.max(0.75, u * 0.52);
+  ctx.beginPath();
+  ctx.moveTo(sx - facing * u * 5.3, sy - u * 8.6 + flutter * 0.85);
+  ctx.lineTo(sx - facing * u * 4.6, sy - u * 7.8 + flutter * 0.85);
+  ctx.stroke();
+  ctx.restore();
+}
+
 /**
  * Draws any official Artazen Farmer (`ARTAZEN_FARMERS`) or legacy farmer role
  * scaled cleanly in world meters.
@@ -5334,10 +5523,16 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
     drawArtazenFarmer(ctx, sx, sy, scale, palette, artazenSpec, opts);
+    if (opts.season === 'winter') {
+      drawWinterScarfClassic(ctx, sx, sy, scale, palette, opts);
+    }
     if (opts.state === 'fishing') {
       drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts);
     } else if (opts.carryingGood) {
       drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
+    }
+    if (opts.weather === 'rain') {
+      drawFarmerUmbrella(ctx, sx, sy, scale, palette, opts);
     }
     return;
   }

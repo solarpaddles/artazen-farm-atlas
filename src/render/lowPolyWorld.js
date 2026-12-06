@@ -2046,7 +2046,7 @@ function buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hai
 }
 
 export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts = {}) {
-  const { lighting = 'day', timeSec = 0, variant = 0, forceLantern = false } = opts;
+  const { lighting = 'day', timeSec = 0, variant = 0, forceLantern = false, season = 'summer' } = opts;
   const headingRad =
     st.screenHeading ??
     (((st.backView ? 180 : (st.profileAmt ?? 0.5) > 0.42 ? (st.facing >= 0 ? 270 : 90) : 0) + 90) *
@@ -2054,31 +2054,34 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const skating = st.state === 'skating';
+  const wearsScarf = skating || season === 'winter';
 
   // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!)
   if (farmerObj.assetId === 'farmer_flora_green') {
     const uFlora = (scale * 1.56) / 30.0;
-    if (skating) {
-      // Glinting steel skate blades + fluttering winter scarf behind Flora on the frozen ice!
+    if (wearsScarf) {
+      // Glinting steel skate blades (when skating) + fluttering winter scarf in winter!
       ctx.save();
       const fl = Math.sin(timeSec * 6.2 + (farmerObj.phase || 0) * 5) * uFlora * 1.8;
       const facing = st.facing ?? 1;
-      for (let k = 0; k < 3; k++) {
-        const p = ((timeSec * 2.1 + k * 0.33) % 1);
-        ctx.fillStyle = `rgba(240, 250, 255, ${(1 - p) * 0.85})`;
-        ctx.fillRect(
-          sx - facing * (uFlora * (5 + p * 10)),
-          sy - uFlora * (1 + Math.sin(p * Math.PI) * 3.5),
-          uFlora * 1.5,
-          uFlora * 1.5
-        );
+      if (skating) {
+        for (let k = 0; k < 3; k++) {
+          const p = ((timeSec * 2.1 + k * 0.33) % 1);
+          ctx.fillStyle = `rgba(240, 250, 255, ${(1 - p) * 0.85})`;
+          ctx.fillRect(
+            sx - facing * (uFlora * (5 + p * 10)),
+            sy - uFlora * (1 + Math.sin(p * Math.PI) * 3.5),
+            uFlora * 1.5,
+            uFlora * 1.5
+          );
+        }
+        ctx.strokeStyle = '#e8f5ff';
+        ctx.lineWidth = Math.max(1.2, uFlora * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(sx - uFlora * 4.2, sy + uFlora * 0.4);
+        ctx.lineTo(sx + uFlora * 4.2, sy + uFlora * 0.4);
+        ctx.stroke();
       }
-      ctx.strokeStyle = '#e8f5ff';
-      ctx.lineWidth = Math.max(1.2, uFlora * 1.1);
-      ctx.beginPath();
-      ctx.moveTo(sx - uFlora * 4.2, sy + uFlora * 0.4);
-      ctx.lineTo(sx + uFlora * 4.2, sy + uFlora * 0.4);
-      ctx.stroke();
       ctx.fillStyle = '#cc433b';
       ctx.beginPath();
       ctx.moveTo(sx - facing * uFlora * 2.0, sy - uFlora * 15.5);
@@ -2158,8 +2161,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   for (const side of [-1, 1]) {
     pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
   }
-  // Cozy fluttering 3D winter scarf when ice skating!
-  if (skating) {
+  // Cozy fluttering 3D winter scarf in winter or when ice skating!
+  if (wearsScarf) {
     const fl = Math.sin(timeSec * 6.4 + (farmerObj.phase || 0) * 6) * 0.24;
     pushBox(faces, matMul(torso, matT(0.1, 5.65, 0)), 5.4, 1.4, 6.4, scarfRed, { depthBias: 1.1 });
     const tailM = matMul(torso, matMul(matT(-3.6, 5.1, -0.6), matRZ(0.32 + fl)));

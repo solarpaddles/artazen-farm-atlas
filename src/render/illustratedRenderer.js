@@ -62,12 +62,13 @@ import {
 } from './fauna.js?v=42';
 import {
   drawFarmer,
+  drawFarmerUmbrella,
   drawFishingRodAndBobber,
   evaluateParcelFarmers,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=50';
+} from './farmers.js?v=52';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -82,7 +83,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=16';
+} from './lowPolyWorld.js?v=17';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -95,6 +96,58 @@ const rawStructureCache = new WeakMap();
 let farmPixelHiCanvas = null;
 let farmPixelOutCanvas = null;
 let farmPixelCacheKey = '';
+
+function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D) {
+  ctx.save();
+  const u = vp.scale * 0.06;
+  const drawRing = (sx, sy, rad, alpha) => {
+    ctx.strokeStyle = `rgba(232, 248, 255, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.75, u * 0.42);
+    ctx.beginPath();
+    if (lowPoly3D) {
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + 0.3;
+        const rx = sx + Math.cos(a) * rad;
+        const ry = sy + Math.sin(a) * rad * 0.54;
+        if (k === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      }
+      ctx.closePath();
+    } else {
+      ctx.ellipse(sx, sy, rad, rad * 0.54, 0, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  };
+
+  // Gentle expanding raindrop rings across the meadow pond
+  if (parcel.pond && parcel.pond.center) {
+    const [pcx, pcy] = parcel.pond.center;
+    const rx = (parcel.pond.rx || 4.0) * 0.68;
+    const ry = (parcel.pond.ry || 3.2) * 0.68;
+    for (let i = 0; i < 6; i++) {
+      const p = (timeSec * 0.92 + i * 0.167) % 1;
+      const seed = Math.floor(timeSec * 0.92 + i * 0.167) * 7 + i * 19;
+      const ang = (seed * 2.39996) % (Math.PI * 2);
+      const dist = 0.18 + ((seed * 37) % 100) / 135;
+      const [sx, sy] = vp.projectGround([pcx + Math.cos(ang) * rx * dist, pcy + Math.sin(ang) * ry * dist]);
+      drawRing(sx, sy, u * (1.2 + p * 6.4), (1 - p) * 0.52);
+    }
+  }
+
+  // Gentle raindrop rings along the creek centerline
+  const pts = parcel.creek?.centerline || [];
+  if (pts.length >= 4) {
+    for (let i = 0; i < 8; i++) {
+      const p = (timeSec * 0.85 + i * 0.125 + 0.08) % 1;
+      const idx = Math.min(pts.length - 1, Math.floor(((i + 0.5) / 8) * pts.length));
+      const base = pts[idx];
+      const jitter = Math.sin(Math.floor(timeSec * 0.85 + i * 0.125) * 3.1 + i * 2.4) * 0.9;
+      const [sx, sy] = vp.projectGround([base[0] + jitter, base[1] + jitter * 0.5]);
+      drawRing(sx, sy, u * (1.0 + p * 5.2), (1 - p) * 0.44);
+    }
+  }
+  ctx.restore();
+}
 
 function getFarmOffscreen(existing, w, h) {
   const c = existing || document.createElement('canvas');
@@ -368,6 +421,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   if (activeEvent) {
     renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowPoly3D);
   }
+  if (weather === 'rain' && season !== 'winter') {
+    drawWaterRainRipples(ctx, parcel, vp, renderTimeSec, lowPoly3D);
+  }
 
   // 5. Unified directional ground shadows
   ctx.save();
@@ -509,6 +565,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       if (lowPoly3D && !floraTrial) {
         const res = drawLowPolyFarmer(ctx, sx, sy, vp.scale, pal, f, st, {
           lighting,
+          season,
+          weather,
           timeSec: renderTimeSec,
         });
         if (st.state === 'fishing') {
@@ -519,6 +577,15 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             nibbling: st.nibbling,
             catchingFish: st.catchingFish,
             fishPhase: st.fishPhase,
+            lowPoly3D: true,
+          });
+        }
+        if (weather === 'rain') {
+          drawFarmerUmbrella(ctx, sx, sy, vp.scale, pal, {
+            facing: st.facing,
+            timeSec: renderTimeSec,
+            phase: f.phase,
+            opacity: st.opacity,
             lowPoly3D: true,
           });
         }
@@ -606,6 +673,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         crateKind: f.crateKind,
         walkCycle: st.walkCycle,
         state: st.state,
+        season,
+        weather,
         timeSec: renderTimeSec,
         phase: f.phase,
         night,

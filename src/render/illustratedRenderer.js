@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=40';
+} from './events.js?v=41';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=60';
+} from './farmers.js?v=61';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -88,7 +88,9 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=27';
+  drawLowPolyVillager,
+} from './lowPolyWorld.js?v=28';
+import { evaluateParcelVillagers } from './villagers.js?v=1';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -522,6 +524,35 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
   ctx.restore();
 
+  // 5b. Cozy Seasonal Details: floating spring petals / autumn leaves on the creek + winter snow footprints!
+  if ((season === 'spring' || season === 'autumn') && parcel.creek?.centerline?.length >= 4) {
+    const cl = parcel.creek.centerline;
+    const isSpring = season === 'spring';
+    const colors = isSpring ? ['#ffd1e2', '#ffaec9', '#fff0f5'] : ['#e89634', '#d65a2c', '#f2c44d'];
+    ctx.save();
+    for (let k = 0; k < 14; k++) {
+      const u = (renderTimeSec * 0.028 + k / 14) % 1;
+      const fIdx = u * (cl.length - 1);
+      const i0 = Math.floor(fIdx);
+      const i1 = Math.min(cl.length - 1, i0 + 1);
+      const frac = fIdx - i0;
+      const wx = cl[i0][0] + (cl[i1][0] - cl[i0][0]) * frac + Math.sin(renderTimeSec * 1.4 + k * 2.3) * 0.55;
+      const wy = cl[i0][1] + (cl[i1][1] - cl[i0][1]) * frac + Math.cos(renderTimeSec * 1.1 + k * 1.7) * 0.35;
+      const [px, py] = vp.projectGround([wx, wy]);
+      if (!inScreen(px, py, flowerMargin)) continue;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(renderTimeSec * 0.9 + k * 1.3);
+      ctx.fillStyle = colors[k % colors.length];
+      ctx.globalAlpha = 0.82;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, Math.max(1.8, vp.scale * 0.14), Math.max(1.0, vp.scale * 0.08), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   // 6. Camera-depth-sorted render pass (back-to-front: structures, foliage & land fauna)
   const bridgeMidDepth = cameraDepth([bridgeMidPt[0], bridgeMidPt[1], 0]);
   const bridgeFrontRailDepth = bridgeMidDepth + 0.95;
@@ -605,6 +636,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     crewProfiles,
     barnContext: barnAnimals,
     petStates,
+    relationshipGraph: options.relationshipGraph || null,
   });
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
@@ -636,6 +668,26 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       depth: fDepth,
     });
   });
+
+  // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand!
+  const villagers = evaluateParcelVillagers(parcel, renderTimeSec, {
+    nightSleep,
+    weather,
+    hasStock: options.standHasStock !== false,
+  });
+  for (const vst of villagers) {
+    const [vx, vy] = vp.project(vst.pos);
+    if (!inScreen(vx, vy, objMargin)) continue;
+    const vDepth = vst.isBridge
+      ? bridgeDeckSlotDepth(vst.pos)
+      : cameraDepth([vst.pos[0], vst.pos[1], vst.pos[2]]);
+    drawables.push({
+      kind: 'villager',
+      state: vst,
+      depth: vDepth,
+    });
+  }
+
   const eventBundle = activeEvent
     ? collectEventDrawables(parcel, activeEvent, vp, pal, renderTimeSec, night, lowPoly3D)
     : { drawables: [], lights: [] };
@@ -650,10 +702,35 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       item.draw(ctx);
       continue;
     }
+    if (item.kind === 'villager') {
+      const vst = item.state;
+      const [vx, vy] = vp.project(vst.pos);
+      drawLowPolyVillager(ctx, vx, vy, vp.scale, pal, vst, {
+        lighting,
+        timeSec: renderTimeSec,
+      });
+      continue;
+    }
     if (item.kind === 'farmer') {
       const f = item.obj;
       const st = item.state;
       const [sx, sy] = vp.project(st.pos);
+      // Soft winter snow footprints trailing behind walking farmers!
+      if (pal.snowy && st.state === 'walking' && !st.isBridge) {
+        const hRad = st.screenHeading ?? (st.facing < 0 ? Math.PI : 0);
+        ctx.save();
+        ctx.fillStyle = 'rgba(130, 158, 186, 0.34)';
+        for (let fp = 1; fp <= 3; fp++) {
+          const distPx = fp * vp.scale * 0.28;
+          const fx = sx - Math.cos(hRad) * distPx + (fp % 2 === 0 ? -1.4 : 1.4);
+          const fy = sy - Math.sin(hRad) * distPx * 0.55 + vp.scale * 0.05;
+          ctx.globalAlpha = 0.42 - fp * 0.11;
+          ctx.beginPath();
+          ctx.ellipse(fx, fy, Math.max(1.2, vp.scale * 0.085), Math.max(0.7, vp.scale * 0.05), 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
       const bobberScreenPos = st.state === 'fishing' && st.bobberPos ? vp.project(st.bobberPos) : null;
       if (lowPoly3D && !floraTrial) {
         const res = drawLowPolyFarmer(ctx, sx, sy, vp.scale, pal, f, st, {
@@ -672,7 +749,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             fishPhase: st.fishPhase,
             lowPoly3D: true,
           });
-        } else if (st.state === 'petting_pet' || st.state === 'bench_relaxing') {
+        } else if (
+          st.state === 'petting_pet' ||
+          st.state === 'bench_relaxing' ||
+          st.state === 'chatting' ||
+          st.state === 'flirting' ||
+          st.state === 'kissing' ||
+          st.state === 'heartbroken_shock'
+        ) {
           drawFarmerCozyEmote(ctx, sx, sy, vp.scale, pal, {
             kind: st.state,
             facing: st.facing,
@@ -680,6 +764,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             phase: f.phase,
             opacity: st.opacity,
             petScreenPos: st.pettingPos ? vp.project(st.pettingPos) : null,
+            partnerScreenPos: st.socialPartnerPos ? vp.project(st.socialPartnerPos) : null,
           });
         } else if (
           st.state === 'harvesting' ||

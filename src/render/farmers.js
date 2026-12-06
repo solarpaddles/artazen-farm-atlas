@@ -1430,6 +1430,10 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     petCooldownUntil: farmers.map(() => currentTimeSec + 2.5),
     petTargetCooldown: new Map(),
     cuddleSeq: Number(snap.cuddleSeq || 0),
+    socialPair: null,
+    socialCooldownUntil: farmers.map(() => currentTimeSec + 4.0),
+    heartbreakShock: farmers.map(() => null),
+    socialSeq: 0,
   };
   farmerSimCache.set(parcel, sim);
   return true;
@@ -1529,6 +1533,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       petCooldownUntil: farmers.map(() => timeSec + 2.5),
       petTargetCooldown: new Map(),
       cuddleSeq: 0,
+      socialPair: null,
+      socialCooldownUntil: farmers.map(() => timeSec + 4.0),
+      heartbreakShock: farmers.map(() => null),
+      socialSeq: 0,
     };
     farmerSimCache.set(parcel, sim);
   }
@@ -1627,7 +1635,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     let bestIdx = -1;
     let bestScore = Infinity;
     for (let i = 0; i < farmers.length; i++) {
-      if (skaterMap.has(i) || i === fisherIdx || sim.petCuddles[i]) continue;
+      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+      if (skaterMap.has(i) || i === fisherIdx || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
       if (!options.forceBench && st.carryingGood) continue;
@@ -1715,10 +1724,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     };
 
     for (let i = 0; i < farmers.length; i++) {
+      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
       if (
         skaterMap.has(i) ||
         i === fisherIdx ||
         sim.petCuddles[i] ||
+        inSocial ||
+        sim.heartbreakShock?.[i] ||
         (sim.benchDetour && sim.benchDetour.farmerIdx === i)
       ) {
         continue;
@@ -1796,10 +1808,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const greetTarget = farmers.map(() => null);
 
   for (let i = 0; i < farmers.length; i++) {
+    const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
     if (
       skaterMap.has(i) ||
       i === fisherIdx ||
       sim.petCuddles[i] ||
+      inSocialI ||
+      sim.heartbreakShock?.[i] ||
       (sim.benchDetour && sim.benchDetour.farmerIdx === i) ||
       !cur[i].visible ||
       cur[i].state !== 'walking'
@@ -1843,9 +1858,146 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
-  // Advance local clocks (pausing smoothly for any yielding, bench-relaxing, or pet-cuddling farmer!)
+  // ==================== 3. FARMER RELATIONSHIPS: CHAT, FLIRT, KISS & WITNESSED HEARTBREAK ====================
+  const relGraph = options.relationshipGraph || null;
+  if (!sim.socialCooldownUntil) sim.socialCooldownUntil = farmers.map(() => timeSec + 4.0);
+  if (!sim.heartbreakShock) sim.heartbreakShock = farmers.map(() => null);
+
+  // Advance active heartbreak shocks
+  for (let k = 0; k < farmers.length; k++) {
+    const hb = sim.heartbreakShock[k];
+    if (!hb) continue;
+    hb.timer += dt;
+    if (hb.timer >= hb.dur) sim.heartbreakShock[k] = null;
+  }
+
+  let completedSocial = null;
+  if (sim.socialPair) {
+    const sp = sim.socialPair;
+    sp.timer += dt;
+    // During a kiss, check if any 3rd farmer who is romantically involved with A or B witnesses it!
+    if (sp.kind === 'kiss' && relGraph) {
+      const fA = farmers[sp.idxA];
+      const fB = farmers[sp.idxB];
+      const midX = (sp.posA[0] + sp.posB[0]) * 0.5;
+      const midY = (sp.posA[1] + sp.posB[1]) * 0.5;
+      for (let k = 0; k < farmers.length; k++) {
+        if (k === sp.idxA || k === sp.idxB) continue;
+        if (sp.witnessIdxs.includes(k)) continue;
+        if (
+          skaterMap.has(k) ||
+          k === fisherIdx ||
+          sim.petCuddles[k] ||
+          (sim.benchDetour && sim.benchDetour.farmerIdx === k)
+        ) {
+          continue;
+        }
+        const wk = cur[k];
+        if (!wk || !wk.visible) continue;
+        const dW = Math.hypot(wk.pos[0] - midX, wk.pos[1] - midY);
+        if (dW > 11.5) continue;
+        const pA = relGraph.findRomanticPartnerOf(fA.id, fB.id);
+        const pB = relGraph.findRomanticPartnerOf(fB.id, fA.id);
+        const isPartner =
+          pA.some((p) => p.partnerId === farmers[k].id) || pB.some((p) => p.partnerId === farmers[k].id);
+        if (isPartner) {
+          sp.witnessIdxs.push(k);
+          // Turn the heartbroken witness sharply away in visible shock!
+          const awayDx = wk.pos[0] - midX;
+          const awayDy = wk.pos[1] - midY;
+          const aLen = Math.hypot(awayDx, awayDy) || 1;
+          const sDx = 0.866 * (awayDx / aLen) - 0.5 * (awayDy / aLen);
+          const sTow = 0.5 * (awayDx / aLen) + 0.866 * (awayDy / aLen);
+          sim.heartbreakShock[k] = {
+            timer: 0,
+            dur: 4.8,
+            pos: [...wk.pos],
+            facing: sDx >= -0.02 ? 1 : -1,
+            backView: sTow < -0.58,
+            profileAmt: Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55)),
+            screenHeading: Math.atan2(sTow, sDx),
+            cheaterIdx: pA.some((p) => p.partnerId === farmers[k].id) ? sp.idxA : sp.idxB,
+          };
+        }
+      }
+    }
+    if (sp.timer >= sp.dur) {
+      completedSocial = {
+        seq: sp.seq,
+        idxA: sp.idxA,
+        idxB: sp.idxB,
+        kind: sp.kind,
+        witnessIdxs: [...sp.witnessIdxs],
+        midpoint: [(sp.posA[0] + sp.posB[0]) * 0.5, (sp.posA[1] + sp.posB[1]) * 0.5, 0],
+      };
+      sim.socialCooldownUntil[sp.idxA] = timeSec + 18;
+      sim.socialCooldownUntil[sp.idxB] = timeSec + 18;
+      sim.socialPair = null;
+    }
+  } else if (!nightSleep && farmers.length >= 2) {
+    // Detect friendly, flirty, or romantic encounters when two farmers meet on dry ground!
+    for (let i = 0; i < farmers.length && !sim.socialPair; i++) {
+      if (
+        skaterMap.has(i) ||
+        i === fisherIdx ||
+        sim.petCuddles[i] ||
+        sim.heartbreakShock[i] ||
+        (sim.benchDetour && sim.benchDetour.farmerIdx === i)
+      ) {
+        continue;
+      }
+      if (!options.forceSocial && timeSec < sim.socialCooldownUntil[i]) continue;
+      const stA = cur[i];
+      if (!stA || !stA.visible || stA.isBridge) continue;
+      if (stA.state !== 'walking' && stA.state !== 'tending') continue;
+
+      for (let j = i + 1; j < farmers.length; j++) {
+        if (
+          skaterMap.has(j) ||
+          j === fisherIdx ||
+          sim.petCuddles[j] ||
+          sim.heartbreakShock[j] ||
+          (sim.benchDetour && sim.benchDetour.farmerIdx === j)
+        ) {
+          continue;
+        }
+        if (!options.forceSocial && timeSec < sim.socialCooldownUntil[j]) continue;
+        const stB = cur[j];
+        if (!stB || !stB.visible || stB.isBridge) continue;
+        if (stB.state !== 'walking' && stB.state !== 'tending') continue;
+
+        const d = Math.hypot(stA.pos[0] - stB.pos[0], stA.pos[1] - stB.pos[1]);
+        if (d > (options.forceSocial ? 4.8 : 2.95) || d < 0.45) continue;
+
+        const kind = relGraph ? relGraph.pickInteractionKind(farmers[i].id, farmers[j].id) : 'chat';
+        if (kind === 'avoid') continue;
+
+        sim.socialSeq = (sim.socialSeq || 0) + 1;
+        sim.socialPair = {
+          seq: sim.socialSeq,
+          idxA: i,
+          idxB: j,
+          kind,
+          posA: [...stA.pos],
+          posB: [...stB.pos],
+          timer: 0,
+          dur: kind === 'kiss' ? 3.4 : kind === 'flirt' ? 3.8 : 4.0,
+          witnessIdxs: [],
+        };
+        break;
+      }
+    }
+  }
+
+  // Advance local clocks (pausing smoothly for any yielding, bench-relaxing, pet-cuddling, social, or shocked farmer!)
   for (let i = 0; i < farmers.length; i++) {
-    const onDetour = Boolean(sim.petCuddles[i] || (sim.benchDetour && sim.benchDetour.farmerIdx === i));
+    const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+    const onDetour = Boolean(
+      sim.petCuddles[i] ||
+        (sim.benchDetour && sim.benchDetour.farmerIdx === i) ||
+        inSocial ||
+        sim.heartbreakShock[i]
+    );
     sim.yielding[i] = !onDetour && nextYielding[i];
     if (!onDetour && !nextYielding[i]) {
       sim.localTimes[i] += dt;
@@ -1862,6 +2014,59 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         breakShare: crewProfiles?.[i]?.breakShare ?? 0.55,
       });
       if (fState) return fState;
+    }
+
+    // Active Heartbreak Shock state (witnessed a romantic partner kissing someone else!)
+    if (sim.heartbreakShock?.[i]) {
+      const hb = sim.heartbreakShock[i];
+      return {
+        pos: [...hb.pos],
+        facing: hb.facing,
+        backView: hb.backView,
+        profileAmt: hb.profileAmt,
+        screenHeading: hb.screenHeading,
+        isBridge: false,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'heartbroken_shock',
+        visible: true,
+        opacity: 1,
+        socialCompleted: i === 0 ? completedSocial : null,
+      };
+    }
+
+    // Active Farmer-to-Farmer Social Interaction (chatting, flirting, or kissing!)
+    if (sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i)) {
+      const sp = sim.socialPair;
+      const isA = sp.idxA === i;
+      const myPos = isA ? sp.posA : sp.posB;
+      const otherPos = isA ? sp.posB : sp.posA;
+      const dx = otherPos[0] - myPos[0];
+      const dy = otherPos[1] - myPos[1];
+      const dLen = Math.hypot(dx, dy) || 1;
+      const ux = dx / dLen;
+      const uy = dy / dLen;
+      const screenDx = 0.866 * ux - 0.5 * uy;
+      const screenToward = 0.5 * ux + 0.866 * uy;
+      const stateName = sp.kind === 'kiss' ? 'kissing' : sp.kind === 'flirt' ? 'flirting' : 'chatting';
+      return {
+        pos: [...myPos],
+        facing: screenDx >= -0.02 ? 1 : -1,
+        backView: screenToward < -0.58,
+        profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+        screenHeading: Math.atan2(screenToward, screenDx),
+        isBridge: false,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: stateName,
+        socialPartnerPos: [...otherPos],
+        socialSeq: sp.seq,
+        visible: true,
+        opacity: 1,
+        socialCompleted: isA ? completedSocial : null,
+      };
     }
 
     // Active Riverside Bench relaxation state!
@@ -2001,6 +2206,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         speed: 0,
         state: 'yielding',
       };
+    }
+    if (completedSocial && i === completedSocial.idxA) {
+      return { ...st, socialCompleted: completedSocial };
     }
     return st;
   });
@@ -6748,6 +6956,117 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
       }
       ctx.restore();
     }
+  } else if (kind === 'chatting') {
+    // Cozy rounded speech bubble with animated conversation dots!
+    const bob = Math.sin(timeSec * 4.2 + phase * 3) * u * 1.1;
+    const bx = sx + facing * u * 3.0;
+    const by = sy - u * 26.5 + bob;
+    ctx.globalAlpha = opacity * 0.96;
+    ctx.fillStyle = '#fffdf6';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.75, u * 0.38);
+    ctx.beginPath();
+    ctx.roundRect(bx - u * 4.4, by - u * 3.0, u * 8.8, u * 5.2, u * 2.2);
+    ctx.fill();
+    ctx.stroke();
+    const activeDot = Math.floor(timeSec * 3.2) % 3;
+    for (let d = 0; d < 3; d++) {
+      ctx.fillStyle = d === activeDot ? '#3a7a4c' : '#96a89c';
+      ctx.beginPath();
+      ctx.arc(bx + (d - 1) * u * 2.1, by - u * 0.4, u * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === 'flirting') {
+    // Twinkling blush sparkles & tiny warm heart!
+    const rate = timeSec * 1.1 + phase * 2.1;
+    for (let k = 0; k < 2; k++) {
+      const p = (rate + k * 0.5) % 1;
+      const fx = sx + Math.sin(p * Math.PI * 2 + k * 2.0) * u * 4.2;
+      const fy = sy - u * (23.5 + p * 10.5);
+      const a = Math.sin(p * Math.PI) * 0.95;
+      if (a <= 0.05) continue;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.globalAlpha = opacity * a;
+      ctx.fillStyle = k === 0 ? '#ff94b4' : '#ffe27a';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.3);
+      const r = u * 1.45;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r * 0.72, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r * 0.72, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (kind === 'kissing') {
+    // Rising twin crimson & rose hearts right between the couple!
+    const midX = opts.partnerScreenPos ? (sx + opts.partnerScreenPos[0]) * 0.5 : sx + facing * u * 3.5;
+    const midY = opts.partnerScreenPos ? (sy + opts.partnerScreenPos[1]) * 0.5 : sy;
+    const rate = timeSec * 1.35 + phase * 1.7;
+    for (let h = 0; h < 3; h++) {
+      const hp = (rate + h * 0.33) % 1;
+      const hx = midX + Math.sin(hp * Math.PI * 2 + h * 1.8) * u * 3.2 + (h - 1) * u * 1.8;
+      const hy = midY - u * (19.5 + hp * 13.0);
+      const a = Math.sin(hp * Math.PI) * 0.98;
+      if (a <= 0.05) continue;
+      ctx.save();
+      ctx.translate(hx, hy);
+      const s = u * (1.45 + (h === 1 ? 0.3 : 0));
+      ctx.globalAlpha = opacity * a;
+      ctx.fillStyle = h === 0 ? '#e83a68' : h === 1 ? '#ff7aa2' : '#ff4c7c';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.3);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 1.1);
+      ctx.lineTo(-s * 1.15, -s * 0.15);
+      ctx.lineTo(-s * 0.62, -s * 0.95);
+      ctx.lineTo(0, -s * 0.32);
+      ctx.lineTo(s * 0.62, -s * 0.95);
+      ctx.lineTo(s * 1.15, -s * 0.15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (kind === 'heartbroken_shock') {
+    // Dramatic cracked crimson broken heart shaking above the heartbroken witness!
+    const shake = Math.sin(timeSec * 24) * u * 1.0;
+    const hx = sx + shake;
+    const hy = sy - u * 27.5 - Math.abs(Math.sin(timeSec * 5.2)) * u * 2.4;
+    const s = u * 2.15;
+    ctx.save();
+    ctx.translate(hx, hy);
+    ctx.globalAlpha = opacity * 0.98;
+    ctx.fillStyle = '#c8263c';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.75, u * 0.36);
+    // Left fractured half
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.12, s * 1.1);
+    ctx.lineTo(-s * 1.25, -s * 0.15);
+    ctx.lineTo(-s * 0.72, -s * 0.98);
+    ctx.lineTo(-s * 0.08, -s * 0.32);
+    ctx.lineTo(-s * 0.28, s * 0.18);
+    ctx.lineTo(-s * 0.04, s * 0.56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Right fractured half split slightly apart
+    ctx.beginPath();
+    ctx.moveTo(s * 0.22, s * 1.1);
+    ctx.lineTo(s * 1.32, -s * 0.12);
+    ctx.lineTo(s * 0.78, -s * 0.95);
+    ctx.lineTo(s * 0.18, -s * 0.30);
+    ctx.lineTo(s * 0.0, s * 0.18);
+    ctx.lineTo(s * 0.24, s * 0.56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   ctx.restore();

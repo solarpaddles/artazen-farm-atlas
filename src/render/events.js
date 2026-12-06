@@ -4,18 +4,26 @@ import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
 import { evaluateDuckState } from './fauna.js';
 import {
+  drawLowPolyBonfire,
+  drawLowPolyFestivalLantern,
   drawLowPolyGhost,
   drawLowPolyHalloweenVisitor,
   drawLowPolyHolidayTree,
   drawLowPolyHotAirBalloon,
   drawLowPolyJackOLantern,
+  drawLowPolyLuteBard,
+  drawLowPolyPieBaker,
+  drawLowPolyRedFox,
   drawLowPolySanta,
   drawLowPolySkyWitch,
   drawLowPolySleighAndReindeer,
   drawLowPolySnowman,
+  drawLowPolySnowySwan,
+  drawLowPolyStargazer,
   drawLowPolyTreeHolidayLights,
+  drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=27';
+} from './lowPolyWorld.js?v=28';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -3040,7 +3048,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
     });
     const bard = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.94, phase: 0.31 });
     pushVisitor(bard, (ctx, sx, sy, st) =>
-      drawLuteBard(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night })
+      drawLowPolyLuteBard(ctx, sx, sy, vp.scale, pal, st, { lighting: night ? 'moonlit' : 'day', timeSec })
     );
   } else if (id === 'traveling_merchant') {
     const peddler = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.0, phase: 0.16 });
@@ -3076,15 +3084,52 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         : drawWoodlandHerbalist(ctx, sx, sy, vp.scale, pal, st)
     );
   } else if (id === 'blossom_festival') {
+    const bLight = night ? 'moonlit' : 'day';
     const bard = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.92, phase: 0.28 });
-    pushVisitor(bard, (ctx, sx, sy, st) =>
-      drawLuteBard(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night }), night
+    pushVisitor(
+      bard,
+      (ctx, sx, sy, st) => drawLowPolyLuteBard(ctx, sx, sy, vp.scale, pal, st, { lighting: bLight, timeSec }),
+      night
     );
+    // Glowing Low-Poly 3D Blossom Festival garden lanterns flanking cottage stoop!
+    if (cottage) {
+      const h = cottage.heading || 0;
+      [localToWorld2D(cottage.position, h, [-2.25, 3.0]), localToWorld2D(cottage.position, h, [2.25, 3.0])].forEach(
+        (pt, idx) => {
+          if (isPointInWater(parcel.creek, pt, 0.8)) return;
+          const [lx, ly] = vp.projectGround(pt);
+          drawables.push({
+            kind: 'event',
+            depth: cameraDepth([pt[0], pt[1], 0]),
+            draw: (ctx) =>
+              drawLowPolyFestivalLantern(ctx, lx, ly, vp.scale, pal, {
+                timeSec,
+                phase: idx * 2.1,
+                lighting: bLight,
+                color: idx === 0 ? [255, 166, 198] : [255, 214, 134],
+              }),
+          });
+          lights.push([lx, ly - vp.scale * 0.9]);
+        }
+      );
+    }
   } else if (id === 'harvest_moon') {
+    const hLight = night ? 'moonlit' : 'day';
     const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.96, phase: 0.22 });
-    pushVisitor(baker, (ctx, sx, sy, st) =>
-      drawPieBaker(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night }), true
+    pushVisitor(
+      baker,
+      (ctx, sx, sy, st) => drawLowPolyPieBaker(ctx, sx, sy, vp.scale, pal, st, { lighting: hLight, timeSec }),
+      true
     );
+    // Crackling Low-Poly 3D Harvest Moon Bonfire in the sunny meadow clearing!
+    const firePos = findDryMeadowClearing(parcel, 'bonfire', parcel.mirrored ? 1 : -1);
+    const [bfx, bfy] = vp.projectGround(firePos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([firePos[0], firePos[1], 0]),
+      draw: (ctx) => drawLowPolyBonfire(ctx, bfx, bfy, vp.scale, pal, timeSec, hLight),
+    });
+    lights.push([bfx, bfy - vp.scale * 0.45]);
     // Patchwork Scarecrow standing proudly in a sunny meadow clearing!
     const scarePos = findDryMeadowClearing(parcel, 'scarecrow', parcel.mirrored ? -1 : 1);
     const [scx, scy] = vp.projectGround(scarePos);
@@ -3164,8 +3209,11 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
     }
   } else if (id === 'harvest_supper') {
     const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.30 });
-    pushVisitor(baker, (ctx, sx, sy, st) =>
-      drawPieBaker(ctx, sx, sy, vp.scale, pal, { ...st, timeSec, night }), true
+    pushVisitor(
+      baker,
+      (ctx, sx, sy, st) =>
+        drawLowPolyPieBaker(ctx, sx, sy, vp.scale, pal, st, { lighting: night ? 'moonlit' : 'day', timeSec }),
+      true
     );
     if (cottage) {
       const h = cottage.heading || 0;
@@ -3273,24 +3321,25 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
     const stargazer = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.88, phase: 0.34 });
     pushVisitor(
       stargazer,
-      (ctx, sx, sy, st) => drawStargazer(ctx, sx, sy, vp.scale, pal, { ...st, night }),
+      (ctx, sx, sy, st) =>
+        drawLowPolyStargazer(ctx, sx, sy, vp.scale, pal, st, { lighting: night ? 'moonlit' : 'day', timeSec }),
       true
     );
   } else if (id === 'white_stag') {
+    const wLight = night ? 'moonlit' : 'day';
     const stagPos = findDryMeadowClearing(parcel, 'white_stag', parcel.mirrored ? -1 : 1);
     const [sx, sy] = vp.projectGround(stagPos);
     drawables.push({
       kind: 'event',
       depth: cameraDepth([stagPos[0], stagPos[1], 0]),
       draw: (ctx) =>
-        drawWhiteStag(ctx, sx, sy, vp.scale, pal, {
+        drawLowPolyWhiteStag(ctx, sx, sy, vp.scale, pal, {
           facing: parcel.mirrored ? 1 : -1,
           timeSec,
-          snowy: !!pal.snowy,
-          night,
+          lighting: wLight,
         }),
     });
-    // Two playful Red Foxes exploring near the opposite meadow glade!
+    // Two playful Low-Poly 3D Red Foxes exploring near the opposite meadow glade!
     const foxSpotA = findDryMeadowClearing(parcel, 'fox_a', parcel.mirrored ? 1 : -1);
     const foxSpotB = [foxSpotA[0] + 2.4, foxSpotA[1] + 1.1];
     [foxSpotA, foxSpotB].forEach((pt, idx) => {
@@ -3303,11 +3352,11 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         kind: 'event',
         depth: cameraDepth([swayX, swayY, 0]),
         draw: (ctx) =>
-          drawRedFox(ctx, fx, fy, vp.scale, pal, {
+          drawLowPolyRedFox(ctx, fx, fy, vp.scale, pal, {
             facing: vx >= 0 ? 1 : -1,
             timeSec,
             phase: idx * 2.4,
-            night,
+            lighting: wLight,
           }),
       });
     });
@@ -3348,11 +3397,11 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         kind: 'event',
         depth: cameraDepth([st.pos[0], st.pos[1], 0]) - 0.2,
         draw: (ctx) =>
-          drawSnowySwan(ctx, wx, wy, vp.scale, pal, {
+          drawLowPolySnowySwan(ctx, wx, wy, vp.scale, pal, {
             facing: screenVx >= 0 ? 1 : -1,
             timeSec,
             phase: sw.phase,
-            night,
+            lighting: night ? 'moonlit' : 'day',
           }),
       });
     }

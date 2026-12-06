@@ -345,6 +345,8 @@ export function evaluateFarmerDailyMood(
     paydayState = null,
     petCuddleBoostIds = null,
     benchRelaxBoostIds = null,
+    loveBoostIds = null,
+    heartbreakPenaltyIds = null,
   } = {}
 ) {
   const personality = getFarmerPersonality(parcel, farmer);
@@ -380,13 +382,24 @@ export function evaluateFarmerDailyMood(
   let cozyBadge = '';
   const hasPetBoost = Boolean(farmer?.id && petCuddleBoostIds?.has?.(farmer.id));
   const hasBenchBoost = Boolean(farmer?.id && benchRelaxBoostIds?.has?.(farmer.id));
-  if (hasPetBoost) {
-    score += 0.22;
-    cozyBadge = '🐾 Pet Boost';
-  }
-  if (hasBenchBoost) {
-    score += 0.12;
-    if (!cozyBadge) cozyBadge = '🪑 Rested';
+  const hasLoveBoost = Boolean(farmer?.id && loveBoostIds?.has?.(farmer.id));
+  const hasHeartbreak = Boolean(farmer?.id && heartbreakPenaltyIds?.has?.(farmer.id));
+  if (hasHeartbreak) {
+    score -= 0.28;
+    cozyBadge = '💔 Heartbroken';
+  } else {
+    if (hasLoveBoost) {
+      score += 0.22;
+      cozyBadge = '💕 In Love';
+    }
+    if (hasPetBoost) {
+      score += 0.22;
+      if (!cozyBadge) cozyBadge = '🐾 Pet Boost';
+    }
+    if (hasBenchBoost) {
+      score += 0.12;
+      if (!cozyBadge) cozyBadge = '🪑 Rested';
+    }
   }
 
   score = Math.max(0, Math.min(1, score));
@@ -794,6 +807,8 @@ export function createFarmEconomyRuntime(parcel, year) {
     lastFishCatchSeen: new Map(), // farmerId -> last catch cycle caught at pond
     lastFishDropSeen: new Map(), // farmerId -> last trip index dropped at stand
     pendingFishByFarmer: new Map(), // farmerId -> { fish, catchPrice } carried in basket to Farm Stand!
+    villagerVisitsSeen: new Set(), // visitKey -> prevents duplicate purchase per villager visit
+    villagerSalesCount: 0,
     version: 0,
 
     addLog(entry) {
@@ -947,6 +962,59 @@ export function createFarmEconomyRuntime(parcel, year) {
         amount: revenue,
       });
       return { good: picked, qty, revenue, unitPrice };
+    },
+
+    /**
+     * Records a Visiting Villager purchase at the Farm Stand!
+     * Strictly requires real farm production (`deliveredCount > 0`), buys stocked shelf goods
+     * when available (with a friendly neighborhood tip!) and adds directly to the Farm Wallet!
+     */
+    recordVillagerPurchase({ visitKey, villagerName = 'Townsfolk', timeSec, hour = 13.5, standPos, modifiers }) {
+      if (visitKey && this.villagerVisitsSeen.has(visitKey)) return null;
+      if (this.deliveredCount <= 0) return null;
+
+      const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
+      let picked;
+      let qty = 1;
+      if (stocked.length > 0) {
+        stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
+        picked = stocked[0];
+        const avail = this.stock[picked.id] || 1;
+        qty = Math.min(avail, avail >= 3 ? 2 : 1);
+        this.stock[picked.id] = Math.max(0, avail - qty);
+      } else {
+        picked = this.goods[this.villagerSalesCount % this.goods.length] || this.goods[0];
+        qty = 1;
+      }
+
+      const priceMult = modifiers?.priceMult ?? 1;
+      const honeyBonus = picked.role === 'honey' ? (modifiers?.honeyMult ?? 1) : 1;
+      const unitPrice = Math.max(2, Math.round(picked.basePrice * priceMult * honeyBonus));
+      const tip = stocked.length > 0 ? 2 : 1;
+      const revenue = unitPrice * qty + tip;
+
+      if (visitKey) this.villagerVisitsSeen.add(visitKey);
+      this.liveEarned += revenue;
+      this.totalEarned += revenue;
+      this.soldCount += qty;
+      this.villagerSalesCount += 1;
+      this.lastSaleSec = timeSec;
+      this.popups.push({
+        text: `🛍️ ${villagerName} +$${revenue} ${picked.icon}`,
+        color: '#8c5308',
+        bg: 'rgba(255, 245, 204, 0.96)',
+        kind: 'sale',
+        bornAt: timeSec,
+        worldPos: standPos ? [standPos[0] + 0.25, standPos[1] - 0.1, 3.65] : [0, 0, 3.65],
+      });
+      this.addLog({
+        time: formatHour12(hour),
+        kind: 'sale',
+        icon: '🛍️',
+        text: `${villagerName} bought ${qty}× ${picked.shortName}`,
+        amount: revenue,
+      });
+      return { good: picked, qty, revenue, unitPrice, villagerName };
     },
 
     /**

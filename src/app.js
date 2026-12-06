@@ -25,10 +25,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=10';
+} from './core/economy.js?v=11';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=1';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=42';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=103';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=104';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -40,8 +41,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=60';
+} from './render/farmers.js?v=61';
 import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=44';
+import { evaluateParcelVillagers } from './render/villagers.js?v=1';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -341,6 +343,10 @@ const wbState = {
 };
 
 let currentParcel = null;
+let relationshipGraph = null;
+const farmerLoveBoostUntil = new Map();
+const farmerHeartbreakUntil = new Map();
+let lastSocialSeqSeen = -1;
 let selectedFarmerIdx = -1;
 // Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
 // pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
@@ -944,7 +950,17 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     if (exp > nowSec) benchRelaxBoostIds.add(fid);
     else farmerBenchBoostUntil.delete(fid);
   }
-  return { petCuddleBoostIds, benchRelaxBoostIds };
+  const loveBoostIds = new Set();
+  for (const [fid, exp] of farmerLoveBoostUntil.entries()) {
+    if (exp > nowSec) loveBoostIds.add(fid);
+    else farmerLoveBoostUntil.delete(fid);
+  }
+  const heartbreakPenaltyIds = new Set();
+  for (const [fid, exp] of farmerHeartbreakUntil.entries()) {
+    if (exp > nowSec) heartbreakPenaltyIds.add(fid);
+    else farmerHeartbreakUntil.delete(fid);
+  }
+  return { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds };
 }
 
 function getCurrentCrewProfile() {
@@ -952,7 +968,7 @@ function getCurrentCrewProfile() {
   const dayIdx = currentAlmanac ? Math.max(0, Math.min(364, almanacState.dayOfYear - 1)) : 0;
   const dayInfo = currentAlmanac?.days?.[dayIdx] || null;
   const effectiveEv = activeEvent || dayInfo?.cropEvent || dayInfo?.event || null;
-  const { petCuddleBoostIds, benchRelaxBoostIds } = getActiveBoostSets();
+  const { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds } = getActiveBoostSets();
   return evaluateParcelCrewProfile(currentParcel, {
     year: almanacState.year,
     dayOfYear: almanacState.dayOfYear,
@@ -962,6 +978,8 @@ function getCurrentCrewProfile() {
     paydayState: economyRuntime?.paydayState || null,
     petCuddleBoostIds,
     benchRelaxBoostIds,
+    loveBoostIds,
+    heartbreakPenaltyIds,
   });
 }
 
@@ -1366,6 +1384,18 @@ function renderAlmanacRolloverAndWallet() {
             ? '🌾 Barn Chores'
             : st?.state === 'harvesting'
             ? '🌾 Harvesting'
+            : st?.state === 'kissing'
+            ? '💕 Kissing'
+            : st?.state === 'flirting'
+            ? '✨ Flirting'
+            : st?.state === 'chatting'
+            ? '💬 Chatting'
+            : st?.state === 'heartbroken_shock'
+            ? '💔 Heartbroken'
+            : st?.state === 'bench_relaxing'
+            ? '🪑 Relaxing'
+            : st?.state === 'petting_pet'
+            ? '🐾 Petting'
             : st?.carryingGood
             ? '🧺 Carrying'
             : '🌿 Tending';
@@ -1397,6 +1427,16 @@ function renderAlmanacRolloverAndWallet() {
                   ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
                   ${member.paydayBadge ? `<span class="wcrew-pay-badge ${member.paydayBadge.includes('IOU') ? 'is-iou' : ''}">${member.paydayBadge}</span>` : ''}
                 </div>
+                ${(() => {
+                  const rels = relationshipGraph && fObj ? relationshipGraph.getSummariesForFarmer(fObj.id).slice(0, 2) : [];
+                  if (!rels.length) return '';
+                  return `<div class="wcrew-sub-row" style="margin-top:3px;gap:5px;flex-wrap:wrap">${rels
+                    .map(
+                      (r) =>
+                        `<span class="wcrew-pay-badge" style="border-color:${r.badge.color}44;color:${r.badge.color}" title="${r.badge.label} with ${r.otherName} (Affinity ${r.affinity}, Romance ${r.romance})">${r.badge.emoji} ${r.badge.label} · ${r.otherName}</span>`
+                    )
+                    .join('')}</div>`;
+                })()}
               </div>
             </div>
             <div class="wcrew-gauges">
@@ -1908,11 +1948,15 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forcePetCuddle = false;
   farmerPetBoostUntil.clear();
   farmerBenchBoostUntil.clear();
+  farmerLoveBoostUntil.clear();
+  farmerHeartbreakUntil.clear();
   lastPetCuddleSeen.clear();
   lastBenchRelaxSeen.clear();
+  lastSocialSeqSeen = -1;
   selectedFarmerIdx = -1;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
+  relationshipGraph = createFarmRelationshipGraph(currentParcel);
   // First resolve the farm's real local year from its timezone before building the year-seeded Almanac
   const baseAlm = generateFarmAlmanac(currentParcel);
   const farmNow = targetMoment || getFarmNowMoment(baseAlm);
@@ -2106,6 +2150,7 @@ function stepFarmEconomy(timeSec) {
     nightSleep,
     crewProfiles: crewProfile.crew,
     petStates,
+    relationshipGraph,
   });
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
@@ -2221,6 +2266,46 @@ function stepFarmEconomy(timeSec) {
         economyRuntime.version += 1;
       }
     }
+
+    // 1f. Farmer-to-Farmer Social Moments (Chatting, Flirting, Kissing & Witnessed-Kiss Heartbreak!)
+    if (st?.socialCompleted && relationshipGraph && st.socialCompleted.seq !== lastSocialSeqSeen) {
+      const sc = st.socialCompleted;
+      lastSocialSeqSeen = sc.seq;
+      const fA = currentParcel.farmers[sc.idxA];
+      const fB = currentParcel.farmers[sc.idxB];
+      const witnessFarmers = (sc.witnessIdxs || []).map((wi) => currentParcel.farmers[wi]).filter(Boolean);
+      const res = relationshipGraph.recordSocialMoment({
+        farmerA: fA,
+        farmerB: fB,
+        kind: sc.kind,
+        witnessFarmers,
+        timeLabel: formatHour12(almanacState.hour),
+      });
+      if (sc.kind === 'kiss') {
+        farmerLoveBoostUntil.set(fA.id, timeSec + 110);
+        farmerLoveBoostUntil.set(fB.id, timeSec + 110);
+        economyRuntime.popups.push({
+          text: `💕 ${fA.shortName} & ${fB.shortName}`,
+          bornAt: timeSec,
+          worldPos: [sc.midpoint[0], sc.midpoint[1], 3.3],
+          bg: 'rgba(255, 236, 244, 0.96)',
+          color: '#b82458',
+          kind: 'cozy',
+        });
+      }
+      for (const b of res.betrayals || []) {
+        farmerHeartbreakUntil.set(b.witnessId, timeSec + 140);
+        economyRuntime.popups.push({
+          text: `💔 ${b.witnessName} saw ${b.cheaterName}!`,
+          bornAt: timeSec,
+          worldPos: [sc.midpoint[0], sc.midpoint[1] + 0.6, 3.9],
+          bg: 'rgba(255, 226, 230, 0.98)',
+          color: '#9e1c2b',
+          kind: 'cozy',
+        });
+      }
+      economyRuntime.version += 1;
+    }
   });
 
   // 2. Biweekly Farmer Payday (every 14 days on the farm's calendar!)
@@ -2234,6 +2319,26 @@ function stepFarmEconomy(timeSec) {
       farmerPositions,
       standPos,
     });
+  }
+
+  // Visiting Villagers purchasing fresh goods at the Farm Stand -> real Farm Wallet revenue!
+  const hasStock = economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);
+  const villagers = evaluateParcelVillagers(currentParcel, timeSec, {
+    nightSleep,
+    weather,
+    hasStock,
+  });
+  for (const v of villagers) {
+    if (v.purchaseReady && !economyRuntime.villagerVisitsSeen.has(v.visitKey)) {
+      economyRuntime.recordVillagerPurchase({
+        visitKey: v.visitKey,
+        villagerName: v.villager.name,
+        timeSec,
+        hour: almanacState.hour,
+        standPos: v.standPos || currentParcel.farmstand.position,
+        modifiers: mods,
+      });
+    }
   }
 
   economyRuntime.prunePopups(timeSec);
@@ -2306,6 +2411,8 @@ function drawIllustratedFrame() {
     forceBench,
     forcePetCuddle,
     crewProfiles: crewProfile.crew,
+    relationshipGraph,
+    standHasStock: economyRuntime ? economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0) : true,
     hour: almanacState.hour,
     newYearsRollover: rolloverNow,
     economyPopups: economyRuntime?.popups || null,

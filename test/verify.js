@@ -7,6 +7,8 @@ import {
   evaluateChristmasSantaVisit,
   evaluateHalloweenRoamers,
 } from '../src/render/events.js';
+import { evaluateParcelVillagers } from '../src/render/villagers.js';
+import { createFarmRelationshipGraph } from '../src/core/relationships.js';
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
@@ -1389,6 +1391,117 @@ function runChecks() {
   );
   console.log(
     `✓ Check 22: Timber Bridge Back Railing (${backRailFaces} back rail faces), Standalone Bench (${benchSpanX.toFixed(2)}×${benchSpanY.toFixed(2)}m) & Short-Term Reload Memory (resumed mid-bench-sit +2s)`
+  );
+
+  // 23. Visiting Villagers Shopping, Low-Poly 3D Holiday/Guest Upgrades & Farmer Relationships/Heartbreak Drama
+  let villagerBrowseFrames = 0;
+  let villagerBagFrames = 0;
+  for (const parcel of fixtures) {
+    for (let t = 0; t <= 120; t += 0.5) {
+      const vs = evaluateParcelVillagers(parcel, t, { nightSleep: false, weather: 'clear', hasStock: true });
+      for (const v of vs) {
+        if (!v.isBridge) {
+          assert.ok(!isPointInWater(parcel.creek, v.pos, 0.25), `${parcel.seed} villager ${v.villager.name} stepped in creek`);
+        }
+        if (v.phase === 'browsing') villagerBrowseFrames++;
+        if (v.carryingBag) villagerBagFrames++;
+      }
+    }
+  }
+  assert.ok(villagerBrowseFrames > 100 && villagerBagFrames > 400, 'Visiting villagers must browse stands and leave with shopping bags');
+
+  // Verify villager purchases add real coins to the Farm Wallet ONLY after real deliveries & deduplicate per visitKey
+  const shopRt = createFarmEconomyRuntime(pondParcel, 2029);
+  assert.equal(
+    shopRt.recordVillagerPurchase({ visitKey: 'v-empty', villagerName: 'Maya', timeSec: 1, hour: 12, standPos: pondParcel.farmstand.position }),
+    null,
+    'Villager must not generate money on an unstocked $0 farm before farmer deliveries'
+  );
+  shopRt.recordDelivery({
+    farmerName: 'Bea',
+    good: shopRt.goods[0],
+    qty: 3,
+    timeSec: 5,
+    hour: 12.5,
+    standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
+  });
+  const balBeforeShop = shopRt.liveEarned;
+  const purchase = shopRt.recordVillagerPurchase({
+    visitKey: 'v-buy-1',
+    villagerName: 'Maya',
+    timeSec: 12,
+    hour: 13,
+    standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
+  });
+  assert.ok(purchase && purchase.revenue > 0 && shopRt.liveEarned === balBeforeShop + purchase.revenue, 'Villager purchase must add real revenue to Farm Wallet');
+  assert.equal(
+    shopRt.recordVillagerPurchase({ visitKey: 'v-buy-1', villagerName: 'Maya', timeSec: 13, hour: 13, standPos: pondParcel.farmstand.position }),
+    null,
+    'Same villager visitKey must not buy twice'
+  );
+
+  // Verify upgraded Low-Poly 3D Holidays & Wildlife render drawables cleanly
+  const vpEv = createIllustratedViewport(pondParcel.bounds, 1280, 720);
+  for (const evId of ['blossom_festival', 'harvest_moon', 'stargazer_visit', 'white_stag', 'midsummer_solstice']) {
+    const bun = collectEventDrawables(pondParcel, { id: evId }, vpEv, {}, 18.0, false, true);
+    assert.ok(bun.drawables.length >= 1, `Upgraded Low-Poly 3D event "${evId}" must collect drawables`);
+  }
+
+  // Verify Farmer Relationships: Chat -> Flirt -> Dating -> Kiss + Witnessed-Kiss Heartbreak Drama!
+  const relParcel = fixtures.find((p) => (p.farmers || []).length >= 3);
+  assert.ok(relParcel, 'At least one showcase parcel must have >=3 farmers to test relationship drama');
+  const [fA, fB, fC] = relParcel.farmers;
+  const rg = createFarmRelationshipGraph(relParcel, { ignoreStorage: true });
+  // Build A <-> C into a romantic dating couple!
+  for (let n = 0; n < 3; n++) rg.recordSocialMoment({ farmerA: fA, farmerB: fC, kind: 'chat' });
+  for (let n = 0; n < 3; n++) rg.recordSocialMoment({ farmerA: fA, farmerB: fC, kind: 'flirt' });
+  const relACBefore = rg.getPair(fA.id, fC.id);
+  assert.ok(relACBefore.stage === 'dating' || relACBefore.stage === 'partners', `Expected A & C to be dating, got ${relACBefore.stage}`);
+  const affBefore = relACBefore.affinity;
+
+  // Now A & B kiss RIGHT IN FRONT OF C (witness)!
+  const kissRes = rg.recordSocialMoment({
+    farmerA: fA,
+    farmerB: fB,
+    kind: 'kiss',
+    witnessFarmers: [fC],
+  });
+  assert.ok(kissRes.betrayals.length === 1, 'Kissing in front of a romantic partner must trigger a heartbreak betrayal!');
+  const relACAfter = rg.getPair(fA.id, fC.id);
+  assert.ok(
+    relACAfter.affinity <= affBefore - 50 && (relACAfter.stage === 'heartbroken' || relACAfter.stage === 'rivals' || relACAfter.stage === 'strained'),
+    `Witnessing a partner kiss must severely hurt their relationship (${affBefore} -> ${relACAfter.affinity}, stage=${relACAfter.stage})`
+  );
+  // Verify heartbroken mood badge & penalty
+  const normalMood = evaluateFarmerDailyMood(relParcel, fC, { year: 2026, dayOfYear: 150, weather: 'clear' });
+  const hbMood = evaluateFarmerDailyMood(relParcel, fC, {
+    year: 2026,
+    dayOfYear: 150,
+    weather: 'clear',
+    heartbreakPenaltyIds: new Set([fC.id]),
+  });
+  assert.equal(hbMood.cozyBadge, '💔 Heartbroken');
+  assert.ok(hbMood.effectiveHarvestMult <= normalMood.effectiveHarvestMult, 'Heartbreak must not boost mood');
+
+  // Verify live on-farm social encounters occur cleanly with zero teleports
+  let socialFrames = 0;
+  let prevRelSts = null;
+  for (let t = 0; t <= 120; t += 0.2) {
+    const sts = evaluateParcelFarmers(relParcel, t, { weather: 'clear', relationshipGraph: rg });
+    sts.forEach((st, idx) => {
+      if (st.state === 'chatting' || st.state === 'flirting' || st.state === 'kissing') socialFrames++;
+      if (st.visible && prevRelSts?.[idx]?.visible) {
+        const step = Math.hypot(st.pos[0] - prevRelSts[idx].pos[0], st.pos[1] - prevRelSts[idx].pos[1]);
+        assert.ok(step < 0.65, `Farmer[${idx}] teleported during social encounter (${step.toFixed(2)}m)`);
+      }
+    });
+    prevRelSts = sts;
+  }
+  assert.ok(socialFrames > 10, `Expected live on-farm farmer social encounters, got ${socialFrames} frames`);
+  console.log(
+    `✓ Check 23: Visiting Villagers (+$${purchase.revenue} Maya sale, ${villagerBrowseFrames} browse/${villagerBagFrames} bag frames, 0 creek hits), Low-Poly 3D Holidays (5/5) & Relationships/Heartbreak (${fC.shortName} witnessed ${fA.shortName}&${fB.shortName} kiss: affinity ${affBefore}→${relACAfter.affinity}, ${socialFrames} live social frames)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

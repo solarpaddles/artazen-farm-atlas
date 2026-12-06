@@ -4,7 +4,7 @@ import {
   ODD_CROP_EVENT_IDS,
   isNewYearsRolloverHour,
   formatHour12,
-} from './almanac.js?v=28';
+} from './almanac.js?v=29';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour };
 

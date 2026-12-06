@@ -722,12 +722,13 @@ export function formatDurationHM(hours) {
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
+export const FARM_MINUTES_PER_HOUR = 6; // 6 real-world minutes = 1 farm hour
+export const FARM_TIME_SCALE = 60 / FARM_MINUTES_PER_HOUR; // 10× real-time (1 farm day = 2.4 real hours, 1 year = 36.5 real days)
+const FARM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
+
 export function getTodayDayAndHour(now = new Date()) {
-  const start = new Date(now.getFullYear(), 0, 1);
-  const diffDays = Math.floor((now - start) / 86400000) + 1;
-  const dayOfYear = Math.max(1, Math.min(365, diffDays));
-  const hour = now.getHours() + now.getMinutes() / 60;
-  return { dayOfYear, hour };
+  const m = getFarmNowMoment(null, now);
+  return { dayOfYear: m.dayOfYear, hour: m.hour, year: m.year };
 }
 
 export function formatUtcOffset(offsetHours = 0) {
@@ -737,28 +738,33 @@ export function formatUtcOffset(offsetHours = 0) {
 }
 
 /**
- * Resolves the real-world current date & local solar hour for a specific farm's UTC time zone.
- * Uses UTC arithmetic on the offset timestamp so every viewer sees the farm's exact real-world moment.
+ * Resolves the live farm-world date & local solar hour for a specific farm.
+ * Farm time flows at 6 real-world minutes per farm hour (10× speed: 1 farm day = 2.4h,
+ * 1 biweekly payday = ~33.6h, 1 full 365-day year = 36.5 real days), anchored to a fixed UTC epoch
+ * plus each farm's deterministic time zone (`utcOffsetHours`) and calendar `dayOffset`.
  */
 export function getFarmNowMoment(almanac, now = new Date()) {
   const offset = almanac && Number.isFinite(almanac.utcOffsetHours) ? almanac.utcOffsetHours : 0;
   const dayOffset = almanac && Number.isFinite(almanac.dayOffset) ? almanac.dayOffset : 0;
-  const farmMs = now.getTime() + offset * 3600000;
-  const d = new Date(farmMs);
-  const yearStartUtc = Date.UTC(d.getUTCFullYear(), 0, 1);
-  const dayMidnightUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  const diffDays = Math.floor((dayMidnightUtc - yearStartUtc) / 86400000) + 1;
-  const dayOfYear = ((((diffDays - 1 + dayOffset) % 365) + 365) % 365) + 1;
-  const rawHour = d.getUTCHours() + d.getUTCMinutes() / 60;
-  const hour = Math.max(0, Math.min(23.75, Math.round(rawHour * 4) / 4));
+  const elapsedRealMs = now.getTime() - FARM_EPOCH_MS;
+  const farmMs = elapsedRealMs * FARM_TIME_SCALE + offset * 3600000 + dayOffset * 86400000;
+  const totalFarmDays = Math.floor(farmMs / 86400000);
+  const year = 2026 + Math.floor(totalFarmDays / 365);
+  const dayOfYear = ((((totalFarmDays % 365) + 365) % 365) + 1);
+  const msInDay = ((farmMs % 86400000) + 86400000) % 86400000;
+  const rawHour = msInDay / 3600000;
+  // Quantize gently to 5-minute farm increments (ticks smoothly every 30 real-world seconds!)
+  const hour = Math.max(0, Math.min(23 + 55 / 60, Math.floor(rawHour * 12) / 12));
   return {
-    year: d.getUTCFullYear(),
+    year,
     dayOfYear,
     dayOffset,
     hour,
     exactHour: rawHour,
     utcOffsetHours: offset,
     timezoneLabel: formatUtcOffset(offset),
+    timeScale: FARM_TIME_SCALE,
+    realMinutesPerFarmHour: FARM_MINUTES_PER_HOUR,
   };
 }
 

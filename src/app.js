@@ -14,7 +14,7 @@ import {
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
-} from './core/almanac.js?v=28';
+} from './core/almanac.js?v=29';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -434,7 +434,7 @@ function renderTraitsPlaque() {
   const traits = extractParcelTraits(currentParcel, lighting, season, weather, activeEvent, activePhenology);
   if (elPlaqueSeed) elPlaqueSeed.textContent = traits.seed;
   if (elPlaqueTitle) elPlaqueTitle.textContent = traits.title;
-  if (elPlaqueDims) elPlaqueDims.textContent = `${traits.dimensions} · Pure-Code v${traits.version}`;
+  if (elPlaqueDims) elPlaqueDims.textContent = `${traits.dimensions} · Farm Time: 6 min = 1 hr · v${traits.version}`;
 
   if (elPlaqueGrid) {
     elPlaqueGrid.innerHTML = traits.rows
@@ -1489,7 +1489,9 @@ function setAlmanacMoment(
   { openDrawer = true, syncUrl = true, isLiveNow = false } = {}
 ) {
   almanacState.dayOfYear = Math.max(1, Math.min(365, Math.round(dayOfYear)));
-  almanacState.hour = Math.max(0, Math.min(23.75, Math.round(hour * 4) / 4));
+  almanacState.hour = isLiveNow
+    ? Math.max(0, Math.min(23 + 55 / 60, Math.floor(hour * 12) / 12))
+    : Math.max(0, Math.min(23.75, Math.round(hour * 4) / 4));
   almanacState.liveNow = !!isLiveNow;
   if (openDrawer) almanacState.open = true;
   applyAlmanacMomentToScene({ syncUrl });
@@ -2964,16 +2966,29 @@ preloadAssetSprites(() => {
   requestAnimationFrame(tick);
 });
 
-// Gentle live clock refresh once per minute for farms sitting on their real-time "Today" moment
+// Live farm-world clock refresh: 6 real minutes = 1 farm hour (ticks every 30s in 5-min farm steps!)
+let lastGalleryLiveRefreshMs = Date.now();
 setInterval(() => {
+  const nowMs = Date.now();
   if (viewMode === 'gallery') {
-    renderGalleryView();
+    if (nowMs - lastGalleryLiveRefreshMs >= 60000) {
+      lastGalleryLiveRefreshMs = nowMs;
+      renderGalleryView();
+    }
   } else if (almanacState.liveNow && !almanacState.playing && currentAlmanac) {
     const farmNow = getFarmNowMoment(currentAlmanac);
-    if (farmNow.dayOfYear !== almanacState.dayOfYear || Math.abs(farmNow.hour - almanacState.hour) >= 0.25) {
+    if (farmNow.year !== almanacState.year) {
+      setAlmanacYear(farmNow.year);
       almanacState.dayOfYear = farmNow.dayOfYear;
       almanacState.hour = farmNow.hour;
-      applyAlmanacMomentToScene({ syncUrl: false });
+      applyAlmanacMomentToScene({ syncUrl: false, isLiveNow: true });
+    } else if (
+      farmNow.dayOfYear !== almanacState.dayOfYear ||
+      Math.abs(farmNow.hour - almanacState.hour) >= 1 / 12 - 0.001
+    ) {
+      almanacState.dayOfYear = farmNow.dayOfYear;
+      almanacState.hour = farmNow.hour;
+      applyAlmanacMomentToScene({ syncUrl: false, isLiveNow: true });
     }
   }
-}, 60000);
+}, 10000);

@@ -527,13 +527,26 @@ function runChecks() {
     liveSeasons.add(dayInfo.season);
     liveLights.add(liveL);
   }
+  // Verify 6 real-world minutes = 1 farm hour (10× speed: 144 real minutes = 1 full farm day!)
+  const t0 = new Date('2026-12-05T16:54:00Z');
+  const tPlus6Min = new Date(t0.getTime() + 6 * 60 * 1000);
+  const tPlus144Min = new Date(t0.getTime() + 144 * 60 * 1000);
+  const sampleAlm = generateFarmAlmanac(fixtures[0]);
+  const m0 = getFarmNowMoment(sampleAlm, t0);
+  const m6 = getFarmNowMoment(sampleAlm, tPlus6Min);
+  const m144 = getFarmNowMoment(sampleAlm, tPlus144Min);
+  const hrDelta = (m6.exactHour - m0.exactHour + 24) % 24;
+  assert.ok(Math.abs(hrDelta - 1.0) < 0.001, `6 real minutes must advance farm time by exactly 1.0 farm hour (saw ${hrDelta})`);
+  const dayDelta = (m144.dayOfYear - m0.dayOfYear + 365) % 365;
+  assert.equal(dayDelta, 1, `144 real minutes (2.4h) must advance farm time by exactly 1 farm day (saw ${dayDelta})`);
+
   assert.equal(hemispheres.size, 2, 'Showcases must span both Northern and Southern hemispheres');
   assert.ok(offsets.size >= 8, `Showcases must span diverse world time zones (saw ${offsets.size})`);
   assert.ok(liveDays.size >= 10, `Each farm must live on its own distinct day of the year (saw ${liveDays.size} distinct days)`);
   assert.ok(liveSeasons.size >= 3, `Live Gallery instant must naturally span at least 3 seasons (saw ${[...liveSeasons].join(', ')})`);
   assert.equal(liveLights.size, 3, `Live Gallery instant must naturally span Day, Golden Hour & Moonlit skies (saw ${[...liveLights].join(', ')})`);
   console.log(
-    `✓ Check 11: World-Spread Live "Today" (${liveDays.size}/11 distinct days of year, ${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
+    `✓ Check 11: World-Spread Live "Today" & 6m/hr Clock (6m=+${hrDelta.toFixed(1)}h, 2.4h=+${dayDelta}d, ${liveDays.size}/11 distinct days, ${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
   );
 
   // Check 12: Natural Meadow Ponds & Winter Ice Skating Farmers

@@ -5357,14 +5357,136 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
   ctx.save();
   ctx.globalAlpha = opacity;
 
-  // Ground contact shadow under basket
+  // Fill basket visibly as harvestProgress climbs from 0 -> 1!
+  const itemCount = Math.max(1, Math.min(5, Math.ceil(progress * 5)));
+  const itemColors =
+    kind === 'honey'
+      ? ['#f4b632', '#e89d1c', '#f8cf5c']
+      : kind === 'bonus' || crateKind === 'flowers'
+      ? ['#f078a8', '#b782eb', '#ffd85e', '#f28b5a']
+      : crateKind === 'pumpkins'
+      ? ['#e67a22', '#d46218', '#f29538']
+      : crateKind === 'mushrooms'
+      ? ['#d4483a', '#e8b04a', '#b67d54']
+      : ['#d8483c', '#e6b83e', '#589c4c'];
+
+  const shadeHex = (hex, f) => {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * f)));
+    const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * f)));
+    const b = Math.max(0, Math.min(255, Math.round((n & 255) * f)));
+    return `rgb(${r},${g},${b})`;
+  };
+
+  if (lowPoly3D) {
+    // Low-Poly 3D faceted isometric wooden harvest crate + crisp 3D square crop/flower cubes!
+    ctx.fillStyle = 'rgba(20, 32, 22, 0.24)';
+    ctx.beginPath();
+    ctx.moveTo(bx, by - u * 1.1);
+    ctx.lineTo(bx + u * 4.2, by + u * 0.5);
+    ctx.lineTo(bx, by + u * 2.1);
+    ctx.lineTo(bx - u * 4.2, by + u * 0.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(0.75, u * 0.42);
+    ctx.lineJoin = 'round';
+
+    const drawIsoCube = (cx, cy, hw, hh, d, baseHex) => {
+      // Top diamond face (brightest)
+      ctx.fillStyle = shadeHex(baseHex, 1.08);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - d - hh);
+      ctx.lineTo(cx + hw, cy - d);
+      ctx.lineTo(cx, cy - d + hh);
+      ctx.lineTo(cx - hw, cy - d);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Left face (medium)
+      ctx.fillStyle = shadeHex(baseHex, 0.90);
+      ctx.beginPath();
+      ctx.moveTo(cx - hw, cy - d);
+      ctx.lineTo(cx, cy - d + hh);
+      ctx.lineTo(cx, cy + hh);
+      ctx.lineTo(cx - hw, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Right face (shaded)
+      ctx.fillStyle = shadeHex(baseHex, 0.72);
+      ctx.beginPath();
+      ctx.moveTo(cx + hw, cy - d);
+      ctx.lineTo(cx, cy - d + hh);
+      ctx.lineTo(cx, cy + hh);
+      ctx.lineTo(cx + hw, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    // Faceted 3D isometric harvest crate base
+    drawIsoCube(bx, by + u * 0.15, u * 3.55, u * 1.65, u * 2.55, '#c48f4f');
+    // Inner dark crate hollow on top face
+    ctx.fillStyle = '#754e24';
+    ctx.beginPath();
+    ctx.moveTo(bx, by - u * 2.4 - u * 1.15);
+    ctx.lineTo(bx + u * 2.65, by - u * 2.4);
+    ctx.lineTo(bx, by - u * 2.4 + u * 1.15);
+    ctx.lineTo(bx - u * 2.65, by - u * 2.4);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp 3D square flower/crop cubes stacked inside the harvest crate!
+    const cubeSlots = [
+      [-1.25, -2.55],
+      [1.20, -2.50],
+      [0.0, -3.15],
+      [-0.75, -3.75],
+      [0.85, -3.65],
+    ];
+    for (let i = 0; i < itemCount; i++) {
+      const [ox, oy] = cubeSlots[i];
+      const sz = kind === 'honey' ? 1.05 : 1.18;
+      drawIsoCube(bx + ox * u, by + oy * u, u * sz, u * sz * 0.56, u * sz * 1.15, itemColors[i % itemColors.length]);
+    }
+
+    // Crisp tiny rotated low-poly square/diamond harvest flecks rising while working!
+    const workRate = timeSec * 1.45 + phase * 7;
+    for (let k = 0; k < 3; k++) {
+      const fp = ((workRate + k * 0.33) % 1);
+      const fx = sx + facing * u * (3.6 + k * 1.8) + Math.sin(fp * Math.PI * 2 + k) * u * 1.4;
+      const fy = sy - u * (4.2 + fp * 7.4);
+      const alpha = Math.sin(fp * Math.PI) * 0.88;
+      if (alpha <= 0.04) continue;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.rotate(fp * 2.2 + k * 0.8);
+      ctx.fillStyle = k === 1 ? '#f8e080' : itemColors[k % itemColors.length];
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.28);
+      ctx.globalAlpha = opacity * alpha;
+      const s = u * 1.25;
+      ctx.fillRect(-s * 0.5, -s * 0.5, s, s);
+      ctx.strokeRect(-s * 0.5, -s * 0.5, s, s);
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  // Classic Illustrated: Ground contact shadow under wicker basket
   ctx.fillStyle = 'rgba(20, 32, 22, 0.24)';
   ctx.beginPath();
   ctx.ellipse(bx, by + u * 0.6, u * 3.8, u * 1.45, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // Woven wicker harvest basket sitting on the farm soil
-  ctx.fillStyle = lowPoly3D ? '#c48f4f' : '#cc9957';
+  ctx.fillStyle = '#cc9957';
   ctx.strokeStyle = ink;
   ctx.lineWidth = Math.max(0.75, u * 0.42);
   ctx.beginPath();
@@ -5380,19 +5502,6 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
   ctx.fillStyle = '#a67438';
   ctx.fillRect(bx - u * 3.45, by - u * 2.75, u * 6.9, u * 0.72);
   ctx.strokeRect(bx - u * 3.45, by - u * 2.75, u * 6.9, u * 0.72);
-
-  // Fill basket visibly as harvestProgress climbs from 0 -> 1!
-  const itemCount = Math.max(1, Math.min(5, Math.ceil(progress * 5)));
-  const itemColors =
-    kind === 'honey'
-      ? ['#f4b632', '#e89d1c', '#f8cf5c']
-      : kind === 'bonus' || crateKind === 'flowers'
-      ? ['#f078a8', '#b782eb', '#ffd85e', '#f28b5a']
-      : crateKind === 'pumpkins'
-      ? ['#e67a22', '#d46218', '#f29538']
-      : crateKind === 'mushrooms'
-      ? ['#d4483a', '#e8b04a', '#b67d54']
-      : ['#d8483c', '#e6b83e', '#589c4c'];
 
   const slots = [
     [-1.6, -3.1],

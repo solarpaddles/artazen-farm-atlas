@@ -28,7 +28,7 @@ import {
 } from './core/economy.js?v=8';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=39';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=88';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=89';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -36,7 +36,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=53';
+} from './render/farmers.js?v=54';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';

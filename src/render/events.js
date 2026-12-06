@@ -1,4 +1,4 @@
-import { cameraDepth } from '../core/camera.js';
+import { cameraDepth, TOWARD_CAMERA } from '../core/camera.js';
 import { lerp, localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
@@ -2338,21 +2338,42 @@ export function drawRiverOtter(ctx, sx, sy, unit, pal, opts = {}) {
 }
 
 /**
- * Festive glowing cottage holiday wreath & warm string fairy lights!
+ * Festive glowing cottage holiday wreath & warm string fairy lights —
+ * aligned in true 3D perspective flush with the cottage's front wall, door & roof eave!
  */
 function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter', lowPoly3D = false) {
   const h = cottage.heading || 0;
-  const frontPts = [-2.2, -1.1, 0, 1.1, 2.2].map((lx) => {
-    const [wx, wy] = localToWorld2D(cottage.position, h, [lx, 2.38]);
-    return vp.project([wx, wy, 2.25 - Math.abs(lx) * 0.06]);
+  // Front wall (+Y in cottage local coords) outward normal in world XY
+  const frontNx = -Math.sin(h);
+  const frontNy = Math.cos(h);
+  const frontVisible = frontNx * TOWARD_CAMERA[0] + frontNy * TOWARD_CAMERA[1] > -0.02;
+  if (!frontVisible) return;
+
+  const projWall = (lx, ly, lz) => {
+    const [wx, wy] = localToWorld2D(cottage.position, h, [lx, ly]);
+    return vp.project([wx, wy, lz]);
+  };
+
+  // Drape fairy lights cleanly along the cottage's front eave/gable trim (eave z = 2.65, wall y = 2.10),
+  // staying crisply above the windows, front door, and firewood porch awning!
+  const eaveY = 2.15;
+  const eaveZ = 2.70;
+  const cordXs = [-2.55, -1.92, -1.28, -0.64, 0, 0.64, 1.28, 1.92, 2.55];
+  const cordPts = cordXs.map((lx, idx) => {
+    const sag = idx % 2 === 1 ? 0.09 : 0.0;
+    return projWall(lx, eaveY, eaveZ - sag);
+  });
+  const bulbPts = [-2.15, -1.1, 0, 1.1, 2.15].map((lx, idx) => {
+    const sag = idx % 2 === 1 ? 0.075 : 0.02;
+    return projWall(lx, eaveY + 0.02, eaveZ - sag);
   });
 
   ctx.save();
-  // Dark cord draping gently across cottage eaves
+  // Dark cord draping neatly along the front roof eave
   ctx.strokeStyle = pal.ink;
-  ctx.lineWidth = lowPoly3D ? 1.5 : 1.4;
+  ctx.lineWidth = lowPoly3D ? 1.45 : 1.35;
   ctx.beginPath();
-  frontPts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  cordPts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
   ctx.stroke();
 
   const bulbColors =
@@ -2364,29 +2385,29 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
       ? ['#ff7ea5', '#ffd6e0', '#ff5478', '#ffd6e0', '#ff7ea5']
       : ['#ffe57a', '#ffb866', '#fff2a6', '#ffb866', '#ffe57a'];
 
-  frontPts.forEach(([px, py], i) => {
+  bulbPts.forEach(([px, py], i) => {
     const pulse = 0.78 + 0.22 * Math.sin(timeSec * 4.5 + i * 1.4);
-    const br = Math.max(2.3, vp.scale * 0.135);
+    const br = Math.max(2.2, vp.scale * 0.125);
     ctx.fillStyle = bulbColors[i % bulbColors.length];
     ctx.globalAlpha = pulse;
     if (lowPoly3D) {
-      // Faceted crystal diamond bulb (Artazen Edged Low-Poly 3D!)
-      const by = py + 2.4;
+      // Faceted crystal diamond bulb hanging cleanly from the eave cord
+      const by = py + Math.max(2.2, br * 0.85);
       ctx.strokeStyle = 'rgba(34, 24, 28, 0.42)';
       ctx.lineWidth = 0.6;
       ctx.beginPath();
-      ctx.moveTo(px, by - br * 1.25);
-      ctx.lineTo(px + br * 0.95, by);
-      ctx.lineTo(px, by + br * 1.25);
-      ctx.lineTo(px - br * 0.95, by);
+      ctx.moveTo(px, by - br * 1.2);
+      ctx.lineTo(px + br * 0.9, by);
+      ctx.lineTo(px, by + br * 1.2);
+      ctx.lineTo(px - br * 0.9, by);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
       ctx.beginPath();
-      ctx.moveTo(px, by - br * 1.1);
+      ctx.moveTo(px, by - br * 1.05);
       ctx.lineTo(px, by);
-      ctx.lineTo(px - br * 0.8, by);
+      ctx.lineTo(px - br * 0.75, by);
       ctx.closePath();
       ctx.fill();
     } else {
@@ -2396,104 +2417,201 @@ function drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, mode = 'winter
     }
   });
 
-  // Evergreen holiday wreath with red bow above the cottage front door in Winter / Christmas!
-  if (mode === 'winter') {
-    const [wx, wy] = localToWorld2D(cottage.position, h, [0, 2.40]);
-    const [rx, ry] = vp.project([wx, wy, 1.65]);
-    const wr = Math.max(3.6, vp.scale * 0.26);
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = '#226b3a';
-    ctx.lineWidth = Math.max(2.6, wr * 0.42);
+  const drawWallPoly = (localPts, fill, strokeColor = 'rgba(22, 32, 24, 0.48)', lineW = 0.7) => {
+    ctx.fillStyle = fill;
     ctx.beginPath();
-    if (lowPoly3D) {
-      for (let k = 0; k < 8; k++) {
-        const a = (k * Math.PI) / 4;
-        const px = rx + Math.cos(a) * wr;
-        const py = ry + Math.sin(a) * wr;
-        k === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-    } else {
-      ctx.arc(rx, ry, wr, 0, Math.PI * 2);
-    }
-    ctx.stroke();
-    ctx.fillStyle = '#e03636';
-    const bSz = Math.max(1.8, wr * 0.38);
-    if (lowPoly3D) {
-      ctx.beginPath();
-      ctx.moveTo(rx, ry + wr * 0.75 - bSz);
-      ctx.lineTo(rx + bSz, ry + wr * 0.75);
-      ctx.lineTo(rx, ry + wr * 0.75 + bSz);
-      ctx.lineTo(rx - bSz, ry + wr * 0.75);
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      ctx.beginPath();
-      ctx.arc(rx, ry + wr * 0.75, bSz, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (mode === 'sweetheart') {
-    // Crimson rose heart-wreath above the cottage front door on Sweetheart Rose Day!
-    const [wx, wy] = localToWorld2D(cottage.position, h, [0, 2.40]);
-    const [rx, ry] = vp.project([wx, wy, 1.65]);
-    const wr = Math.max(4.2, vp.scale * 0.30);
-    ctx.globalAlpha = 1;
-    if (lowPoly3D) {
-      // Sculpted faceted Low-Poly 3D origami rose heart-wreath + emerald diamond leaf sprigs!
-      const drawPoly = (pts, fill, stroke = true) => {
-        ctx.fillStyle = fill;
-        ctx.beginPath();
-        pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
-        ctx.closePath();
-        ctx.fill();
-        if (stroke) {
-          ctx.strokeStyle = 'rgba(36, 18, 24, 0.48)';
-          ctx.lineWidth = 0.65;
-          ctx.stroke();
-        }
-      };
-      // Emerald diamond leaf sprigs tucked behind heart
-      drawPoly([
-        [rx - wr * 0.4, ry + wr * 0.25],
-        [rx - wr * 1.45, ry - wr * 0.05],
-        [rx - wr * 1.1, ry + wr * 0.55],
-      ], '#246b3b');
-      drawPoly([
-        [rx + wr * 0.4, ry + wr * 0.25],
-        [rx + wr * 1.45, ry - wr * 0.05],
-        [rx + wr * 1.1, ry + wr * 0.55],
-      ], '#1d5630');
-
-      const topC = [rx, ry - wr * 0.32];
-      const botTip = [rx, ry + wr * 0.92];
-      const lTop = [rx - wr * 0.58, ry - wr * 0.88];
-      const lOut = [rx - wr * 1.05, ry - wr * 0.16];
-      const rTop = [rx + wr * 0.58, ry - wr * 0.88];
-      const rOut = [rx + wr * 1.05, ry - wr * 0.16];
-      const midC = [rx, ry + wr * 0.16];
-      // 4 lit/shaded ruby facets forming a crisp faceted origami heart!
-      drawPoly([lTop, topC, midC, lOut], '#ff688c'); // sunlit upper-left ruby facet
-      drawPoly([topC, rTop, rOut, midC], '#e0355d'); // rich crimson upper-right facet
-      drawPoly([lOut, midC, botTip], '#cf2750'); // lower-left facet
-      drawPoly([midC, rOut, botTip], '#a8183b'); // shaded lower-right jewel facet
-      // Crisp bright inner highlight gem
-      drawPoly([
-        [rx - wr * 0.42, ry - wr * 0.58],
-        [rx - wr * 0.16, ry - wr * 0.26],
-        [rx - wr * 0.58, ry - wr * 0.18],
-      ], '#ffbfd0', false);
-    } else {
-      ctx.fillStyle = '#e34268';
-      ctx.strokeStyle = pal.ink;
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.moveTo(rx, ry + wr * 0.72);
-      ctx.bezierCurveTo(rx - wr * 1.15, ry - wr * 0.10, rx - wr * 0.65, ry - wr * 1.02, rx, ry - wr * 0.35);
-      ctx.bezierCurveTo(rx + wr * 0.65, ry - wr * 1.02, rx + wr * 1.15, ry - wr * 0.10, rx, ry + wr * 0.72);
-      ctx.closePath();
-      ctx.fill();
+    localPts.forEach(([lx, ly, lz], idx) => {
+      const [px, py] = projWall(lx, ly, lz);
+      idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fill();
+    if (strokeColor) {
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = lineW;
       ctx.stroke();
     }
+  };
+
+  // True 3D wall-aligned evergreen holiday wreath mounted flush on the cottage front door!
+  if (mode === 'winter') {
+    const wallY = 2.13; // Front wall is at y = 2.10; mount wreath flush on door face
+    const cz = 1.38; // Centered on upper cottage front door panel
+    const rOut = 0.36;
+    const rIn = 0.17;
+    const segs = 10;
+
+    ctx.globalAlpha = 1;
+
+    // Subtle grounding drop shadow directly on the wooden door behind the wreath
+    ctx.fillStyle = 'rgba(20, 18, 16, 0.24)';
+    ctx.beginPath();
+    for (let k = 0; k < segs; k++) {
+      const a = (k / segs) * Math.PI * 2;
+      const [px, py] = projWall(Math.cos(a) * (rOut * 1.04) + 0.03, wallY - 0.01, cz + Math.sin(a) * (rOut * 1.04) - 0.04);
+      k === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    for (let k = segs - 1; k >= 0; k--) {
+      const a = (k / segs) * Math.PI * 2;
+      const [px, py] = projWall(Math.cos(a) * (rIn * 0.94) + 0.03, wallY - 0.01, cz + Math.sin(a) * (rIn * 0.94) - 0.04);
+      k === segs - 1 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill('evenodd');
+
+    // 10 faceted evergreen pine segments lying cleanly in the cottage door's 3D plane!
+    const pineShades = ['#2e8a4a', '#359854', '#298044', '#226d39', '#1c5c30', '#19542c', '#1e6334', '#25743e', '#2d8648', '#339250'];
+    for (let k = 0; k < segs; k++) {
+      const a0 = (k / segs) * Math.PI * 2;
+      const a1 = ((k + 1) / segs) * Math.PI * 2;
+      const aMid = (a0 + a1) * 0.5;
+      // Slight faceted pine-bough undulation along outer edge & relief off the door
+      const bump = k % 2 === 0 ? 1.05 : 0.96;
+      const rO = rOut * bump;
+      const rI = rIn * (k % 2 === 0 ? 0.96 : 1.04);
+      const yRelief = wallY + (k % 2 === 0 ? 0.055 : 0.035);
+      // Light upper-left / top segments brighter to match afternoon sun!
+      const shadeIdx = Math.floor((((Math.sin(aMid) * 0.65 - Math.cos(aMid) * 0.35) + 1) * 0.5) * 4);
+      const baseColor =
+        shadeIdx >= 3 ? '#359652' : shadeIdx === 2 ? '#298043' : shadeIdx === 1 ? '#216b38' : '#19562c';
+      drawWallPoly(
+        [
+          [Math.cos(a0) * rIn, wallY + 0.01, cz + Math.sin(a0) * rIn],
+          [Math.cos(a0) * rO, yRelief, cz + Math.sin(a0) * rO],
+          [Math.cos(a1) * rO, yRelief, cz + Math.sin(a1) * rO],
+          [Math.cos(a1) * rI, wallY + 0.01, cz + Math.sin(a1) * rI],
+        ],
+        lowPoly3D ? baseColor : pineShades[k % pineShades.length],
+        'rgba(18, 36, 22, 0.45)',
+        0.65
+      );
+    }
+
+    // 5 tiny festive berry / golden ornament gems tucked into the evergreen ring
+    const gemAngles = [Math.PI * 0.22, Math.PI * 0.5, Math.PI * 0.78, Math.PI * 1.15, Math.PI * 1.85];
+    const rMid = (rOut + rIn) * 0.52;
+    gemAngles.forEach((ang, idx) => {
+      const gx = Math.cos(ang) * rMid;
+      const gz = cz + Math.sin(ang) * rMid;
+      const gR = 0.042;
+      drawWallPoly(
+        [
+          [gx, wallY + 0.075, gz + gR],
+          [gx + gR, wallY + 0.07, gz],
+          [gx, wallY + 0.075, gz - gR],
+          [gx - gR, wallY + 0.07, gz],
+        ],
+        idx % 2 === 0 ? '#f4d35e' : '#e63b3b',
+        'rgba(32, 16, 16, 0.42)',
+        0.5
+      );
+    });
+
+    // Wall-aligned faceted crimson ribbon bow + hanging swallowtail tails at bottom of wreath
+    const bz = cz - rOut * 0.76;
+    const by = wallY + 0.075;
+    // Left & right hanging ribbon tails along door plane
+    drawWallPoly(
+      [
+        [-0.03, by - 0.01, bz - 0.02],
+        [-0.14, by - 0.015, bz - 0.24],
+        [-0.06, by - 0.015, bz - 0.20],
+        [0.0, by - 0.01, bz - 0.04],
+      ],
+      '#b8222a',
+      'rgba(48, 12, 16, 0.48)',
+      0.6
+    );
+    drawWallPoly(
+      [
+        [0.03, by - 0.01, bz - 0.02],
+        [0.14, by - 0.015, bz - 0.24],
+        [0.06, by - 0.015, bz - 0.20],
+        [0.0, by - 0.01, bz - 0.04],
+      ],
+      '#a41d24',
+      'rgba(48, 12, 16, 0.48)',
+      0.6
+    );
+    // Left & right bow loops
+    drawWallPoly(
+      [
+        [0, by, bz],
+        [-0.18, by + 0.01, bz + 0.09],
+        [-0.21, by + 0.005, bz - 0.05],
+        [-0.03, by, bz - 0.04],
+      ],
+      '#eb3f45',
+      'rgba(48, 12, 16, 0.48)',
+      0.6
+    );
+    drawWallPoly(
+      [
+        [0, by, bz],
+        [0.18, by + 0.01, bz + 0.09],
+        [0.21, by + 0.005, bz - 0.05],
+        [0.03, by, bz - 0.04],
+      ],
+      '#d42b33',
+      'rgba(48, 12, 16, 0.48)',
+      0.6
+    );
+    // Center bow knot diamond
+    drawWallPoly(
+      [
+        [0, by + 0.02, bz + 0.065],
+        [0.065, by + 0.015, bz],
+        [0, by + 0.02, bz - 0.065],
+        [-0.065, by + 0.015, bz],
+      ],
+      '#ff666b',
+      'rgba(48, 12, 16, 0.5)',
+      0.6
+    );
+  } else if (mode === 'sweetheart') {
+    // Wall-aligned crimson rose heart-wreath flush on the cottage front door on Sweetheart Rose Day!
+    const wallY = 2.14;
+    const cz = 1.40;
+    const s = 0.34;
+    ctx.globalAlpha = 1;
+    // Emerald diamond leaf sprigs tucked behind heart along the door plane
+    drawWallPoly(
+      [
+        [-s * 0.35, wallY + 0.02, cz - s * 0.2],
+        [-s * 1.35, wallY + 0.025, cz + s * 0.05],
+        [-s * 1.0, wallY + 0.02, cz - s * 0.5],
+      ],
+      '#246b3b'
+    );
+    drawWallPoly(
+      [
+        [s * 0.35, wallY + 0.02, cz - s * 0.2],
+        [s * 1.35, wallY + 0.025, cz + s * 0.05],
+        [s * 1.0, wallY + 0.02, cz - s * 0.5],
+      ],
+      '#1d5630'
+    );
+    const topC = [0, wallY + 0.05, cz + s * 0.30];
+    const botTip = [0, wallY + 0.05, cz - s * 0.90];
+    const lTop = [-s * 0.56, wallY + 0.055, cz + s * 0.86];
+    const lOut = [-s * 1.02, wallY + 0.05, cz + s * 0.16];
+    const rTop = [s * 0.56, wallY + 0.055, cz + s * 0.86];
+    const rOut = [s * 1.02, wallY + 0.05, cz + s * 0.16];
+    const midC = [0, wallY + 0.08, cz - s * 0.14];
+    drawWallPoly([lTop, topC, midC, lOut], '#ff688c', 'rgba(36, 18, 24, 0.48)', 0.65);
+    drawWallPoly([topC, rTop, rOut, midC], '#e0355d', 'rgba(36, 18, 24, 0.48)', 0.65);
+    drawWallPoly([lOut, midC, botTip], '#cf2750', 'rgba(36, 18, 24, 0.48)', 0.65);
+    drawWallPoly([midC, rOut, botTip], '#a8183b', 'rgba(36, 18, 24, 0.48)', 0.65);
+    drawWallPoly(
+      [
+        [-s * 0.42, wallY + 0.075, cz + s * 0.56],
+        [-s * 0.16, wallY + 0.08, cz + s * 0.24],
+        [-s * 0.56, wallY + 0.075, cz + s * 0.18],
+      ],
+      '#ffbfd0',
+      null
+    );
   }
   ctx.restore();
 }
@@ -3247,7 +3365,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         });
         lights.push([tx, ty - vp.scale * 1.1]);
       }
-      const snowPos = localToWorld2D(cottage.position, h, [2.45, 3.25]);
+      const snowPos = localToWorld2D(cottage.position, h, [2.78, 3.72]);
       if (!isPointInWater(parcel.creek, snowPos, 0.9)) {
         const [sx, sy] = vp.projectGround(snowPos);
         drawables.push({
@@ -3418,7 +3536,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
   } else if (id === 'winter_starlight') {
     if (cottage) {
       const h = cottage.heading || 0;
-      const snowPos = localToWorld2D(cottage.position, h, [2.45, 3.25]);
+      const snowPos = localToWorld2D(cottage.position, h, [2.78, 3.72]);
       if (!isPointInWater(parcel.creek, snowPos, 1.0)) {
         const [sx, sy] = vp.projectGround(snowPos);
         drawables.push({

@@ -1,12 +1,21 @@
 import { cameraDepth } from '../core/camera.js';
 import { lerp, localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { isPointInWater } from '../generator/validate.js?v=2';
+import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
 import { evaluateDuckState } from './fauna.js';
 import {
+  drawLowPolyGhost,
+  drawLowPolyHalloweenVisitor,
+  drawLowPolyHolidayTree,
   drawLowPolyHotAirBalloon,
+  drawLowPolyJackOLantern,
+  drawLowPolySanta,
+  drawLowPolySkyWitch,
+  drawLowPolySleighAndReindeer,
+  drawLowPolySnowman,
+  drawLowPolyTreeHolidayLights,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=16';
+} from './lowPolyWorld.js?v=25';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -96,6 +105,218 @@ function evaluateVisitorAlongRoad(parcel, timeSec, { speed = 1.05, phase = 0.25,
     walking,
     walkCycle: walking ? timeSec * 5.6 : 0,
   };
+}
+
+/**
+ * Computes screenHeading (matching `drawLowPolyFarmer`) from a world direction vector `(dx, dy)`.
+ */
+function worldDirToScreen(dx, dy) {
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const screenDx = 0.866 * ux - 0.5 * uy;
+  const screenToward = 0.5 * ux + 0.866 * uy;
+  return {
+    facing: screenDx >= -0.02 ? 1 : -1,
+    screenHeading: Math.atan2(screenToward, screenDx),
+  };
+}
+
+/**
+ * Evaluates our jolly roaming Low-Poly 3D Santa Claus strolling across the farm on Christmas!
+ * Reuses the parcel's real road & arched bridge waypoints so Santa never walks on water,
+ * pausing merrily near the Cottage/Christmas Tree and the Farm Stand to wave!
+ */
+export function evaluateSantaRoamer(parcel, timeSec = 0) {
+  const mainFarmer = parcel?.farmers?.[0];
+  const rawPts = mainFarmer?.waypoints?.length >= 2 ? [...mainFarmer.waypoints].reverse() : [[0, 0, 0]];
+  const pts = rawPts.length > 2 ? rawPts.slice(0, rawPts.length - 1) : rawPts;
+  if (pts.length < 2) {
+    const p = pts[0] || [0, 0, 0];
+    return { pos: [p[0], p[1], p[2] || 0], facing: 1, screenHeading: 0.4, isBridge: false, walking: false, walkCycle: 0 };
+  }
+  const segLens = [];
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(d);
+    totalDist += d;
+  }
+  const speed = 1.04;
+  const legSec = Math.max(4.5, totalDist / speed);
+  const dwell = 4.6;
+  const cycle = legSec + dwell + legSec + dwell;
+  const t = (((timeSec + 0.14 * cycle) % cycle) + cycle) % cycle;
+
+  let dist = 0;
+  let forward = true;
+  let walking = true;
+  if (t < legSec) {
+    dist = (t / legSec) * totalDist;
+    forward = true;
+  } else if (t < legSec + dwell) {
+    dist = totalDist;
+    forward = true;
+    walking = false;
+  } else if (t < legSec * 2 + dwell) {
+    dist = (1 - (t - legSec - dwell) / legSec) * totalDist;
+    forward = false;
+  } else {
+    dist = 0;
+    forward = false;
+    walking = false;
+  }
+
+  let rem = Math.max(0, Math.min(totalDist, dist));
+  let idx = 0;
+  while (idx < segLens.length - 1 && rem > segLens[idx]) {
+    rem -= segLens[idx];
+    idx++;
+  }
+  const len = segLens[idx] || 1;
+  const f = Math.max(0, Math.min(1, rem / len));
+  const a = pts[idx];
+  const b = pts[idx + 1];
+  const x = lerp(a[0], b[0], f);
+  const y = lerp(a[1], b[1], f);
+  const z = lerp(a[2] || 0, b[2] || 0, f);
+  const dx = forward ? b[0] - a[0] : a[0] - b[0];
+  const dy = forward ? b[1] - a[1] : a[1] - b[1];
+  const dir = walking ? worldDirToScreen(dx, dy) : { facing: 1, screenHeading: Math.PI * 0.32 };
+  return {
+    pos: [x, y, z],
+    facing: dir.facing,
+    screenHeading: dir.screenHeading,
+    isBridge: !!(a[3] || b[3] || z > 0.14),
+    walking,
+    walkCycle: walking ? timeSec * 5.2 : 0,
+  };
+}
+
+/**
+ * Evaluates a lively roaming Halloween troupe of Zombies, Witches & Skeletons!
+ * They wander along real parcel paths, bridges, and farm spots doing silly spooky antics (~72%)
+ * and occasionally lending a hand on the farm (~28%, noticeably less likely than wandering!).
+ */
+export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
+  if (!parcel) return [];
+  const rng = createRng(`${parcel.seed}:halloween-troupe`);
+  // Always include at least 1 Zombie, 1 Witch & 1 Skeleton, plus 1–2 bonus spooky visitors!
+  const roster = ['zombie', 'witch', 'skeleton'];
+  const extraCount = rng.int(1, 2);
+  const pool = ['zombie', 'witch', 'skeleton'];
+  for (let e = 0; e < extraCount; e++) {
+    roster.push(pool[rng.int(0, pool.length - 1)]);
+  }
+
+  // Gather safe dry-land routes from real farmers + farm beds/orchard waypoints!
+  const farmerRoutes = (parcel.farmers || [])
+    .map((f) => f.waypoints || [])
+    .filter((w) => w.length >= 2)
+    .map((w) => (w.length > 2 ? w.slice(0, w.length - 1) : w));
+  const fallbackRoute = farmerRoutes[0] || [[0, 0, 0], [3, 0, 0]];
+
+  // Collect safe farm-help anchor points near beds/patches/hives/trees for occasional helping!
+  const helpTargets = (parcel.objects || [])
+    .filter(
+      (o) =>
+        o.assetId === 'bed_vegetable' ||
+        o.assetId === 'bed_flowers' ||
+        o.assetId === 'patch_pumpkin' ||
+        o.assetId === 'bed_mushroom' ||
+        o.assetId === 'hive_cedar' ||
+        o.assetId === 'trellis_vine'
+    )
+    .map((o) => [o.position[0], o.position[1] + 1.25, 0, 0])
+    .filter((pt) => !isPointInWater(parcel.creek, pt, 0.8) && !isPointInPond(parcel, pt[0], pt[1], 0.8));
+
+  return roster.map((kind, rIdx) => {
+    const basePts = farmerRoutes[rIdx % Math.max(1, farmerRoutes.length)] || fallbackRoute;
+    const pts = rIdx % 2 === 1 ? [...basePts].reverse() : [...basePts];
+
+    const segLens = [];
+    let totalDist = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      segLens.push(d);
+      totalDist += d;
+    }
+    const speed = kind === 'zombie' ? 0.72 : kind === 'witch' ? 1.12 : 0.96;
+    const legSec = Math.max(4.5, totalDist / speed);
+    const dwell = kind === 'zombie' ? 4.4 : 4.0;
+    const cycle = legSec + dwell + legSec + dwell;
+    const phase = (rIdx * 0.23 + rng.range(0, 0.14)) % 1;
+    const totalT = timeSec + phase * cycle;
+    const cycleIdx = Math.floor(totalT / cycle);
+    const t = ((totalT % cycle) + cycle) % cycle;
+
+    let dist = 0;
+    let forward = true;
+    let walking = true;
+    let stopSlot = 0;
+    if (t < legSec) {
+      dist = (t / legSec) * totalDist;
+      forward = true;
+    } else if (t < legSec + dwell) {
+      dist = totalDist;
+      forward = true;
+      walking = false;
+      stopSlot = 1;
+    } else if (t < legSec * 2 + dwell) {
+      dist = (1 - (t - legSec - dwell) / legSec) * totalDist;
+      forward = false;
+    } else {
+      dist = 0;
+      forward = false;
+      walking = false;
+      stopSlot = 2;
+    }
+
+    // At each pause, ~27% chance to help on the farm (not as likely!) vs ~73% random spooky antics!
+    let action = 'wandering';
+    if (!walking) {
+      const actRng = createRng(`${parcel.seed}:hlw-act:${rIdx}:${cycleIdx}:${stopSlot}`);
+      const nearFarmHelp =
+        helpTargets.length > 0 &&
+        helpTargets.some((hp) => {
+          const endPt = stopSlot === 1 ? pts[pts.length - 1] : pts[0];
+          return Math.hypot(endPt[0] - hp[0], endPt[1] - hp[1]) < 9.5;
+        });
+      // Roughly ~27% chance to pitch in and help on the farm when near a farm area, else spooky antics!
+      const helpProb = nearFarmHelp ? 0.30 : 0.22;
+      action = actRng() < helpProb ? 'helping_farm' : 'spooky_random';
+    }
+
+    let rem = Math.max(0, Math.min(totalDist, dist));
+    let idx = 0;
+    while (idx < segLens.length - 1 && rem > segLens[idx]) {
+      rem -= segLens[idx];
+      idx++;
+    }
+    const len = segLens[idx] || 1;
+    const f = Math.max(0, Math.min(1, rem / len));
+    const a = pts[idx];
+    const b = pts[idx + 1];
+    const x = lerp(a[0], b[0], f);
+    const y = lerp(a[1], b[1], f);
+    const z = lerp(a[2] || 0, b[2] || 0, f);
+    const dx = forward ? b[0] - a[0] : a[0] - b[0];
+    const dy = forward ? b[1] - a[1] : a[1] - b[1];
+    const dir = worldDirToScreen(dx, dy);
+
+    return {
+      id: `hlw_${kind}_${rIdx}`,
+      kind,
+      pos: [x, y, z],
+      facing: dir.facing,
+      screenHeading: dir.screenHeading,
+      isBridge: !!(a[3] || b[3] || z > 0.14),
+      walking,
+      action,
+      phase,
+      walkCycle: walking ? timeSec * (kind === 'zombie' ? 3.8 : 5.6) + rIdx * 2.1 : 0,
+    };
+  });
 }
 
 function findDryMeadowClearing(parcel, seedTag, preferredSide = 1) {
@@ -2632,14 +2853,15 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
           drawables.push({
             kind: 'event',
             depth: cameraDepth([pt[0], pt[1], 0]),
-            draw: (ctx) => drawJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7),
+            draw: (ctx) => drawLowPolyJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7, night ? 'moonlit' : 'day'),
           });
           lights.push([px, py - vp.scale * 0.16]);
         }
       );
     }
   } else if (id === 'halloween') {
-    // Glowing carved jack-o'-lanterns flanking cottage stoop & bridge landings!
+    const hLight = night ? 'moonlit' : 'day';
+    // Glowing Low-Poly 3D carved jack-o'-lanterns flanking cottage stoop & bridge landings!
     const pumpkinSpots = [];
     if (cottage) {
       const h = cottage.heading || 0;
@@ -2648,7 +2870,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'halloween', lowPoly3D),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'halloween', true),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
@@ -2662,11 +2884,11 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([pt[0], pt[1], 0]),
-        draw: (ctx) => drawJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7),
+        draw: (ctx) => drawLowPolyJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7, hLight),
       });
       lights.push([px, py - vp.scale * 0.16]);
     });
-    // 2 Shy Bobbing Bedsheet Ghosts peeking playfully across the meadow!
+    // 2 Shy Bobbing Low-Poly 3D Bedsheet Ghosts peeking playfully across the meadow!
     const ghostA = findDryMeadowClearing(parcel, 'ghost_a', parcel.mirrored ? -1 : 1);
     const ghostB = findDryMeadowClearing(parcel, 'ghost_b', parcel.mirrored ? 1 : -1);
     [ghostA, ghostB].forEach((gp, idx) => {
@@ -2674,10 +2896,23 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       drawables.push({
         kind: 'event',
         depth: cameraDepth([gp[0], gp[1], 0]),
-        draw: (ctx) => drawBedsheetGhost(ctx, gx, gy, vp.scale, pal, timeSec, idx * 2.5),
+        draw: (ctx) => drawLowPolyGhost(ctx, gx, gy, vp.scale, pal, timeSec, idx * 2.5, hLight),
       });
       lights.push([gx, gy - vp.scale * 0.45]);
     });
+    // Roaming Low-Poly 3D Halloween Troupe: Zombies, Witches & Skeletons!
+    const roamers = evaluateHalloweenRoamers(parcel, timeSec);
+    for (const r of roamers) {
+      pushVisitor(
+        r,
+        (ctx, sx, sy, st) =>
+          drawLowPolyHalloweenVisitor(ctx, sx, sy, vp.scale, pal, st.kind, st, {
+            lighting: hLight,
+            timeSec,
+          }),
+        r.kind === 'witch' && night
+      );
+    }
   } else if (id === 'harvest_supper') {
     const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.30 });
     pushVisitor(baker, (ctx, sx, sy, st) =>
@@ -2702,6 +2937,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       });
     }
   } else if (id === 'christmas') {
+    const xLight = night ? 'moonlit' : 'day';
     if (cottage) {
       const h = cottage.heading || 0;
       const treePos = localToWorld2D(cottage.position, h, [-2.55, 3.15]);
@@ -2710,7 +2946,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         drawables.push({
           kind: 'event',
           depth: cameraDepth([treePos[0], treePos[1], 0]),
-          draw: (ctx) => drawHolidayPineTree(ctx, tx, ty, vp.scale, pal, timeSec),
+          draw: (ctx) => drawLowPolyHolidayTree(ctx, tx, ty, vp.scale, pal, timeSec, xLight),
         });
         lights.push([tx, ty - vp.scale * 1.1]);
       }
@@ -2720,17 +2956,51 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         drawables.push({
           kind: 'event',
           depth: cameraDepth([snowPos[0], snowPos[1], 0]),
-          draw: (ctx) => drawSnowman(ctx, sx, sy, vp.scale, pal, night),
+          draw: (ctx) => drawLowPolySnowman(ctx, sx, sy, vp.scale, pal, xLight),
         });
       }
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
-        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter', lowPoly3D),
+        draw: (ctx) => drawCottageHolidayLights(ctx, cottage, vp, pal, timeSec, 'winter', true),
       });
       const [lx, ly] = vp.project([cottage.position[0], cottage.position[1], 2.2]);
       lights.push([lx, ly]);
     }
+
+    // Festive twinkling Christmas lights on landscape trees across the farm!
+    const lightRng = createRng(`${parcel.seed}:xmas-tree-lights`);
+    for (const obj of parcel.objects || []) {
+      if (
+        obj.assetId !== 'tree_pine' &&
+        obj.assetId !== 'tree_oak' &&
+        obj.assetId !== 'tree_willow' &&
+        obj.assetId !== 'tree_apple'
+      ) {
+        continue;
+      }
+      const prob = obj.assetId === 'tree_pine' ? 0.65 : 0.44;
+      if (!lightRng.chance(prob)) continue;
+      const [tx, ty] = vp.projectGround(obj.position);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([obj.position[0], obj.position[1], 0]) + 0.08,
+        draw: (ctx) => drawLowPolyTreeHolidayLights(ctx, tx, ty, vp.scale, pal, obj, timeSec, night),
+      });
+      lights.push([tx, ty - vp.scale * 1.35 * (obj.scale ?? 1)]);
+    }
+
+    // Jolly Roaming Low-Poly 3D Santa Claus strolling across the farm!
+    const santa = evaluateSantaRoamer(parcel, timeSec);
+    pushVisitor(
+      santa,
+      (ctx, sx, sy, st) =>
+        drawLowPolySanta(ctx, sx, sy, vp.scale, pal, st, {
+          lighting: xLight,
+          timeSec,
+        }),
+      night
+    );
   } else if (id === 'stargazer_visit') {
     const stargazer = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.88, phase: 0.34 });
     pushVisitor(
@@ -2837,7 +3107,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         drawables.push({
           kind: 'event',
           depth: cameraDepth([snowPos[0], snowPos[1], 0]),
-          draw: (ctx) => drawSnowman(ctx, sx, sy, vp.scale, pal, night),
+          draw: (ctx) => drawLowPolySnowman(ctx, sx, sy, vp.scale, pal, night ? 'moonlit' : 'day'),
         });
       }
       drawables.push({
@@ -3421,161 +3691,66 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     }
     ctx.restore();
   } else if (id === 'halloween') {
-    // 1. Fluttering Twilight Bats looping above the trees
+    // 1. Crisp Angular Low-Poly Twilight Bats looping in world space above the trees
     ctx.save();
     for (let i = 0; i < 6; i++) {
       const ang = timeSec * (0.52 + (i % 3) * 0.14) + i * 1.25;
       const wx = Math.cos(ang) * (13 + (i % 3) * 4.5);
       const wy = Math.sin(ang * 1.35) * (9 + (i % 2) * 4);
       const [bx, by] = vp.project([wx, wy, 5.2 + Math.sin(timeSec * 2 + i) * 0.7]);
-      const flap = Math.sin(timeSec * 11 + i * 1.7) * 3.6;
+      const bs = Math.max(0.65, vp.scale / 22);
+      const flap = Math.sin(timeSec * 11 + i * 1.7) * 3.8 * bs;
       ctx.fillStyle = '#251a33';
+      ctx.strokeStyle = pal.ink;
+      ctx.lineWidth = 0.7;
       ctx.beginPath();
-      ctx.moveTo(bx, by);
-      ctx.quadraticCurveTo(bx - 5, by - 5 - flap, bx - 9, by + flap * 0.5);
-      ctx.quadraticCurveTo(bx - 4, by + 2, bx, by + 2.5);
-      ctx.quadraticCurveTo(bx + 4, by + 2, bx + 9, by + flap * 0.5);
-      ctx.quadraticCurveTo(bx + 5, by - 5 - flap, bx, by);
+      ctx.moveTo(bx, by - 1.4 * bs);
+      ctx.lineTo(bx - 5.2 * bs, by - 4.4 * bs - flap);
+      ctx.lineTo(bx - 9.4 * bs, by + flap * 0.6);
+      ctx.lineTo(bx - 4.0 * bs, by + 2.2 * bs);
+      ctx.lineTo(bx, by + 2.8 * bs);
+      ctx.lineTo(bx + 4.0 * bs, by + 2.2 * bs);
+      ctx.lineTo(bx + 9.4 * bs, by + flap * 0.6);
+      ctx.lineTo(bx + 5.2 * bs, by - 4.4 * bs - flap);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
     }
 
-    // 2. Charming Storybook Witch on a Broomstick gliding across the upper autumn sky with stardust trail!
-    const cycle = (timeSec * 0.065) % 1;
-    const wx = cssW * (1.12 - cycle * 1.24);
-    const wy = cssH * (0.14 + Math.sin(cycle * Math.PI * 2) * 0.045);
-
-    // Trailing golden-violet stardust sparkles behind broomstick
-    for (let s = 1; s <= 10; s++) {
-      const sx = wx + s * 14;
-      const sy = wy + Math.sin(timeSec * 5 + s) * 3.5;
-      const a = Math.max(0, 1 - s / 11) * 0.85;
-      ctx.fillStyle = s % 2 === 0 ? `rgba(255, 224, 118, ${a})` : `rgba(205, 160, 255, ${a})`;
-      ctx.beginPath();
-      ctx.arc(sx, sy, 2.3 - s * 0.15, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.save();
-    ctx.translate(wx, wy);
-    // Broomstick handle & straw bristles
-    ctx.strokeStyle = '#6b4222';
-    ctx.lineWidth = 2.4;
+    // 2. World-Space, Human-Scale Low-Poly 3D Flying Witch on a Broomstick!
+    // Locked cleanly in 3D world space so zooming stays anchored right to her sky spot!
+    const halfX = parcel?.bounds?.halfX || 26;
+    const halfY = parcel?.bounds?.halfY || 18;
+    const cycle = (timeSec * 0.045 + 0.22) % 1;
+    const wx = lerp(halfX * 1.05, -halfX * 1.05, cycle);
+    const wy = -halfY * 0.45 + Math.sin(cycle * Math.PI * 2) * 3.2;
+    const wz = 6.8 + Math.sin(timeSec * 1.6) * 0.35;
+    const [sx, sy] = vp.project([wx, wy, wz]);
+    const [shX, shY] = vp.project([wx + 1.8, wy + 1.4, 0.05]);
+    ctx.fillStyle = 'rgba(20, 14, 34, 0.14)';
     ctx.beginPath();
-    ctx.moveTo(-22, 4);
-    ctx.lineTo(18, -1);
-    ctx.stroke();
-    ctx.fillStyle = '#e5b24c';
-    ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(14, -1);
-    ctx.lineTo(28, -6);
-    ctx.lineTo(27, 4);
-    ctx.closePath();
+    ctx.ellipse(shX, shY, vp.scale * 0.85, vp.scale * 0.38, -0.1, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
-    // Tiny witch cloak & pointed hat!
-    ctx.fillStyle = '#2d1c42';
-    ctx.beginPath();
-    ctx.moveTo(-6, 1);
-    ctx.lineTo(10, 0);
-    ctx.lineTo(4, -14);
-    ctx.lineTo(-4, -13);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    // Pointed hat
-    ctx.beginPath();
-    ctx.ellipse(-1, -17, 10, 2.8, -0.15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(-6, -17);
-    ctx.lineTo(4, -17);
-    ctx.lineTo(3, -30);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+    drawLowPolySkyWitch(ctx, sx, sy, vp.scale, pal, timeSec, lighting, -1);
     ctx.restore();
   } else if (id === 'christmas') {
-    // Tiny Glowing Santa Sleigh & Reindeer gliding serenely across the Yuletide winter sky!
+    // World-Space, Human-Scale Low-Poly 3D Flying Santa Sleigh & Prancing Reindeer!
+    // Locked to 3D world coordinates (`vp.project` + `vp.scale`) so Santa is the EXACT same
+    // human scale as our farmers AND stays anchored to his exact sky spot when zooming!
     ctx.save();
-    const cycle = (timeSec * 0.055) % 1;
-    const sx = cssW * (-0.12 + cycle * 1.24);
-    const sy = cssH * (0.13 + Math.sin(cycle * Math.PI * 2) * 0.035);
-
-    // Sparkling silver-gold sleigh starlight trail
-    for (let k = 1; k <= 14; k++) {
-      const tx = sx - k * 12;
-      const ty = sy + Math.sin(timeSec * 4 + k) * 3.2;
-      const a = Math.max(0, 1 - k / 15) * 0.88;
-      ctx.fillStyle = k % 2 === 0 ? `rgba(255, 240, 168, ${a})` : `rgba(220, 245, 255, ${a})`;
-      ctx.beginPath();
-      ctx.arc(tx, ty, 2.4 - k * 0.12, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.save();
-    ctx.translate(sx, sy);
-    // Crisp ruby sleigh with gold runners
-    ctx.strokeStyle = '#ffd55a';
-    ctx.lineWidth = 1.8;
+    const halfX = parcel?.bounds?.halfX || 26;
+    const halfY = parcel?.bounds?.halfY || 18;
+    const cycle = (timeSec * 0.038 + 0.18) % 1;
+    const wx = lerp(-halfX * 1.08, halfX * 1.08, cycle);
+    const wy = -halfY * 0.42 + Math.sin(cycle * Math.PI * 2) * 3.0;
+    const wz = 7.0 + Math.sin(timeSec * 1.5) * 0.32;
+    const [sx, sy] = vp.project([wx, wy, wz]);
+    const [shX, shY] = vp.project([wx + 2.2, wy + 1.5, 0.05]);
+    ctx.fillStyle = 'rgba(20, 32, 46, 0.14)';
     ctx.beginPath();
-    ctx.moveTo(-16, 7);
-    ctx.quadraticCurveTo(-2, 8, 12, 5);
-    ctx.stroke();
-    ctx.fillStyle = '#d62f3b';
-    ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = 1.05;
-    ctx.beginPath();
-    ctx.moveTo(-16, -2);
-    ctx.lineTo(8, -2);
-    ctx.lineTo(11, 5);
-    ctx.lineTo(-14, 5);
-    ctx.closePath();
+    ctx.ellipse(shX, shY, vp.scale * 1.85, vp.scale * 0.62, -0.08, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
-    // Santa silhouette in red cap
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(-4, -7, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#d62f3b';
-    ctx.beginPath();
-    ctx.moveTo(-7, -8);
-    ctx.lineTo(-1, -8);
-    ctx.lineTo(-5, -14);
-    ctx.closePath();
-    ctx.fill();
-
-    // Glowing reins to 3 prancing tiny reindeer ahead (with glowing red nose on leader!)
-    ctx.strokeStyle = 'rgba(255, 232, 148, 0.72)';
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.moveTo(8, -2);
-    ctx.lineTo(56, -4);
-    ctx.stroke();
-
-    for (let r = 0; r < 3; r++) {
-      const rx = 24 + r * 16;
-      const ry = -2 + Math.sin(timeSec * 8 + r * 1.4) * 2.2;
-      ctx.fillStyle = '#7a4b2a';
-      ctx.beginPath();
-      ctx.ellipse(rx, ry, 5.2, 2.6, -0.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(rx + 4.8, ry - 3.2, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-      // Glowing Rudolph nose on lead reindeer!
-      if (r === 2) {
-        ctx.fillStyle = '#ff4242';
-        ctx.beginPath();
-        ctx.arc(rx + 7.5, ry - 3.2, 2.1, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    ctx.restore();
+    drawLowPolySleighAndReindeer(ctx, sx, sy, vp.scale, pal, timeSec, lighting, 1);
     ctx.restore();
   } else if (id === 'hot_air_balloon') {
     // Vintage Striped Patchwork Hot-Air Balloon drifting serenely in world space above the farm

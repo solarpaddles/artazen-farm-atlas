@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=36';
+} from './events.js?v=37';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -88,7 +88,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=24';
+} from './lowPolyWorld.js?v=25';
 
 /**
  * Clean Illustrated View orchestrator.

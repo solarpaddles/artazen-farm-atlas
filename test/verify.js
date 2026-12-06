@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
 import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
 import { evaluateDuckState, evaluateParcelBarnAnimals, evaluateParcelPets, evaluatePetState } from '../src/render/fauna.js';
+import { collectEventDrawables, evaluateHalloweenRoamers, evaluateSantaRoamer } from '../src/render/events.js';
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
@@ -1233,6 +1234,66 @@ function runChecks() {
   assert.ok(upgradedCount >= 8, `Expected pet+bench boosts to upgrade mood on >=8 showcase farmers, got ${upgradedCount}`);
   console.log(
     `✓ Check 20: Riverside Bench & Petting Happiness (${benchFarms}/11 benches, ${benchSitFrames} sit frames, ${petCuddleFrames} cuddle frames [dogs+cats], ${petHappyAfterFrames} happy-glow frames, ${upgradedCount} mood upgrades, max step ${maxCozyFarmerStep.toFixed(3)}m)`
+  );
+
+  // 21. Low-Poly Christmas (Roaming Santa, Lit Landscape Trees) & Halloween (Zombies, Witches, Skeletons)
+  let xmasTreeLightCount = 0;
+  let santaWalkFrames = 0;
+  let santaWaveFrames = 0;
+  let hlwSpookyCount = 0;
+  let hlwHelpCount = 0;
+  const hlwKindsSeen = new Set();
+
+  for (const parcel of fixtures) {
+    const vpTest = createIllustratedViewport(parcel.bounds, 1280, 720);
+    const xBundle = collectEventDrawables(parcel, { id: 'christmas' }, vpTest, {}, 12.5, true, true);
+    // Cottage tree + snowman + cottage lights + roaming Santa + lit landscape trees
+    assert.ok(xBundle.drawables.length >= 10, `${parcel.seed} Christmas must light up landscape trees + Santa`);
+    xmasTreeLightCount += Math.max(0, xBundle.drawables.length - 4);
+
+    let prevSanta = null;
+    for (let t = 0; t <= 80; t += 0.5) {
+      const s = evaluateSantaRoamer(parcel, t);
+      if (s.walking) santaWalkFrames++;
+      else santaWaveFrames++;
+      if (!s.isBridge) {
+        assert.ok(!isPointInWater(parcel.creek, s.pos, 0.25), `${parcel.seed} Santa stepped in creek off-bridge`);
+      }
+      if (prevSanta) {
+        const step = Math.hypot(s.pos[0] - prevSanta.pos[0], s.pos[1] - prevSanta.pos[1]);
+        assert.ok(step < 0.85, `${parcel.seed} Santa teleported (${step.toFixed(2)}m)`);
+      }
+      prevSanta = s;
+    }
+
+    const sampleHlw = evaluateHalloweenRoamers(parcel, 5);
+    assert.ok(sampleHlw.length >= 4, `${parcel.seed} Halloween must spawn >=4 roaming spooky visitors`);
+    const pKinds = new Set(sampleHlw.map((r) => r.kind));
+    assert.ok(
+      pKinds.has('zombie') && pKinds.has('witch') && pKinds.has('skeleton'),
+      `${parcel.seed} Halloween must include zombies, witches & skeletons`
+    );
+    for (const k of pKinds) hlwKindsSeen.add(k);
+
+    for (let t = 0; t <= 160; t += 1.0) {
+      const roamers = evaluateHalloweenRoamers(parcel, t);
+      for (const r of roamers) {
+        if (!r.isBridge) {
+          assert.ok(!isPointInWater(parcel.creek, r.pos, 0.25), `${parcel.seed} ${r.kind} stepped in creek off-bridge`);
+        }
+        if (r.action === 'spooky_random') hlwSpookyCount++;
+        else if (r.action === 'helping_farm') hlwHelpCount++;
+      }
+    }
+  }
+  assert.ok(santaWalkFrames > 100 && santaWaveFrames > 20, 'Santa must both stroll and pause to wave');
+  assert.ok(hlwHelpCount > 20, `Expected Halloween visitors to occasionally help on the farm, got ${hlwHelpCount}`);
+  assert.ok(
+    hlwHelpCount < hlwSpookyCount,
+    `Helping on the farm (${hlwHelpCount}) must be less likely than random spooky antics (${hlwSpookyCount})`
+  );
+  console.log(
+    `✓ Check 21: Low-Poly Christmas & Halloween (${xmasTreeLightCount} lit landscape trees, Santa walk/wave ${santaWalkFrames}/${santaWaveFrames}; Halloween ${[...hlwKindsSeen].join('/')}, spooky ${hlwSpookyCount} vs farm-help ${hlwHelpCount})`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

@@ -2812,3 +2812,838 @@ export function drawLowPolyWoodlandHerbalist(ctx, sx, sy, scale, pal, opts = {})
   });
   ctx.restore();
 }
+
+/**
+ * True Low-Poly 3D Christmas Pine Tree with tiered faceted emerald boughs,
+ * glowing 3D ornament cubes, golden star topper & 3D wrapped gift boxes at the base!
+ */
+export function drawLowPolyHolidayTree(ctx, sx, sy, scale, pal, timeSec = 0, lighting = 'day') {
+  const u = (scale * 1.55) / 30.0;
+  const faces = [];
+  const trunk = [110, 68, 38];
+  const pineDark = [28, 88, 56];
+  const pineMid = [38, 114, 68];
+  const pineLight = [54, 138, 82];
+  const gold = [255, 218, 82];
+  const orbCols = [
+    [232, 58, 62],
+    [255, 212, 74],
+    [110, 212, 248],
+    [250, 244, 228],
+  ];
+  const night = lighting === 'moonlit';
+
+  // Trunk & 3 stacked low-poly emerald pine tiers
+  pushBox(faces, matT(0, 4.5, 0), 4.6, 9.0, 4.6, trunk);
+  pushPyramid(faces, matT(0, 7.5, 0), 21.5, 16.5, 21.5, pineDark, 0, 0);
+  pushPyramid(faces, matT(0, 17.5, 0), 16.5, 14.5, 16.5, pineMid, 0, 0);
+  pushPyramid(faces, matT(0, 26.5, 0), 11.4, 12.2, 11.4, pineLight, 0, 0);
+
+  // Gleaming 3D golden star crystal topper!
+  const starPulse = 0.85 + 0.15 * Math.sin(timeSec * 4.2);
+  const starM = matMul(matT(0, 39.8, 0), matRY(timeSec * 0.45));
+  pushCrystal(faces, starM, 3.6, 4.2, 3.6, gold);
+
+  // Twinkling 3D faceted ornament cubes nested around the 3 bough tiers
+  const tiers = [
+    { y: 12.5, r: 8.6, n: 6 },
+    { y: 21.8, r: 6.4, n: 5 },
+    { y: 30.2, r: 4.0, n: 4 },
+  ];
+  let idx = 0;
+  for (const tr of tiers) {
+    for (let k = 0; k < tr.n; k++) {
+      const a = (k / tr.n) * TAU + tr.y * 0.13;
+      const ox = Math.cos(a) * tr.r;
+      const oz = Math.sin(a) * tr.r;
+      const col = orbCols[idx % orbCols.length];
+      const twinkle = 0.55 + 0.45 * Math.sin(timeSec * 4.2 + idx * 1.3);
+      pushBox(faces, matT(ox, tr.y, oz), 1.9, 1.9, 1.9, col, {
+        emissive: (night ? 0.85 : 0.45) * twinkle,
+        depthBias: 1.4,
+      });
+      idx++;
+    }
+  }
+
+  // 3 colorful wrapped 3D gift cubes with ribbons tucked around the tree trunk
+  const gifts = [
+    { x: -6.8, z: 5.5, w: 4.8, h: 4.0, col: [218, 56, 62], rib: [255, 214, 78] },
+    { x: 6.4, z: 5.0, w: 4.4, h: 4.8, col: [66, 134, 214], rib: [250, 244, 232] },
+    { x: 0.2, z: 8.2, w: 5.0, h: 3.4, col: [242, 186, 64], rib: [210, 52, 58] },
+  ];
+  for (const g of gifts) {
+    pushBox(faces, matT(g.x, g.h * 0.5, g.z), g.w, g.h, g.w, g.col);
+    pushBox(faces, matT(g.x, g.h * 0.5, g.z), g.w + 0.35, g.h + 0.25, 0.9, g.rib, { depthBias: 0.7 });
+    pushBox(faces, matT(g.x, g.h * 0.5, g.z), 0.9, g.h + 0.25, g.w + 0.35, g.rib, { depthBias: 0.7 });
+  }
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 32, 30, 0.26)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.6, u * 11.8, u * 11.8 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, {
+    edged: true,
+    edgeAlpha: 0.54,
+    lanternCamPos: xfPt(starM, [0, 0, 0]),
+    lanternStrength: (night ? 0.75 : 0.35) * starPulse,
+  });
+  ctx.restore();
+}
+
+/**
+ * True Low-Poly 3D Doorstep Snowman with stacked faceted snow cubes, carrot pyramid nose,
+ * crimson scarf, twig arms & 3D charcoal top hat!
+ */
+export function drawLowPolySnowman(ctx, sx, sy, scale, pal, lighting = 'day') {
+  const u = (scale * 1.48) / 30.0;
+  const faces = [];
+  const snow = [244, 249, 255];
+  const coal = [34, 38, 46];
+  const carrot = [238, 124, 42];
+  const scarf = [212, 48, 56];
+  const scarfTrim = [250, 232, 198];
+  const wood = [106, 68, 38];
+  const hatDark = [42, 46, 54];
+
+  // Face gently forward-right toward camera
+  const root = matRY(-0.35);
+  pushBox(faces, matMul(root, matT(0, 4.6, 0)), 10.6, 9.2, 10.6, snow, { topX: 0.88, topZ: 0.88 });
+  pushBox(faces, matMul(root, matT(0, 12.6, 0)), 8.2, 7.6, 8.2, snow, { topX: 0.88, topZ: 0.88 });
+  pushBox(faces, matMul(root, matT(0, 19.6, 0)), 6.4, 6.4, 6.4, snow, { topX: 0.90, topZ: 0.90 });
+
+  // Crimson scarf wrap + dangling tail
+  pushBox(faces, matMul(root, matT(0, 16.4, 0)), 7.4, 1.8, 7.4, scarf, { depthBias: 0.8 });
+  pushBox(faces, matMul(root, matT(3.2, 13.8, 2.2)), 1.5, 4.8, 1.8, scarf, { depthBias: 1.0 });
+  pushBox(faces, matMul(root, matT(3.2, 11.2, 2.2)), 1.6, 1.0, 1.9, scarfTrim, { depthBias: 1.1 });
+
+  // Coal buttons, eyes & crisp 3D orange carrot pyramid nose!
+  for (const by of [11.2, 13.6]) {
+    pushBox(faces, matMul(root, matT(4.2, by, 0)), 0.7, 1.1, 1.1, coal, { depthBias: 1.4 });
+  }
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(root, matT(3.3, 20.6, side * 1.5)), 0.6, 1.1, 1.0, coal, { depthBias: 1.8 });
+    // Angled twig arms
+    const armM = matMul(root, matMul(matT(0, 14.0, side * 4.4), matRX(side * 0.55)));
+    pushBox(faces, matMul(armM, matT(0, 0, side * 3.0)), 0.9, 0.9, 6.2, wood);
+  }
+  pushPyramid(
+    faces,
+    matMul(root, matMul(matT(3.2, 19.3, 0), matRZ(-Math.PI * 0.5))),
+    1.5,
+    3.8,
+    1.5,
+    carrot,
+    0,
+    0
+  );
+
+  // Charcoal top hat with crimson ribbon
+  pushBox(faces, matMul(root, matT(0, 23.0, 0)), 8.8, 1.1, 8.8, hatDark);
+  pushBox(faces, matMul(root, matT(0, 24.1, 0)), 6.0, 1.2, 6.0, scarf, { depthBias: 0.6 });
+  pushBox(faces, matMul(root, matT(0, 26.8, 0)), 5.8, 4.4, 5.8, hatDark, { topX: 1.06, topZ: 1.06 });
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(24, 38, 52, 0.26)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 6.4, u * 6.4 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.50 });
+  ctx.restore();
+}
+
+/**
+ * Twinkling Low-Poly 3D Christmas Lights draped across landscape pine, oak, willow & apple trees!
+ */
+export function drawLowPolyTreeHolidayLights(ctx, sx, sy, scale, pal, obj, timeSec = 0, night = false) {
+  const s = scale * (obj.scale ?? 1);
+  const isPine = obj.assetId === 'tree_pine';
+  const isApple = obj.assetId === 'tree_apple';
+  const bulbCols = ['#ffe36e', '#ff5b57', '#6be89c', '#7ad8ff', '#fff3c4'];
+  const seedNum = (obj.position[0] * 17.3 + obj.position[1] * 31.7) * 0.1;
+
+  const tiers = isPine
+    ? [
+        { yOff: -s * 2.15, halfW: s * 0.52, sag: s * 0.14, n: 4 },
+        { yOff: -s * 1.42, halfW: s * 0.86, sag: s * 0.18, n: 5 },
+        { yOff: -s * 0.76, halfW: s * 1.14, sag: s * 0.22, n: 6 },
+      ]
+    : isApple
+    ? [
+        { yOff: -s * 1.48, halfW: s * 0.72, sag: s * 0.18, n: 5 },
+        { yOff: -s * 0.96, halfW: s * 0.88, sag: s * 0.20, n: 6 },
+      ]
+    : [
+        { yOff: -s * 2.10, halfW: s * 0.92, sag: s * 0.20, n: 5 },
+        { yOff: -s * 1.42, halfW: s * 1.24, sag: s * 0.24, n: 7 },
+      ];
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  let bulbIdx = Math.abs(Math.floor(seedNum * 13));
+
+  for (const tr of tiers) {
+    // Subtle dark festive garland cord draped across the low-poly facets
+    ctx.strokeStyle = night ? 'rgba(14, 24, 32, 0.55)' : 'rgba(26, 40, 30, 0.36)';
+    ctx.lineWidth = Math.max(0.75, s * 0.045);
+    ctx.beginPath();
+    for (let i = 0; i < tr.n; i++) {
+      const f = tr.n === 1 ? 0.5 : i / (tr.n - 1);
+      const bx = sx + (f * 2 - 1) * tr.halfW;
+      const by = sy + tr.yOff + Math.sin(f * Math.PI) * tr.sag;
+      i === 0 ? ctx.moveTo(bx, by) : ctx.lineTo(bx, by);
+    }
+    ctx.stroke();
+
+    // Faceted glowing crystal diamond bulbs!
+    for (let i = 0; i < tr.n; i++) {
+      const f = tr.n === 1 ? 0.5 : i / (tr.n - 1);
+      const bx = sx + (f * 2 - 1) * tr.halfW;
+      const by = sy + tr.yOff + Math.sin(f * Math.PI) * tr.sag + s * 0.05;
+      const col = bulbCols[bulbIdx % bulbCols.length];
+      const pulse = 0.68 + 0.32 * Math.sin(timeSec * 3.8 + bulbIdx * 1.37 + seedNum);
+      const r = Math.max(1.85, s * 0.115);
+
+      if (night) {
+        ctx.globalAlpha = 0.26 * pulse;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(bx, by, r * 2.4, 0, TAU);
+        ctx.fill();
+      }
+      ctx.globalAlpha = Math.min(1, (night ? 0.96 : 0.88) * pulse);
+      ctx.fillStyle = col;
+      ctx.strokeStyle = 'rgba(28, 22, 26, 0.52)';
+      ctx.lineWidth = Math.max(0.55, r * 0.24);
+      ctx.beginPath();
+      ctx.moveTo(bx, by - r * 1.25);
+      ctx.lineTo(bx + r * 0.92, by);
+      ctx.lineTo(bx, by + r * 1.25);
+      ctx.lineTo(bx - r * 0.92, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      bulbIdx++;
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Jolly Low-Poly 3D Roaming Santa Claus — exact same human scale (`u = (scale * 1.52) / 30`)
+ * as our Artazen farmers! Crimson fur-trimmed coat, gold belt buckle, fluffy 3D beard,
+ * bouncing pom-pom hat, stuffed toy sack bursting with gifts & merry wave when paused!
+ */
+export function drawLowPolySanta(ctx, sx, sy, scale, pal, st = {}, opts = {}) {
+  const { lighting = 'day', timeSec = 0 } = opts;
+  const facing = st.facing ?? 1;
+  const walking = Boolean(st.walking);
+  const headingRad = st.screenHeading != null ? st.screenHeading : ((facing >= 0 ? 270 : 90) + 90) * (Math.PI / 180);
+  const u = (scale * 1.52) / 30.0;
+  const t = st.walkCycle || timeSec * 5.0;
+  const bob = walking ? Math.abs(Math.sin(t)) * 1.25 : Math.sin(timeSec * 2.4) * 0.3;
+  const faces = [];
+
+  const red = [208, 42, 48];
+  const redDark = [166, 30, 36];
+  const fur = [248, 246, 242];
+  const belt = [38, 34, 36];
+  const buckle = [246, 202, 68];
+  const boot = [34, 30, 34];
+  const skin = [246, 204, 174];
+  const cheek = [234, 126, 120];
+  const darkEye = [30, 22, 18];
+  const sack = [146, 98, 54];
+  const sackDark = [116, 74, 40];
+
+  const root = matMul(matT(0, bob, 0), matRY(-headingRad));
+  const pelvis = matMul(root, matT(0, 9.4, 0));
+
+  // Jolly round crimson coat + fluffy white hem, center trim, black belt & gold buckle
+  pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 6.6, 3.8, 8.4, red);
+  const torso = matMul(pelvis, matT(0, 2.5, 0));
+  pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 6.8, 6.4, 8.6, red, { botX: 1.12, botZ: 1.12 });
+  pushBox(faces, matMul(torso, matT(0, -1.0, 0)), 7.7, 1.35, 9.7, fur, { depthBias: 0.7 });
+  pushBox(faces, matMul(torso, matT(3.55, 2.4, 0)), 0.75, 5.8, 1.65, fur, { depthBias: 1.0 });
+  pushBox(faces, matMul(torso, matT(0.15, 0.6, 0)), 7.4, 1.35, 9.2, belt, { depthBias: 1.1 });
+  pushBox(faces, matMul(torso, matT(3.92, 0.6, 0)), 0.55, 1.65, 2.1, buckle, { depthBias: 1.5 });
+
+  // Plump brown toy sack slung over Santa's back with colorful 3D presents peeking out!
+  const sackM = matMul(torso, matMul(matT(-4.8, 3.2, 0), matRZ(0.24)));
+  pushBox(faces, sackM, 5.6, 7.6, 6.8, sack, { topX: 0.78, topZ: 0.82, botX: 1.12, botZ: 1.1 });
+  pushBox(faces, matMul(sackM, matT(0, 3.9, 0)), 4.2, 1.1, 5.2, sackDark);
+  pushBox(faces, matMul(sackM, matT(-0.6, 5.2, -1.2)), 2.2, 2.2, 2.2, [64, 178, 96]);
+  pushBox(faces, matMul(sackM, matT(0.6, 5.4, 1.3)), 2.0, 2.4, 2.0, [246, 204, 68]);
+
+  // Rosy face + big sculpted 3D white beard & mustache + bent Santa cap with pom-pom!
+  const head = matMul(torso, matT(0.2, 6.2, 0));
+  pushBox(faces, matMul(head, matT(0, 4.5, 0)), 8.4, 8.6, 9.0, skin, { topX: 0.92, topZ: 0.92 });
+  // Big fluffy beard & mustache
+  pushBox(faces, matMul(head, matT(2.9, 0.6, 0)), 4.6, 5.2, 8.2, fur, { botX: 0.72, botZ: 0.68, depthBias: 1.4 });
+  pushBox(faces, matMul(head, matT(4.5, 2.7, 0)), 1.4, 1.5, 5.8, fur, { depthBias: 2.0 });
+  pushBox(faces, matMul(head, matT(4.65, 3.7, 0)), 1.0, 1.05, 1.25, cheek, { depthBias: 2.1 });
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(head, matT(4.32, 3.4, side * 2.9)), 0.55, 1.2, 1.6, cheek, { depthBias: 1.9 });
+    pushBox(faces, matMul(head, matT(4.38, 4.9, side * 2.0)), 0.55, 1.75, 1.6, darkEye, { depthBias: 2.2 });
+    pushBox(faces, matMul(head, matT(4.55, 6.1, side * 2.0)), 0.45, 0.65, 2.1, fur, { depthBias: 2.2 });
+  }
+  // White fur hat brim + tilted red cone + bouncing pom-pom!
+  pushBox(faces, matMul(head, matT(0, 8.6, 0)), 9.6, 2.1, 10.2, fur);
+  const hatBounce = Math.sin(timeSec * 5.2) * 0.12;
+  pushPyramid(faces, matMul(head, matT(0, 9.4, 0)), 8.2, 7.6, 8.6, red, -3.4, 0);
+  pushBox(faces, matMul(head, matT(-3.6, 16.6 + hatBounce * 3, 0)), 2.5, 2.5, 2.5, fur);
+
+  // Arms (merry wave when paused!)
+  for (const side of [-1, 1]) {
+    const wave = !walking && side === 1 ? 2.15 + Math.sin(timeSec * 6.8) * 0.35 : walking ? -side * Math.cos(t) * 0.44 : 0.1;
+    const armM = matMul(torso, matMul(matT(0, 4.6, side * 5.0), matRZ(wave)));
+    pushBox(faces, matMul(armM, matT(0, -1.9, 0)), 3.2, 3.8, 3.2, redDark);
+    pushBox(faces, matMul(armM, matT(0, -4.1, 0)), 3.4, 1.1, 3.4, fur);
+    pushBox(faces, matMul(armM, matT(0, -5.5, 0)), 2.2, 2.1, 2.2, belt);
+  }
+
+  // Legs + black winter boots
+  for (let li = 0; li < 2; li++) {
+    const side = li ? 1 : -1;
+    const ph = t + li * Math.PI;
+    const hipSwing = walking ? Math.sin(ph) * 0.42 : 0;
+    const kneeBend = walking ? -Math.max(0, Math.cos(ph - 0.25)) * 0.52 - 0.05 : -0.04;
+    const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.1), matRZ(hipSwing)));
+    pushBox(faces, matMul(hipM, matT(0, -2.1, 0)), 3.5, 4.3, 3.5, red);
+    const kneeM = matMul(hipM, matMul(matT(0, -4.1, 0), matRZ(kneeBend)));
+    pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 3.1, 3.9, 3.1, redDark);
+    pushBox(faces, matMul(kneeM, matT(0.5, -4.5, 0)), 4.6, 2.3, 3.1, boot);
+  }
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 30, 38, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 6.0, u * 6.0 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
+
+  // Merry twinkling sparkles when Santa pauses to greet the farm!
+  if (!walking) {
+    const ink = pal?.ink || '#1d2b20';
+    for (let k = 0; k < 3; k++) {
+      const p = (timeSec * 0.75 + k * 0.33) % 1;
+      const fx = sx + Math.sin(p * TAU + k * 2.1) * u * 7.2;
+      const fy = sy - u * (24 + p * 12);
+      const a = Math.sin(p * Math.PI) * 0.92;
+      if (a <= 0.05) continue;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = k === 0 ? '#ffe066' : k === 1 ? '#ff5e66' : '#7ae89a';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.35);
+      const r = u * 2.1;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r * 0.72, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r * 0.72, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * True World-Scale Low-Poly 3D Flying Santa Sleigh & Prancing Reindeer Team!
+ * Santa inside the sleigh uses the EXACT same human unit scale (`u = (scale * 1.52) / 30`)
+ * as our ground farmers, and lives in 3D world space so zooming stays locked to his sky spot!
+ */
+export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 0, lighting = 'day', dir = 1) {
+  const u = (scale * 1.52) / 30.0;
+  const headingRad = dir >= 0 ? 0.0 : Math.PI;
+  const faces = [];
+
+  const red = [208, 38, 46];
+  const redDark = [154, 24, 32];
+  const gold = [248, 206, 74];
+  const fur = [248, 246, 242];
+  const skin = [246, 204, 174];
+  const darkEye = [30, 22, 18];
+  const deerBrown = [138, 86, 48];
+  const deerTan = [184, 134, 86];
+  const antler = [226, 208, 172];
+  const rudolphRed = [255, 58, 58];
+  const giftCols = [
+    [66, 174, 96],
+    [72, 140, 222],
+    [248, 198, 66],
+  ];
+
+  const bob = Math.sin(timeSec * 3.1) * 1.6;
+  const pitch = Math.sin(timeSec * 2.4) * 0.05;
+  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRZ(pitch)));
+
+  // ---- 1. FACETED 3D CRIMSON SLEIGH WITH GOLD RUNNERS ----
+  for (const side of [-1, 1]) {
+    // Swept gold runners + upright stanchions
+    pushBox(faces, matMul(root, matT(0, -1.5, side * 6.2)), 25.0, 1.3, 1.2, gold);
+    pushBox(faces, matMul(root, matMul(matT(13.2, 0.8, side * 6.2), matRZ(0.62))), 5.2, 1.3, 1.2, gold);
+    pushBox(faces, matMul(root, matT(-7.5, 1.4, side * 6.2)), 1.3, 4.8, 1.2, gold);
+    pushBox(faces, matMul(root, matT(7.0, 1.4, side * 6.2)), 1.3, 4.8, 1.2, gold);
+  }
+  // Sleigh hull, curled front prow, high backrest & gold trim
+  pushBox(faces, matMul(root, matT(0, 5.2, 0)), 21.5, 5.2, 12.6, red, { botX: 0.88, botZ: 0.86 });
+  pushBox(faces, matMul(root, matT(0, 8.1, 0)), 22.4, 1.1, 13.4, gold, { depthBias: 0.5 });
+  pushBox(faces, matMul(root, matT(-9.8, 10.6, 0)), 3.2, 7.2, 12.6, redDark);
+  pushBox(faces, matMul(root, matMul(matT(10.6, 8.6, 0), matRZ(-0.35))), 3.4, 5.4, 12.2, red);
+  // Stacked 3D wrapped gifts behind Santa
+  pushBox(faces, matMul(root, matT(-6.6, 10.4, -2.5)), 4.6, 4.6, 4.6, giftCols[0]);
+  pushBox(faces, matMul(root, matT(-6.2, 10.8, 2.4)), 4.4, 5.2, 4.4, giftCols[1]);
+  pushBox(faces, matMul(root, matT(-5.4, 14.4, -0.2)), 4.0, 3.8, 4.0, giftCols[2]);
+
+  // ---- 2. HUMAN-SCALE 3D SANTA SEATED IN SLEIGH (SAME SIZE AS GROUND FARMERS!) ----
+  const santa = matMul(root, matT(2.2, 8.6, 0));
+  pushBox(faces, matMul(santa, matT(0, 3.2, 0)), 6.6, 6.4, 8.4, red);
+  pushBox(faces, matMul(santa, matT(3.4, 3.2, 0)), 0.7, 5.6, 1.6, fur, { depthBias: 1.0 });
+  const sHead = matMul(santa, matT(0.2, 6.6, 0));
+  pushBox(faces, matMul(sHead, matT(0, 4.4, 0)), 8.2, 8.4, 8.8, skin, { topX: 0.92, topZ: 0.92 });
+  pushBox(faces, matMul(sHead, matT(2.8, 0.7, 0)), 4.5, 4.8, 7.8, fur, { botX: 0.72, botZ: 0.68, depthBias: 1.4 });
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(sHead, matT(4.25, 4.8, side * 1.9)), 0.55, 1.65, 1.5, darkEye, { depthBias: 2.2 });
+  }
+  pushBox(faces, matMul(sHead, matT(0, 8.4, 0)), 9.4, 2.0, 10.0, fur);
+  pushPyramid(faces, matMul(sHead, matT(0, 9.2, 0)), 8.0, 7.2, 8.4, red, -3.2, 0);
+  pushBox(faces, matMul(sHead, matT(-3.4, 16.0, 0)), 2.4, 2.4, 2.4, fur);
+  // Waving right arm + left arm holding reins!
+  const waveArm = matMul(santa, matMul(matT(0.4, 5.4, 4.8), matRZ(2.15 + Math.sin(timeSec * 6.5) * 0.34)));
+  pushBox(faces, matMul(waveArm, matT(0, -2.5, 0)), 3.0, 5.2, 3.0, redDark);
+  pushBox(faces, matMul(waveArm, matT(0, -5.2, 0)), 2.3, 2.0, 2.3, [34, 30, 34]);
+  const reinArm = matMul(santa, matMul(matT(0.6, 5.0, -4.8), matRZ(0.85)));
+  pushBox(faces, matMul(reinArm, matT(0, -2.5, 0)), 3.0, 5.2, 3.0, redDark);
+
+  // ---- 3. THREE PRANCING 3D LOW-POLY REINDEER (WITH GLOWING RUDOLPH LEADING!) ----
+  let rudolphNoseCam = null;
+  for (let r = 0; r < 3; r++) {
+    const rxOff = 24.5 + r * 17.5;
+    const gallop = timeSec * 8.2 + r * 1.25;
+    const rBob = Math.sin(gallop) * 1.85;
+    const rPitch = Math.cos(gallop) * 0.14;
+    const deerM = matMul(root, matMul(matT(rxOff, 6.2 + rBob, (r === 1 ? -1.4 : r === 2 ? 1.4 : 0)), matRZ(rPitch)));
+    // Body + tan belly + harness band
+    pushBox(faces, deerM, 10.4, 5.2, 5.2, deerBrown, { topX: 0.94 });
+    pushBox(faces, matMul(deerM, matT(0.8, 0.2, 0)), 1.6, 5.5, 5.6, red, { depthBias: 0.6 });
+    // Neck + head + snout + antlers
+    const dHead = matMul(deerM, matMul(matT(5.4, 4.4, 0), matRZ(-0.18)));
+    pushBox(faces, matMul(dHead, matT(-0.6, -1.6, 0)), 3.2, 4.2, 3.2, deerBrown);
+    pushBox(faces, matMul(dHead, matT(1.4, 1.4, 0)), 5.4, 4.0, 4.0, deerBrown);
+    pushBox(faces, matMul(dHead, matT(4.4, 0.8, 0)), 2.2, 2.4, 2.6, deerTan);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(dHead, matT(2.6, 2.0, side * 2.05)), 0.5, 1.1, 0.6, darkEye, { depthBias: 1.5 });
+      pushBox(faces, matMul(dHead, matMul(matT(0.2, 4.8, side * 1.6), matRX(side * 0.35))), 0.9, 4.2, 0.9, antler);
+      pushBox(faces, matMul(dHead, matMul(matT(1.2, 5.8, side * 2.4), matRZ(-0.45))), 0.75, 2.4, 0.75, antler);
+    }
+    // Leader Rudolph's glowing ruby nose!
+    if (r === 2) {
+      pushBox(faces, matMul(dHead, matT(5.8, 1.1, 0)), 1.7, 1.7, 1.7, rudolphRed, { emissive: 1.0, depthBias: 2.2 });
+      rudolphNoseCam = xfPt(dHead, [5.8, 1.1, 0]);
+    }
+    // Animated prancing legs
+    for (const lx of [3.4, -3.4]) {
+      for (const lz of [-1.7, 1.7]) {
+        const legAng = Math.sin(gallop + (lx > 0 ? 0 : Math.PI) + (lz > 0 ? 0.3 : 0)) * 0.68;
+        const legM = matMul(deerM, matMul(matT(lx, -2.4, lz), matRZ(legAng)));
+        pushBox(faces, matMul(legM, matT(0, -2.4, 0)), 1.5, 5.0, 1.5, deerBrown);
+      }
+    }
+  }
+
+  // Project sleigh/reindeer rein anchors for golden reins + starlight trail
+  const reinStart = xfPt(root, [10.0, 9.2, 0]);
+  const reinEnd = xfPt(root, [62.0, 9.5, 0]);
+  const trailStart = xfPt(root, [-14.0, 5.0, 0]);
+
+  ctx.save();
+  // Sparkling faceted diamond starlight trail behind the sleigh!
+  for (let k = 1; k <= 12; k++) {
+    const tx = sx + trailStart[0] * u - dir * k * u * 7.5;
+    const ty = sy - trailStart[1] * u + Math.sin(timeSec * 4.5 + k) * u * 2.6;
+    const a = Math.max(0, 1 - k / 13) * 0.88;
+    const r = Math.max(1.2, u * (2.6 - k * 0.14));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = k % 2 === 0 ? '#ffe87c' : '#d8f4ff';
+    ctx.beginPath();
+    ctx.moveTo(tx, ty - r * 1.25);
+    ctx.lineTo(tx + r, ty);
+    ctx.lineTo(tx, ty + r * 1.25);
+    ctx.lineTo(tx - r, ty);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Golden reins connecting sleigh to the reindeer team
+  ctx.strokeStyle = 'rgba(255, 224, 118, 0.85)';
+  ctx.lineWidth = Math.max(1.0, u * 0.75);
+  ctx.beginPath();
+  ctx.moveTo(sx + reinStart[0] * u, sy - reinStart[1] * u);
+  ctx.lineTo(sx + reinEnd[0] * u, sy - reinEnd[1] * u);
+  ctx.stroke();
+
+  flushFaces(ctx, faces, sx, sy, u, lighting, {
+    edged: true,
+    edgeAlpha: 0.52,
+    lanternCamPos: rudolphNoseCam,
+    lanternStrength: 0.65,
+  });
+
+  // Soft warm glow halo right around Rudolph's nose!
+  if (rudolphNoseCam) {
+    const rx = sx + rudolphNoseCam[0] * u;
+    const ry = sy - rudolphNoseCam[1] * u;
+    const glowR = Math.max(4, u * 6.5);
+    const g = ctx.createRadialGradient(rx, ry, 0, rx, ry, glowR);
+    g.addColorStop(0, 'rgba(255, 78, 72, 0.78)');
+    g.addColorStop(1, 'rgba(255, 78, 72, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(rx, ry, glowR, 0, TAU);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * Faceted 3D Low-Poly Carved Jack-o'-Lantern with flickering glowing triangle eyes & grin!
+ */
+export function drawLowPolyJackOLantern(ctx, sx, sy, scale, pal, timeSec = 0, phase = 0, lighting = 'day') {
+  const u = (scale * 1.45) / 30.0;
+  const faces = [];
+  const flick = 0.78 + 0.22 * Math.sin(timeSec * 8.4 + phase * 3.1);
+  const pumpkin = [232, 116, 32];
+  const stem = [76, 112, 48];
+  const glow = [255, 218, 86];
+
+  const root = matRY(-0.35 + Math.sin(phase) * 0.2);
+  pushBox(faces, matMul(root, matT(0, 4.4, 0)), 9.6, 8.2, 9.6, pumpkin, { topX: 0.84, topZ: 0.84, botX: 0.86, botZ: 0.86 });
+  pushBox(faces, matMul(root, matMul(matT(0, 9.2, 0), matRZ(0.18))), 2.2, 2.8, 2.2, stem);
+  // Glowing carved triangle eyes & grin
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(root, matT(4.7, 5.4, side * 2.0)), 0.6, 1.8, 1.7, glow, { emissive: flick, depthBias: 1.8 });
+  }
+  pushBox(faces, matMul(root, matT(4.75, 2.8, 0)), 0.6, 1.4, 4.8, glow, { emissive: flick, depthBias: 1.8 });
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(24, 18, 28, 0.26)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 5.6, u * 5.6 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, {
+    edged: true,
+    edgeAlpha: 0.55,
+    lanternCamPos: xfPt(root, [5.0, 4.2, 0]),
+    lanternStrength: 0.55 * flick,
+  });
+  ctx.restore();
+}
+
+/**
+ * Playful hovering Low-Poly 3D Bedsheet Ghost!
+ */
+export function drawLowPolyGhost(ctx, sx, sy, scale, pal, timeSec = 0, phase = 0, lighting = 'day') {
+  const u = (scale * 1.48) / 30.0;
+  const hover = Math.sin(timeSec * 2.8 + phase) * 2.4;
+  const sway = Math.sin(timeSec * 1.9 + phase) * 0.14;
+  const faces = [];
+  const sheet = [242, 246, 255];
+  const eye = [34, 28, 48];
+
+  const root = matMul(matT(0, 6.2 + hover, 0), matMul(matRY(-0.3 + sway), matRZ(sway * 0.6)));
+  pushBox(faces, matMul(root, matT(0, 4.5, 0)), 8.2, 11.2, 8.2, sheet, { topX: 0.76, topZ: 0.76, botX: 1.24, botZ: 1.24, emissive: 0.28 });
+  pushBox(faces, matMul(root, matT(0, 11.4, 0)), 6.6, 5.2, 6.6, sheet, { topX: 0.82, topZ: 0.82, emissive: 0.28 });
+  for (const side of [-1, 1]) {
+    pushBox(faces, matMul(root, matT(3.5, 10.6, side * 1.5)), 0.5, 1.8, 1.3, eye, { depthBias: 1.8 });
+    const armM = matMul(root, matMul(matT(1.4, 6.8, side * 4.4), matRZ(0.85 + Math.sin(timeSec * 4 + side) * 0.2)));
+    pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 2.2, 4.2, 2.2, sheet, { emissive: 0.24 });
+  }
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 18, 36, 0.20)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.5, u * 5.2, u * 5.2 * SIN_P * 0.68, 0, 0, TAU);
+  ctx.fill();
+  ctx.globalAlpha = 0.90;
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.42 });
+  ctx.restore();
+}
+
+/**
+ * Low-Poly 3D Roaming Halloween Troupe: Zombies, Witches & Skeletons!
+ * Same human unit scale (`u = (scale * 1.52) / 30`) as our Artazen farmers.
+ * Supports roaming, silly spooky antics (`spooky_random`) & occasional farm helping (`helping_farm`)!
+ */
+export function drawLowPolyHalloweenVisitor(ctx, sx, sy, scale, pal, kind = 'zombie', st = {}, opts = {}) {
+  const { lighting = 'day', timeSec = 0 } = opts;
+  const facing = st.facing ?? 1;
+  const walking = Boolean(st.walking);
+  const helping = st.action === 'helping_farm';
+  const spookyAntic = !walking && !helping;
+  const headingRad = st.screenHeading != null ? st.screenHeading : ((facing >= 0 ? 270 : 90) + 90) * (Math.PI / 180);
+  const u = (scale * 1.52) / 30.0;
+  const t = st.walkCycle || timeSec * (kind === 'zombie' ? 3.8 : 5.4);
+  const faces = [];
+
+  const darkEye = [26, 18, 30];
+  const bob = walking
+    ? Math.abs(Math.sin(t)) * (kind === 'zombie' ? 1.55 : 1.15)
+    : helping
+    ? -Math.max(0, Math.sin(timeSec * 4.8)) * 1.05
+    : Math.sin(timeSec * 3.2) * 0.45;
+  const lurchRoll = kind === 'zombie' ? Math.sin(t) * (walking ? 0.16 : 0.10) : 0;
+  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRX(lurchRoll)));
+  const pelvis = matMul(root, matT(0, 9.4, 0));
+
+  if (kind === 'zombie') {
+    const zSkin = [132, 166, 114];
+    const zSkinDark = [98, 128, 86];
+    const shirt = [112, 124, 108];
+    const pants = [66, 82, 102];
+    const boot = [68, 52, 42];
+    const hair = [48, 54, 46];
+
+    pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
+    const lean = helping ? -0.30 : -0.18 + Math.sin(t) * 0.06;
+    const torso = matMul(pelvis, matMul(matT(0, 2.5, 0), matRZ(lean)));
+    pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 5.6, 5.6, 7.4, shirt);
+    pushBox(faces, matMul(torso, matT(2.9, 1.9, 0)), 0.55, 4.0, 4.4, pants, { depthBias: 0.7 });
+    // Tattered patch on torso
+    pushBox(faces, matMul(torso, matT(3.15, 3.4, -1.6)), 0.45, 1.6, 1.8, zSkinDark, { depthBias: 1.0 });
+
+    const headTilt = spookyAntic ? Math.sin(timeSec * 3.5) * 0.28 : 0.14;
+    const head = matMul(torso, matMul(matT(0.3, 6.2, 0), matRX(headTilt)));
+    pushBox(faces, matMul(head, matT(0, 4.6, 0)), 8.4, 8.6, 9.0, zSkin, { topX: 0.92, topZ: 0.92 });
+    pushBox(faces, matMul(head, matT(0, 8.6, 0)), 8.6, 1.6, 9.2, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(4.35, 4.8, side * 2.1)), 0.55, 1.8, 1.7, darkEye, { depthBias: 2.2 });
+      pushBox(faces, matMul(head, matT(4.55, 4.9, side * 2.1)), 0.3, 0.65, 0.65, [218, 245, 128], { emissive: 0.6, depthBias: 2.5 });
+    }
+    pushBox(faces, matMul(head, matT(4.38, 2.4, 0)), 0.5, 1.1, 3.2, zSkinDark, { depthBias: 2.0 });
+
+    // Classic outstretched shambling zombie arms!
+    for (const side of [-1, 1]) {
+      const armAng = helping
+        ? 0.68 + side * Math.sin(timeSec * 4.8) * 0.36
+        : 1.38 + Math.sin(t + side * 0.9) * 0.16;
+      const armM = matMul(torso, matMul(matT(0, 4.5, side * 4.5), matRZ(armAng)));
+      pushBox(faces, matMul(armM, matT(0, -1.9, 0)), 2.9, 3.8, 2.9, shirt);
+      pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 2.0, 3.5, 2.0, zSkin);
+    }
+    for (let li = 0; li < 2; li++) {
+      const side = li ? 1 : -1;
+      const ph = t + li * Math.PI;
+      const hipSwing = walking ? Math.sin(ph) * 0.38 : 0;
+      const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.0), matRZ(hipSwing)));
+      pushBox(faces, matMul(hipM, matT(0, -2.1, 0)), 3.3, 4.3, 3.3, pants);
+      const kneeM = matMul(hipM, matMul(matT(0, -4.1, 0), matRZ(-0.12)));
+      pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 2.9, 3.9, 2.9, pants);
+      pushBox(faces, matMul(kneeM, matT(0.5, -4.5, 0)), 4.4, 2.2, 2.9, boot);
+    }
+  } else if (kind === 'witch') {
+    const cloak = [48, 30, 74];
+    const cloakTrim = [142, 82, 206];
+    const hatCol = [34, 22, 52];
+    const buckle = [248, 198, 66];
+    const skin = [232, 214, 206];
+    const hair = [44, 26, 62];
+    const broomWood = [122, 76, 38];
+    const straw = [232, 184, 72];
+
+    const lean = helping ? -0.24 : 0;
+    const torso = matMul(root, matMul(matT(0, 9.6, 0), matRZ(lean)));
+    // Flared witch cloak & purple sash
+    pushBox(faces, matMul(torso, matT(0, -0.4, 0)), 7.2, 12.6, 8.8, cloak, { topX: 0.72, topZ: 0.76, botX: 1.24, botZ: 1.22 });
+    pushBox(faces, matMul(torso, matT(0, 1.4, 0)), 6.6, 1.4, 8.0, cloakTrim, { depthBias: 0.8 });
+    for (let li = 0; li < 2; li++) {
+      const side = li ? 1 : -1;
+      const stride = walking ? Math.sin(t + li * Math.PI) * 1.4 : 0;
+      pushBox(faces, matMul(root, matT(stride, 1.5, side * 2.0)), 4.2, 2.8, 2.8, hatCol);
+    }
+
+    const head = matMul(torso, matT(0.2, 6.8, 0));
+    pushBox(faces, matMul(head, matT(0, 4.4, 0)), 7.8, 8.2, 8.4, skin, { topX: 0.92, topZ: 0.92 });
+    pushBox(faces, matMul(head, matT(-3.6, 3.4, 0)), 2.0, 8.2, 9.2, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(4.05, 4.6, side * 1.9)), 0.5, 1.75, 1.55, darkEye, { depthBias: 2.2 });
+      pushBox(faces, matMul(head, matT(4.25, 4.9, side * 1.75)), 0.28, 0.55, 0.55, [214, 152, 255], { emissive: 0.6, depthBias: 2.5 });
+    }
+    // Tall iconic crooked pointed 3D witch hat with purple band & gold buckle!
+    pushBox(faces, matMul(head, matT(0, 8.4, 0)), 14.4, 1.2, 14.4, hatCol);
+    pushBox(faces, matMul(head, matT(0, 9.5, 0)), 7.8, 1.6, 7.8, cloakTrim, { depthBias: 0.6 });
+    pushBox(faces, matMul(head, matT(4.05, 9.5, 0)), 0.5, 1.7, 2.0, buckle, { depthBias: 1.2 });
+    pushPyramid(faces, matMul(head, matT(0, 10.2, 0)), 7.4, 11.4, 7.4, hatCol, -3.4, 0);
+
+    // Arms + wooden 3D broomstick!
+    for (const side of [-1, 1]) {
+      const swing =
+        helping
+          ? 0.65 + side * Math.sin(timeSec * 5.2) * 0.34
+          : spookyAntic && side === 1
+          ? 1.25 + Math.sin(timeSec * 6.0) * 0.35
+          : side === 1
+          ? 0.45
+          : walking
+          ? -side * Math.cos(t) * 0.36
+          : 0.1;
+      const armM = matMul(torso, matMul(matT(0.2, 4.6, side * 4.5), matRZ(swing)));
+      pushBox(faces, matMul(armM, matT(0, -2.2, 0)), 2.8, 4.4, 2.8, cloak);
+      pushBox(faces, matMul(armM, matT(0, -4.8, 0)), 1.9, 2.0, 1.9, skin);
+      if (side === 1) {
+        const broomM = matMul(armM, matMul(matT(0.6, -4.2, 0.4), matRZ(-swing * 0.6 + 0.18)));
+        pushBox(faces, matMul(broomM, matT(0, 2.0, 0)), 1.2, 20.5, 1.2, broomWood);
+        pushPyramid(faces, matMul(broomM, matT(0, -10.8, 0)), 4.6, 5.4, 4.6, straw, 0, 0);
+      }
+    }
+  } else {
+    // Crisp Ivory-White 3D Low-Poly Skeleton with articulated skull, ribcage bars & rattling strut!
+    const bone = [244, 240, 228];
+    const boneShade = [212, 204, 188];
+    const spine = [44, 42, 48];
+
+    const rattle = spookyAntic ? Math.sin(timeSec * 10.5) * 0.14 : 0;
+    pushBox(faces, matMul(pelvis, matT(0, 0.6, 0)), 4.6, 2.6, 6.8, bone);
+    const lean = helping ? -0.28 : 0;
+    const torso = matMul(pelvis, matMul(matT(0, 2.4, 0), matMul(matRZ(lean), matRY(rattle))));
+    // Dark inner spine + 3 crisp ivory ribcage bars!
+    pushBox(faces, matMul(torso, matT(0, 2.8, 0)), 2.2, 6.0, 2.4, spine);
+    for (const ry of [1.1, 2.8, 4.5]) {
+      pushBox(faces, matMul(torso, matT(0.3, ry, 0)), 4.6, 0.95, 6.6, bone, { depthBias: 0.7 });
+    }
+    // Faceted 3D skull with dark eye sockets & jaw
+    const head = matMul(torso, matMul(matT(0.15, 6.2, 0), matRY(rattle * 1.4)));
+    pushBox(faces, matMul(head, matT(0, 4.8, 0)), 8.2, 7.6, 8.6, bone, { topX: 0.92, topZ: 0.92 });
+    pushBox(faces, matMul(head, matT(1.4, 1.0, 0)), 5.4, 2.2, 5.2, boneShade);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(4.25, 4.8, side * 2.1)), 0.6, 2.1, 2.0, darkEye, { depthBias: 2.2 });
+    }
+    pushBox(faces, matMul(head, matT(4.25, 2.9, 0)), 0.55, 1.2, 1.1, darkEye, { depthBias: 2.1 });
+    pushBox(faces, matMul(head, matT(4.25, 1.1, 0)), 0.5, 0.85, 3.6, darkEye, { depthBias: 2.1 });
+
+    // Thin bony arms & legs
+    for (const side of [-1, 1]) {
+      const swing = helping
+        ? 0.65 + side * Math.sin(timeSec * 5.0) * 0.35
+        : spookyAntic
+        ? 1.55 + Math.sin(timeSec * 8.5 + side * 1.6) * 0.45
+        : walking
+        ? -side * Math.cos(t) * 0.58
+        : 0.08;
+      const armM = matMul(torso, matMul(matT(0, 4.6, side * 4.2), matRZ(swing)));
+      pushBox(faces, matMul(armM, matT(0, -3.2, 0)), 1.6, 6.8, 1.6, bone);
+    }
+    for (let li = 0; li < 2; li++) {
+      const side = li ? 1 : -1;
+      const ph = t + li * Math.PI;
+      const hipSwing = walking ? Math.sin(ph) * 0.52 : spookyAntic ? Math.sin(timeSec * 7.5 + li * Math.PI) * 0.25 : 0;
+      const kneeBend = walking ? -Math.max(0, Math.cos(ph - 0.25)) * 0.62 - 0.05 : -0.06;
+      const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 1.9), matRZ(hipSwing)));
+      pushBox(faces, matMul(hipM, matT(0, -2.1, 0)), 1.75, 4.3, 1.75, bone);
+      const kneeM = matMul(hipM, matMul(matT(0, -4.1, 0), matRZ(kneeBend)));
+      pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 1.65, 3.9, 1.65, bone);
+      pushBox(faces, matMul(kneeM, matT(0.6, -4.4, 0)), 3.8, 1.4, 2.0, boneShade);
+    }
+  }
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 18, 30, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.55 });
+
+  // Floating emotes: rare farm-helping sparkles OR goofy spooky antics!
+  if (!walking) {
+    const ink = pal?.ink || '#1d2b20';
+    for (let k = 0; k < 2; k++) {
+      const p = (timeSec * 0.85 + k * 0.5 + (st.phase || 0)) % 1;
+      const ex = sx + Math.sin(p * TAU + k * 2.0) * u * 5.2;
+      const ey = sy - u * (22 + p * 11);
+      const a = Math.sin(p * Math.PI) * 0.92;
+      if (a <= 0.05) continue;
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.globalAlpha = a;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.34);
+      const r = u * 2.0;
+      if (helping) {
+        // Golden-emerald harvest helper sparkle!
+        ctx.fillStyle = k === 0 ? '#76e88e' : '#ffd866';
+      } else if (kind === 'witch') {
+        ctx.fillStyle = k === 0 ? '#c482ff' : '#ffe078';
+      } else if (kind === 'zombie') {
+        ctx.fillStyle = k === 0 ? '#9be074' : '#d2f0a8';
+      } else {
+        ctx.fillStyle = k === 0 ? '#f4f0e4' : '#ffb86c';
+      }
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r * 0.75, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r * 0.75, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * World-Space, Human-Scale Low-Poly 3D Flying Witch on a Broomstick!
+ */
+export function drawLowPolySkyWitch(ctx, sx, sy, scale, pal, timeSec = 0, lighting = 'day', dir = -1) {
+  const u = (scale * 1.52) / 30.0;
+  const headingRad = dir >= 0 ? 0.0 : Math.PI;
+  const bob = Math.sin(timeSec * 3.4) * 1.8;
+  const faces = [];
+
+  const broomWood = [118, 72, 36];
+  const straw = [232, 184, 72];
+  const cloak = [48, 30, 74];
+  const cloakTrim = [148, 86, 212];
+  const hatCol = [34, 22, 52];
+  const skin = [232, 214, 206];
+
+  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRZ(Math.sin(timeSec * 2.2) * 0.07)));
+  // Broomstick + bristles
+  pushBox(faces, matMul(root, matT(2.0, 2.0, 0)), 34.0, 1.5, 1.5, broomWood);
+  pushPyramid(faces, matMul(root, matMul(matT(-15.5, 2.0, 0), matRZ(Math.PI * 0.5))), 5.2, 8.8, 5.2, straw, 0, 0);
+  // Seated human-scale witch
+  pushBox(faces, matMul(root, matT(1.5, 8.0, 0)), 6.6, 10.2, 8.0, cloak, { topX: 0.72, topZ: 0.76, botX: 1.18, botZ: 1.18 });
+  const head = matMul(root, matT(2.0, 14.0, 0));
+  pushBox(faces, matMul(head, matT(0, 4.2, 0)), 7.6, 7.8, 8.2, skin, { topX: 0.92, topZ: 0.92 });
+  pushBox(faces, matMul(head, matT(0, 8.0, 0)), 14.0, 1.2, 14.0, hatCol);
+  pushBox(faces, matMul(head, matT(0, 9.0, 0)), 7.6, 1.5, 7.6, cloakTrim);
+  pushPyramid(faces, matMul(head, matT(0, 9.8, 0)), 7.2, 10.6, 7.2, hatCol, -3.2, 0);
+
+  const trailStart = xfPt(root, [-20.0, 2.0, 0]);
+  ctx.save();
+  for (let s = 1; s <= 10; s++) {
+    const tx = sx + trailStart[0] * u - dir * s * u * 6.5;
+    const ty = sy - trailStart[1] * u + Math.sin(timeSec * 5 + s) * u * 2.4;
+    const a = Math.max(0, 1 - s / 11) * 0.85;
+    const r = Math.max(1.2, u * (2.4 - s * 0.14));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = s % 2 === 0 ? '#ffe076' : '#c896ff';
+    ctx.beginPath();
+    ctx.moveTo(tx, ty - r * 1.2);
+    ctx.lineTo(tx + r, ty);
+    ctx.lineTo(tx, ty + r * 1.2);
+    ctx.lineTo(tx - r, ty);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
+  ctx.restore();
+}

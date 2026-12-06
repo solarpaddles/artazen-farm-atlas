@@ -3273,13 +3273,7 @@ export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 
   const trailStart = xfPt(root, [-14.0, 5.0, 0]);
 
   ctx.save();
-  if (parked) {
-    // Soft grounded snow shadow right beneath the parked sleigh & reindeer team!
-    ctx.fillStyle = pal?.ao || 'rgba(20, 32, 46, 0.20)';
-    ctx.beginPath();
-    ctx.ellipse(sx + dir * u * 24, sy + u * 2.0, u * 44, u * 10.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else {
+  if (!parked) {
     // Sparkling faceted diamond starlight trail behind the flying sleigh!
     for (let k = 1; k <= 12; k++) {
       const tx = sx + trailStart[0] * u - dir * k * u * 7.5;

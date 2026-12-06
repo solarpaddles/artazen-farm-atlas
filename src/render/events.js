@@ -15,7 +15,7 @@ import {
   drawLowPolySnowman,
   drawLowPolyTreeHolidayLights,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=26';
+} from './lowPolyWorld.js?v=27';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -4009,12 +4009,15 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       const sl = visit.sleigh;
       ctx.save();
       const [sx, sy] = vp.project([sl.wx, sl.wy, sl.wz]);
-      const shadowShift = Math.min(1, sl.wz / 7.0);
-      const [shX, shY] = vp.project([sl.wx + 2.2 * shadowShift, sl.wy + 1.5 * shadowShift, 0.05]);
-      ctx.fillStyle = `rgba(20, 32, 46, ${(0.12 + (1 - shadowShift) * 0.08).toFixed(2)})`;
-      ctx.beginPath();
-      ctx.ellipse(shX, shY, vp.scale * 1.85, vp.scale * 0.62, -0.08, 0, Math.PI * 2);
-      ctx.fill();
+      const altFade = Math.min(1, Math.max(0, (sl.wz - 1.2) / 3.0));
+      if (altFade > 0.02) {
+        const shadowShift = Math.min(1, sl.wz / 7.0);
+        const [shX, shY] = vp.project([sl.wx + 2.2 * shadowShift, sl.wy + 1.5 * shadowShift, 0.05]);
+        ctx.fillStyle = `rgba(20, 32, 46, ${(0.14 * altFade).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(shX, shY, vp.scale * 1.85, vp.scale * 0.62, -0.08, 0, Math.PI * 2);
+        ctx.fill();
+      }
       drawLowPolySleighAndReindeer(ctx, sx, sy, vp.scale, pal, timeSec, lighting, sl.dir, {
         santaSeated: sl.santaSeated,
         parked: false,

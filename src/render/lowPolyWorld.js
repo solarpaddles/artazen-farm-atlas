@@ -2045,8 +2045,37 @@ function buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hai
   }
 }
 
+const RAIN_PONCHO_SWATCHES = [
+  { main: [238, 192, 48], trim: [198, 134, 24], boot: [228, 178, 38] }, // classic sunshine yellow slicker
+  { main: [62, 148, 156], trim: [36, 102, 112], boot: [52, 132, 140] }, // coastal teal slicker
+  { main: [210, 78, 66], trim: [154, 46, 38], boot: [194, 64, 54] },    // berry red slicker
+  { main: [94, 148, 86], trim: [58, 102, 54], boot: [78, 128, 72] },    // fern sage slicker
+  { main: [82, 132, 188], trim: [48, 88, 138], boot: [68, 116, 170] },  // raindrop blue slicker
+];
+
+function getRainPonchoSwatch(farmerObj) {
+  const idx = ARTAZEN_FARMERS.findIndex((f) => f.id === farmerObj?.assetId);
+  if (idx >= 0) return RAIN_PONCHO_SWATCHES[idx % RAIN_PONCHO_SWATCHES.length];
+  const key = String(farmerObj?.assetId || farmerObj?.id || 'farmer');
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  return RAIN_PONCHO_SWATCHES[h % RAIN_PONCHO_SWATCHES.length];
+}
+
+function buildLowPolyRainHat(faces, head, rainMain, rainTrim) {
+  // Classic cozy sou'wester wide-brimmed 3D rain hat (sits cleanly above eyes & rosy cheeks!)
+  const hatBase = matMul(head, matMul(matT(-0.35, 8.75, 0), matRZ(0.09)));
+  pushBox(faces, hatBase, 14.4, 1.25, 14.6, rainMain, { topX: 0.90, topZ: 0.90, depthBias: 1.1 });
+  pushBox(faces, matMul(hatBase, matT(0.15, 0.95, 0)), 9.5, 1.0, 9.9, rainTrim, { depthBias: 1.2 });
+  pushBox(faces, matMul(hatBase, matT(0.15, 2.75, 0)), 9.1, 3.0, 9.5, rainMain, {
+    topX: 0.72,
+    topZ: 0.74,
+    depthBias: 1.15,
+  });
+}
+
 export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts = {}) {
-  const { lighting = 'day', timeSec = 0, variant = 0, forceLantern = false, season = 'summer' } = opts;
+  const { lighting = 'day', timeSec = 0, variant = 0, forceLantern = false, season = 'summer', weather = 'clear' } = opts;
   const headingRad =
     st.screenHeading ??
     (((st.backView ? 180 : (st.profileAmt ?? 0.5) > 0.42 ? (st.facing >= 0 ? 270 : 90) : 0) + 90) *
@@ -2055,9 +2084,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
 
   const skating = st.state === 'skating';
   const wearsScarf = skating || season === 'winter';
+  const wearsRainGear = weather === 'rain';
 
-  // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!)
-  if (farmerObj.assetId === 'farmer_flora_green') {
+  // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!) when dry
+  if (farmerObj.assetId === 'farmer_flora_green' && !wearsRainGear) {
     const uFlora = (scale * 1.56) / 30.0;
     if (wearsScarf) {
       // Glinting steel skate blades (when skating) + fluttering winter scarf in winter!
@@ -2118,10 +2148,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const hairDark = shadeRgb(hair, 0.76);
   const hat = shiftOutfit(hexToRgb(spec.hatColor || '#c89b48'), 145);
   const hatAcc = shiftOutfit(hexToRgb(spec.hatAccent || '#8b6830'), 145);
-  const shirt = shiftOutfit(hexToRgb(spec.shirt || '#ece2cc'), -55);
+  const rainSwatch = wearsRainGear ? getRainPonchoSwatch(farmerObj) : null;
+  const shirt = wearsRainGear ? rainSwatch.main : shiftOutfit(hexToRgb(spec.shirt || '#ece2cc'), -55);
   const main = shiftOutfit(hexToRgb(spec.main || '#4a6442'), 135);
   const pants = shiftOutfit(hexToRgb(spec.pants || spec.main || '#3e5266'), 135);
-  const boot = hexToRgb(spec.boot || '#6e4222');
+  const boot = wearsRainGear ? rainSwatch.boot : hexToRgb(spec.boot || '#6e4222');
   const darkEye = [32, 18, 12];
   const white = [248, 244, 236];
   const cheek = [226, 118, 100];
@@ -2169,11 +2200,31 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     pelvis,
     matMul(matT(0, 2.5, 0), matMul(matRY(shTwist - hipTwist), matRZ(harvestLean)))
   );
-  pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 5.4, 5.4, 7.2, shirt, { topZ: 1.06 });
-  pushBox(faces, matMul(torso, matT(2.92, 2.1, 0)), 0.55, 4.3, 4.6, main, { depthBias: 0.8 });
-  pushBox(faces, matMul(torso, matT(-2.92, 1.9, 0)), 0.55, 3.8, 4.4, main);
-  for (const side of [-1, 1]) {
-    pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
+  if (wearsRainGear) {
+    // Cozy flared A-line Low-Poly 3D rain poncho + storm collar, hood drape & snap buttons!
+    pushBox(faces, matMul(torso, matT(0, 2.0, 0)), 6.6, 7.2, 8.6, rainSwatch.main, {
+      topX: 0.86,
+      topZ: 0.88,
+      botX: 1.20,
+      botZ: 1.18,
+      depthBias: 0.4,
+    });
+    // Contrasting waterproof hem band + folded collar & draped back hood
+    pushBox(faces, matMul(torso, matT(0, -1.55, 0)), 8.0, 0.72, 10.2, rainSwatch.trim, { depthBias: 0.5 });
+    pushBox(faces, matMul(torso, matT(0.15, 5.55, 0)), 5.8, 1.35, 7.2, rainSwatch.trim, { depthBias: 1.05 });
+    pushBox(faces, matMul(torso, matT(-3.1, 4.9, 0)), 2.2, 2.3, 5.6, rainSwatch.main, { botX: 0.85, depthBias: 0.7 });
+    // Center storm placket + 3 tiny rain-slicker snap buttons
+    pushBox(faces, matMul(torso, matT(3.55, 2.2, 0)), 0.55, 5.8, 1.3, rainSwatch.trim, { depthBias: 0.95 });
+    for (const by of [4.1, 2.4, 0.7]) {
+      pushBox(faces, matMul(torso, matT(3.88, by, 0)), 0.35, 0.65, 0.65, darkEye, { depthBias: 1.25 });
+    }
+  } else {
+    pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 5.4, 5.4, 7.2, shirt, { topZ: 1.06 });
+    pushBox(faces, matMul(torso, matT(2.92, 2.1, 0)), 0.55, 4.3, 4.6, main, { depthBias: 0.8 });
+    pushBox(faces, matMul(torso, matT(-2.92, 1.9, 0)), 0.55, 3.8, 4.4, main);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
+    }
   }
   // Cozy fluttering 3D winter scarf in winter or when ice skating!
   if (wearsScarf) {
@@ -2182,7 +2233,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const tailM = matMul(torso, matMul(matT(-3.6, 5.1, -0.6), matRZ(0.32 + fl)));
     pushBox(faces, matMul(tailM, matT(-2.4, -0.2, 0)), 5.4, 1.05, 1.9, scarfRed);
     pushBox(faces, matMul(tailM, matT(-4.8, -0.2, 0)), 1.2, 1.08, 1.95, scarfCream);
-  } else if (spec.neckerchief) {
+  } else if (!wearsRainGear && spec.neckerchief) {
     // Signature neckerchief around collar (e.g. Poppy Lane)
     const nk = hexToRgb(spec.neckerchief);
     pushBox(faces, matMul(torso, matT(0.4, 5.55, 0)), 4.4, 1.05, 5.0, nk, { depthBias: 0.9 });
@@ -2201,8 +2252,17 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     pushBox(faces, matMul(head, matMul(matT(4.35, 6.25, side * 2.1), matRX(side * -0.08))), 0.45, 0.48, 1.85, hairDark, { depthBias: 2.2 });
   }
 
-  // Sculpted character-specific Low-Poly 3D hair (with full side hair, curls, braids, bun, locs, streaks!) & hat!
-  buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc);
+  // Sculpted character-specific Low-Poly 3D hair & hat (or cozy 3D rain hat with peeking hair in rain!)
+  if (wearsRainGear) {
+    pushBox(faces, matMul(head, matT(-5.0, 4.7, 0)), 1.5, 7.2, 10.0, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-1.0, 5.2, side * 5.15)), 6.6, 5.2, 1.0, hair);
+      pushBox(faces, matMul(head, matT(4.3, 7.35, side * 2.15)), 0.95, 1.45, 3.4, hairLight, { depthBias: 1.5 });
+    }
+    buildLowPolyRainHat(faces, head, rainSwatch.main, rainSwatch.trim);
+  } else {
+    buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc);
+  }
 
   // Arms (+ glowing Dusk Lantern when forced or Moonlit, OR cute harvest basket in Workbench/Day, OR graceful skating balance!)
   let flameCam = null;

@@ -84,7 +84,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=18';
+} from './lowPolyWorld.js?v=19';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -589,15 +589,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,
             harvestKind: st.harvestKind || f.standGoodRole || 'primary',
             crateKind: f.crateKind,
-            lowPoly3D: true,
-          });
-        }
-        if (weather === 'rain') {
-          drawFarmerUmbrella(ctx, sx, sy, vp.scale, pal, {
-            facing: st.facing,
-            timeSec: renderTimeSec,
-            phase: f.phase,
-            opacity: st.opacity,
             lowPoly3D: true,
           });
         }

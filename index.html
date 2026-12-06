@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=48" />
+  <link rel="stylesheet" href="css/atlas.css?v=49" />
 </head>
 <body>
   <header class="topbar">
@@ -143,20 +143,12 @@
           </div>
         </div>
 
-        <!-- TAB 2: FARMERS & CAMERA FOLLOW (Art-Holder Facing) -->
+        <!-- TAB 2: FARMERS (Art-Holder Facing) -->
         <div id="alm-view-farmers" class="alm-view-panel alm-farmers-panel" hidden>
           <div class="farmers-cam-bar">
             <div class="farmers-cam-copy">
               <strong id="farmers-crew-title">Farm Crew</strong>
               <span id="farmers-crew-sub">Personalities, today's mood &amp; live harvest pace</span>
-            </div>
-            <div class="farmers-cam-controls">
-              <div class="segmented cam-seg" id="cam-zoom-group" role="group" aria-label="Camera zoom">
-                <button type="button" class="seg is-active" data-cam-zoom="1">1×</button>
-                <button type="button" class="seg" data-cam-zoom="2">2×</button>
-                <button type="button" class="seg" data-cam-zoom="3.5">3.5×</button>
-              </div>
-              <button type="button" id="btn-cam-follow" class="cam-follow" aria-pressed="false" title="Zoom in and gently follow a farmer around the parcel">Follow Farmer</button>
             </div>
           </div>
           <div id="wallet-crew-list" class="wallet-crew-list is-full"></div>
@@ -332,7 +324,6 @@
           </div>
 
           <div class="alm-dock-right">
-            <button type="button" id="btn-dock-follow" class="alm-dock-btn" aria-pressed="false" title="Follow a farmer around the parcel">Follow Farmer</button>
             <div class="export-wrap dock-more-wrap">
               <button type="button" id="btn-export-menu" class="alm-dock-btn is-more" aria-haspopup="menu" aria-expanded="false">More ▴</button>
               <div id="export-menu" class="export-menu is-upward" role="menu" hidden>
@@ -436,6 +427,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=106"></script>
+  <script type="module" src="src/app.js?v=107"></script>
 </body>
 </html>

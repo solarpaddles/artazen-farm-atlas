@@ -1014,15 +1014,59 @@ function setAlmanacTab(tab) {
 
 const FARMER_SPEC_BY_ID = new Map(ARTAZEN_FARMERS.map((f) => [f.id, f]));
 
-function buildFarmerAvatarSvg(assetId) {
+function buildFarmerAvatarSvg(assetId, isLowPoly = lowPoly3D) {
   const s = FARMER_SPEC_BY_ID.get(assetId) || ARTAZEN_FARMERS[0];
   const skin = s.skin || '#f0c49b';
   const hair = s.hair || '#4a2e1b';
+  const hairLight = s.hairLight || hair;
   const hat = s.hatColor || '#c89b48';
   const hatAcc = s.hatAccent || '#8b6830';
   const shirt = s.shirt || '#ece2cc';
   const main = s.main || '#4a6442';
   const hasHat = s.hat && s.hat !== 'none';
+
+  if (isLowPoly) {
+    const hs = s.hairStyle || '';
+    const hatSvg = hasHat
+      ? `<polygon points="3.5,10 14,7.4 24.5,10 23.2,11.6 4.8,11.6" fill="${hat}" stroke="#202e24" stroke-width="1.05" stroke-linejoin="round"/>
+         <polygon points="8.6,10 10,4.8 18,4.8 19.4,10" fill="${hat}" stroke="#202e24" stroke-width="1.05" stroke-linejoin="round"/>
+         <rect x="8.9" y="8.1" width="10.2" height="1.7" fill="${hatAcc}" stroke="#202e24" stroke-width="0.7"/>`
+      : hs === 'high_bun_ribbon'
+      ? `<rect x="10.6" y="3.2" width="6.8" height="4.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
+         <rect x="10.2" y="6.2" width="7.6" height="1.6" fill="${hat}" stroke="#202e24" stroke-width="0.75"/>
+         <polygon points="7.6,11.4 8.2,7.2 19.8,7.2 20.4,11.4 14,10.2" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>`
+      : hs === 'curly_undercut'
+      ? `<rect x="8" y="5.6" width="12" height="5.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
+         <rect x="9.5" y="4.2" width="4.4" height="2.4" fill="${hairLight}" stroke="#202e24" stroke-width="0.8"/>
+         <rect x="14.2" y="4.5" width="4.2" height="2.2" fill="${hair}" stroke="#202e24" stroke-width="0.8"/>`
+      : hs === 'twin_braids'
+      ? `<polygon points="7.5,11.4 8.2,6.8 19.8,6.8 20.5,11.4 14,9.8" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>
+         <rect x="6.0" y="13.2" width="2.4" height="6.2" fill="${hairLight}" stroke="#202e24" stroke-width="0.9"/>
+         <rect x="19.6" y="13.2" width="2.4" height="6.2" fill="${hairLight}" stroke="#202e24" stroke-width="0.9"/>`
+      : `<polygon points="7.5,11.4 8.3,6.6 19.7,6.6 20.5,11.4 14,10.1" fill="${hair}" stroke="#202e24" stroke-width="1" stroke-linejoin="round"/>`;
+
+    return `<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+      <rect x="0" y="0" width="28" height="28" fill="#ebf3e8"/>
+      <polygon points="0,0 16,0 0,14" fill="#f3f8f1"/>
+      <polygon points="28,28 14,28 28,15" fill="#dfeadd"/>
+      <rect x="5.2" y="19.8" width="17.6" height="8.2" fill="${shirt}" stroke="#202e24" stroke-width="1.15"/>
+      <rect x="9.2" y="20.4" width="9.6" height="7.6" fill="${main}" stroke="#202e24" stroke-width="1.05"/>
+      <rect x="9.5" y="19.6" width="2.1" height="2.4" fill="${main}" stroke="#202e24" stroke-width="0.8"/>
+      <rect x="16.4" y="19.6" width="2.1" height="2.4" fill="${main}" stroke="#202e24" stroke-width="0.8"/>
+      <rect x="7.4" y="9.2" width="13.2" height="10.2" fill="${hair}" stroke="#202e24" stroke-width="1"/>
+      <rect x="8.6" y="9.4" width="10.8" height="10.2" fill="${skin}" stroke="#202e24" stroke-width="1.15"/>
+      <polygon points="17.4,9.4 19.4,9.4 19.4,19.6 17.4,19.6" fill="rgba(32,20,12,0.12)"/>
+      <rect x="10.4" y="13.0" width="2.1" height="2.5" fill="#1f1410"/>
+      <rect x="15.5" y="13.0" width="2.1" height="2.5" fill="#1f1410"/>
+      <rect x="10.7" y="13.3" width="0.85" height="0.85" fill="#f8f4ec"/>
+      <rect x="15.8" y="13.3" width="0.85" height="0.85" fill="#f8f4ec"/>
+      <rect x="9.3" y="15.8" width="1.9" height="1.3" fill="#e27664"/>
+      <rect x="16.8" y="15.8" width="1.9" height="1.3" fill="#e27664"/>
+      <rect x="13.4" y="15.2" width="1.2" height="1.2" fill="rgba(90,48,26,0.35)"/>
+      ${hatSvg}
+    </svg>`;
+  }
+
   return `<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
     <rect x="0" y="0" width="28" height="28" fill="#eef5ec"/>
     <path d="M5 28 C5 21 9 19 14 19 C19 19 23 21 23 28 Z" fill="${shirt}" stroke="#223026" stroke-width="1.2"/>
@@ -1668,6 +1712,7 @@ function setLowPoly3D(enabled) {
   wbState.lowPoly3D = lowPoly3D;
   if (lowPoly3D) floraTrial = null;
   updateUI();
+  renderAlmanacRolloverAndWallet();
   syncHash();
   if (viewMode === 'gallery') {
     renderGalleryView();

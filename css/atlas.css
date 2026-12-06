@@ -2847,13 +2847,16 @@ body {
 }
 
 .wcrew-follow-btn {
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid rgba(45, 108, 66, 0.28);
   background: #f4f9f5;
   color: var(--accent-ink, #1f5a33);
   font-size: 10px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
   cursor: pointer;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
 }

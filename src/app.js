@@ -19,13 +19,19 @@ import {
   computeYearToDateEconomy,
   createFarmEconomyRuntime,
   evaluateEconomicModifiers,
+  evaluateParcelCrewProfile,
   getSavedYearRollNonce,
   incrementYearRollNonce,
-} from './core/economy.js?v=2';
+} from './core/economy.js?v=3';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=37';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=79';
-import { evaluateParcelFarmers, isIceSkatingActive } from './render/farmers.js?v=47';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=80';
+import {
+  evaluateParcelFarmers,
+  findFishingSpot,
+  isFishingBreakActive,
+  isIceSkatingActive,
+} from './render/farmers.js?v=48';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -79,6 +85,7 @@ const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
 const elBtnTraits = document.getElementById('btn-traits');
 const elBtnTraitsPill = document.getElementById('btn-traits-pill');
 const elBtnTestSkate = document.getElementById('btn-test-skate');
+const elBtnTestFish = document.getElementById('btn-test-fish');
 const elBtnTestStand = document.getElementById('btn-test-stand');
 const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
 const elBtnTestNewYear = document.getElementById('btn-test-newyear');
@@ -147,6 +154,9 @@ const elWalletFates = document.getElementById('wallet-fates');
 const elWalletProjSub = document.getElementById('wallet-proj-sub');
 const elWalletGoodsList = document.getElementById('wallet-goods-list');
 const elWalletLogList = document.getElementById('wallet-log-list');
+const elWalletCrewList = document.getElementById('wallet-crew-list');
+const elBtnWalletFishNow = document.getElementById('btn-wallet-fish-now');
+const elBtnWalletShuffleMoods = document.getElementById('btn-wallet-shuffle-moods');
 const elWalletModPill = document.getElementById('wallet-mod-pill');
 const elBtnWalletFocusStand = document.getElementById('btn-wallet-focus-stand');
 const elBtnWalletStock = document.getElementById('btn-wallet-stock');
@@ -199,6 +209,8 @@ let showTraits = hashParams.get('traits') === '1';
 let pixelArt = hashParams.get('pixel') === '1';
 let lowPoly3D = hashParams.get('lowpoly') === '1';
 let forceSkating = false;
+let forceFishing = false;
+let moodNonce = 0;
 function readFloraTrialFromHash() {
   const p = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('trial');
   return p === 'flora' || p === 'flora-code' || p === 'flora-stack' || p === 'flora-lowpoly' ? p : null;
@@ -594,6 +606,14 @@ function updateUI() {
     elBtnTestSkate.classList.toggle('is-active', forceSkating && skateOn);
     elBtnTestSkate.setAttribute('aria-pressed', String(forceSkating && skateOn));
   }
+  if (elBtnTestFish) {
+    const fishOn = !!(
+      currentParcel &&
+      isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing)
+    );
+    elBtnTestFish.classList.toggle('is-active', forceFishing && fishOn);
+    elBtnTestFish.setAttribute('aria-pressed', String(forceFishing && fishOn));
+  }
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
   elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
@@ -696,14 +716,38 @@ function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
   updateCamUI();
 }
 
+function getCurrentCrewProfile() {
+  if (!currentParcel) return { crew: [], avgHarvestMult: 1 };
+  const dayIdx = currentAlmanac ? Math.max(0, Math.min(364, almanacState.dayOfYear - 1)) : 0;
+  const dayInfo = currentAlmanac?.days?.[dayIdx] || null;
+  const effectiveEv = activeEvent || dayInfo?.cropEvent || dayInfo?.event || null;
+  return evaluateParcelCrewProfile(currentParcel, {
+    year: almanacState.year,
+    dayOfYear: almanacState.dayOfYear,
+    weather,
+    activeEvent: effectiveEv,
+    moodNonce,
+  });
+}
+
 function getHeroFarmerTarget(timeSec) {
   if (!currentParcel || !currentParcel.farmers?.length) return null;
   const skatingActive = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
-  const states = evaluateParcelFarmers(currentParcel, timeSec, { skatingActive });
-  // Lock cleanly onto one hero farmer (preferring skater if skating, else Meadow Gardener) so camera NEVER whips across the map!
+  const fishingActive =
+    !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+  const crewProfile = getCurrentCrewProfile();
+  const states = evaluateParcelFarmers(currentParcel, timeSec, {
+    skatingActive,
+    fishingActive,
+    forceFishing,
+    crewProfiles: crewProfile.crew,
+  });
+  // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
     let idx = skatingActive
       ? states.findIndex((s) => s.state === 'skating')
+      : fishingActive
+      ? states.findIndex((s) => s.state === 'fishing')
       : currentParcel.farmers.findIndex((f) => f.entersHouse);
     if (idx < 0) idx = 0;
     camState.followIdx = idx;
@@ -807,11 +851,13 @@ function renderAlmanacRolloverAndWallet() {
   const dayInfo = currentAlmanac.days[dayIdx];
   const tempInfo = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
   const effectiveEv = activeEvent || dayInfo.cropEvent || dayInfo.event || null;
+  const crewProfile = getCurrentCrewProfile();
   const mods = evaluateEconomicModifiers(currentParcel, {
     season,
     weather,
     tempC: tempInfo.tempC,
     activeEvent: effectiveEv,
+    crewHarvestMult: crewProfile.avgHarvestMult,
   });
   const ytd = computeYearToDateEconomy(
     currentParcel,
@@ -899,6 +945,48 @@ function renderAlmanacRolloverAndWallet() {
         .join('');
     }
   }
+
+  if (elWalletCrewList) {
+    const timeSec = (performance.now() - startTime) * 0.001;
+    const skatingNow = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+    const fishingNow =
+      !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+    const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
+      skatingActive: skatingNow,
+      fishingActive: fishingNow,
+      forceFishing,
+      crewProfiles: crewProfile.crew,
+    });
+    elWalletCrewList.innerHTML = crewProfile.crew
+      .map((member, idx) => {
+        const st = liveStates[idx];
+        const actLabel =
+          st?.state === 'fishing'
+            ? '🎣 Fishing'
+            : st?.state === 'skating'
+            ? '⛸ Skating'
+            : st?.carryingGood
+            ? '🧺 Stocking'
+            : '🌾 Working';
+        const effClass =
+          member.effectiveHarvestMult >= 1.12
+            ? 'is-high'
+            : member.effectiveHarvestMult <= 0.88
+            ? 'is-low'
+            : '';
+        const titleTip = `${member.personality.summary || ''} · Today: ${member.mood.label} (${member.mood.harvestMult.toFixed(2)}×) · Break chance ${Math.round(member.effectiveBreakShare * 100)}%`;
+        return `
+          <div class="wcrew-chip" title="${titleTip}">
+            <span class="wcrew-name">${member.name}</span>
+            <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
+            <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
+            <span class="wcrew-eff ${effClass}">${member.effectiveHarvestMult.toFixed(2)}×</span>
+            <span class="wcrew-act">${actLabel}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
   lastRenderedWalletVersion = economyRuntime.version;
 }
 
@@ -940,6 +1028,8 @@ function updateDatePill() {
       : 'Clear';
 
   const skatingNow = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const fishingNow =
+    !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const rolloverNow = isNewYearsRolloverHour(shownDay, shownHour);
   const sealGlyph =
     rolloverNow
@@ -948,6 +1038,8 @@ function updateDatePill() {
       ? activeEvent.icon || '✦'
       : skatingNow
       ? '⛸'
+      : forceFishing && fishingNow
+      ? '🎣'
       : lighting === 'moonlit'
       ? '☾'
       : weather === 'snow'
@@ -968,6 +1060,8 @@ function updateDatePill() {
       elDatePillKicker.textContent = `★ ${activeEvent.shortName} · ${tempF}°F`;
     } else if (skatingNow) {
       elDatePillKicker.textContent = `${isToday ? 'Today · ' : ''}Ice Skating · ${tempF}°F`;
+    } else if (forceFishing && fishingNow) {
+      elDatePillKicker.textContent = `${isToday ? 'Today · ' : ''}Pond Fishing · ${tempF}°F`;
     } else if (isToday) {
       elDatePillKicker.textContent = `Today · ${seasonWord} · ${tempF}°F`;
     } else {
@@ -1234,6 +1328,7 @@ function setSeason(nextSeason) {
   if (!['spring', 'summer', 'autumn', 'winter'].includes(nextSeason)) return;
   season = nextSeason;
   if (season !== 'winter') forceSkating = false;
+  if (season === 'winter') forceFishing = false;
   weather = sanitizeWeatherForSeason(season, weather);
   almanacState.driven = false;
   almanacState.liveNow = false;
@@ -1361,7 +1456,15 @@ function drawStaticPlan() {
 function stepFarmEconomy(timeSec) {
   if (!currentParcel || !currentAlmanac || !economyRuntime || !currentParcel.farmstand) return;
   const skatingActive = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
-  const states = evaluateParcelFarmers(currentParcel, timeSec, { skatingActive });
+  const fishingActive =
+    !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+  const crewProfile = getCurrentCrewProfile();
+  const states = evaluateParcelFarmers(currentParcel, timeSec, {
+    skatingActive,
+    fishingActive,
+    forceFishing,
+    crewProfiles: crewProfile.crew,
+  });
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
   const dayInfo = currentAlmanac.days[dayIdx];
@@ -1372,29 +1475,53 @@ function stepFarmEconomy(timeSec) {
     weather,
     tempC: tempInfo.tempC,
     activeEvent: effectiveEv,
+    crewHarvestMult: crewProfile.avgHarvestMult,
   });
 
   // 1. Detect whenever any stand-working farmer finishes a delivery leg and stocks the Farm Stand!
   (currentParcel.farmers || []).forEach((f, idx) => {
-    if (!f.worksStand) return;
     const st = states[idx];
-    if (!st || st.workPhase !== 'stocking' || st.cycleIdx == null) return;
-    const prevCycle = economyRuntime.lastFarmerCycleSeen.get(f.id);
-    if (prevCycle === st.cycleIdx) return;
-    economyRuntime.lastFarmerCycleSeen.set(f.id, st.cycleIdx);
-    const good =
-      economyRuntime.goods.find((g) => g.role === f.standGoodRole) || economyRuntime.goods[0];
-    const baseQty = f.standGoodRole === 'honey' ? 2 : 2;
-    const mult = f.standGoodRole === 'honey' ? mods.honeyMult : mods.yieldMult;
-    const qty = Math.max(1, Math.round(baseQty * mult));
-    economyRuntime.recordDelivery({
-      farmerName: f.shortName || f.name,
-      good,
-      qty,
-      timeSec,
-      hour: almanacState.hour,
-      standPos,
-    });
+    const member = crewProfile.crew[idx];
+    if (f.worksStand && st && st.workPhase === 'stocking' && st.cycleIdx != null) {
+      const prevCycle = economyRuntime.lastFarmerCycleSeen.get(f.id);
+      if (prevCycle !== st.cycleIdx) {
+        economyRuntime.lastFarmerCycleSeen.set(f.id, st.cycleIdx);
+        const good =
+          economyRuntime.goods.find((g) => g.role === f.standGoodRole) || economyRuntime.goods[0];
+        const baseQty = f.standGoodRole === 'honey' ? 2 : 2;
+        const mult =
+          (f.standGoodRole === 'honey' ? mods.honeyMult : mods.yieldMult) *
+          (member ? member.effectiveHarvestMult : 1);
+        const qty = Math.max(1, Math.round(baseQty * mult));
+        economyRuntime.recordDelivery({
+          farmerName: f.shortName || f.name,
+          moodEmoji: member?.mood?.emoji || '',
+          good,
+          qty,
+          timeSec,
+          hour: almanacState.hour,
+          standPos,
+        });
+      }
+    }
+
+    // 1b. Detect whenever a farmer on a pond/creek fishing break reels in a catch & earns coins!
+    if (st && st.state === 'fishing' && st.catchingFish && st.fishCatchCycle != null) {
+      const prevFishCycle = economyRuntime.lastFishCatchSeen.get(f.id);
+      if (prevFishCycle !== st.fishCatchCycle) {
+        economyRuntime.lastFishCatchSeen.set(f.id, st.fishCatchCycle);
+        economyRuntime.recordFishCatch({
+          farmerName: f.shortName || f.name,
+          moodEmoji: member?.mood?.emoji || '',
+          fishingMult: member?.effectiveFishingMult || 1,
+          timeSec,
+          hour: almanacState.hour,
+          fishPos: st.bobberPos || st.pos,
+          priceMult: mods.priceMult,
+          catchKey: `${currentParcel.seed}|${almanacState.year}|${almanacState.dayOfYear}|${f.id}|${st.fishCatchCycle}`,
+        });
+      }
+    }
   });
 
   // 2. Periodic Roadside Farm Stand sales (faster on sunny/event days, quieter in rain/night!)
@@ -1449,6 +1576,7 @@ function drawIllustratedFrame() {
   }
 
   const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
+  const crewProfile = getCurrentCrewProfile();
   renderIllustratedView(canvasIllustrated, currentParcel, {
     lighting,
     season,
@@ -1463,6 +1591,8 @@ function drawIllustratedFrame() {
     lowPoly3D,
     floraTrial,
     forceSkating,
+    forceFishing,
+    crewProfiles: crewProfile.crew,
     newYearsRollover: rolloverNow,
     economyPopups: economyRuntime?.popups || null,
   });
@@ -1629,6 +1759,7 @@ function previewIceSkating(toggle = true) {
     viewMode = 'illustrated';
   }
   forceSkating = true;
+  forceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   // Pick a crisp clear winter afternoon day on this farm's Almanac so skaters shine!
@@ -1663,12 +1794,108 @@ function getActiveEconomicModifiers() {
   const dayInfo = currentAlmanac.days[dayIdx];
   const tempInfo = evaluateTemperatureAtHour(dayInfo, almanacState.hour);
   const effectiveEv = activeEvent || dayInfo.cropEvent || dayInfo.event || null;
+  const crewProfile = getCurrentCrewProfile();
   return evaluateEconomicModifiers(currentParcel, {
     season,
     weather,
     tempC: tempInfo.tempC,
     activeEvent: effectiveEv,
+    crewHarvestMult: crewProfile.avgHarvestMult,
   });
+}
+
+function triggerFishCatchNow() {
+  if (!currentParcel || !economyRuntime) return null;
+  const timeSec = (performance.now() - startTime) * 0.001;
+  const mods = getActiveEconomicModifiers();
+  const crewProfile = getCurrentCrewProfile();
+  const spot = findFishingSpot(currentParcel);
+  const angler =
+    [...crewProfile.crew].sort(
+      (a, b) =>
+        (b.personality.id === 'angler' ? 0.5 : 0) +
+        b.effectiveBreakShare -
+        ((a.personality.id === 'angler' ? 0.5 : 0) + a.effectiveBreakShare)
+    )[0] || crewProfile.crew[0];
+  const res = economyRuntime.recordFishCatch({
+    farmerName: angler?.name || 'Farmer',
+    moodEmoji: angler?.mood?.emoji || '',
+    fishingMult: angler?.effectiveFishingMult || 1,
+    timeSec,
+    hour: almanacState.hour,
+    fishPos: spot?.bobberPt || currentParcel.pond?.center || [0, 0],
+    priceMult: mods.priceMult,
+    catchKey: `${currentParcel.seed}|manual|${economyRuntime.fishCount}|${Math.round(timeSec * 10)}`,
+  });
+  renderAlmanacRolloverAndWallet();
+  return res;
+}
+
+function previewPondFishing(toggle = true) {
+  if (toggle && forceFishing && season !== 'winter' && findFishingSpot(currentParcel)) {
+    forceFishing = false;
+    resetCamera(false);
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Pond fishing preview off');
+    return;
+  }
+  const needsWaterParcel = viewMode === 'gallery' || !findFishingSpot(currentParcel);
+  if (needsWaterParcel) {
+    viewMode = 'illustrated';
+    loadSeed('WILLOW-07', { snapToFarmNow: false });
+  } else if (viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  if (currentAlmanac?.days) {
+    const sumDays = currentAlmanac.days.filter((d) => d.season === 'summer');
+    const clearSum =
+      sumDays.find((d) => d.weather === 'clear') || sumDays[Math.floor(sumDays.length * 0.45)];
+    const dayNum = clearSum ? clearSum.dayOfYear : 195;
+    setAlmanacMoment(dayNum, 15.0, { openDrawer: false, syncUrl: true, isLiveNow: false });
+  } else {
+    season = 'summer';
+    lighting = 'day';
+    weather = 'clear';
+    updateUI();
+    drawIllustratedFrame();
+  }
+  const spot = findFishingSpot(currentParcel);
+  if (spot) {
+    const focusPt = [
+      (spot.bankPt[0] + spot.bobberPt[0]) * 0.5,
+      (spot.bankPt[1] + spot.bobberPt[1]) * 0.5,
+    ];
+    requestAnimationFrame(() => focusCameraOnWorldPoint(focusPt, 2.35));
+  }
+  const caught = triggerFishCatchNow();
+  const crewProfile = getCurrentCrewProfile();
+  const angler =
+    [...crewProfile.crew].sort(
+      (a, b) =>
+        (b.personality.id === 'angler' ? 0.5 : 0) +
+        b.effectiveBreakShare -
+        ((a.personality.id === 'angler' ? 0.5 : 0) + a.effectiveBreakShare)
+    )[0];
+  const fishTxt = caught ? ` — reeled in ${caught.fish.name} (+$${caught.amount})!` : '!';
+  showToast(
+    `🎣 ${angler?.name || 'Farmer'} (${angler?.personality?.label || 'Angler'}, ${angler?.mood?.emoji || ''} ${angler?.mood?.label || 'Content'}) is fishing on ${currentParcel.title}${fishTxt}`
+  );
+}
+
+function shuffleCrewMoods() {
+  moodNonce += 1;
+  renderAlmanacRolloverAndWallet();
+  drawIllustratedFrame();
+  const crewProfile = getCurrentCrewProfile();
+  const summary = crewProfile.crew
+    .map((m) => `${m.name}: ${m.mood.emoji} ${m.mood.label} (${m.effectiveHarvestMult.toFixed(2)}×)`)
+    .join(' · ');
+  showToast(`🎭 New daily moods — ${summary}`);
 }
 
 function triggerStandStockNow(role = null) {
@@ -1725,6 +1952,7 @@ function previewFarmStand() {
     viewMode = 'illustrated';
   }
   forceSkating = false;
+  forceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   if (currentAlmanac?.days) {
@@ -1750,6 +1978,7 @@ function previewOddCropEvent(specificId = null) {
     viewMode = 'illustrated';
   }
   forceSkating = false;
+  forceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   let ev = null;
@@ -1797,6 +2026,7 @@ function previewNewYearsRollover() {
     viewMode = 'illustrated';
   }
   forceSkating = false;
+  forceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   resetCamera(false);
@@ -1813,6 +2043,23 @@ if (elBtnTestSkate) {
   elBtnTestSkate.addEventListener('click', () => {
     closeExportMenu();
     previewIceSkating(true);
+  });
+}
+if (elBtnTestFish) {
+  elBtnTestFish.addEventListener('click', () => {
+    closeExportMenu();
+    previewPondFishing(true);
+  });
+}
+if (elBtnWalletFishNow) {
+  elBtnWalletFishNow.addEventListener('click', () => {
+    previewPondFishing(false);
+    setAlmanacTab('wallet');
+  });
+}
+if (elBtnWalletShuffleMoods) {
+  elBtnWalletShuffleMoods.addEventListener('click', () => {
+    shuffleCrewMoods();
   });
 }
 if (elBtnTestStand) {
@@ -2291,6 +2538,10 @@ window.__ATLAS__ = {
   setShowTraits,
   selectWorkbenchAsset,
   previewIceSkating,
+  previewPondFishing,
+  shuffleCrewMoods,
+  triggerFishCatchNow,
+  getCrewProfile: getCurrentCrewProfile,
   previewFarmStand,
   previewOddCropEvent,
   previewNewYearsRollover,

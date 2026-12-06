@@ -60,7 +60,13 @@ import {
   evaluatePetState,
   renderWaterFauna,
 } from './fauna.js?v=42';
-import { drawFarmer, evaluateParcelFarmers, isIceSkatingActive } from './farmers.js?v=47';
+import {
+  drawFarmer,
+  drawFishingRodAndBobber,
+  evaluateParcelFarmers,
+  isFishingBreakActive,
+  isIceSkatingActive,
+} from './farmers.js?v=48';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -166,6 +172,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     lowPoly3D = false,
     floraTrial = false,
     forceSkating = false,
+    forceFishing = false,
+    crewProfiles = null,
     newYearsRollover = false,
     economyPopups = null,
     width: overrideW,
@@ -174,6 +182,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   } = options;
   const night = lighting === 'moonlit';
   const skatingActive = isIceSkatingActive(parcel, season, phenology, forceSkating);
+  const fishingActive = !skatingActive && isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
   const pal = getSeasonalPalette(lighting, season, phenology);
   const phenoKey = `${phenology ? (phenology.blossomActive ? 1 : 0) : 'm'}${
     phenology && phenology.snowOnRoofs ? 1 : 0
@@ -443,7 +452,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   }
   let farmerIndoors = false;
-  const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, { skatingActive });
+  const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
+    skatingActive,
+    fishingActive,
+    forceFishing,
+    crewProfiles,
+  });
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
     if (!st) return;
@@ -479,11 +493,22 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const f = item.obj;
       const st = item.state;
       const [sx, sy] = vp.project(st.pos);
+      const bobberScreenPos = st.state === 'fishing' && st.bobberPos ? vp.project(st.bobberPos) : null;
       if (lowPoly3D && !floraTrial) {
         const res = drawLowPolyFarmer(ctx, sx, sy, vp.scale, pal, f, st, {
           lighting,
           timeSec: renderTimeSec,
         });
+        if (st.state === 'fishing') {
+          drawFishingRodAndBobber(ctx, sx, sy, vp.scale, pal, {
+            facing: st.facing,
+            timeSec: renderTimeSec,
+            bobberScreenPos,
+            nibbling: st.nibbling,
+            catchingFish: st.catchingFish,
+            fishPhase: st.fishPhase,
+          });
+        }
         if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {
           emissiveLights.push(res.flame);
         }
@@ -559,6 +584,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         strideAmp: st.strideAmp ?? 1,
         skateLean: st.skateLean ?? 0,
         carryingGood: st.carryingGood || null,
+        bobberScreenPos,
+        nibbling: st.nibbling,
+        catchingFish: st.catchingFish,
+        fishPhase: st.fishPhase,
         variant: f.variant,
         tool: f.tool,
         crateKind: f.crateKind,

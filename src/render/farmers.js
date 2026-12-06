@@ -422,22 +422,182 @@ function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
 }
 
 /**
+ * Deterministic check for whether a farmer takes a warm-weather pond/creek fishing break.
+ * Active on ~62% of calm Spring/Summer/Autumn days (never in Winter when ponds freeze!),
+ * or anytime `forceFishing` preview is ON.
+ */
+export function isFishingBreakActive(parcel, season, weather = 'clear', phenology = null, forceFishing = false) {
+  if (!parcel || season === 'winter') return false;
+  if (forceFishing) return true;
+  if (weather === 'rain' || weather === 'snow') return false;
+  const day = phenology?.dayOfYear ?? 180;
+  const key = `${parcel.seed}:${day}:pond-fish`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 100) < 62;
+}
+
+/**
+ * Resolves a dry, picturesque pondside or creekside bank spot & matching water bobber target
+ * so fishing farmers always stand on dry ground and cast straight out into open water!
+ */
+export function findFishingSpot(parcel) {
+  if (!parcel) return null;
+  if (parcel.pond && parcel.pond.center) {
+    const [cx, cy] = parcel.pond.center;
+    const rx = parcel.pond.rx || 3.8;
+    const ry = parcel.pond.ry || 3.0;
+    const cosA = Math.cos(parcel.pond.angle || 0);
+    const sinA = Math.sin(parcel.pond.angle || 0);
+    const toWorld = (lx, ly) => [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
+    // Stand on the front-right sunny pond rim facing out into the calm center water
+    const bankPt = toWorld(rx * 1.16 + 0.45, ry * 0.25);
+    const bobberPt = toWorld(rx * 0.18, ry * 0.05);
+    return {
+      bankPt: [bankPt[0], bankPt[1], 0],
+      bobberPt: [bobberPt[0], bobberPt[1], parcel.pond.kind === 'meadow-pond' ? -0.32 : -0.36],
+      kind: 'pond',
+    };
+  }
+  // Creek-only parcel fallback: pick a tranquil mid-creek bank spot clear of the bridge!
+  const creek = parcel.creek;
+  if (creek?.centerline?.length) {
+    const bridgeY = parcel.bridge?.position?.[1] ?? 0;
+    const bestRow =
+      creek.centerline.find((r) => Math.abs((r.y ?? 0) - bridgeY) > 6.5 && Math.abs(r.y ?? 0) < 12) ||
+      creek.centerline[Math.floor(creek.centerline.length * 0.35)];
+    if (bestRow) {
+      if (creek.orientation === 'ew') {
+        const bx = bestRow.x ?? 0;
+        const by = (bestRow.bottomY ?? bestRow.y + 3) + 1.15;
+        return {
+          bankPt: [bx, by, 0],
+          bobberPt: [bx, bestRow.y ?? 0, -0.36],
+          kind: 'creek',
+        };
+      }
+      const bx = (bestRow.rightX ?? bestRow.x + 3) + 1.15;
+      const by = bestRow.y ?? 0;
+      return {
+        bankPt: [bx, by, 0],
+        bobberPt: [bestRow.x ?? 0, by, -0.36],
+        kind: 'creek',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Evaluates a farmer taking a warm-weather fishing break at the pond or creek bank!
+ * Periodically gets a lively bobber nibble -> leaping fish catch (`fishCatchCycle`) that earns coins!
+ */
+function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, breakShare = 0.55 } = {}) {
+  const spot = findFishingSpot(parcel);
+  if (!spot) return null;
+  const { bankPt, bobberPt } = spot;
+
+  const dx = bobberPt[0] - bankPt[0];
+  const dy = bobberPt[1] - bankPt[1];
+  const dLen = Math.hypot(dx, dy) || 1;
+  const ux = dx / dLen;
+  const uy = dy / dLen;
+  const screenDx = 0.866 * ux - 0.5 * uy;
+  const screenToward = 0.5 * ux + 0.866 * uy;
+  const facing = screenDx >= 0 ? 1 : -1;
+  const backView = screenToward < -0.52;
+  const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58));
+  const screenHeading = Math.atan2(screenToward, screenDx);
+
+  // Catch cadence: every ~10.5s during a fishing break (or 8.5s during live preview!)
+  const catchPeriod = forceFishing ? 8.5 : Math.max(9.5, 13.5 - breakShare * 4.0);
+  const phaseSec = (farmer.phase || 0) * catchPeriod;
+  const totalT = timeSec + phaseSec;
+  const fishCatchCycle = Math.floor(totalT / catchPeriod);
+  const inCatchT = ((totalT % catchPeriod) + catchPeriod) % catchPeriod;
+  const nibbleStart = catchPeriod - 2.9;
+  const catchStart = catchPeriod - 1.5;
+
+  const nibbling = inCatchT >= nibbleStart && inCatchT < catchStart;
+  const catchingFish = inCatchT >= catchStart;
+  const fishPhase = catchingFish ? (inCatchT - catchStart) / 1.5 : 0;
+
+  return {
+    pos: bankPt,
+    facing,
+    backView,
+    profileAmt,
+    screenHeading,
+    headingRad: Math.atan2(uy, ux),
+    isBridge: false,
+    walkCycle: 0,
+    strideAmp: 0,
+    speed: 0,
+    state: 'fishing',
+    fishPhase,
+    nibbling,
+    catchingFish,
+    fishCatchCycle,
+    bobberPos: bobberPt,
+    visible: true,
+    opacity: 1,
+    dwellProgress: 0,
+  };
+}
+
+/**
  * Evaluates all farmers on a parcel together with polite passing & single-file
  * arched-bridge etiquette: if one farmer is crossing the bridge or approaching
  * head-on on a narrow lane, the yielding farmer pauses calmly, turns to greet
  * them, and resumes strolling once the way is clear!
  * When `options.skatingActive` is true on a frozen pond, 1–2 farmers lace up skates!
+ * When `options.fishingActive` is true in warm seasons, a farmer taking a break fishes by the water!
  */
 export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const farmers = parcel.farmers || [];
   if (farmers.length === 0) return [];
 
+  const crewProfiles = options.crewProfiles || null;
   const skatingActive = Boolean(options.skatingActive && parcel.pond);
+  const fishingActive = Boolean(!skatingActive && options.fishingActive && findFishingSpot(parcel));
+  const forceFishing = Boolean(options.forceFishing);
+
   const skaterMap = new Map();
   if (skatingActive) {
     skaterMap.set(0, 0);
     if (farmers.length >= 2) {
       skaterMap.set(farmers.length - 1, 1);
+    }
+  }
+
+  // Pick one farmer most inclined toward a leisurely pond fishing break (respecting personality & daily mood!)
+  let fisherIdx = -1;
+  if (fishingActive) {
+    let bestScore = -1;
+    for (let i = 0; i < farmers.length; i++) {
+      // On multi-farmer crews, prefer non-cottage farmers first so the lead steward keeps strolling
+      const profile = crewProfiles?.[i];
+      const baseBreak = profile?.breakShare ?? 0.52;
+      const anglerBoost = profile?.personality?.id === 'angler' ? 0.25 : 0;
+      const roleBias = farmers.length > 1 && i === 0 ? -0.15 : 0;
+      const score = baseBreak + anglerBoost + roleBias;
+      if (score > bestScore) {
+        bestScore = score;
+        fisherIdx = i;
+      }
+    }
+    // Outside forced preview, the fishing farmer cycles organically between farm work & pond fishing!
+    if (fisherIdx >= 0 && !forceFishing) {
+      const profile = crewProfiles?.[fisherIdx];
+      const breakShare = profile?.breakShare ?? 0.52;
+      const workBreakCycle = 54.0;
+      const phase = ((timeSec + (farmers[fisherIdx].phase || 0) * workBreakCycle) % workBreakCycle) / workBreakCycle;
+      if (phase > breakShare) {
+        fisherIdx = -1; // Currently back on regular farm work!
+      }
     }
   }
 
@@ -463,10 +623,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const greetTarget = farmers.map(() => null);
 
   for (let i = 0; i < farmers.length; i++) {
-    if (skaterMap.has(i) || !cur[i].visible || cur[i].state !== 'walking') continue;
+    if (skaterMap.has(i) || i === fisherIdx || !cur[i].visible || cur[i].state !== 'walking') continue;
 
     for (let j = 0; j < farmers.length; j++) {
-      if (i === j || skaterMap.has(j) || !cur[j].visible) continue;
+      if (i === j || skaterMap.has(j) || j === fisherIdx || !cur[j].visible) continue;
 
       const dNow = Math.hypot(cur[i].pos[0] - cur[j].pos[0], cur[i].pos[1] - cur[j].pos[1]);
       const dAhead = Math.hypot(ahead[i].pos[0] - cur[j].pos[0], ahead[i].pos[1] - cur[j].pos[1]);
@@ -503,6 +663,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   return farmers.map((f, i) => {
     if (skaterMap.has(i)) {
       return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
+    }
+    if (i === fisherIdx) {
+      const fState = evaluateFishingState(parcel, timeSec, f, {
+        forceFishing,
+        breakShare: crewProfiles?.[i]?.breakShare ?? 0.55,
+      });
+      if (fState) return fState;
     }
     const st = evaluateFarmerState(f, sim.localTimes[i]);
     if (nextYielding[i]) {
@@ -4436,6 +4603,137 @@ function drawArtazenFarmer(ctx, sx, sy, scale, palette, spec, opts) {
 }
 
 /**
+ * Draws a charming curved bamboo fishing rod, taut line, rippling red-and-white water bobber,
+ * and an animated leaping silver/gold fish catch when a farmer is on a warm-weather fishing break!
+ * Shared cleanly by both Classic Illustrated & Low-Poly 3D modes.
+ */
+export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) {
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const timeSec = opts.timeSec ?? 0;
+  const nibbling = !!opts.nibbling;
+  const catching = !!opts.catchingFish;
+  const fishPhase = opts.fishPhase ?? 0;
+
+  const handX = sx + facing * u * 3.0;
+  const handY = sy - u * 8.2;
+
+  const bobX = opts.bobberScreenPos ? opts.bobberScreenPos[0] : sx + facing * u * 26;
+  const bobY = opts.bobberScreenPos ? opts.bobberScreenPos[1] : sy + u * 6.5;
+
+  // Rod bends excitedly during nibble & fish catch!
+  const rodDirX = bobX >= handX ? 1 : -1;
+  const rodLen = u * 19.5;
+  const flex = catching ? u * 4.8 * Math.sin(fishPhase * Math.PI) : nibbling ? u * 2.2 * Math.abs(Math.sin(timeSec * 14)) : u * 0.5 * Math.sin(timeSec * 1.8);
+  const tipX = handX + rodDirX * rodLen * 0.86;
+  const tipY = handY - rodLen * 0.52 + flex;
+
+  ctx.save();
+  // 1. Concentric rippling water rings around the bobber
+  const rippleRate = catching ? 2.8 : nibbling ? 2.2 : 0.75;
+  for (let r = 0; r < 2; r++) {
+    const rp = (timeSec * rippleRate + r * 0.5) % 1;
+    const rad = (u * 1.4 + rp * u * (catching ? 11 : nibbling ? 8.5 : 6.2));
+    ctx.strokeStyle = `rgba(235, 250, 255, ${(1 - rp) * (catching ? 0.82 : 0.58)})`;
+    ctx.lineWidth = Math.max(0.85, u * 0.45);
+    ctx.beginPath();
+    ctx.ellipse(bobX, bobY, rad, rad * 0.55, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 2. Curved bamboo fishing rod (dark ink + warm bamboo highlight)
+  const ctrlX = handX + rodDirX * rodLen * 0.48;
+  const ctrlY = handY - rodLen * 0.56 - flex * 0.25;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = palette?.ink || '#1d2b20';
+  ctx.lineWidth = Math.max(2.0, u * 1.25);
+  ctx.beginPath();
+  ctx.moveTo(handX - rodDirX * u * 1.4, handY + u * 0.9);
+  ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#c89b52';
+  ctx.lineWidth = Math.max(1.1, u * 0.7);
+  ctx.stroke();
+
+  // 3. Glistening fishing line from rod tip down to bobber (or leaping fish!)
+  const bobDip = nibbling ? Math.sin(timeSec * 18) * u * 1.6 + u * 1.0 : Math.sin(timeSec * 2.6) * u * 0.45;
+  const fishArcY = catching ? -Math.sin(fishPhase * Math.PI) * u * 16.5 : 0;
+  const fishX = catching ? lerp(bobX, handX + rodDirX * u * 8, fishPhase * 0.65) : bobX;
+  const lineEndX = catching ? fishX : bobX;
+  const lineEndY = catching ? bobY + fishArcY : bobY + bobDip;
+
+  ctx.strokeStyle = 'rgba(248, 252, 255, 0.82)';
+  ctx.lineWidth = Math.max(0.75, u * 0.36);
+  ctx.beginPath();
+  ctx.moveTo(tipX, tipY);
+  const sagX = (tipX + lineEndX) * 0.5;
+  const sagY = (tipY + lineEndY) * 0.5 + (catching ? 0 : u * 2.2);
+  ctx.quadraticCurveTo(sagX, sagY, lineEndX, lineEndY);
+  ctx.stroke();
+
+  if (!catching) {
+    // 4a. Cozy red-and-white floating bobber!
+    const br = Math.max(1.8, u * 1.35);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = palette?.ink || '#1d2b20';
+    ctx.lineWidth = Math.max(0.75, u * 0.42);
+    ctx.beginPath();
+    ctx.arc(bobX, bobY + bobDip, br, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e0483e';
+    ctx.beginPath();
+    ctx.arc(bobX, bobY + bobDip, br, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(bobX, bobY + bobDip, br, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    // 4b. Shimmering leaping fish + splash droplets arcing out of the pond!
+    const fy = bobY + fishArcY;
+    for (let s = 0; s < 5; s++) {
+      const ang = -Math.PI * (0.18 + s * 0.16);
+      const sd = fishPhase * u * 11;
+      const sx2 = bobX + Math.cos(ang) * sd;
+      const sy2 = bobY + Math.sin(ang) * sd * 0.7 + fishPhase * fishPhase * u * 6;
+      ctx.fillStyle = `rgba(232, 248, 255, ${Math.max(0, 1 - fishPhase) * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(sx2, sy2, u * 0.75, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.save();
+    ctx.translate(fishX, fy);
+    ctx.rotate((0.5 - fishPhase) * 1.4 * -rodDirX);
+    ctx.fillStyle = '#79bdd6';
+    ctx.strokeStyle = palette?.ink || '#1d2b20';
+    ctx.lineWidth = Math.max(0.85, u * 0.48);
+    // Plump fish body + tail fin
+    ctx.beginPath();
+    ctx.ellipse(0, 0, u * 3.1, u * 1.55, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(rodDirX * u * 2.6, 0);
+    ctx.lineTo(rodDirX * u * 4.7, -u * 1.6);
+    ctx.lineTo(rodDirX * u * 4.7, u * 1.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Bright silvery belly glint + eye
+    ctx.fillStyle = '#e8f6ff';
+    ctx.beginPath();
+    ctx.ellipse(-rodDirX * u * 0.3, u * 0.45, u * 1.7, u * 0.55, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#18242b';
+    ctx.beginPath();
+    ctx.arc(-rodDirX * u * 1.5, -u * 0.35, u * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/**
  * Draws a charming miniature wooden harvest crate or golden honey-jar tray cradled
  * in front of a farmer walking harvested goods to the Roadside Farm Stand!
  */
@@ -4613,14 +4911,18 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
     drawArtazenFarmer(ctx, sx, sy, scale, palette, artazenSpec, opts);
-    if (opts.carryingGood) {
+    if (opts.state === 'fishing') {
+      drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts);
+    } else if (opts.carryingGood) {
       drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
     }
     return;
   }
   if (opts.assetId === 'farmer_gardener') {
     drawGardenerGirl(ctx, sx, sy, scale, palette, opts);
-    if (opts.carryingGood) {
+    if (opts.state === 'fishing') {
+      drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts);
+    } else if (opts.carryingGood) {
       drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
     }
     return;

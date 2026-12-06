@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=39" />
+  <link rel="stylesheet" href="css/atlas.css?v=40" />
 </head>
 <body>
   <header class="topbar">
@@ -70,6 +70,10 @@
               <button type="button" class="menu-test-pill" id="btn-test-skate" role="menuitem" aria-pressed="false" title="Jump to a crisp frozen winter pond and watch farmers ice skate on &amp; off the ice">
                 <span>⛸ Winter Ice Skating</span>
                 <span class="mt-sub">On &amp; off frozen pond</span>
+              </button>
+              <button type="button" class="menu-test-pill" id="btn-test-fish" role="menuitem" aria-pressed="false" title="Jump to a sunlit summer pond and watch a farmer fish &amp; earn coins">
+                <span>🎣 Summer Pond Fishing</span>
+                <span class="mt-sub">Catch fish &amp; earn</span>
               </button>
               <button type="button" class="menu-test-pill" id="btn-test-stand" role="menuitem" title="Zoom onto the Roadside Farm Stand and watch farmers stock goods &amp; earn coins">
                 <span>🧺 Farm Stand &amp; Wallet</span>
@@ -246,6 +250,17 @@
               <div id="wallet-log-list" class="wallet-log-list"></div>
             </div>
           </div>
+
+          <div class="wallet-crew-box">
+            <div class="wallet-sec-head">
+              <span class="wallet-sec-title">Farm Crew · Personality &amp; Today's Mood</span>
+              <div class="wallet-sec-btns">
+                <button type="button" id="btn-wallet-fish-now" class="wallet-mini-btn" title="Watch a farmer take a pond fishing break &amp; reel in a catch">🎣 Fish Break</button>
+                <button type="button" id="btn-wallet-shuffle-moods" class="wallet-mini-btn" title="Re-roll today's farmer moods to test Happy vs Glum harvest impact">🎭 Test Moods</button>
+              </div>
+            </div>
+            <div id="wallet-crew-list" class="wallet-crew-list"></div>
+          </div>
         </div>
 
         <div class="alm-foot">
@@ -377,6 +392,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script type="module" src="src/app.js?v=88"></script>
+    <script type="module" src="src/app.js?v=90"></script>
 </body>
 </html>

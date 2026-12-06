@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
 import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
 import { evaluateDuckState, evaluatePetState } from '../src/render/fauna.js';
-import { evaluateFarmerState, evaluateParcelFarmers, isIceSkatingActive } from '../src/render/farmers.js';
+import {
+  evaluateFarmerState,
+  evaluateParcelFarmers,
+  findFishingSpot,
+  isFishingBreakActive,
+  isIceSkatingActive,
+} from '../src/render/farmers.js';
 import { pointInConvexPoly } from '../src/core/geometry.js';
 import {
   ASSETS,
@@ -35,6 +41,9 @@ import {
   computeYearToDateEconomy,
   createFarmEconomyRuntime,
   evaluateEconomicModifiers,
+  evaluateFarmerDailyMood,
+  evaluateParcelCrewProfile,
+  getFarmerPersonality,
   getFarmGoodsCatalog,
   ODD_CROP_EVENTS,
 } from '../src/core/economy.js';
@@ -639,6 +648,95 @@ function runChecks() {
   assert.ok(ytd2026.ytdEarned > 500 && ytd2026.annualProjection > ytd2026.ytdEarned, 'YTD economy ledger must compute realistic earnings');
   console.log(
     `✓ Check 13: Farm Economy, Stands, On/Off Ice Cycles & New Year Rollover (${standCount}/11 stands, ${standWorkersTotal} stand workers, YTD $${ytd2026.ytdEarned}, ${y2026r0.cropEvents.length} crop events)`
+  );
+
+  // Check 14: Farmer Personalities, Daily Moods & Warm-Weather Fishing Breaks (Earning Coins!)
+  const personalitiesSeen = new Set();
+  const moodsSeen = new Set();
+  let fishingSpotFarms = 0;
+  let sawFishingState = false;
+  let sawFishCatch = false;
+  for (const parcel of fixtures) {
+    const profile = evaluateParcelCrewProfile(parcel, {
+      year: 2026,
+      dayOfYear: 195,
+      weather: 'clear',
+    });
+    assert.equal(profile.crew.length, parcel.farmers.length, `${parcel.seed} crew profile must cover every farmer`);
+    for (const m of profile.crew) {
+      personalitiesSeen.add(m.personality.id);
+      moodsSeen.add(m.mood.id);
+      assert.ok(m.effectiveHarvestMult >= 0.55 && m.effectiveHarvestMult <= 1.7, `${parcel.seed} harvest mult in range`);
+    }
+    const spot = findFishingSpot(parcel);
+    if (spot) {
+      fishingSpotFarms++;
+      assert.equal(
+        isFishingBreakActive(parcel, 'winter', 'clear', null, false),
+        false,
+        `${parcel.seed} must not fish in Winter`
+      );
+      assert.equal(
+        isFishingBreakActive(parcel, 'summer', 'clear', null, true),
+        true,
+        `${parcel.seed} forced summer fishing must activate`
+      );
+    }
+  }
+  assert.ok(personalitiesSeen.size >= 4, `Showcases must span at least 4 farmer personalities (saw ${personalitiesSeen.size})`);
+  assert.ok(fishingSpotFarms >= 9, `At least 9/11 showcase farms should have a fishable pond/creek bank (saw ${fishingSpotFarms})`);
+
+  // Verify daily moods swing across days/weather & meaningfully change harvest effectiveness
+  const testFarmer = pondParcel.farmers[0];
+  let minHarvest = Infinity;
+  let maxHarvest = -Infinity;
+  for (let d = 1; d <= 120; d += 3) {
+    const m = evaluateFarmerDailyMood(pondParcel, testFarmer, {
+      year: 2026,
+      dayOfYear: d,
+      weather: d % 4 === 0 ? 'rain' : 'clear',
+    });
+    moodsSeen.add(m.mood.id);
+    if (m.effectiveHarvestMult < minHarvest) minHarvest = m.effectiveHarvestMult;
+    if (m.effectiveHarvestMult > maxHarvest) maxHarvest = m.effectiveHarvestMult;
+  }
+  assert.ok(moodsSeen.size >= 4, `Farmers should experience happy, content, and glum moods across days (saw ${moodsSeen.size})`);
+  assert.ok(
+    maxHarvest > minHarvest * 1.25,
+    `Happy vs Glum moods must meaningfully shift harvest effectiveness (${minHarvest.toFixed(2)}× vs ${maxHarvest.toFixed(2)}×)`
+  );
+
+  // Verify summer fishing state enters 'fishing', reels in a fish catch, and deposits coins into the Farm Wallet!
+  const crew195 = evaluateParcelCrewProfile(pondParcel, { year: 2026, dayOfYear: 195, weather: 'clear' }).crew;
+  for (let t = 0; t < 36; t += 0.5) {
+    const sts = evaluateParcelFarmers(pondParcel, t, {
+      skatingActive: false,
+      fishingActive: true,
+      forceFishing: true,
+      crewProfiles: crew195,
+    });
+    if (sts.some((s) => s.state === 'fishing')) sawFishingState = true;
+    if (sts.some((s) => s.state === 'fishing' && s.catchingFish)) sawFishCatch = true;
+  }
+  assert.ok(sawFishingState && sawFishCatch, 'Summer pond fishing must visibly fish and trigger catch animations');
+
+  const preFishEarned = runtime.liveEarned;
+  const caught = runtime.recordFishCatch({
+    farmerName: testFarmer.shortName,
+    moodEmoji: '😄',
+    fishingMult: 1.25,
+    timeSec: 10.0,
+    hour: 15.0,
+    fishPos: findFishingSpot(pondParcel).bobberPt,
+    priceMult: 1.1,
+    catchKey: 'verify-fish-1',
+  });
+  assert.ok(
+    caught && caught.amount >= 6 && runtime.liveEarned === preFishEarned + caught.amount && runtime.fishCount === 1,
+    'Fishing catches must earn real coins into the Farm Wallet'
+  );
+  console.log(
+    `✓ Check 14: Personalities, Daily Moods & Summer Pond Fishing (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${minHarvest.toFixed(2)}×–${maxHarvest.toFixed(2)}× harvest range, ${fishingSpotFarms}/11 fishable farms, caught ${caught.fish.name} +$${caught.amount})`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

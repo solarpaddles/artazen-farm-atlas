@@ -152,6 +152,168 @@ export const BONUS_GOODS = {
 };
 
 /**
+ * Distinct Farmer Personalities — deterministically assigned per farm+farmer!
+ * Shapes both harvest effectiveness AND how often/long they slip away for skating or fishing breaks!
+ */
+export const FARMER_PERSONALITIES = {
+  diligent: {
+    id: 'diligent',
+    label: 'Diligent',
+    badge: '🌾',
+    workMult: 1.24,
+    breakTendency: 0.34,
+    fishingMult: 0.95,
+    moodBias: 0.08,
+    summary: 'Steady early riser who keeps the Farm Stand brimming (+24% harvest, short breaks).',
+  },
+  perfectionist: {
+    id: 'perfectionist',
+    label: 'Perfectionist',
+    badge: '✨',
+    workMult: 1.3,
+    breakTendency: 0.42,
+    fishingMult: 1.0,
+    moodBias: -0.04,
+    summary: 'Meticulous grower producing blue-ribbon yields (+30% harvest, sensitive to mishaps).',
+  },
+  cheerful: {
+    id: 'cheerful',
+    label: 'Cheerful',
+    badge: '☀️',
+    workMult: 1.12,
+    breakTendency: 0.56,
+    fishingMult: 1.05,
+    moodBias: 0.28,
+    summary: 'Sunny optimist who stays upbeat most days and brings lively spirit to the stand.',
+  },
+  daydreamer: {
+    id: 'daydreamer',
+    label: 'Daydreamer',
+    badge: '☁️',
+    workMult: 0.9,
+    breakTendency: 0.78,
+    fishingMult: 1.15,
+    moodBias: 0.06,
+    summary: 'Loves wandering off to skate or watch clouds by the water (frequent breaks).',
+  },
+  laid_back: {
+    id: 'laid_back',
+    label: 'Laid-Back',
+    badge: '🍃',
+    workMult: 0.86,
+    breakTendency: 0.84,
+    fishingMult: 1.28,
+    moodBias: 0.14,
+    summary: 'Unhurried soul who takes generous fishing & skating breaks (−14% crops, +28% fishing).',
+  },
+  angler: {
+    id: 'angler',
+    label: 'Pond Angler',
+    badge: '🎣',
+    workMult: 0.98,
+    breakTendency: 0.74,
+    fishingMult: 1.5,
+    moodBias: 0.1,
+    summary: 'Always keeps a bamboo rod handy—reels in prized brook trout & golden carp (+50% fishing)!',
+  },
+};
+
+export const PERSONALITY_IDS = Object.keys(FARMER_PERSONALITIES);
+
+/**
+ * Daily Farmer Moods — rolled fresh each day per farmer (nudged by personality, weather & crop events!)
+ * Happier farmers harvest noticeably more; glum farmers slow down & seek restorative pond breaks!
+ */
+export const DAILY_MOODS = {
+  joyful: { id: 'joyful', label: 'Joyful', emoji: '😄', harvestMult: 1.22, breakBoost: -0.06, color: '#277a3f' },
+  happy: { id: 'happy', label: 'Happy', emoji: '🙂', harvestMult: 1.1, breakBoost: 0.0, color: '#3b824d' },
+  content: { id: 'content', label: 'Content', emoji: '😌', harvestMult: 1.0, breakBoost: 0.04, color: '#566b5c' },
+  sluggish: { id: 'sluggish', label: 'Sluggish', emoji: '😕', harvestMult: 0.84, breakBoost: 0.14, color: '#9c6626' },
+  glum: { id: 'glum', label: 'Glum', emoji: '😔', harvestMult: 0.72, breakBoost: 0.22, color: '#8f4742' },
+};
+
+export const FISH_CATALOG = [
+  { id: 'silver_minnow', name: 'Silver Minnow', shortName: 'Minnow', icon: '🐟', basePrice: 8, weight: 32 },
+  { id: 'sunlit_perch', name: 'Sunlit Perch', shortName: 'Perch', icon: '🐠', basePrice: 12, weight: 30 },
+  { id: 'brook_trout', name: 'Brook Trout', shortName: 'Brook Trout', icon: '🐟', basePrice: 16, weight: 22 },
+  { id: 'creek_salmon', name: 'Creek Salmon', shortName: 'Salmon', icon: '🐟', basePrice: 20, weight: 11 },
+  { id: 'golden_carp', name: 'Golden Pond Carp', shortName: 'Golden Carp', icon: '🎏', basePrice: 28, weight: 5 },
+];
+
+export function getFarmerPersonality(parcel, farmer) {
+  if (!parcel || !farmer) return FARMER_PERSONALITIES.cheerful;
+  const rng = createRng(`${parcel.seed}:personality:${farmer.id || farmer.assetId}`);
+  const id = PERSONALITY_IDS[rng.int(0, PERSONALITY_IDS.length - 1)];
+  return FARMER_PERSONALITIES[id] || FARMER_PERSONALITIES.cheerful;
+}
+
+export function evaluateFarmerDailyMood(
+  parcel,
+  farmer,
+  { year = 2026, dayOfYear = 1, weather = 'clear', activeEvent = null, moodNonce = 0 } = {}
+) {
+  const personality = getFarmerPersonality(parcel, farmer);
+  const rng = createRng(`${parcel?.seed || 'ATLAS'}:mood:${farmer?.id || 'f'}:${year}:${dayOfYear}:${moodNonce}`);
+
+  // Continuous mood roll in [0..1], nudged organically by personality, weather & crop fate!
+  let score = rng();
+  score += personality.moodBias || 0;
+  if (weather === 'clear' || weather === 'blossoms') score += 0.08;
+  else if (weather === 'rain') score -= 0.10;
+  else if (weather === 'snow') score -= 0.04;
+  if (activeEvent?.polarity === 'boon' || activeEvent?.kind === 'holiday') score += 0.14;
+  else if (activeEvent?.polarity === 'mishap') score -= 0.16;
+
+  score = Math.max(0, Math.min(1, score));
+  let mood;
+  if (score >= 0.80) mood = DAILY_MOODS.joyful;
+  else if (score >= 0.56) mood = DAILY_MOODS.happy;
+  else if (score >= 0.34) mood = DAILY_MOODS.content;
+  else if (score >= 0.16) mood = DAILY_MOODS.sluggish;
+  else mood = DAILY_MOODS.glum;
+
+  const effectiveHarvestMult = Number((personality.workMult * mood.harvestMult).toFixed(2));
+  const breakShare = Math.max(0.22, Math.min(0.88, personality.breakTendency + mood.breakBoost));
+
+  return {
+    farmerId: farmer?.id || 'farmer',
+    name: farmer?.shortName || farmer?.name || 'Farmer',
+    personality,
+    mood,
+    effectiveHarvestMult,
+    breakShare: Number(breakShare.toFixed(2)),
+    fishingMult: personality.fishingMult,
+  };
+}
+
+export function evaluateParcelCrewProfile(parcel, context = {}) {
+  const farmers = parcel?.farmers || [];
+  if (!farmers.length) return { crew: [], avgHarvestMult: 1.0 };
+  const crew = farmers.map((f) => evaluateFarmerDailyMood(parcel, f, context));
+  const avgHarvestMult = Number(
+    (crew.reduce((s, c) => s + c.effectiveHarvestMult, 0) / crew.length).toFixed(2)
+  );
+  return { crew, avgHarvestMult };
+}
+
+export function pickFishCatch(seedKey, fishingMult = 1.0) {
+  const rng = createRng(seedKey);
+  // Higher fishingMult (Angler / Laid-Back) gently boosts rarer trophy fish weights!
+  const bonus = Math.max(0, fishingMult - 1.0);
+  const weighted = FISH_CATALOG.map((f, idx) => ({
+    fish: f,
+    w: f.weight * (idx >= 2 ? 1 + bonus * 1.4 : 1),
+  }));
+  const total = weighted.reduce((s, x) => s + x.w, 0);
+  let r = rng() * total;
+  for (const item of weighted) {
+    r -= item.w;
+    if (r <= 0) return item.fish;
+  }
+  return FISH_CATALOG[0];
+}
+
+/**
  * Returns the catalog of 2–3 goods produced by a given parcel.
  */
 export function getFarmGoodsCatalog(parcel) {
@@ -175,11 +337,17 @@ export function getFarmGoodsCatalog(parcel) {
  * Evaluates how today's season, weather, temperature, and any active Odd Crop Event
  * impact farm yields and Roadside Farm Stand market prices.
  */
-export function evaluateEconomicModifiers(parcel, { season, weather, tempC = 16, activeEvent = null } = {}) {
+export function evaluateEconomicModifiers(parcel, { season, weather, tempC = 16, activeEvent = null, crewHarvestMult = null } = {}) {
   let yieldMult = 1.0;
   let priceMult = 1.0;
   let demandMult = 1.0;
   const notes = [];
+
+  if (Number.isFinite(crewHarvestMult) && Math.abs(crewHarvestMult - 1.0) >= 0.03) {
+    yieldMult *= crewHarvestMult;
+    const pct = Math.round((crewHarvestMult - 1) * 100);
+    notes.push(pct > 0 ? `Crew Morale & Ethic (+${pct}%)` : `Crew Low Spirits (${pct}%)`);
+  }
 
   // Season effect
   if (season === 'autumn') {
@@ -442,10 +610,12 @@ export function createFarmEconomyRuntime(parcel, year) {
     liveEarned: saved.liveEarned,
     soldCount: saved.soldCount,
     stockedCount: saved.stockedCount,
+    fishCount: 0,
     log: [...saved.log],
     popups: [], // { text, color, kind: 'stock'|'sale', bornAt, worldPos, offsetY }
     lastSaleSec: -10,
     lastFarmerCycleSeen: new Map(), // farmerId -> last cycle index delivered
+    lastFishCatchSeen: new Map(), // farmerId -> last catch index earned
     version: 0,
 
     addLog(entry) {
@@ -455,7 +625,7 @@ export function createFarmEconomyRuntime(parcel, year) {
       saveLiveWalletBonus(this.seed, this.year, this);
     },
 
-    recordDelivery({ farmerName, good, qty = 2, timeSec, hour = 13.5, standPos }) {
+    recordDelivery({ farmerName, moodEmoji = '', good, qty = 2, timeSec, hour = 13.5, standPos }) {
       const g = good || this.goods[0];
       const maxCap = 12;
       this.stock[g.id] = Math.min(maxCap, (this.stock[g.id] || 0) + qty);
@@ -468,14 +638,43 @@ export function createFarmEconomyRuntime(parcel, year) {
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0], standPos[1], 3.15] : [0, 0, 3.15],
       });
+      const who = moodEmoji ? `${moodEmoji} ${farmerName}` : farmerName;
       this.addLog({
         time: formatHour12(hour),
         kind: 'stock',
         icon: g.icon,
-        text: `${farmerName} stocked +${qty} ${g.name}`,
+        text: `${who} stocked +${qty} ${g.name}`,
         amount: 0,
       });
       return { good: g, qty };
+    },
+
+    recordFishCatch({ farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, fishPos, priceMult = 1.0, catchKey = null }) {
+      const fish = pickFishCatch(
+        catchKey || `${this.seed}:fish:${this.year}:${Math.round(timeSec * 10)}:${this.soldCount}`,
+        fishingMult
+      );
+      const revenue = Math.max(5, Math.round(fish.basePrice * priceMult * (0.9 + fishingMult * 0.1)));
+      this.liveEarned += revenue;
+      this.soldCount += 1;
+      this.fishCount += 1;
+      this.popups.push({
+        text: `${fish.icon} ${fish.shortName} +$${revenue}`,
+        color: '#1b5575',
+        bg: 'rgba(236, 250, 255, 0.96)',
+        kind: 'sale',
+        bornAt: timeSec,
+        worldPos: fishPos ? [fishPos[0], fishPos[1], 2.55] : [0, 0, 2.55],
+      });
+      const who = moodEmoji ? `${moodEmoji} ${farmerName}` : farmerName;
+      this.addLog({
+        time: formatHour12(hour),
+        kind: 'fish',
+        icon: fish.icon,
+        text: `${who} caught ${fish.name}`,
+        amount: revenue,
+      });
+      return { fish, revenue, amount: revenue };
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {

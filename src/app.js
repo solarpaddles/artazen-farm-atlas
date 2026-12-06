@@ -191,6 +191,8 @@ const elAlmEventsBar = document.getElementById('alm-events-bar');
 const elAlmDateTitle = document.getElementById('alm-date-title');
 const elAlmDateSub = document.getElementById('alm-date-sub');
 const canvasSolarWeather = document.getElementById('canvas-solar-weather');
+const elAlmWxSolarBar = document.getElementById('alm-wx-solar-bar');
+const elAlmWxSolarNeedle = document.getElementById('alm-wx-solar-needle');
 const elAlmSolarTrack = document.getElementById('alm-solar-track');
 const elAlmHourSlider = document.getElementById('alm-hour-slider');
 const elAlmSolarMeta = document.getElementById('alm-solar-meta');
@@ -954,8 +956,17 @@ function updateAlmanacReadout() {
     elAlmWxSub.textContent = `${dayInfo.phaseLabel} · ${hrTemp.feelLabel} · ${sunHrs}h ${sunMins}m sun${evLabel}`;
   }
 
+  const solarGrad = buildSolarBarGradient(dayInfo);
   if (elAlmSolarTrack) {
-    elAlmSolarTrack.style.background = buildSolarBarGradient(dayInfo);
+    elAlmSolarTrack.style.background = solarGrad;
+  }
+  if (elAlmWxSolarBar) {
+    elAlmWxSolarBar.style.background = solarGrad;
+    elAlmWxSolarBar.title = `24h light cycle · Sunrise ${formatHour12(dayInfo.sunriseHour)} · Sunset ${formatHour12(dayInfo.sunsetHour)}`;
+  }
+  if (elAlmWxSolarNeedle) {
+    const pct = Math.max(1, Math.min(99, (almanacState.hour / 24) * 100));
+    elAlmWxSolarNeedle.style.left = `${pct.toFixed(2)}%`;
   }
   if (canvasSolarWeather && almanacState.open) {
     renderHourlyWeatherStrip(canvasSolarWeather, dayInfo, almanacState.hour);

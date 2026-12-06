@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=43" />
+  <link rel="stylesheet" href="css/atlas.css?v=44" />
 </head>
 <body>
   <header class="topbar">
@@ -108,8 +108,11 @@
               </div>
             </div>
             <div class="alm-wx-right">
-              <span class="alm-wx-strip-lbl">24h Weather Forecast</span>
+              <span class="alm-wx-strip-lbl">24h Weather &amp; Day/Night</span>
               <canvas id="canvas-solar-weather" class="alm-weather-strip" aria-hidden="true" title="24-hour intraday weather windows (clear, rain, snow, petals/leaves)"></canvas>
+              <div id="alm-wx-solar-bar" class="alm-wx-solar-bar" aria-hidden="true" title="24-hour light cycle: moonlit night, golden sunrise/sunset, and sunlit day">
+                <span id="alm-wx-solar-needle" class="alm-wx-solar-needle"></span>
+              </div>
             </div>
           </div>
 
@@ -429,6 +432,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=97"></script>
+  <script type="module" src="src/app.js?v=98"></script>
 </body>
 </html>

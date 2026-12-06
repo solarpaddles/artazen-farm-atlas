@@ -1057,16 +1057,12 @@ function renderAlmanacRolloverAndWallet() {
   const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
   if (elAlmYearLabel) elAlmYearLabel.textContent = String(almanacState.year);
   if (elAlmRolloverBar) {
+    elAlmRolloverBar.hidden = !rolloverNow;
     elAlmRolloverBar.classList.toggle('is-rollover-active', rolloverNow);
   }
-  if (elAlmRolloverStatus) {
-    if (rolloverNow) {
-      const rollTxt = almanacState.rerollNonce > 0 ? ` · Roll #${almanacState.rerollNonce + 1}` : '';
-      elAlmRolloverStatus.textContent = `✨ New Year's Hour (Jan 1 · 12:00–12:59 AM) — Random events unlocked for ${almanacState.year}${rollTxt}!`;
-    } else {
-      const rollTxt = almanacState.rerollNonce > 0 ? ` (Roll #${almanacState.rerollNonce + 1})` : '';
-      elAlmRolloverStatus.textContent = `🔒 ${almanacState.year} random events locked${rollTxt} · Re-rolls Jan 1, 12:00–12:59 AM`;
-    }
+  if (elAlmRolloverStatus && rolloverNow) {
+    const rollTxt = almanacState.rerollNonce > 0 ? ` · Roll #${almanacState.rerollNonce + 1}` : '';
+    elAlmRolloverStatus.textContent = `✨ New Year's Hour (Jan 1 · 12:00–12:59 AM) — Random events unlocked for ${almanacState.year}${rollTxt}!`;
   }
   if (elBtnAlmRerollYear) elBtnAlmRerollYear.hidden = !rolloverNow;
 

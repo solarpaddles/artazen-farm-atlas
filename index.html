@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=44" />
+  <link rel="stylesheet" href="css/atlas.css?v=46" />
 </head>
 <body>
   <header class="topbar">
@@ -91,10 +91,9 @@
 
         <!-- TAB 1: ALMANAC & WEATHER (Art-Holder Facing) -->
         <div id="alm-view-calendar" class="alm-view-panel">
-          <div id="alm-rollover-bar" class="alm-rollover-bar">
-            <span id="alm-rollover-status" class="alm-roll-status">🔒 2026 random events locked · Re-rolls Jan 1, 12:00–12:59 AM</span>
+          <div id="alm-rollover-bar" class="alm-rollover-bar" hidden>
+            <span id="alm-rollover-status" class="alm-roll-status">✨ New Year's Hour — Random events unlocked!</span>
             <div class="alm-roll-actions">
-              <div class="alm-season-pills" id="alm-season-pills"></div>
               <button type="button" id="btn-alm-reroll-year" class="alm-roll-btn is-gold" hidden title="Regenerate this year's odd crop events &amp; visitor schedule during the New Year's Hour!">🎲 Re-roll Year</button>
             </div>
           </div>
@@ -118,6 +117,7 @@
 
           <div class="alm-grid-wrap">
             <canvas id="canvas-almanac" class="alm-canvas" aria-label="Interactive 365-day season and weather calendar"></canvas>
+            <div class="alm-season-pills alm-grid-legend" id="alm-season-pills"></div>
           </div>
 
           <div class="alm-events-section">
@@ -432,6 +432,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=98"></script>
+  <script type="module" src="src/app.js?v=99"></script>
 </body>
 </html>

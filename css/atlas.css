@@ -604,18 +604,19 @@ body {
 
 .alm-grid-wrap {
   width: 100%;
-  height: 118px;
+  display: flex;
+  flex-direction: column;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(48, 92, 62, 0.14);
   overflow: hidden;
-  padding: 4px 2px 2px;
+  padding: 4px 2px 4px;
 }
 
 .alm-canvas {
   display: block;
   width: 100%;
-  height: 100%;
+  height: 112px;
   cursor: crosshair;
   touch-action: none;
 }
@@ -2751,8 +2752,20 @@ body {
    Unified Bottom-Right Collector Art Hub
    =========================== */
 #gallery-style-group[hidden],
-#btn-back-to-farm[hidden] {
+#btn-back-to-farm[hidden],
+#alm-rollover-bar[hidden] {
   display: none !important;
+}
+
+.alm-grid-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid rgba(48, 92, 62, 0.08);
 }
 
 .almanac-drawer {

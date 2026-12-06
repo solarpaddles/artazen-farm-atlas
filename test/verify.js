@@ -503,6 +503,7 @@ function runChecks() {
   const testInstant = new Date('2026-12-05T16:54:00Z');
   const liveSeasons = new Set();
   const liveLights = new Set();
+  const liveDays = new Set();
   const hemispheres = new Set();
   const offsets = new Set();
   for (const parcel of fixtures) {
@@ -512,6 +513,7 @@ function runChecks() {
     const nowM = getFarmNowMoment(alm, testInstant);
     assert.ok(nowM.dayOfYear >= 1 && nowM.dayOfYear <= 365, `${parcel.seed} live dayOfYear out of range`);
     assert.ok(nowM.hour >= 0 && nowM.hour < 24, `${parcel.seed} live hour out of range`);
+    liveDays.add(nowM.dayOfYear);
     const dayInfo = alm.days[nowM.dayOfYear - 1];
     const { lighting: liveL } = evaluateLightingAtHour(dayInfo, nowM.hour);
     const tNow = evaluateTemperatureAtHour(dayInfo, nowM.hour);
@@ -524,10 +526,11 @@ function runChecks() {
   }
   assert.equal(hemispheres.size, 2, 'Showcases must span both Northern and Southern hemispheres');
   assert.ok(offsets.size >= 8, `Showcases must span diverse world time zones (saw ${offsets.size})`);
+  assert.ok(liveDays.size >= 10, `Each farm must live on its own distinct day of the year (saw ${liveDays.size} distinct days)`);
   assert.ok(liveSeasons.size >= 3, `Live Gallery instant must naturally span at least 3 seasons (saw ${[...liveSeasons].join(', ')})`);
   assert.equal(liveLights.size, 3, `Live Gallery instant must naturally span Day, Golden Hour & Moonlit skies (saw ${[...liveLights].join(', ')})`);
   console.log(
-    `✓ Check 11: World-Spread Live "Today" (${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} simultaneous seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
+    `✓ Check 11: World-Spread Live "Today" (${liveDays.size}/11 distinct days of year, ${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
   );
 
   // Check 12: Natural Meadow Ponds & Winter Ice Skating Farmers
@@ -628,14 +631,19 @@ function runChecks() {
   });
   assert.ok(boomMods.combinedMult > mishapMods.combinedMult * 1.6, 'Golden Honey Boom on clear day must significantly out-earn Crow Raid in rain');
   const startEarned = runtime.liveEarned;
-  // Stand starts strictly EMPTY and MUST NOT earn money before a farmer drops goods off!
-  const emptySale = runtime.recordSale({ timeSec: 0.5, hour: 13.5, standPos: pondParcel.farmstand.position, modifiers: boomMods });
-  assert.equal(emptySale, null, 'Farm Stand must NOT earn money before a farmer drops goods off');
-  assert.equal(runtime.liveEarned, startEarned, 'Wallet balance must stay $0 while stand is empty');
-  runtime.recordDelivery({ farmerName: 'Bea', good: runtime.goods[1], qty: 2, timeSec: 1.0, hour: 13.5, standPos: pondParcel.farmstand.position });
-  const sale = runtime.recordSale({ timeSec: 2.0, hour: 13.5, standPos: pondParcel.farmstand.position, modifiers: boomMods, preferGoodId: 'wildflower_honey' });
-  assert.ok(sale && sale.revenue > 0 && runtime.liveEarned > startEarned, 'Farm Stand sales must earn money once a farmer drops goods off');
-  assert.ok(runtime.log.length >= 2, 'Farm Stand deliveries & sales must log to the Wallet ledger');
+  // Stand starts strictly EMPTY and MUST NOT earn money before a farmer brings goods to it!
+  assert.equal(startEarned, 0, 'Wallet balance must start at $0 before any farmer deliveries');
+  const delivery = runtime.recordDelivery({
+    farmerName: 'Bea',
+    good: runtime.goods[1],
+    qty: 2,
+    timeSec: 1.0,
+    hour: 13.5,
+    standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
+  });
+  assert.ok(delivery && delivery.revenue > 0 && runtime.liveEarned === delivery.revenue, 'Bringing goods to the Farm Stand must immediately earn money into the Farm Wallet');
+  assert.ok(runtime.log.length >= 1, 'Farm Stand deliveries must log to the Wallet ledger');
 
   // Verify strict 1-hour New Year's Rollover Window (Jan 1, 12:00–12:59 AM ONLY!) & year-seeded event regeneration
   assert.equal(isNewYearsRolloverHour(1, 0.0), true, 'Jan 1 12:00 AM must open New Year rollover window');
@@ -755,22 +763,15 @@ function runChecks() {
     timeSec: 22.0,
     hour: 15.0,
     standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
     catchKey: 'verify-fish-1',
   });
-  assert.ok(fishDrop && fishRuntime.stock[fishDrop.good.id] === 1, 'Dropping fish at Farm Stand must stock Fresh Pond Fish');
-  const fishSale = fishRuntime.recordSale({
-    timeSec: 26.0,
-    hour: 15.0,
-    standPos: pondParcel.farmstand.position,
-    modifiers: boomMods,
-    preferGoodId: fishDrop.good.id,
-  });
   assert.ok(
-    fishSale && fishSale.revenue >= 6 && fishRuntime.liveEarned === fishSale.revenue && fishRuntime.fishCount === 1,
-    'Selling farmer-delivered fish at the Farm Stand must earn real coins into the Farm Wallet'
+    fishDrop && fishDrop.revenue >= 6 && fishRuntime.liveEarned === fishDrop.revenue && fishRuntime.fishCount === 1,
+    'Bringing caught fish to the Farm Stand must immediately earn real coins into the Farm Wallet'
   );
 
-  // Verify every Greenhouse showcase farm includes Greenhouse Botanicals & routes a farmer to gather flowers for the Stand!
+  // Verify every Greenhouse showcase farm includes Greenhouse Blooms & routes a farmer to gather flowers for the Stand!
   const ghFarms = fixtures.filter((p) => (p.style?.heroBuilding || '').startsWith('greenhouse'));
   assert.ok(ghFarms.length >= 2, 'Showcases should include Greenhouse farms');
   for (const gp of ghFarms) {
@@ -785,7 +786,7 @@ function runChecks() {
     );
   }
   console.log(
-    `✓ Check 14: Personalities, Moods, Full-Trip Fishing & Greenhouse Harvest (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${fishingSpotFarms}/11 fishable farms, ${ghFarms.length} Greenhouse harvesters, sold ${caught.fish.name} at Stand for +$${fishSale.revenue})`
+    `✓ Check 14: Personalities, Moods, Full-Trip Fishing & Greenhouse Harvest (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${fishingSpotFarms}/11 fishable farms, ${ghFarms.length} Greenhouse harvesters, brought ${caught.fish.name} to Stand for +$${fishDrop.revenue})`
   );
 
   // Check 15: Nighttime Cottage Sleep & Personality-Driven Daytime House Breaks

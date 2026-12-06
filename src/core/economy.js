@@ -4,7 +4,7 @@ import {
   ODD_CROP_EVENT_IDS,
   isNewYearsRolloverHour,
   formatHour12,
-} from './almanac.js?v=27';
+} from './almanac.js?v=28';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour };
 
@@ -537,7 +537,7 @@ function safeStorage() {
 }
 
 const ROLL_STORAGE_KEY = 'artazen_almanac_rolls_v1';
-const WALLET_STORAGE_KEY = 'artazen_farm_wallet_v2';
+const WALLET_STORAGE_KEY = 'artazen_farm_wallet_v3';
 
 export function getSavedYearRollNonce(seed, year) {
   const ls = safeStorage();
@@ -651,29 +651,35 @@ export function createFarmEconomyRuntime(parcel, year) {
       saveLiveWalletBonus(this.seed, this.year, this);
     },
 
-    recordDelivery({ farmerName, moodEmoji = '', good, qty = 2, timeSec, hour = 13.5, standPos }) {
+    recordDelivery({ farmerName, moodEmoji = '', good, qty = 2, timeSec, hour = 13.5, standPos, modifiers = null }) {
       const g = good || this.goods[0];
-      const maxCap = 12;
-      this.stock[g.id] = Math.min(maxCap, (this.stock[g.id] || 0) + qty);
+      const priceMult = modifiers?.priceMult ?? 1;
+      const honeyBonus = g.role === 'honey' ? (modifiers?.honeyMult ?? 1) : 1;
+      const unitPrice = Math.max(2, Math.round(g.basePrice * priceMult * honeyBonus));
+      const revenue = unitPrice * qty;
+
+      this.stock[g.id] = (this.stock[g.id] || 0) + qty;
       this.stockedCount += qty;
       this.deliveredCount += qty;
+      this.soldCount += qty;
+      this.liveEarned += revenue;
       this.popups.push({
-        text: `+${qty} ${g.icon} ${g.shortName}`,
-        color: '#2e6b3f',
-        bg: 'rgba(255, 252, 240, 0.94)',
-        kind: 'stock',
+        text: `+$${revenue} ${g.icon} ${qty}× ${g.shortName}`,
+        color: '#7d4906',
+        bg: 'rgba(255, 246, 210, 0.96)',
+        kind: 'sale',
         bornAt: timeSec,
-        worldPos: standPos ? [standPos[0], standPos[1], 3.15] : [0, 0, 3.15],
+        worldPos: standPos ? [standPos[0], standPos[1], 3.35] : [0, 0, 3.35],
       });
       const who = moodEmoji ? `${moodEmoji} ${farmerName}` : farmerName;
       this.addLog({
         time: formatHour12(hour),
-        kind: 'stock',
+        kind: 'sale',
         icon: g.icon,
-        text: `${who} stocked +${qty} ${g.name}`,
-        amount: 0,
+        text: `${who} brought ${qty}× ${g.shortName} to Stand`,
+        amount: revenue,
       });
-      return { good: g, qty };
+      return { good: g, qty, unitPrice, revenue };
     },
 
     /**
@@ -706,10 +712,10 @@ export function createFarmEconomyRuntime(parcel, year) {
     },
 
     /**
-     * Step 2 of fishing economy: farmer walks up to the Roadside Farm Stand and drops off their fresh catch!
-     * Stocks the stand's Fresh Pond Fish shelf so customers can buy it & deposit coins into the Farm Wallet!
+     * Step 2 of fishing economy: farmer walks up to the Roadside Farm Stand and brings in their fresh catch!
+     * Immediately earns the farm real coins right at the Farm Stand!
      */
-    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, standPos, catchKey = null }) {
+    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, standPos, modifiers = null, catchKey = null }) {
       const held = this.pendingFishByFarmer.get(farmerId);
       const fish =
         held?.fish ||
@@ -719,30 +725,33 @@ export function createFarmEconomyRuntime(parcel, year) {
         );
       this.pendingFishByFarmer.delete(farmerId);
       const fishGood = this.goods.find((g) => g.role === 'fish') || FISH_GOOD;
-      // Reflect the actual caught species' value on the stand shelf!
       fishGood.basePrice = fish.basePrice;
-      const maxCap = 12;
-      this.stock[fishGood.id] = Math.min(maxCap, (this.stock[fishGood.id] || 0) + 1);
+      const priceMult = modifiers?.priceMult ?? 1;
+      const revenue = Math.max(6, Math.round(fish.basePrice * priceMult * (0.9 + fishingMult * 0.1)));
+
+      this.stock[fishGood.id] = (this.stock[fishGood.id] || 0) + 1;
       this.stockedCount += 1;
       this.deliveredCount += 1;
+      this.soldCount += 1;
       this.fishCount += 1;
+      this.liveEarned += revenue;
       this.popups.push({
-        text: `+1 ${fish.icon} ${fish.shortName} stocked`,
-        color: '#1b5575',
-        bg: 'rgba(236, 250, 255, 0.96)',
-        kind: 'stock',
+        text: `+$${revenue} ${fish.icon} ${fish.shortName}`,
+        color: '#174f6e',
+        bg: 'rgba(232, 249, 255, 0.96)',
+        kind: 'sale',
         bornAt: timeSec,
-        worldPos: standPos ? [standPos[0], standPos[1], 3.15] : [0, 0, 3.15],
+        worldPos: standPos ? [standPos[0], standPos[1], 3.35] : [0, 0, 3.35],
       });
       const who = moodEmoji ? `${moodEmoji} ${farmerName}` : farmerName;
       this.addLog({
         time: formatHour12(hour),
-        kind: 'stock',
+        kind: 'fish',
         icon: fish.icon,
-        text: `${who} stocked ${fish.name} at Stand`,
-        amount: 0,
+        text: `${who} brought ${fish.name} to Stand`,
+        amount: revenue,
       });
-      return { good: fishGood, fish, qty: 1 };
+      return { good: fishGood, fish, qty: 1, revenue };
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {

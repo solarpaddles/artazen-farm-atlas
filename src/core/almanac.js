@@ -183,20 +183,20 @@ const SHOWCASE_CLIMATES = {
   'ROWAN-22': 'sunlit_coast',
 };
 
-// Curated global coordinates (hemisphere + UTC offset) for showcase farms so the live Gallery
-// naturally spans all 4 seasons and day/golden/moonlit skies at any moment of the real year!
+// Curated global coordinates (hemisphere + UTC offset + calendar dayOffset) for showcase farms so the live Gallery
+// naturally spans 11 distinct months, all 4 seasons, and day/golden/moonlit skies at any moment of the real year!
 const SHOWCASE_GEO = {
-  'WILLOW-07': { hemisphere: 'N', utcOffsetHours: -5 },
-  'CLOVER-19': { hemisphere: 'S', utcOffsetHours: 10 },
-  'POPPY-08': { hemisphere: 'S', utcOffsetHours: -4 },
-  'VERDANT-64': { hemisphere: 'S', utcOffsetHours: -3 },
-  'MAPLE-31': { hemisphere: 'N', utcOffsetHours: -8 },
-  'LILY-44': { hemisphere: 'S', utcOffsetHours: 2 },
-  'CEDAR-14': { hemisphere: 'N', utcOffsetHours: 1 },
-  'ROWAN-22': { hemisphere: 'N', utcOffsetHours: -6 },
-  'MOREL-52': { hemisphere: 'N', utcOffsetHours: 7 },
-  'DAISY-88': { hemisphere: 'N', utcOffsetHours: 9 },
-  'HARVEST-95': { hemisphere: 'N', utcOffsetHours: -1 },
+  'WILLOW-07': { hemisphere: 'N', utcOffsetHours: -5, dayOffset: 170 },
+  'CLOVER-19': { hemisphere: 'S', utcOffsetHours: 10, dayOffset: 245 },
+  'POPPY-08': { hemisphere: 'S', utcOffsetHours: -4, dayOffset: 34 },
+  'VERDANT-64': { hemisphere: 'S', utcOffsetHours: -3, dayOffset: 98 },
+  'MAPLE-31': { hemisphere: 'N', utcOffsetHours: -8, dayOffset: 318 },
+  'LILY-44': { hemisphere: 'S', utcOffsetHours: 2, dayOffset: 345 },
+  'CEDAR-14': { hemisphere: 'N', utcOffsetHours: 1, dayOffset: 42 },
+  'ROWAN-22': { hemisphere: 'N', utcOffsetHours: -6, dayOffset: 130 },
+  'MOREL-52': { hemisphere: 'N', utcOffsetHours: 7, dayOffset: 205 },
+  'DAISY-88': { hemisphere: 'N', utcOffsetHours: 9, dayOffset: 65 },
+  'HARVEST-95': { hemisphere: 'N', utcOffsetHours: -1, dayOffset: 265 },
 };
 
 export const RARE_EVENTS = {
@@ -742,17 +742,19 @@ export function formatUtcOffset(offsetHours = 0) {
  */
 export function getFarmNowMoment(almanac, now = new Date()) {
   const offset = almanac && Number.isFinite(almanac.utcOffsetHours) ? almanac.utcOffsetHours : 0;
+  const dayOffset = almanac && Number.isFinite(almanac.dayOffset) ? almanac.dayOffset : 0;
   const farmMs = now.getTime() + offset * 3600000;
   const d = new Date(farmMs);
   const yearStartUtc = Date.UTC(d.getUTCFullYear(), 0, 1);
   const dayMidnightUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   const diffDays = Math.floor((dayMidnightUtc - yearStartUtc) / 86400000) + 1;
-  const dayOfYear = Math.max(1, Math.min(365, diffDays));
+  const dayOfYear = ((((diffDays - 1 + dayOffset) % 365) + 365) % 365) + 1;
   const rawHour = d.getUTCHours() + d.getUTCMinutes() / 60;
   const hour = Math.max(0, Math.min(23.75, Math.round(rawHour * 4) / 4));
   return {
     year: d.getUTCFullYear(),
     dayOfYear,
+    dayOffset,
     hour,
     exactHour: rawHour,
     utcOffsetHours: offset,
@@ -860,6 +862,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
   const curatedGeo = SHOWCASE_GEO[parcel.seed];
   const hemisphere = curatedGeo ? curatedGeo.hemisphere : geoRng() < 0.5 ? 'N' : 'S';
   const utcOffsetHours = curatedGeo ? curatedGeo.utcOffsetHours : geoRng.int(-11, 12);
+  const dayOffset = curatedGeo ? curatedGeo.dayOffset : geoRng.int(0, 364);
   const isSouth = hemisphere === 'S';
   const signedLatitude = isSouth ? -absLatitude : absLatitude;
 
@@ -1427,6 +1430,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
     signedLatitude,
     latitudeLabel,
     utcOffsetHours,
+    dayOffset,
     timezoneLabel,
     regionTag: `${latitudeLabel} · ${timezoneLabel}`,
     thermalLagDays,

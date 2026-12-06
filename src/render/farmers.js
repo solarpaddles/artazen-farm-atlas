@@ -1174,7 +1174,7 @@ export function findRiversideBench(parcel) {
   const sideStepPt = localToWorld(origin, h, [1.30, -0.62, 0]);
   const frontCornerPt = localToWorld(origin, h, [1.26, 0.62, 0]);
   const frontSeatPt = localToWorld(origin, h, [0.0, 0.62, 0]);
-  const seatPt = localToWorld(origin, h, [0.0, 0.08, 0.02]);
+  const seatPt = localToWorld(origin, h, [0.0, 0.13, 0.02]);
   const fwdX = -Math.sin(h);
   const fwdY = Math.cos(h);
   const screenDx = 0.866 * fwdX - 0.5 * fwdY;

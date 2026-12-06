@@ -1554,9 +1554,10 @@ export function buildCartMesh(obj) {
 export function buildDockMesh(obj, part = 'all') {
   const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
   // Standalone cozy low-poly cedar park bench sitting directly on the ground (facing +Y toward the creek!)
-  const pBack = mesh.put(0, -0.26, 0.72);
-  const pSeat = mesh.put(0, 0.16, 0.42);
-  const backIsFront = dot3(pBack, TOWARD_CAMERA) >= dot3(pSeat, TOWARD_CAMERA);
+  // Compare backrest vs seat at the SAME ground z = 0 so backrest height never skews XY camera depth!
+  const pBack = mesh.put(0, -0.28, 0);
+  const pSeat = mesh.put(0, 0.28, 0);
+  const backIsFront = dot3(pBack, TOWARD_CAMERA) > dot3(pSeat, TOWARD_CAMERA) + 0.04;
   const includeBase = part === 'all' || part === 'base';
   const includeBackrest =
     part === 'all' || (part === 'front' ? backIsFront : !backIsFront);

@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=34';
+} from './projection3d.js?v=35';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=58';
+} from './farmers.js?v=59';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';

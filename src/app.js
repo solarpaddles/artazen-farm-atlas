@@ -27,8 +27,8 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=9';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=40';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=91';
+import { generateParcel } from './generator/parcel.js?v=41';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=92';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -36,7 +36,8 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=55';
+} from './render/farmers.js?v=56';
+import { evaluateParcelBarnAnimals } from './render/fauna.js?v=43';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -1262,8 +1263,16 @@ function renderAlmanacRolloverAndWallet() {
             ? '🐟 To Stand'
             : st?.state === 'skating'
             ? '⛸ Skating'
+            : st?.state === 'milling'
+            ? '⚙️ Milling Flour'
+            : st?.state === 'checking_wheel' || st?.state === 'entering_mill' || st?.state === 'exiting_mill'
+            ? '🔧 Millwheel'
+            : st?.state === 'inside_barn' || st?.state === 'entering_barn' || st?.state === 'exiting_barn'
+            ? '🏚 Inside Barn'
             : st?.state === 'feeding_chickens'
             ? '🐔 Feeding Hens'
+            : st?.state === 'tending_animals'
+            ? '🐑 Tending Flock'
             : st?.state === 'barn_chores'
             ? '🌾 Barn Chores'
             : st?.state === 'harvesting'
@@ -1342,8 +1351,16 @@ function getFarmerActivityLabel(st) {
     ? '🐟 To Stand'
     : st?.state === 'skating'
     ? '⛸ Skating'
+    : st?.state === 'milling'
+    ? '⚙️ Milling Flour'
+    : st?.state === 'checking_wheel' || st?.state === 'entering_mill' || st?.state === 'exiting_mill'
+    ? '🔧 Millwheel'
+    : st?.state === 'inside_barn' || st?.state === 'entering_barn' || st?.state === 'exiting_barn'
+    ? '🏚 Inside Barn'
     : st?.state === 'feeding_chickens'
     ? '🐔 Feeding Hens'
+    : st?.state === 'tending_animals'
+    ? '🐑 Tending Flock'
     : st?.state === 'barn_chores'
     ? '🌾 Barn Chores'
     : st?.state === 'harvesting'
@@ -1363,12 +1380,20 @@ function getLiveFarmerStatesNow() {
     !nightSleep &&
     !skatingNow &&
     isFishingBreakActive(currentParcel, season, activePhenology, forceFishing);
+  const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
+  const tempInfo = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
+  const barnContext = evaluateParcelBarnAnimals(currentParcel, tSec, {
+    weather,
+    lighting,
+    tempC: tempInfo?.tempC,
+  });
   return evaluateParcelFarmers(currentParcel, tSec, {
     skatingActive: skatingNow,
     fishingActive: fishingNow,
     forceFishing,
     nightSleep,
     crewProfiles: crewProfile.crew,
+    barnContext,
   });
 }
 
@@ -2109,10 +2134,13 @@ function drawIllustratedFrame() {
 
   const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
   const crewProfile = getCurrentCrewProfile();
+  const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
+  const tempNow = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
   renderIllustratedView(canvasIllustrated, currentParcel, {
     lighting,
     season,
     weather,
+    tempC: tempNow?.tempC,
     phenology: activePhenology,
     activeEvent,
     timeSec,

@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=32';
+} from './projection3d.js?v=33';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -57,9 +57,10 @@ import {
   drawRabbit,
   drawSheep,
   evaluateLivestockState,
+  evaluateParcelBarnAnimals,
   evaluatePetState,
   renderWaterFauna,
-} from './fauna.js?v=42';
+} from './fauna.js?v=43';
 import {
   drawFarmer,
   drawFarmerUmbrella,
@@ -69,7 +70,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=55';
+} from './farmers.js?v=56';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -84,7 +85,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=21';
+} from './lowPolyWorld.js?v=22';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -487,8 +488,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
     drawables.push({ kind: 'object', obj, depth: cameraDepth(sortPt) });
   }
+  const barnAnimals = evaluateParcelBarnAnimals(parcel, renderTimeSec, {
+    weather,
+    lighting,
+    tempC: options.tempC,
+  });
   (parcel.fauna?.livestock || []).forEach((aObj, idx) => {
-    const lst = evaluateLivestockState(aObj, parcel, renderTimeSec, idx);
+    const lst = barnAnimals.states[idx] || evaluateLivestockState(aObj, parcel, renderTimeSec, idx);
+    if (lst.visible === false || (lst.opacity ?? 1) <= 0.01) return;
     const [ax, ay] = vp.projectGround(lst.pos);
     if (!inScreen(ax, ay, flowerMargin)) return;
     drawables.push({
@@ -514,12 +521,15 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
   let farmerIndoors = false;
   const indoorsFarmers = [];
+  const barnFarmers = [];
+  const millFarmers = [];
   const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
     skatingActive,
     fishingActive,
     forceFishing,
     nightSleep,
     crewProfiles,
+    barnContext: barnAnimals,
   });
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
@@ -530,6 +540,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         name: fObj.shortName || fObj.name || 'Farmer',
         sleeping: st.state === 'sleeping',
       });
+    } else if (st.state === 'inside_barn') {
+      barnFarmers.push(fObj.shortName || fObj.name || 'Farmer');
+    } else if (st.state === 'milling') {
+      millFarmers.push(fObj.shortName || fObj.name || 'Farmer');
     }
     if (!st.visible || st.opacity <= 0.01) return;
     const [fx, fy] = vp.project(st.pos);
@@ -583,7 +597,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         } else if (
           st.state === 'harvesting' ||
           st.state === 'barn_chores' ||
-          st.state === 'feeding_chickens'
+          st.state === 'feeding_chickens' ||
+          st.state === 'tending_animals' ||
+          st.state === 'checking_wheel'
         ) {
           drawHarvestWorkProp(ctx, sx, sy, vp.scale, pal, {
             facing: st.facing,
@@ -731,6 +747,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         phase: a.phase,
         night,
       };
+      const alpha = lst.opacity ?? 1;
+      if (alpha < 0.99) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      }
       if (lowPoly3D) {
         drawLowPolyCreature(ctx, sx, sy, vp.scale, pal, a.assetId, { ...opts, lighting });
       } else if (a.assetId === 'sheep_meadow') drawSheep(ctx, sx, sy, vp.scale, pal, opts);
@@ -739,6 +760,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       else if (a.assetId === 'pig_meadow') drawPig(ctx, sx, sy, vp.scale, pal, opts);
       else if (a.assetId === 'goose_white') drawGoose(ctx, sx, sy, vp.scale, pal, opts);
       else if (a.assetId === 'rabbit_cottontail') drawRabbit(ctx, sx, sy, vp.scale, pal, opts);
+      if (alpha < 0.99) {
+        ctx.restore();
+      }
       continue;
     }
 
@@ -756,7 +780,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     const obj = item.obj;
     const mesh = meshes.get(obj.id);
     if (mesh) {
-      drawProjectedMesh(ctx, mesh, vp, pal, night, renderTimeSec, obj.id === 'cottage_main' && farmerIndoors, lowPoly3D);
+      const buildingActive =
+        (obj.id === 'cottage_main' && farmerIndoors) ||
+        (obj.assetId === 'barn_timber' && (barnFarmers.length > 0 || barnAnimals.shelteredCount > 0)) ||
+        (obj.assetId === 'watermill_stone' && millFarmers.length > 0);
+      drawProjectedMesh(ctx, mesh, vp, pal, night, renderTimeSec, buildingActive, lowPoly3D);
       if (
         obj.assetId === 'bed_vegetable' ||
         obj.assetId === 'bed_flowers' ||
@@ -889,6 +917,80 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           ctx.fillText(zi === 2 ? 'Z' : 'z', zx, zy);
         }
       }
+      ctx.restore();
+    }
+  }
+  // Cozy world-anchored status pill above the Timber Barn when a farmer or sheltered animals are inside!
+  if ((barnFarmers.length > 0 || barnAnimals.shelteredCount > 0) && !isExport) {
+    const barn = parcel.objects?.find((o) => o.assetId === 'barn_timber');
+    if (barn?.position) {
+      const bob = Math.sin(renderTimeSec * 2.0 + 1.1) * 2.0;
+      const [hx, hy] = vp.project([barn.position[0], barn.position[1], 5.65]);
+      const animalIcon = barnAnimals.shelteredHens > 0 ? '🐔' : '🐾';
+      const label =
+        barnFarmers.length > 0 && barnAnimals.shelteredCount > 0
+          ? `🏚 ${barnFarmers.join(', ')} · ${animalIcon} ${barnAnimals.shelteredCount}`
+          : barnFarmers.length > 0
+          ? `🏚 🌾 ${barnFarmers.join(', ')}`
+          : `🏚 ${animalIcon} ${barnAnimals.shelteredCount} inside`;
+      const fontSize = Math.max(10.2, Math.min(12.5, vp.scale * 0.34));
+      ctx.save();
+      ctx.font = `700 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const padX = 8.0;
+      const bw = tw + padX * 2;
+      const bh = fontSize + 7.5;
+      const bx = hx - bw * 0.5;
+      const by = hy - bh - 4 + bob;
+      ctx.shadowColor = 'rgba(16, 26, 20, 0.22)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = night ? 'rgba(42, 32, 24, 0.90)' : 'rgba(255, 249, 236, 0.92)';
+      ctx.strokeStyle = night ? 'rgba(245, 206, 118, 0.80)' : 'rgba(154, 98, 46, 0.62)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.stroke();
+      ctx.fillStyle = night ? '#ffeec0' : '#523418';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, hx, by + bh * 0.52);
+      ctx.restore();
+    }
+  }
+  // Cozy world-anchored status pill above the Stone Watermill when a farmer is actively milling flour!
+  if (millFarmers.length > 0 && !isExport) {
+    const mill = parcel.objects?.find((o) => o.assetId === 'watermill_stone');
+    if (mill?.position) {
+      const bob = Math.sin(renderTimeSec * 2.3 + 2.2) * 2.0;
+      const [hx, hy] = vp.project([mill.position[0], mill.position[1], 5.35]);
+      const label = `⚙️ 🌾 ${millFarmers.join(', ')} milling`;
+      const fontSize = Math.max(10.2, Math.min(12.5, vp.scale * 0.34));
+      ctx.save();
+      ctx.font = `700 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const padX = 8.0;
+      const bw = tw + padX * 2;
+      const bh = fontSize + 7.5;
+      const bx = hx - bw * 0.5;
+      const by = hy - bh - 4 + bob;
+      ctx.shadowColor = 'rgba(16, 26, 20, 0.22)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = night ? 'rgba(28, 38, 52, 0.90)' : 'rgba(252, 249, 240, 0.93)';
+      ctx.strokeStyle = night ? 'rgba(244, 214, 132, 0.82)' : 'rgba(72, 108, 134, 0.65)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.stroke();
+      ctx.fillStyle = night ? '#fff2c2' : '#263d4f';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, hx, by + bh * 0.52);
       ctx.restore();
     }
   }

@@ -2793,6 +2793,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
 
   const hasGreenhouse = Boolean(heroBuildingPlaced && heroBuildingPlaced.startsWith('greenhouse'));
   const hasBarn = heroBuildingPlaced === 'barn_timber';
+  const hasWatermill = heroBuildingPlaced === 'watermill_stone';
 
   // Barn Chore & Chicken-Feeding Spots (only when a Timber Barn is on the farm):
   // Farmer gathers hay/feed supplies right at the barn doors (heroDoorPt), then walks
@@ -2829,6 +2830,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
 
   let barnChoreSpots = null;
   let barnFeedsChickens = false;
+  let barnAnimalKind = 'hay';
   if (hasBarn && heroDoorPt) {
     const hens = livestock
       .filter((a) => a.assetId === 'hen_barnyard')
@@ -2851,7 +2853,12 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         const cand = [heroDoorPt[0] + ux * standDist, heroDoorPt[1] + uy * standDist];
         if (dist2(heroDoorPt, cand) >= 1.1 && isBarnChoreSegClear(heroDoorPt, cand)) {
           chosenSpot = cand;
-          if (isChicken) barnFeedsChickens = true;
+          if (isChicken) {
+            barnFeedsChickens = true;
+            barnAnimalKind = 'hen_barnyard';
+          } else {
+            barnAnimalKind = 'livestock';
+          }
           return true;
         }
       }
@@ -2878,6 +2885,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     // If hens exist anywhere on this Barn farm, the farmer scatters feed & collects Pasture Eggs!
     if (!barnFeedsChickens && hens.length > 0) {
       barnFeedsChickens = true;
+      barnAnimalKind = 'hen_barnyard';
     }
   }
   const barnCrateKind = barnFeedsChickens ? 'eggs' : 'hay';
@@ -2896,6 +2904,8 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     let harvestSpots = null;
     let barnChore = false;
     let feedsChickens = false;
+    let farmerBarnAnimalKind = null;
+    let millChore = false;
 
     if (idx === 0) {
       route = stewardRoute;
@@ -2910,11 +2920,16 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     } else if (idx === 1) {
       // On 2-farmer Greenhouse farms, dedicate the stand runner to Greenhouse Botanicals -> Stand!
       // On 2- or 3-farmer Barn farms, dedicate idx 1 to Barn Chores + Chicken Feeding -> Stand!
-      // (On 4-farmer Barn farms, idx 3 handles Barn Chores so idx 1 still runs Apiary Honey!)
+      // On 2- or 3-farmer Watermill farms, dedicate idx 1 to Stone Watermill Milling -> Flour to Stand!
+      // (On 4-farmer crews, idx 3 handles Barn/Mill chores so idx 1 still runs Apiary Honey!)
       const greenhouseStandRoute =
         hasGreenhouse && chosenFarmerIds.length === 2 ? buildStandDeliveryRoute(heroDoorPt) : null;
       const barnStandRoute =
         hasBarn && (chosenFarmerIds.length === 2 || chosenFarmerIds.length === 3)
+          ? buildStandDeliveryRoute(heroDoorPt)
+          : null;
+      const millStandRoute =
+        hasWatermill && (chosenFarmerIds.length === 2 || chosenFarmerIds.length === 3)
           ? buildStandDeliveryRoute(heroDoorPt)
           : null;
       const honeyStandRoute = buildStandDeliveryRoute(apiaryAccess);
@@ -2937,10 +2952,23 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         harvestAt = 'home';
         barnChore = true;
         feedsChickens = barnFeedsChickens;
+        farmerBarnAnimalKind = barnAnimalKind;
         harvestSpots =
           barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
             ? [barnAnchor, barnChoreSpots[1]]
             : [barnAnchor];
+      } else if (millStandRoute) {
+        const millAnchor =
+          dist2(heroDoorPt, millStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, millStandRoute[0])
+            ? heroDoorPt
+            : [millStandRoute[0][0], millStandRoute[0][1]];
+        route =
+          dist2(millAnchor, millStandRoute[0]) > 0.25 ? [millAnchor, ...millStandRoute] : millStandRoute;
+        worksStand = true;
+        standGoodRole = 'bonus';
+        farmerCrateKind = 'flour';
+        harvestAt = 'home';
+        millChore = true;
       } else if (honeyStandRoute) {
         route = honeyStandRoute;
         worksStand = true;
@@ -2994,10 +3022,21 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           farmerCrateKind = barnCrateKind;
           barnChore = true;
           feedsChickens = barnFeedsChickens;
+          farmerBarnAnimalKind = barnAnimalKind;
           harvestSpots =
             barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
               ? [barnAnchor, barnChoreSpots[1]]
               : [barnAnchor];
+        } else if (hasWatermill) {
+          const millAnchor =
+            dist2(heroDoorPt, bonusStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, bonusStandRoute[0])
+              ? heroDoorPt
+              : [bonusStandRoute[0][0], bonusStandRoute[0][1]];
+          if (dist2(millAnchor, bonusStandRoute[0]) > 0.25) {
+            route = [millAnchor, ...bonusStandRoute];
+          }
+          farmerCrateKind = 'flour';
+          millChore = true;
         }
         harvestAt = 'home';
       } else {
@@ -3026,10 +3065,12 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       harvestSpots,
       barnChore,
       feedsChickens,
+      barnAnimalKind: farmerBarnAnimalKind,
+      millChore,
       walkSpeed: farmerRng.range(0.92, 1.16),
       dwellHome: entersHouse
         ? farmerRng.range(5.2, 7.2)
-        : barnChore
+        : barnChore || millChore
         ? farmerRng.range(13.5, 16.5)
         : hasInteriorHarvestHome
         ? farmerRng.range(15.5, 19.0)

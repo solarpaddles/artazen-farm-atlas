@@ -2199,7 +2199,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
 
   const harvesting =
-    st.state === 'harvesting' || st.state === 'barn_chores' || st.state === 'feeding_chickens';
+    st.state === 'harvesting' ||
+    st.state === 'barn_chores' ||
+    st.state === 'feeding_chickens' ||
+    st.state === 'tending_animals' ||
+    st.state === 'checking_wheel';
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
   const bob = skating
     ? Math.sin(t * 2) * 0.55 + 1.15
@@ -2343,6 +2347,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         pushBox(faces, matMul(bskM, matT(0, -0.75, 0)), 2.9, 1.9, 3.2, [232, 192, 84]);
         pushBox(faces, matMul(bskM, matT(0, -0.75, -0.65)), 3.05, 1.95, 0.35, [156, 104, 40]);
         pushBox(faces, matMul(bskM, matT(0, -0.75, 0.65)), 3.05, 1.95, 0.35, [156, 104, 40]);
+      } else if (farmerObj.crateKind === 'flour') {
+        // Two plump 3D cream Stoneground Flour sacks cinched with wheat twine!
+        pushBox(faces, matMul(bskM, matT(0.25, -0.7, -0.75)), 1.7, 2.0, 1.6, [245, 238, 220]);
+        pushBox(faces, matMul(bskM, matT(-0.25, -0.7, 0.75)), 1.7, 2.0, 1.6, [238, 228, 206]);
+        pushBox(faces, matMul(bskM, matT(0.25, 0.25, -0.75)), 1.15, 0.45, 1.15, [166, 118, 56]);
+        pushBox(faces, matMul(bskM, matT(-0.25, 0.25, 0.75)), 1.15, 0.45, 1.15, [166, 118, 56]);
       } else if (st.carryingGood === 'bonus' || farmerObj.crateKind === 'flowers') {
         // Vibrant Greenhouse Botanicals flower cubes!
         pushBox(faces, matMul(bskM, matT(0.5, -0.8, -0.8)), 1.45, 1.45, 1.45, [242, 124, 166]);

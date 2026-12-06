@@ -8,8 +8,9 @@
  * 64m×42m parcel scale AND zoomed-in inside the pure-code Asset Workbench.
  */
 
-import { lerp } from '../core/geometry.js';
+import { lerp, pointInConvexPoly } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
+import { resolveConnection2D } from '../catalog/assets.js?v=33';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
 
 function mixHex(a, b, t) {
@@ -3095,6 +3096,22 @@ const ROAM_PROFILES = {
   cow_dairy:         { minR: 0.90, maxR: 1.8, speed: 0.44, minDwell: 4.8, maxDwell: 8.6, cycleFreq: 3.2, pts: 3, pad: 0.68 },
 };
 
+const BARN_ROAM_ANIMALS = new Set([
+  'hen_barnyard',
+  'goose_white',
+  'sheep_meadow',
+  'pig_meadow',
+  'cow_dairy',
+]);
+
+function getBarnDoorForParcel(parcel) {
+  const barnObj = (parcel?.objects || []).find((o) => o.assetId === 'barn_timber');
+  if (!barnObj) return null;
+  const pt = resolveConnection2D(barnObj, 'approach') || resolveConnection2D(barnObj, 'doorway');
+  if (!pt) return null;
+  return { barnObj, doorPt: [pt[0], pt[1]] };
+}
+
 function buildLivestockLoop(aObj, parcel, idx) {
   const entry = getParcelLivestockBlockers(parcel);
   const key = aObj.id || `${aObj.assetId}:${idx}:${aObj.position[0].toFixed(2)},${aObj.position[1].toFixed(2)}`;
@@ -3125,6 +3142,60 @@ function buildLivestockLoop(aObj, parcel, idx) {
     }
     return true;
   };
+
+  // Check if this roaming barnyard animal can periodically walk into the Timber Barn to rest/shelter!
+  // Excludes fenced dairy pasture animals (inside farmAreas) and any animal separated by water/walls.
+  const barnInfo = BARN_ROAM_ANIMALS.has(aObj.assetId) ? getBarnDoorForParcel(parcel) : null;
+  const farmAreas = parcel.farmAreas || [];
+  const inFencedArea = farmAreas.some((fa) => Array.isArray(fa.polygon) && pointInConvexPoly(home, fa.polygon));
+  let canEnterBarn = false;
+  let barnDoorPt = null;
+  if (barnInfo && !inFencedArea) {
+    const dToBarn = Math.hypot(barnInfo.doorPt[0] - home[0], barnInfo.doorPt[1] - home[1]);
+    if (dToBarn >= 1.1 && dToBarn <= 14.5) {
+      const otherBuildings = (parcel.objects || []).filter(
+        (o) =>
+          o !== barnInfo.barnObj &&
+          ['cottage_stone', 'cottage_timber', 'greenhouse_glass', 'greenhouse_large', 'watermill_stone'].includes(
+            o.assetId
+          )
+      );
+      let clearToBarn = true;
+      for (let s = 1; s <= 8; s++) {
+        const f = s / 8;
+        const px = lerp(home[0], barnInfo.doorPt[0], f);
+        const py = lerp(home[1], barnInfo.doorPt[1], f);
+        if (Math.abs(px) > halfW || Math.abs(py) > halfH) {
+          clearToBarn = false;
+          break;
+        }
+        if (parcel.creek && isPointInWater(parcel.creek, [px, py], 0.55)) {
+          clearToBarn = false;
+          break;
+        }
+        if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [px, py], 0.55)) {
+          clearToBarn = false;
+          break;
+        }
+        if (farmAreas.some((fa) => Array.isArray(fa.polygon) && pointInConvexPoly([px, py], fa.polygon))) {
+          clearToBarn = false;
+          break;
+        }
+        if (otherBuildings.some((b) => Math.hypot(px - b.position[0], py - b.position[1]) < 2.6)) {
+          clearToBarn = false;
+          break;
+        }
+        if (s < 7 && Math.hypot(px - barnInfo.barnObj.position[0], py - barnInfo.barnObj.position[1]) < 2.15) {
+          clearToBarn = false;
+          break;
+        }
+      }
+      if (clearToBarn) {
+        canEnterBarn = true;
+        barnDoorPt = barnInfo.doorPt;
+      }
+    }
+  }
 
   const pts = [home];
   const baseAng = rng.range(0, Math.PI * 2);
@@ -3181,12 +3252,72 @@ function buildLivestockLoop(aObj, parcel, idx) {
     }
   }
 
+  // Append a smooth, zero-teleport visit into the Timber Barn (walk home -> barnDoorPt,
+  // slip inside to nap/roost for ~14-21s, emerge back out & stroll home to graze!).
+  if (canEnterBarn && barnDoorPt) {
+    const toBarnDist = Math.hypot(barnDoorPt[0] - home[0], barnDoorPt[1] - home[1]);
+    const walkDur = Math.max(1.2, toBarnDist / Math.max(0.45, prof.speed * 1.05));
+    const dxIn = barnDoorPt[0] - home[0];
+    const dyIn = barnDoorPt[1] - home[1];
+    segments.push({
+      kind: 'move',
+      startT: totalTime,
+      dur: walkDur,
+      a: home,
+      b: barnDoorPt,
+      dx: dxIn,
+      dy: dyIn,
+    });
+    totalTime += walkDur;
+    const fadeDur = 0.75;
+    segments.push({
+      kind: 'enter_barn',
+      startT: totalTime,
+      dur: fadeDur,
+      pt: barnDoorPt,
+      dx: dxIn,
+      dy: dyIn,
+    });
+    totalTime += fadeDur;
+    const napDur = rng.range(14.0, 21.0);
+    segments.push({
+      kind: 'in_barn',
+      startT: totalTime,
+      dur: napDur,
+      pt: barnDoorPt,
+      dx: -dxIn,
+      dy: -dyIn,
+    });
+    totalTime += napDur;
+    segments.push({
+      kind: 'exit_barn',
+      startT: totalTime,
+      dur: fadeDur,
+      pt: barnDoorPt,
+      dx: -dxIn,
+      dy: -dyIn,
+    });
+    totalTime += fadeDur;
+    segments.push({
+      kind: 'move',
+      startT: totalTime,
+      dur: walkDur,
+      a: barnDoorPt,
+      b: home,
+      dx: -dxIn,
+      dy: -dyIn,
+    });
+    totalTime += walkDur;
+  }
+
   const loop = {
     segments,
     totalTime: Math.max(0.01, totalTime),
     timeOffset: rng.range(0, Math.max(1, totalTime)),
     cycleFreq: prof.cycleFreq,
-    staticOnly: pathPts.length < 2,
+    staticOnly: pathPts.length < 2 && !canEnterBarn,
+    canEnterBarn,
+    barnDoorPt,
   };
   entry.loops.set(key, loop);
   return loop;
@@ -3194,9 +3325,10 @@ function buildLivestockLoop(aObj, parcel, idx) {
 
 /**
  * Evaluates a meadow animal's (bunny, hen, goose, pig, sheep, cow) obstacle-safe local
- * roaming position, heading, view & stride so farm critters hop, scratch & wander naturally!
+ * roaming position, heading, view & stride so farm critters hop, scratch & wander naturally,
+ * and periodically walk into the Timber Barn to rest or shelter during rain/snow/night!
  */
-export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
+export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0, options = {}) {
   const dirRoll = ((aObj.phase * 1.61803) % 1 + 1) % 1;
   const fallbackView = aObj.view || (dirRoll < 0.24 ? 'front' : dirRoll < 0.42 ? 'back' : 'side');
   const fallbackFacing = aObj.facing >= 0 ? 1 : -1;
@@ -3210,10 +3342,33 @@ export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
       moving: false,
       roamingState: null,
       walkCycle: 0,
+      visible: true,
+      opacity: 1,
+      inBarn: false,
+      canEnterBarn: false,
     };
   }
 
   const loop = buildLivestockLoop(aObj, parcel, idx);
+
+  // Weather / Night Barn Shelter: during rain, snow, freezing cold, or night, barn-eligible
+  // animals tuck warmly inside the Timber Barn!
+  if (loop.canEnterBarn && options.barnShelter) {
+    return {
+      pos: [loop.barnDoorPt[0], loop.barnDoorPt[1]],
+      facing: fallbackFacing,
+      view: fallbackView,
+      headingRad: null,
+      moving: false,
+      roamingState: 'in_barn',
+      walkCycle: 0,
+      visible: false,
+      opacity: 0,
+      inBarn: true,
+      canEnterBarn: true,
+    };
+  }
+
   if (loop.staticOnly || loop.segments.length === 0) {
     return {
       pos: [aObj.position[0], aObj.position[1]],
@@ -3223,6 +3378,10 @@ export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
       moving: false,
       roamingState: null,
       walkCycle: 0,
+      visible: true,
+      opacity: 1,
+      inBarn: false,
+      canEnterBarn: loop.canEnterBarn,
     };
   }
 
@@ -3245,6 +3404,38 @@ export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
   const view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
   const headingRad = Math.atan2(screenToward, screenDx);
 
+  if (seg.kind === 'in_barn') {
+    return {
+      pos: [seg.pt[0], seg.pt[1]],
+      facing,
+      view,
+      headingRad,
+      moving: false,
+      roamingState: 'in_barn',
+      walkCycle: 0,
+      visible: false,
+      opacity: 0,
+      inBarn: true,
+      canEnterBarn: true,
+    };
+  }
+  if (seg.kind === 'enter_barn' || seg.kind === 'exit_barn') {
+    const f = Math.max(0, Math.min(1, (tLoop - seg.startT) / Math.max(0.01, seg.dur)));
+    return {
+      pos: [seg.pt[0], seg.pt[1]],
+      facing,
+      view,
+      headingRad,
+      moving: true,
+      roamingState: 'moving',
+      walkCycle: (tLoop - seg.startT) * loop.cycleFreq + (aObj.phase || 0) * 6 + 0.01,
+      visible: true,
+      opacity: seg.kind === 'enter_barn' ? 1 - f : f,
+      inBarn: false,
+      canEnterBarn: true,
+    };
+  }
+
   if (seg.kind === 'dwell') {
     return {
       pos: [seg.pt[0], seg.pt[1]],
@@ -3254,6 +3445,10 @@ export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
       moving: false,
       roamingState: 'paused',
       walkCycle: 0,
+      visible: true,
+      opacity: 1,
+      inBarn: false,
+      canEnterBarn: loop.canEnterBarn,
     };
   }
 
@@ -3275,5 +3470,55 @@ export function evaluateLivestockState(aObj, parcel, timeSec = 0, idx = 0) {
     moving: true,
     roamingState: 'moving',
     walkCycle: localT * loop.cycleFreq + (aObj.phase || 0) * 6 + 0.01,
+    visible: true,
+    opacity: 1,
+    inBarn: false,
+    canEnterBarn: loop.canEnterBarn,
+  };
+}
+
+/**
+ * Summarizes live Timber Barn animal shelter & outdoor presence so farmers can smartly
+ * adapt between outdoor feeding/petting and tending animals cozily inside the barn!
+ */
+export function evaluateParcelBarnAnimals(parcel, timeSec = 0, options = {}) {
+  const barnShelter = Boolean(
+    options.barnShelter ||
+      options.weather === 'rain' ||
+      options.weather === 'snow' ||
+      options.lighting === 'moonlit' ||
+      (typeof options.tempC === 'number' && options.tempC <= 1)
+  );
+  const livestock = parcel?.fauna?.livestock || [];
+  let eligibleCount = 0;
+  let shelteredCount = 0;
+  let shelteredHens = 0;
+  let outdoorHens = 0;
+  let outdoorBarnLivestock = 0;
+  const states = livestock.map((aObj, idx) => {
+    const lst = evaluateLivestockState(aObj, parcel, timeSec, idx, { barnShelter });
+    if (lst.canEnterBarn) {
+      eligibleCount++;
+      if (lst.inBarn) {
+        shelteredCount++;
+        if (aObj.assetId === 'hen_barnyard') shelteredHens++;
+      } else if (aObj.assetId === 'hen_barnyard') {
+        outdoorHens++;
+      } else {
+        outdoorBarnLivestock++;
+      }
+    } else if (aObj.assetId === 'hen_barnyard') {
+      outdoorHens++;
+    }
+    return lst;
+  });
+  return {
+    barnShelter,
+    eligibleCount,
+    shelteredCount,
+    shelteredHens,
+    outdoorHens,
+    outdoorBarnLivestock,
+    states,
   };
 }

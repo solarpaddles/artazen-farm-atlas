@@ -137,7 +137,7 @@ function drawQuad(ctx, pts, fill, stroke = null, lineW = 1) {
   }
 }
 
-function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = 'red', awningStyle = 'red', lowPoly = false) {
+function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = 'red', awningStyle = 'red', lowPoly = false, warmWindows = false) {
   const { points, world, material, normal, detail, seed } = face;
   const rng = createRng(seed);
   const sunAmt = Math.max(0, dot3(normal, SUN_DIR));
@@ -551,14 +551,15 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
         }
       }
       // Outer timber frame + warm cream inner sash + glowing glass pane
+      const isLit = night || warmWindows;
       subQuad(u - w * 0.5, v - h * 0.5, u + w * 0.5, v + h * 0.5, shadeHex(palette.wood[1], light), ink, 1.05);
       subQuad(u - w * 0.42, v - h * 0.42, u + w * 0.42, v + h * 0.42, shadeHex(palette.roofTrim, light * (night ? 0.8 : 0.96)), ink, 0.7);
-      subQuad(u - w * 0.34, v - h * 0.34, u + w * 0.34, v + h * 0.34, palette.glass, ink, 0.75);
-      // Subtle daytime sky glint or night hearth core inside glass
-      if (!night) {
+      subQuad(u - w * 0.34, v - h * 0.34, u + w * 0.34, v + h * 0.34, isLit && !night ? '#f4cd60' : palette.glass, ink, 0.75);
+      // Subtle daytime sky glint or warm hearth/barn lantern core inside glass
+      if (!isLit) {
         subQuad(u - w * 0.30, v + h * 0.04, u - w * 0.04, v + h * 0.28, 'rgba(240, 250, 255, 0.35)');
       } else {
-        subQuad(u - w * 0.24, v - h * 0.22, u + w * 0.24, v + h * 0.20, 'rgba(255, 244, 184, 0.48)');
+        subQuad(u - w * 0.24, v - h * 0.22, u + w * 0.24, v + h * 0.20, 'rgba(255, 244, 184, 0.55)');
       }
       // Clean cross mullion
       ctx.strokeStyle = shadeHex(palette.wood[3], night ? 0.78 : 1.0);
@@ -818,10 +819,13 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
         }
       }
     } else if (detail === 'barn-loft-window') {
-      // Plumb, square-framed cream-trimmed hayloft window on barn gable
+      // Plumb, square-framed cream-trimmed hayloft window on barn gable (glows warm amber when occupied!)
       const trim = shadeHex(palette.roofTrim, light);
       subQuad(0.0, 0.0, 1.0, 1.0, trim, ink, 1.05);
-      subQuad(0.12, 0.12, 0.88, 0.88, palette.glass, ink, 0.8);
+      subQuad(0.12, 0.12, 0.88, 0.88, warmWindows && !night ? '#f4cd60' : palette.glass, ink, 0.8);
+      if (warmWindows || night) {
+        subQuad(0.24, 0.24, 0.76, 0.76, 'rgba(255, 244, 184, 0.52)');
+      }
       ctx.strokeStyle = trim;
       ctx.lineWidth = 1.25;
       ctx.beginPath();
@@ -2675,8 +2679,9 @@ export function drawProjectedMesh(
   const wheelInFront = ww ? dot3(wheelNormal, TOWARD_CAMERA) >= -0.02 : false;
 
   // When the waterwheel sits on the far/back side of the mill (e.g. 180° N), draw it BEHIND the millhouse!
+  const wheelTime = extraSmoke ? timeSec * 1.85 : timeSec;
   if (ww && !wheelInFront) {
-    drawWaterwheel(ctx, ww, viewport, palette, timeSec);
+    drawWaterwheel(ctx, ww, viewport, palette, wheelTime);
   }
 
   // Split cart spoked wheels by camera depth so the far-side wheel NEVER draws through the wooden wagon!
@@ -2729,7 +2734,7 @@ export function drawProjectedMesh(
       drewInteriorPlants = true;
     }
 
-    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly);
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly, Boolean(extraSmoke));
   }
 
   if (hasInteriorPlants && !drewInteriorPlants) {
@@ -2743,12 +2748,12 @@ export function drawProjectedMesh(
   }
 
   for (const face of canopyFaces) {
-    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly);
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly, Boolean(extraSmoke));
   }
 
   // When the waterwheel sits on the camera-facing side of the mill (e.g. 0° S / 90° W), draw it IN FRONT!
   if (ww && wheelInFront) {
-    drawWaterwheel(ctx, ww, viewport, palette, timeSec);
+    drawWaterwheel(ctx, ww, viewport, palette, wheelTime);
   }
   // Near-side spoked cart wheels
   for (const pt of nearWheels) drawSpokedWheel(ctx, pt, viewport, palette, lowPoly);

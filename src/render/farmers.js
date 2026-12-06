@@ -220,15 +220,111 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     return makeWork(s0, anchorSample.facing);
   };
 
-  // Continuous, zero-teleport Barn Chores & Chicken Feeding dwell:
-  // 1) Gather hay & grain supplies right at the Timber Barn doors (s0 = route[0])
-  // 2) Walk smoothly over to nearby barnyard chickens (or barn hay yard, s1)
-  // 3) Scatter golden feed seeds & gather fresh Pasture Eggs (or tend hay bales)
-  // 4) Walk smoothly back to s0 to carry fresh Eggs / Barn Hay to the Roadside Farm Stand!
-  const evalBarnChoreDwell = (spots, anchorSample, dwellT, dwellDur, workPhase, feedsChickens) => {
+  // Continuous, zero-teleport Barn Chores & Smart Adaptive Animal Tending dwell:
+  // - When barn animals are sheltered INSIDE the barn (rain/snow/cold/napping), the farmer
+  //   gathers hay/feed at s0 and steps smoothly INSIDE the barn to tend them warmly!
+  // - When chickens are outside, the farmer walks smoothly to s1 to scatter grain & collect eggs!
+  // - When sheep/pigs/geese are outside, the farmer walks smoothly to s1 to pet/brush & feed hay!
+  const evalBarnChoreDwell = (
+    spots,
+    anchorSample,
+    dwellT,
+    dwellDur,
+    workPhase,
+    feedsChickens,
+    barnAnimalKind,
+    tendInsideBarn
+  ) => {
     const p = Math.max(0, Math.min(1, dwellT / Math.max(0.01, dwellDur)));
-    const feedState = feedsChickens ? 'feeding_chickens' : 'barn_chores';
+    const feedState = feedsChickens
+      ? 'feeding_chickens'
+      : barnAnimalKind === 'livestock'
+      ? 'tending_animals'
+      : 'barn_chores';
     const feedKind = feedsChickens ? 'eggs' : 'hay';
+
+    // Smart adaptive mode: animals are sheltered inside the Timber Barn -> step inside to tend!
+    if (tendInsideBarn) {
+      const s0 = Array.isArray(spots) && spots.length >= 1 ? spots[0] : anchorSample.pos;
+      const tPrep = dwellDur * 0.22;
+      const fadeSec = 0.72;
+      const tEnterEnd = tPrep + fadeSec;
+      const tInsideEnd = dwellDur * 0.80;
+      const tExitEnd = Math.min(dwellDur - 0.4, tInsideEnd + fadeSec);
+      const baseAtDoor = {
+        pos: [s0[0], s0[1], 0],
+        facing: anchorSample.facing,
+        backView: false,
+        profileAmt: 0.42,
+        screenHeading: anchorSample.facing >= 0 ? 0.35 : Math.PI - 0.35,
+        isBridge: false,
+        dwellProgress: p,
+        cycleIdx,
+        workPhase,
+        carryingGood: null,
+      };
+      if (dwellT < tPrep) {
+        return {
+          ...baseAtDoor,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'barn_chores',
+          harvestProgress: dwellT / Math.max(0.01, tPrep),
+          harvestKind: 'hay',
+          visible: true,
+          opacity: 1,
+        };
+      }
+      if (dwellT < tEnterEnd) {
+        const f = (dwellT - tPrep) / fadeSec;
+        return {
+          ...baseAtDoor,
+          walkCycle: timeSec * 5.0,
+          strideAmp: 0.45 * (1 - f),
+          speed: 0,
+          state: 'entering_barn',
+          visible: true,
+          opacity: Math.max(0, 1 - f),
+        };
+      }
+      if (dwellT < tInsideEnd) {
+        return {
+          ...baseAtDoor,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'inside_barn',
+          inBarn: true,
+          visible: false,
+          opacity: 0,
+        };
+      }
+      if (dwellT < tExitEnd) {
+        const f = (dwellT - tInsideEnd) / Math.max(0.01, tExitEnd - tInsideEnd);
+        return {
+          ...baseAtDoor,
+          walkCycle: timeSec * 5.0,
+          strideAmp: 0.45 * f,
+          speed: 0,
+          state: 'exiting_barn',
+          visible: true,
+          opacity: Math.min(1, f),
+        };
+      }
+      return {
+        ...baseAtDoor,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'barn_chores',
+        harvestProgress: 0.92,
+        harvestKind: feedKind,
+        visible: true,
+        opacity: 1,
+      };
+    }
+
     if (!Array.isArray(spots) || spots.length < 2) {
       const inSecondHalf = p >= 0.45;
       return {
@@ -257,8 +353,8 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     const tendWalkSpeed = Math.max(0.82, walkSpeed * 0.88);
     const wLeg = Math.min(dwellDur * 0.24, d01 / tendWalkSpeed);
     const workBudget = Math.max(2.0, dwellDur - 2 * wLeg);
-    const tBarn = workBudget * 0.36;
-    const tFeed = workBudget * 0.54;
+    const tBarn = workBudget * 0.34;
+    const tFeed = workBudget * 0.56;
     // Remaining 10% packs the egg/hay crate at s0 (= route[0]) for seamless departure!
 
     const t1 = tBarn;
@@ -327,6 +423,86 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     return makeBarnWork(s0, anchorSample.facing, 'barn_chores', feedKind, 0.92);
   };
 
+  // Continuous, zero-teleport Creekside Watermill Milling Cycle:
+  // 1) Inspect spinning waterwheel & grain hopper outside the mill door (checking_wheel)
+  // 2) Step smoothly inside the Stone Watermill (entering_mill -> milling: faster wheel + extra smoke + amber glow!)
+  // 3) Step back out (exiting_mill) and pack tied cream Stoneground Flour sacks for the Roadside Farm Stand!
+  const evalWatermillDwell = (anchorSample, dwellT, dwellDur, workPhase) => {
+    const p = Math.max(0, Math.min(1, dwellT / Math.max(0.01, dwellDur)));
+    const tCheck = dwellDur * 0.24;
+    const fadeSec = 0.72;
+    const tEnterEnd = tCheck + fadeSec;
+    const tMillEnd = dwellDur * 0.80;
+    const tExitEnd = Math.min(dwellDur - 0.45, tMillEnd + fadeSec);
+    const baseAtMill = {
+      ...anchorSample,
+      dwellProgress: p,
+      cycleIdx,
+      workPhase,
+      carryingGood: null,
+    };
+    if (dwellT < tCheck) {
+      return {
+        ...baseAtMill,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'checking_wheel',
+        harvestProgress: dwellT / Math.max(0.01, tCheck),
+        harvestKind: 'flour',
+        visible: true,
+        opacity: 1,
+      };
+    }
+    if (dwellT < tEnterEnd) {
+      const f = (dwellT - tCheck) / fadeSec;
+      return {
+        ...baseAtMill,
+        walkCycle: timeSec * 5.0,
+        strideAmp: 0.45 * (1 - f),
+        speed: 0,
+        state: 'entering_mill',
+        visible: true,
+        opacity: Math.max(0, 1 - f),
+      };
+    }
+    if (dwellT < tMillEnd) {
+      return {
+        ...baseAtMill,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'milling',
+        inMill: true,
+        visible: false,
+        opacity: 0,
+      };
+    }
+    if (dwellT < tExitEnd) {
+      const f = (dwellT - tMillEnd) / Math.max(0.01, tExitEnd - tMillEnd);
+      return {
+        ...baseAtMill,
+        walkCycle: timeSec * 5.0,
+        strideAmp: 0.45 * f,
+        speed: 0,
+        state: 'exiting_mill',
+        visible: true,
+        opacity: Math.min(1, f),
+      };
+    }
+    return {
+      ...baseAtMill,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'checking_wheel',
+      harvestProgress: 0.94,
+      harvestKind: 'flour',
+      visible: true,
+      opacity: 1,
+    };
+  };
+
   if (t < dwellHome) {
     if (farmer.entersHouse) {
       const fadeSec = Math.min(0.9, dwellHome * 0.22);
@@ -376,6 +552,14 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       };
     }
     const s = sampleAlong(0, true);
+    if (farmer.millChore) {
+      return evalWatermillDwell(
+        s,
+        t,
+        dwellHome,
+        worksStand ? 'gathering' : 'harvesting'
+      );
+    }
     if (farmer.barnChore) {
       return evalBarnChoreDwell(
         farmer.harvestSpots,
@@ -383,7 +567,9 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
         t,
         dwellHome,
         worksStand ? 'gathering' : 'harvesting',
-        Boolean(farmer.feedsChickens)
+        Boolean(farmer.feedsChickens),
+        farmer.barnAnimalKind || 'hay',
+        Boolean(options.tendInsideBarn)
       );
     }
     if (farmer.harvestAt === 'home' || worksStand) {
@@ -1056,6 +1242,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       lastTime: timeSec,
       localTimes: farmers.map(() => timeSec),
       yielding: farmers.map(() => false),
+      barnInsideMode: farmers.map(() => false),
+      barnModeCycle: farmers.map(() => -999),
     };
     farmerSimCache.set(parcel, sim);
   }
@@ -1063,9 +1251,51 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
   sim.lastTime = timeSec;
 
+  const barnContext = options.barnContext || null;
+  const getTendInsideBarn = (f, i, sampleT) => {
+    if (!f.barnChore || !barnContext) return false;
+    const pts = f.waypoints || [];
+    let totalDist = 0;
+    for (let k = 0; k < pts.length - 1; k++) {
+      totalDist += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+    }
+    const ws = f.walkSpeed || 1.12;
+    const dh = Math.max(1.8, f.dwellHome ?? 3.4);
+    const dd = f.dwellDest ?? 3.8;
+    const leg = Math.max(2.0, totalDist / ws);
+    const cyc = dh + leg + dd + leg;
+    const tot = sampleT + (((f.phase || 0) * cyc) % cyc);
+    const cIdx = Math.floor(tot / cyc);
+    const tInCyc = ((tot % cyc) + cyc) % cyc;
+    // Latch inside-barn vs outdoor mode ONLY on a fresh cycle OR while walking outside the home dwell
+    // so mid-dwell weather or animal transitions can NEVER cause a farmer teleport!
+    if (sim.barnModeCycle[i] !== cIdx || tInCyc >= dh) {
+      const wantsInside = Boolean(
+        barnContext.barnShelter ||
+          (barnContext.shelteredCount > 0 &&
+            (f.feedsChickens
+              ? barnContext.outdoorHens === 0
+              : barnContext.outdoorHens === 0 && barnContext.outdoorBarnLivestock === 0))
+      );
+      sim.barnInsideMode[i] = wantsInside;
+      sim.barnModeCycle[i] = cIdx;
+    }
+    return Boolean(sim.barnInsideMode[i]);
+  };
+
   // Evaluate current positions & short lookahead (~1.0s) along each farmer's route
-  const cur = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i], { houseBreakMult: getHouseBreakMult(i) }));
-  const ahead = farmers.map((f, i) => evaluateFarmerState(f, sim.localTimes[i] + 1.05, { houseBreakMult: getHouseBreakMult(i) }));
+  const cur = farmers.map((f, i) =>
+    evaluateFarmerState(f, sim.localTimes[i], {
+      houseBreakMult: getHouseBreakMult(i),
+      tendInsideBarn: getTendInsideBarn(f, i, sim.localTimes[i]),
+    })
+  );
+  const ahead = farmers.map((f, i) =>
+    evaluateFarmerState(f, sim.localTimes[i] + 1.05, {
+      houseBreakMult: getHouseBreakMult(i),
+      tendInsideBarn: sim.barnInsideMode[i],
+    })
+  );
 
   const nextYielding = farmers.map(() => false);
   const greetTarget = farmers.map(() => null);
@@ -1119,7 +1349,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       });
       if (fState) return fState;
     }
-    const st = evaluateFarmerState(f, sim.localTimes[i], { houseBreakMult: getHouseBreakMult(i) });
+    const st = evaluateFarmerState(f, sim.localTimes[i], {
+      houseBreakMult: getHouseBreakMult(i),
+      tendInsideBarn: getTendInsideBarn(f, i, sim.localTimes[i]),
+    });
 
     if (nextYielding[i]) {
       // Face politely toward the passing farmer!
@@ -5453,6 +5686,33 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
     ctx.moveTo(u * 0.65, -u * 2.05);
     ctx.lineTo(u * 0.65, -u * 0.15);
     ctx.stroke();
+  } else if (opts.crateKind === 'flour') {
+    // Two plump cream Stoneground Flour sacks tied neatly with wheat twine!
+    for (const dx of [-u * 1.1, u * 1.05]) {
+      ctx.fillStyle = '#f5eedc';
+      ctx.beginPath();
+      ctx.roundRect(dx - u * 0.95, -u * 2.15, u * 1.9, u * 2.05, u * 0.55);
+      ctx.fill();
+      ctx.stroke();
+      // Cinched sack neck + twine tie
+      ctx.fillStyle = '#e8dcc0';
+      ctx.beginPath();
+      ctx.moveTo(dx - u * 0.55, -u * 2.15);
+      ctx.lineTo(dx - u * 0.8, -u * 2.65);
+      ctx.lineTo(dx + u * 0.8, -u * 2.65);
+      ctx.lineTo(dx + u * 0.55, -u * 2.15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#9c6828';
+      ctx.lineWidth = Math.max(0.55, u * 0.32);
+      ctx.beginPath();
+      ctx.moveTo(dx - u * 0.62, -u * 2.18);
+      ctx.lineTo(dx + u * 0.62, -u * 2.18);
+      ctx.stroke();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.6, u * 0.36);
+    }
   } else {
     const ck = opts.crateKind || 'apples';
     const colors =
@@ -5511,12 +5771,16 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
 
   // Fill basket visibly as harvestProgress climbs from 0 -> 1!
   const isFeedingChickens = opts.state === 'feeding_chickens';
+  const isTendingAnimals = opts.state === 'tending_animals';
+  const isCheckingWheel = opts.state === 'checking_wheel';
   const isBarnChores = opts.state === 'barn_chores';
   const itemCount = Math.max(1, Math.min(5, Math.ceil(progress * 5)));
   const itemColors =
-    kind === 'eggs' || isFeedingChickens
+    kind === 'flour' || isCheckingWheel || crateKind === 'flour'
+      ? ['#f6efe0', '#e8dcc2', '#f2e8d2']
+      : kind === 'eggs' || isFeedingChickens
       ? ['#fbf5e6', '#ebd2ab', '#f4e3c1', '#e4c290']
-      : kind === 'hay' || (isBarnChores && crateKind === 'hay')
+      : kind === 'hay' || (isBarnChores && crateKind === 'hay') || isTendingAnimals
       ? ['#ebc45c', '#d8a93e', '#f4d67c']
       : kind === 'honey'
       ? ['#f4b632', '#e89d1c', '#f8cf5c']
@@ -5614,7 +5878,7 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
 
     // Crisp tiny rotated low-poly square/diamond harvest flecks (or golden grain + hearts when feeding hens!)
     const workRate = timeSec * 1.45 + phase * 7;
-    if (isFeedingChickens) {
+    if (isFeedingChickens || isTendingAnimals) {
       // Arcing golden feed seeds scattered onto the grass in front of the farmer!
       for (let g = 0; g < 5; g++) {
         const gp = ((timeSec * 1.9 + phase * 5 + g * 0.21) % 1);
@@ -5725,7 +5989,7 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
 
   // Subtle rhythmic floating harvest flecks (or golden grain + hearts when feeding chickens!)
   const workRate = timeSec * 1.45 + phase * 7;
-  if (isFeedingChickens) {
+  if (isFeedingChickens || isTendingAnimals) {
     for (let g = 0; g < 5; g++) {
       const gp = ((timeSec * 1.9 + phase * 5 + g * 0.21) % 1);
       const gx = sx + facing * u * (3.2 + gp * (7.2 + g * 1.4));
@@ -6063,7 +6327,11 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
     const isHarvesting =
-      opts.state === 'harvesting' || opts.state === 'barn_chores' || opts.state === 'feeding_chickens';
+      opts.state === 'harvesting' ||
+      opts.state === 'barn_chores' ||
+      opts.state === 'feeding_chickens' ||
+      opts.state === 'tending_animals' ||
+      opts.state === 'checking_wheel';
     if (isHarvesting) {
       const timeSec = opts.timeSec ?? 0;
       const facing = opts.facing ?? 1;

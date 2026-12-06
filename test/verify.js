@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
 import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
-import { evaluateDuckState, evaluatePetState } from '../src/render/fauna.js';
+import { evaluateDuckState, evaluateParcelBarnAnimals, evaluatePetState } from '../src/render/fauna.js';
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
@@ -1021,6 +1021,124 @@ function runChecks() {
   assert.ok(chickenFeedFrames > 0, 'Expected active chicken-feeding frames on Barn + Chicken farms');
   console.log(
     `✓ Check 18: Barn Chores & Chicken Feeding (${barnShowcasesChecked} Barn farms, ${barnEggFarms} Egg + ${barnHayFarms} Hay catalogs, ${barnChoreFrames} barn-chore & ${chickenFeedFrames} chicken-feed frames, 0 water hits)`
+  );
+
+  // 19. Barn Animals Entering/Sheltering in Timber Barn + Smart Farmer Adaptation + Stone Watermill Milling Cycle
+  let barnAnimalEntries = 0;
+  let rainShelteredAnimals = 0;
+  let smartInsideBarnFarmerFrames = 0;
+  let maxAnimalStep = 0;
+  let millFarmsVerified = 0;
+  let millWheelFrames = 0;
+  let millActiveFrames = 0;
+  let millCarryFrames = 0;
+
+  for (const parcel of fixtures) {
+    if (parcel.style?.heroBuilding === 'barn_timber') {
+      // Clear-weather daytime roaming: eligible barnyard animals smoothly visit the Timber Barn to nap!
+      const prevPos = new Map();
+      let sawInBarnClear = false;
+      for (let t = 0; t <= 160; t += 0.25) {
+        const res = evaluateParcelBarnAnimals(parcel, t, { weather: 'clear', lighting: 'day', tempC: 18 });
+        res.states.forEach((lst, ai) => {
+          if (lst.inBarn) sawInBarnClear = true;
+          if (lst.visible && prevPos.has(ai) && prevPos.get(ai).visible) {
+            const step = Math.hypot(lst.pos[0] - prevPos.get(ai).pos[0], lst.pos[1] - prevPos.get(ai).pos[1]);
+            if (step > maxAnimalStep) maxAnimalStep = step;
+            assert.ok(step < 0.65, `${parcel.seed} barn animal ${ai} teleported (${step.toFixed(2)}m/0.25s)`);
+          }
+          prevPos.set(ai, { pos: lst.pos, visible: lst.visible });
+        });
+      }
+      const rainRes = evaluateParcelBarnAnimals(parcel, 12, { weather: 'rain', lighting: 'day', tempC: 12 });
+      if (rainRes.eligibleCount > 0) {
+        assert.ok(sawInBarnClear, `${parcel.seed} barn-eligible animals should periodically visit inside the barn`);
+        assert.strictEqual(
+          rainRes.shelteredCount,
+          rainRes.eligibleCount,
+          `${parcel.seed} all barn-eligible animals must shelter inside the barn during rain`
+        );
+        barnAnimalEntries++;
+        rainShelteredAnimals += rainRes.shelteredCount;
+      }
+
+      // Smart farmer adaptation: during rain when animals are inside, Barn Chore farmer steps INSIDE the barn!
+      const bfIdx = parcel.farmers.findIndex((f) => f.barnChore);
+      if (bfIdx >= 0) {
+        let sawInsideBarn = false;
+        let prevF = null;
+        for (let t = 0; t <= 120; t += 0.1) {
+          const states = evaluateParcelFarmers(parcel, t, {
+            skatingActive: false,
+            fishingActive: false,
+            nightSleep: false,
+            barnContext: rainRes,
+          });
+          const st = states[bfIdx];
+          if (st.state === 'inside_barn') {
+            sawInsideBarn = true;
+            smartInsideBarnFarmerFrames++;
+          }
+          if (st.visible && prevF && prevF.visible) {
+            const fStep = Math.hypot(st.pos[0] - prevF.pos[0], st.pos[1] - prevF.pos[1]);
+            assert.ok(fStep < 0.65, `${parcel.seed} smart inside-barn farmer teleported (${fStep.toFixed(2)}m)`);
+          }
+          prevF = st;
+        }
+        assert.ok(sawInsideBarn, `${parcel.seed} Barn Chore farmer must smartly tend inside barn when animals shelter`);
+      }
+    }
+
+    if (parcel.style?.heroBuilding === 'watermill_stone' && parcel.farmers.length >= 2) {
+      const mfIdx = parcel.farmers.findIndex((f) => f.millChore);
+      assert.ok(mfIdx >= 0, `${parcel.seed} 2+ farmer Watermill farm must assign a Watermill Milling farmer`);
+      const mf = parcel.farmers[mfIdx];
+      assert.strictEqual(mf.crateKind, 'flour', `${parcel.seed} Watermill farmer must carry Stoneground Flour`);
+      let sawWheel = false;
+      let sawMilling = false;
+      let sawFlourCarry = false;
+      let prevF = null;
+      for (let t = 0; t <= 160; t += 0.1) {
+        const states = evaluateParcelFarmers(parcel, t, {
+          skatingActive: false,
+          fishingActive: false,
+          nightSleep: false,
+        });
+        const st = states[mfIdx];
+        if (st.state === 'checking_wheel') {
+          sawWheel = true;
+          millWheelFrames++;
+        }
+        if (st.state === 'milling') {
+          sawMilling = true;
+          millActiveFrames++;
+        }
+        if (st.carryingGood === 'bonus') {
+          sawFlourCarry = true;
+          millCarryFrames++;
+        }
+        if (st.visible && prevF && prevF.visible) {
+          const step = Math.hypot(st.pos[0] - prevF.pos[0], st.pos[1] - prevF.pos[1]);
+          assert.ok(step < 0.65, `${parcel.seed} Watermill farmer teleported (${step.toFixed(2)}m)`);
+        }
+        if (st.visible && !st.isBridge) {
+          assert.ok(
+            !isPointInWater(parcel.creek, st.pos, 0.25),
+            `${parcel.seed} Watermill farmer ${mf.name} stepped in creek off-bridge`
+          );
+        }
+        prevF = st;
+      }
+      assert.ok(sawWheel, `${parcel.seed} Watermill farmer must check the spinning millwheel`);
+      assert.ok(sawMilling, `${parcel.seed} Watermill farmer must step inside to mill Stoneground Flour`);
+      assert.ok(sawFlourCarry, `${parcel.seed} Watermill farmer must deliver Flour sacks to the Farm Stand`);
+      millFarmsVerified++;
+    }
+  }
+  assert.ok(barnAnimalEntries >= 2, `Expected >=2 Barn farms with animals entering barn, got ${barnAnimalEntries}`);
+  assert.ok(millFarmsVerified >= 2, `Expected >=2 Watermill showcase farms milling flour, got ${millFarmsVerified}`);
+  console.log(
+    `✓ Check 19: Barn Animal Shelter & Watermill Milling (${barnAnimalEntries} Barn farms, ${rainShelteredAnimals} rain-sheltered animals, ${smartInsideBarnFarmerFrames} smart inside-barn frames, max animal step ${maxAnimalStep.toFixed(3)}m; ${millFarmsVerified} Watermill farms, ${millWheelFrames} wheel-check & ${millActiveFrames} milling & ${millCarryFrames} flour-carry frames)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

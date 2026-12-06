@@ -6,7 +6,8 @@
  * and hold warm glowing brass lanterns during Moonlit Dusk.
  */
 
-import { lerp } from '../core/geometry.js';
+import { lerp, localToWorld } from '../core/geometry.js';
+import { isPointInPond } from '../generator/validate.js';
 
 /**
  * Returns true when farmers should be tucked inside the farmhouse cottage sleeping
@@ -1158,6 +1159,129 @@ function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, b
 }
 
 /**
+ * Finds the parcel's riverside cedar bench (`dock_creek`) and computes exact deck approach,
+ * step-up waypoints, seated position, and water-facing heading so farmers can stroll over
+ * and sit comfortably facing the creek!
+ */
+export function findRiversideBench(parcel) {
+  const dock = parcel?.objects?.find((o) => o.assetId === 'dock_creek');
+  if (!dock || !dock.position) return null;
+  const origin = dock.position;
+  const h = dock.heading ?? 0;
+  // Local +Y faces the creek; -Y is the dry landward side behind the bench backrest!
+  const approachPt = localToWorld(origin, h, [0, -1.62, 0]);
+  const sideStepPt = localToWorld(origin, h, [1.02, -0.78, 0.24]);
+  const frontCornerPt = localToWorld(origin, h, [0.98, 0.34, 0.40]);
+  const frontSeatPt = localToWorld(origin, h, [0.0, 0.34, 0.40]);
+  const seatPt = localToWorld(origin, h, [0.0, -0.05, 0.40]);
+  const fwdX = -Math.sin(h);
+  const fwdY = Math.cos(h);
+  const screenDx = 0.866 * fwdX - 0.5 * fwdY;
+  const screenToward = 0.5 * fwdX + 0.866 * fwdY;
+  return {
+    dock,
+    origin,
+    heading: h,
+    approachPt: [approachPt[0], approachPt[1], 0, 0],
+    deckEntryPts: [
+      [sideStepPt[0], sideStepPt[1], 0.24, 0],
+      [frontCornerPt[0], frontCornerPt[1], 0.40, 0],
+      [frontSeatPt[0], frontSeatPt[1], 0.40, 0],
+      [seatPt[0], seatPt[1], 0.40, 0],
+    ],
+    seatPt: [seatPt[0], seatPt[1], 0.40],
+    facing: screenDx >= -0.02 ? 1 : -1,
+    backView: screenToward < -0.58,
+    profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+    screenHeading: Math.atan2(screenToward, screenDx),
+    fwd: [fwdX, fwdY],
+  };
+}
+
+/**
+ * Builds a dry ground walking route between any two land points, crossing the parcel's
+ * arched bridge whenever they sit on opposite sides of the creek and curving around the pond!
+ */
+function buildDryRouteBetween(parcel, startPt, targetPt) {
+  const a = [startPt[0], startPt[1], startPt[2] || 0, 0];
+  const b = [targetPt[0], targetPt[1], targetPt[2] || 0, 0];
+  const pts = [a];
+  const bridge = parcel?.bridge;
+  const creek = parcel?.creek;
+
+  const pushPondSafeSeg = (fromPt, toPt) => {
+    const pond = parcel?.pond;
+    if (pond && pond.center) {
+      const mx = (fromPt[0] + toPt[0]) * 0.5;
+      const my = (fromPt[1] + toPt[1]) * 0.5;
+      if (isPointInPond(parcel, mx, my, 1.0)) {
+        const dx = toPt[0] - fromPt[0];
+        const dy = toPt[1] - fromPt[1];
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const pad = Math.max(pond.rx || 3.8, pond.ry || 3.2) + 1.5;
+        const c1 = [pond.center[0] + nx * pad, pond.center[1] + ny * pad, 0, 0];
+        const c2 = [pond.center[0] - nx * pad, pond.center[1] - ny * pad, 0, 0];
+        const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
+        const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
+        pts.push(d1 <= d2 ? c1 : c2);
+      }
+    }
+    pts.push(toPt);
+  };
+
+  if (bridge && creek) {
+    const isEW = creek.orientation === 'ew';
+    const bPos = bridge.position || [0, 0];
+    const sideA = isEW ? a[1] - bPos[1] : a[0] - bPos[0];
+    const sideB = isEW ? b[1] - bPos[1] : b[0] - bPos[0];
+    if (sideA * sideB < -0.5 && bridge.landingWest && bridge.landingEast) {
+      const wL = bridge.landingWest;
+      const eL = bridge.landingEast;
+      const dAW = Math.hypot(a[0] - wL[0], a[1] - wL[1]);
+      const dAE = Math.hypot(a[0] - eL[0], a[1] - eL[1]);
+      const firstL = dAW <= dAE ? wL : eL;
+      const secondL = dAW <= dAE ? eL : wL;
+      const midDeck = [
+        (firstL[0] + secondL[0]) * 0.5,
+        (firstL[1] + secondL[1]) * 0.5,
+        0.52,
+        1,
+      ];
+      pushPondSafeSeg(a, [firstL[0], firstL[1], 0, 0]);
+      pts.push(midDeck);
+      pts.push([secondL[0], secondL[1], 0, 0]);
+      pushPondSafeSeg([secondL[0], secondL[1], 0, 0], b);
+      return pts;
+    }
+  }
+  pushPondSafeSeg(a, b);
+  return pts;
+}
+
+/**
+ * Returns active farmer-to-pet cuddle states on a parcel so `evaluateParcelPets`
+ * can smoothly pause the pet and let it turn joyfully toward the farmer!
+ */
+export function getActivePetCuddles(parcel) {
+  const sim = farmerSimCache.get(parcel);
+  if (!sim || !sim.petCuddles) return null;
+  const out = new Map();
+  for (const c of sim.petCuddles) {
+    if (!c || !c.petId) continue;
+    out.set(c.petId, {
+      petId: c.petId,
+      farmerIdx: c.farmerIdx,
+      farmerName: c.farmerName,
+      farmerPos: c.currentFarmerPos || c.originPos,
+      progress: c.phase === 'petting' ? Math.max(0, Math.min(1, c.petTimer / Math.max(0.1, c.petDur))) : 0,
+    });
+  }
+  return out.size ? out : null;
+}
+
+/**
  * Evaluates all farmers on a parcel together with polite passing & single-file
  * arched-bridge etiquette: if one farmer is crossing the bridge or approaching
  * head-on on a narrow lane, the yielding farmer pauses calmly, turns to greet
@@ -1244,12 +1368,28 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       yielding: farmers.map(() => false),
       barnInsideMode: farmers.map(() => false),
       barnModeCycle: farmers.map(() => -999),
+      benchDetour: null,
+      nextBenchAt: timeSec + 6.5,
+      benchRelaxCount: farmers.map(() => 0),
+      petCuddles: farmers.map(() => null),
+      petCooldownUntil: farmers.map(() => timeSec + 2.5),
+      petTargetCooldown: new Map(),
+      cuddleSeq: 0,
     };
     farmerSimCache.set(parcel, sim);
   }
 
   const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
   sim.lastTime = timeSec;
+
+  const weather = options.weather || 'clear';
+  const benchAllowed =
+    !skatingActive &&
+    !nightSleep &&
+    (options.forceBench || (weather !== 'rain' && weather !== 'snow'));
+  const bench = benchAllowed ? findRiversideBench(parcel) : null;
+  const petStates = Array.isArray(options.petStates) ? options.petStates : null;
+  const petDefs = parcel.fauna?.pets || [];
 
   const barnContext = options.barnContext || null;
   const getTendInsideBarn = (f, i, sampleT) => {
@@ -1297,14 +1437,233 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     })
   );
 
+  // ==================== 1. RIVERSIDE BENCH RELAXATION DETOUR (ZERO-TELEPORT) ====================
+  if (sim.benchDetour) {
+    const bd = sim.benchDetour;
+    const benchSpeed = 1.28;
+    if (bd.phase === 'to_bench') {
+      if (!benchAllowed) {
+        bd.phase = 'from_bench';
+      } else {
+        bd.dist += benchSpeed * dt;
+        if (bd.dist >= bd.totalDist) {
+          bd.dist = bd.totalDist;
+          bd.phase = 'sitting';
+          bd.sitTimer = 0;
+        }
+      }
+    } else if (bd.phase === 'sitting') {
+      bd.sitTimer += dt;
+      if (bd.sitTimer >= 3.2 && !bd.countedRelax) {
+        bd.countedRelax = true;
+        sim.benchRelaxCount[bd.farmerIdx] = (sim.benchRelaxCount[bd.farmerIdx] || 0) + 1;
+      }
+      if (!benchAllowed || (!options.forceBench && bd.sitTimer >= bd.sitDur)) {
+        bd.phase = 'from_bench';
+      }
+    } else if (bd.phase === 'from_bench') {
+      bd.dist -= benchSpeed * dt;
+      if (bd.dist <= 0) {
+        sim.benchDetour = null;
+        sim.nextBenchAt = timeSec + 34;
+      }
+    }
+  } else if (bench && (options.forceBench || timeSec >= sim.nextBenchAt)) {
+    // Pick the nearest eligible outdoor farmer (preferring same side of creek, not skating/fishing/carrying!)
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < farmers.length; i++) {
+      if (skaterMap.has(i) || i === fisherIdx || sim.petCuddles[i]) continue;
+      const st = cur[i];
+      if (!st || !st.visible || st.isBridge) continue;
+      if (!options.forceBench && st.carryingGood) continue;
+      if (st.state !== 'walking' && st.state !== 'tending') continue;
+      const d = Math.hypot(st.pos[0] - bench.approachPt[0], st.pos[1] - bench.approachPt[1]);
+      // Prefer farmers with higher break tendency & shorter stroll to the riverside bench
+      const breakShare = crewProfiles?.[i]?.breakShare ?? 0.55;
+      const score = d - breakShare * 6.5;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      const startPt = cur[bestIdx].pos;
+      const landRoute = buildDryRouteBetween(parcel, startPt, bench.approachPt);
+      let approachDist = 0;
+      for (let k = 0; k < landRoute.length - 1; k++) {
+        approachDist += Math.hypot(
+          landRoute[k + 1][0] - landRoute[k][0],
+          landRoute[k + 1][1] - landRoute[k][1]
+        );
+      }
+      const fullPts = [...landRoute, ...bench.deckEntryPts];
+      let totalDist = 0;
+      for (let k = 0; k < fullPts.length - 1; k++) {
+        totalDist += Math.hypot(fullPts[k + 1][0] - fullPts[k][0], fullPts[k + 1][1] - fullPts[k][1]);
+      }
+      const breakShare = crewProfiles?.[bestIdx]?.breakShare ?? 0.55;
+      sim.benchDetour = {
+        farmerIdx: bestIdx,
+        pts: fullPts,
+        approachDist,
+        totalDist,
+        phase: 'to_bench',
+        dist: 0,
+        sitTimer: 0,
+        sitDur: 11.0 + breakShare * 4.5,
+        bench,
+        countedRelax: false,
+      };
+    }
+  }
+
+  // ==================== 2. PETTING FARM CATS & DOGS (ZERO-TELEPORT, HAPPINESS BOOST) ====================
+  const claimedPetIds = new Set();
+  for (let i = 0; i < farmers.length; i++) {
+    const c = sim.petCuddles[i];
+    if (!c) continue;
+    claimedPetIds.add(c.petId);
+    const stepSpeed = 1.22;
+    if (c.phase === 'to_pet') {
+      c.dist += stepSpeed * dt;
+      if (c.dist >= c.approachDist) {
+        c.dist = c.approachDist;
+        c.phase = 'petting';
+        c.petTimer = 0;
+      }
+    } else if (c.phase === 'petting') {
+      c.petTimer += dt;
+      if (c.petTimer >= c.petDur) {
+        c.phase = 'from_pet';
+      }
+    } else if (c.phase === 'from_pet') {
+      c.dist -= stepSpeed * dt;
+      if (c.dist <= 0) {
+        sim.petCooldownUntil[i] = timeSec + 18;
+        sim.petTargetCooldown.set(c.petId, timeSec + 14);
+        claimedPetIds.delete(c.petId);
+        sim.petCuddles[i] = null;
+      }
+    }
+  }
+
+  // Detect new farmer <-> pet cuddle opportunities when walking near a cat or dog on dry land!
+  if (petStates && petStates.length > 0 && !nightSleep) {
+    const creek = parcel.creek;
+    const bPos = parcel.bridge?.position || [0, 0];
+    const sameCreekSide = (pA, pB) => {
+      if (!creek) return true;
+      const isEW = creek.orientation === 'ew';
+      const sA = isEW ? pA[1] - bPos[1] : pA[0] - bPos[0];
+      const sB = isEW ? pB[1] - bPos[1] : pB[0] - bPos[0];
+      return sA * sB >= -0.25;
+    };
+
+    for (let i = 0; i < farmers.length; i++) {
+      if (
+        skaterMap.has(i) ||
+        i === fisherIdx ||
+        sim.petCuddles[i] ||
+        (sim.benchDetour && sim.benchDetour.farmerIdx === i)
+      ) {
+        continue;
+      }
+      if (!options.forcePetCuddle && timeSec < sim.petCooldownUntil[i]) continue;
+      const st = cur[i];
+      if (!st || !st.visible || st.isBridge) continue;
+      if (st.state !== 'walking' && st.state !== 'tending') continue;
+
+      let bestPetIdx = -1;
+      let bestD = options.forcePetCuddle ? 5.2 : 3.15;
+      for (let pi = 0; pi < petStates.length; pi++) {
+        const pst = petStates[pi];
+        const pDef = petDefs[pi];
+        if (!pst || !pDef || pst.isBridge) continue;
+        const pid = pst.petId || pDef.id;
+        if (claimedPetIds.has(pid)) continue;
+        if (!options.forcePetCuddle && timeSec < (sim.petTargetCooldown.get(pid) || 0)) continue;
+        if (!sameCreekSide(st.pos, pst.pos)) continue;
+        const d = Math.hypot(st.pos[0] - pst.pos[0], st.pos[1] - pst.pos[1]);
+        if (d < bestD) {
+          const midX = (st.pos[0] + pst.pos[0]) * 0.5;
+          const midY = (st.pos[1] + pst.pos[1]) * 0.5;
+          if (isPointInPond(parcel, midX, midY, 0.45)) continue;
+          bestD = d;
+          bestPetIdx = pi;
+        }
+      }
+
+      if (bestPetIdx >= 0) {
+        const pst = petStates[bestPetIdx];
+        const pDef = petDefs[bestPetIdx];
+        const pid = pst.petId || pDef.id;
+        const originPos = [st.pos[0], st.pos[1], st.pos[2] || 0];
+        const petPos = [pst.pos[0], pst.pos[1], pst.pos[2] || 0];
+        const dx = originPos[0] - petPos[0];
+        const dy = originPos[1] - petPos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const desiredStandDist = 0.92;
+        const standByPetPos =
+          dLen > desiredStandDist + 0.12
+            ? [
+                petPos[0] + (dx / dLen) * desiredStandDist,
+                petPos[1] + (dy / dLen) * desiredStandDist,
+                0,
+              ]
+            : [...originPos];
+        const approachDist = Math.hypot(
+          standByPetPos[0] - originPos[0],
+          standByPetPos[1] - originPos[1]
+        );
+        sim.cuddleSeq = (sim.cuddleSeq || 0) + 1;
+        sim.petCuddles[i] = {
+          farmerIdx: i,
+          farmerName: farmers[i].shortName || farmers[i].name || 'Farmer',
+          petId: pid,
+          petKind: pDef.assetId,
+          originPos,
+          standByPetPos,
+          currentFarmerPos: [...originPos],
+          petPos,
+          approachDist,
+          dist: 0,
+          phase: approachDist > 0.08 ? 'to_pet' : 'petting',
+          petTimer: 0,
+          petDur: 4.6,
+          cycleId: sim.cuddleSeq,
+        };
+        claimedPetIds.add(pid);
+      }
+    }
+  }
+
   const nextYielding = farmers.map(() => false);
   const greetTarget = farmers.map(() => null);
 
   for (let i = 0; i < farmers.length; i++) {
-    if (skaterMap.has(i) || i === fisherIdx || !cur[i].visible || cur[i].state !== 'walking') continue;
+    if (
+      skaterMap.has(i) ||
+      i === fisherIdx ||
+      sim.petCuddles[i] ||
+      (sim.benchDetour && sim.benchDetour.farmerIdx === i) ||
+      !cur[i].visible ||
+      cur[i].state !== 'walking'
+    ) {
+      continue;
+    }
 
     for (let j = 0; j < farmers.length; j++) {
-      if (i === j || skaterMap.has(j) || j === fisherIdx || !cur[j].visible) continue;
+      if (
+        i === j ||
+        skaterMap.has(j) ||
+        j === fisherIdx ||
+        sim.petCuddles[j] ||
+        (sim.benchDetour && sim.benchDetour.farmerIdx === j) ||
+        !cur[j].visible
+      ) {
+        continue;
+      }
 
       const dNow = Math.hypot(cur[i].pos[0] - cur[j].pos[0], cur[i].pos[1] - cur[j].pos[1]);
       const dAhead = Math.hypot(ahead[i].pos[0] - cur[j].pos[0], ahead[i].pos[1] - cur[j].pos[1]);
@@ -1330,10 +1689,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
-  // Advance local clocks (pausing smoothly for any yielding farmer!)
+  // Advance local clocks (pausing smoothly for any yielding, bench-relaxing, or pet-cuddling farmer!)
   for (let i = 0; i < farmers.length; i++) {
-    sim.yielding[i] = nextYielding[i];
-    if (!nextYielding[i]) {
+    const onDetour = Boolean(sim.petCuddles[i] || (sim.benchDetour && sim.benchDetour.farmerIdx === i));
+    sim.yielding[i] = !onDetour && nextYielding[i];
+    if (!onDetour && !nextYielding[i]) {
       sim.localTimes[i] += dt;
     }
   }
@@ -1349,6 +1709,112 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       });
       if (fState) return fState;
     }
+
+    // Active Riverside Bench relaxation state!
+    if (sim.benchDetour && sim.benchDetour.farmerIdx === i) {
+      const bd = sim.benchDetour;
+      if (bd.phase === 'sitting') {
+        return {
+          pos: [...bd.bench.seatPt],
+          facing: bd.bench.facing,
+          backView: bd.bench.backView,
+          profileAmt: bd.bench.profileAmt,
+          screenHeading: bd.bench.screenHeading,
+          isBridge: false,
+          onBenchDeck: true,
+          benchDockPos: bd.bench.origin,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'bench_relaxing',
+          benchPhase: 'sitting',
+          benchRelaxCycle: sim.benchRelaxCount[i] || 0,
+          visible: true,
+          opacity: 1,
+          dwellProgress: Math.min(1, bd.sitTimer / Math.max(1, bd.sitDur)),
+        };
+      }
+      const forward = bd.phase === 'to_bench';
+      const s = sampleFishingWaypoints(bd.pts, bd.dist, forward);
+      return {
+        ...s,
+        onBenchDeck: bd.dist >= bd.approachDist - 0.15,
+        benchDockPos: bd.bench.origin,
+        walkCycle: timeSec * 6.2 + (f.phase || 0) * 12,
+        strideAmp: 0.88,
+        speed: 1.28,
+        state: 'walking',
+        benchPhase: forward ? 'walk_to_bench' : 'walk_from_bench',
+        benchRelaxCycle: sim.benchRelaxCount[i] || 0,
+        visible: true,
+        opacity: 1,
+        dwellProgress: 0,
+      };
+    }
+
+    // Active Cat / Dog petting cuddle state!
+    if (sim.petCuddles[i]) {
+      const c = sim.petCuddles[i];
+      const frac = c.approachDist > 0.01 ? Math.max(0, Math.min(1, c.dist / c.approachDist)) : 1;
+      const fx = lerp(c.originPos[0], c.standByPetPos[0], frac);
+      const fy = lerp(c.originPos[1], c.standByPetPos[1], frac);
+      c.currentFarmerPos = [fx, fy, 0];
+
+      const lookTarget = c.phase === 'from_pet' ? c.originPos : c.petPos;
+      const dx = lookTarget[0] - fx;
+      const dy = lookTarget[1] - fy;
+      const dLen = Math.hypot(dx, dy) || 1;
+      const ux = dx / dLen;
+      const uy = dy / dLen;
+      const screenDx = 0.866 * ux - 0.5 * uy;
+      const screenToward = 0.5 * ux + 0.866 * uy;
+      const facing = screenDx >= -0.02 ? 1 : -1;
+      const backView = screenToward < -0.58;
+      const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55));
+      const screenHeading = Math.atan2(screenToward, screenDx);
+
+      if (c.phase === 'petting') {
+        return {
+          pos: [fx, fy, 0],
+          facing,
+          backView,
+          profileAmt,
+          screenHeading,
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'petting_pet',
+          pettingPetId: c.petId,
+          pettingKind: c.petKind,
+          pettingPos: c.petPos,
+          petCuddleCycle: c.cycleId,
+          visible: true,
+          opacity: 1,
+          dwellProgress: Math.max(0, Math.min(1, c.petTimer / Math.max(0.1, c.petDur))),
+        };
+      }
+      return {
+        pos: [fx, fy, 0],
+        facing,
+        backView,
+        profileAmt,
+        screenHeading,
+        isBridge: false,
+        walkCycle: timeSec * 6.0 + (f.phase || 0) * 10,
+        strideAmp: 0.78,
+        speed: 1.22,
+        state: 'walking',
+        pettingPhase: c.phase,
+        pettingPetId: c.petId,
+        pettingKind: c.petKind,
+        petCuddleCycle: c.cycleId,
+        visible: true,
+        opacity: 1,
+        dwellProgress: 0,
+      };
+    }
+
     const st = evaluateFarmerState(f, sim.localTimes[i], {
       houseBreakMult: getHouseBreakMult(i),
       tendInsideBarn: getTendInsideBarn(f, i, sim.localTimes[i]),
@@ -6032,6 +6498,101 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.beginPath();
       ctx.ellipse(fx, fy, u * 0.9, u * 0.55, fp * 2.4 + k, 0, Math.PI * 2);
       ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws charming floating cozy emotes over farmers relaxing on the riverside bench
+ * (gentle floating music notes & tranquil sparkles) or petting farm cats & dogs
+ * (rising warm pink & golden hearts right between the farmer and their furry friend!).
+ */
+export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
+  const opacity = opts.opacity ?? 1;
+  if (opacity <= 0.02) return;
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const timeSec = opts.timeSec ?? 0;
+  const phase = opts.phase ?? 0;
+  const ink = palette?.ink || '#1d2b20';
+  const kind = opts.kind || 'petting_pet';
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  if (kind === 'petting_pet') {
+    const midX = opts.petScreenPos ? (sx + opts.petScreenPos[0]) * 0.5 : sx + facing * u * 6.5;
+    const midY = opts.petScreenPos ? Math.min(sy, opts.petScreenPos[1]) : sy;
+    const rate = timeSec * 1.15 + phase * 3.2;
+    for (let h = 0; h < 3; h++) {
+      const hp = (rate + h * 0.33) % 1;
+      const hx = midX + Math.sin(hp * Math.PI * 2 + h * 2.1) * u * 3.4 + (h - 1) * u * 2.2;
+      const hy = midY - u * (10.5 + hp * 13.5);
+      const alpha = Math.sin(hp * Math.PI) * 0.96;
+      if (alpha <= 0.05) continue;
+      ctx.save();
+      ctx.translate(hx, hy);
+      const s = u * (1.25 + (h === 1 ? 0.35 : 0)) * (0.75 + 0.35 * Math.sin(hp * Math.PI));
+      ctx.globalAlpha = opacity * alpha;
+      ctx.fillStyle = h === 1 ? '#ff7ea2' : h === 2 ? '#ffd05c' : '#f25e84';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.3);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 1.1);
+      ctx.lineTo(-s * 1.15, -s * 0.15);
+      ctx.lineTo(-s * 0.62, -s * 0.95);
+      ctx.lineTo(0, -s * 0.32);
+      ctx.lineTo(s * 0.62, -s * 0.95);
+      ctx.lineTo(s * 1.15, -s * 0.15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (kind === 'bench_relaxing') {
+    const rate = timeSec * 0.42 + phase * 2.7;
+    for (let k = 0; k < 2; k++) {
+      const p = (rate + k * 0.5) % 1;
+      const nx = sx + facing * u * (2.4 + p * 3.5) + Math.sin(p * Math.PI * 2 + k * 1.9) * u * 2.2;
+      const ny = sy - u * (24.5 + p * 11.5);
+      const alpha = Math.sin(p * Math.PI) * 0.88;
+      if (alpha <= 0.05) continue;
+      ctx.save();
+      ctx.translate(nx, ny);
+      ctx.globalAlpha = opacity * alpha;
+      const s = u * 1.35;
+      if (k === 0) {
+        // Cozy floating musical note ♪
+        ctx.fillStyle = '#ffe588';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.6, u * 0.32);
+        ctx.beginPath();
+        ctx.ellipse(-s * 0.35, s * 0.65, s * 0.62, s * 0.44, -0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(s * 0.18, s * 0.45);
+        ctx.lineTo(s * 0.18, -s * 1.15);
+        ctx.lineTo(s * 1.05, -s * 0.72);
+        ctx.stroke();
+      } else {
+        // Gentle riverside sparkle diamond ✦
+        ctx.fillStyle = '#a8e6ff';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.55, u * 0.28);
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 1.05);
+        ctx.lineTo(s * 0.72, 0);
+        ctx.lineTo(0, s * 1.05);
+        ctx.lineTo(-s * 0.72, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
   }
 

@@ -336,7 +336,16 @@ export function getFarmerPersonality(parcel, farmer) {
 export function evaluateFarmerDailyMood(
   parcel,
   farmer,
-  { year = 2026, dayOfYear = 1, weather = 'clear', activeEvent = null, moodNonce = 0, paydayState = null } = {}
+  {
+    year = 2026,
+    dayOfYear = 1,
+    weather = 'clear',
+    activeEvent = null,
+    moodNonce = 0,
+    paydayState = null,
+    petCuddleBoostIds = null,
+    benchRelaxBoostIds = null,
+  } = {}
 ) {
   const personality = getFarmerPersonality(parcel, farmer);
   const rng = createRng(`${parcel?.seed || 'ATLAS'}:mood:${farmer?.id || 'f'}:${year}:${dayOfYear}:${moodNonce}`);
@@ -368,6 +377,18 @@ export function evaluateFarmerDailyMood(
     }
   }
 
+  let cozyBadge = '';
+  const hasPetBoost = Boolean(farmer?.id && petCuddleBoostIds?.has?.(farmer.id));
+  const hasBenchBoost = Boolean(farmer?.id && benchRelaxBoostIds?.has?.(farmer.id));
+  if (hasPetBoost) {
+    score += 0.22;
+    cozyBadge = '🐾 Pet Boost';
+  }
+  if (hasBenchBoost) {
+    score += 0.12;
+    if (!cozyBadge) cozyBadge = '🪑 Rested';
+  }
+
   score = Math.max(0, Math.min(1, score));
   let mood;
   if (score >= 0.80) mood = DAILY_MOODS.joyful;
@@ -389,6 +410,7 @@ export function evaluateFarmerDailyMood(
     fishingMult: personality.fishingMult,
     biweeklyWage: getFarmerBiweeklyWage(personality),
     paydayBadge,
+    cozyBadge,
   };
 }
 

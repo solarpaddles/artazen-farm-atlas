@@ -25,19 +25,21 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=9';
+} from './core/economy.js?v=10';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=41';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=94';
+import { generateParcel } from './generator/parcel.js?v=42';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=95';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
   findFishingSpot,
+  findRiversideBench,
+  getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=56';
-import { evaluateParcelBarnAnimals } from './render/fauna.js?v=43';
+} from './render/farmers.js?v=57';
+import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=44';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -260,8 +262,14 @@ function getLightingFadeState(nowMs = performance.now()) {
 }
 let forceSkating = false;
 let forceFishing = false;
+let forceBench = false;
+let forcePetCuddle = false;
 let moodNonce = 0;
 let floraTrial = null;
+const farmerPetBoostUntil = new Map();
+const farmerBenchBoostUntil = new Map();
+const lastPetCuddleSeen = new Map();
+const lastBenchRelaxSeen = new Map();
 
 const parsedHashDay = Number(hashParams.get('day'));
 const parsedHashHour = Number(hashParams.get('hour'));
@@ -833,11 +841,26 @@ function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
   updateCamUI();
 }
 
+function getActiveBoostSets(nowSec = (performance.now() - startTime) * 0.001) {
+  const petCuddleBoostIds = new Set();
+  for (const [fid, exp] of farmerPetBoostUntil.entries()) {
+    if (exp > nowSec) petCuddleBoostIds.add(fid);
+    else farmerPetBoostUntil.delete(fid);
+  }
+  const benchRelaxBoostIds = new Set();
+  for (const [fid, exp] of farmerBenchBoostUntil.entries()) {
+    if (exp > nowSec) benchRelaxBoostIds.add(fid);
+    else farmerBenchBoostUntil.delete(fid);
+  }
+  return { petCuddleBoostIds, benchRelaxBoostIds };
+}
+
 function getCurrentCrewProfile() {
   if (!currentParcel) return { crew: [], avgHarvestMult: 1 };
   const dayIdx = currentAlmanac ? Math.max(0, Math.min(364, almanacState.dayOfYear - 1)) : 0;
   const dayInfo = currentAlmanac?.days?.[dayIdx] || null;
   const effectiveEv = activeEvent || dayInfo?.cropEvent || dayInfo?.event || null;
+  const { petCuddleBoostIds, benchRelaxBoostIds } = getActiveBoostSets();
   return evaluateParcelCrewProfile(currentParcel, {
     year: almanacState.year,
     dayOfYear: almanacState.dayOfYear,
@@ -845,6 +868,8 @@ function getCurrentCrewProfile() {
     activeEvent: effectiveEv,
     moodNonce,
     paydayState: economyRuntime?.paydayState || null,
+    petCuddleBoostIds,
+    benchRelaxBoostIds,
   });
 }
 
@@ -1277,6 +1302,7 @@ function renderAlmanacRolloverAndWallet() {
                   <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
                   <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
                   <span class="wcrew-wage" title="Biweekly wage paid every 14 days">$${member.biweeklyWage}/2wk</span>
+                  ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
                   ${member.paydayBadge ? `<span class="wcrew-pay-badge ${member.paydayBadge.includes('IOU') ? 'is-iou' : ''}">${member.paydayBadge}</span>` : ''}
                 </div>
               </div>
@@ -1315,6 +1341,14 @@ function getFarmerActivityLabel(st) {
     ? '💤 Sleeping'
     : st?.state === 'indoors'
     ? '🏠 In House'
+    : st?.state === 'bench_relaxing'
+    ? '🪑 Relaxing by Creek'
+    : st?.benchPhase === 'walk_to_bench'
+    ? '🪑 To Bench'
+    : st?.state === 'petting_pet'
+    ? st?.pettingKind === 'cat_farm'
+      ? '🐱 Petting Cat'
+      : '🐶 Petting Dog'
     : st?.state === 'fishing'
     ? '🎣 Fishing'
     : st?.fishingPhase === 'walk_to_pond'
@@ -1351,7 +1385,7 @@ function getLiveFarmerStatesNow() {
   const fishingNow =
     !nightSleep &&
     !skatingNow &&
-    isFishingBreakActive(currentParcel, season, activePhenology, forceFishing);
+    isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
   const tempInfo = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
   const barnContext = evaluateParcelBarnAnimals(currentParcel, tSec, {
@@ -1359,13 +1393,20 @@ function getLiveFarmerStatesNow() {
     lighting,
     tempC: tempInfo?.tempC,
   });
+  const petStates = evaluateParcelPets(currentParcel, tSec, {
+    activePetCuddles: getActivePetCuddles(currentParcel),
+  });
   return evaluateParcelFarmers(currentParcel, tSec, {
     skatingActive: skatingNow,
     fishingActive: fishingNow,
     forceFishing,
+    forceBench,
+    forcePetCuddle,
+    weather,
     nightSleep,
     crewProfiles: crewProfile.crew,
     barnContext,
+    petStates,
   });
 }
 
@@ -1393,7 +1434,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   const st = liveStates[selectedFarmerIdx];
   const actLabel = getFarmerActivityLabel(st);
   const isFollowingMe = camState.followFarmer && camState.followIdx === selectedFarmerIdx;
-  const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.effectiveHarvestMult.toFixed(2)}`;
+  const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.cozyBadge || ''}:${member.effectiveHarvestMult.toFixed(2)}`;
 
   if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
     const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
@@ -1424,6 +1465,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
         <div class="ffc-meta-row">
           <span class="wcrew-pers">${member.personality.emoji || ''} ${member.personality.label}</span>
           <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
+          ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
           <span class="wcrew-wage">$${member.biweeklyWage}/2wk</span>
           <span class="wcrew-act">${actLabel}</span>
         </div>
@@ -1769,6 +1811,12 @@ function rerollCurrentYearEvents() {
 function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) {
   forceSkating = false;
   forceFishing = false;
+  forceBench = false;
+  forcePetCuddle = false;
+  farmerPetBoostUntil.clear();
+  farmerBenchBoostUntil.clear();
+  lastPetCuddleSeen.clear();
+  lastBenchRelaxSeen.clear();
   selectedFarmerIdx = -1;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
@@ -1951,12 +1999,19 @@ function stepFarmEconomy(timeSec) {
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
+  const petStates = evaluateParcelPets(currentParcel, timeSec, {
+    activePetCuddles: getActivePetCuddles(currentParcel),
+  });
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
     skatingActive,
     fishingActive,
     forceFishing,
+    forceBench,
+    forcePetCuddle,
+    weather,
     nightSleep,
     crewProfiles: crewProfile.crew,
+    petStates,
   });
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
@@ -2033,6 +2088,43 @@ function stepFarmEconomy(timeSec) {
           modifiers: mods,
           catchKey: `${currentParcel.seed}|${almanacState.year}|${almanacState.dayOfYear}|${f.id}|${st.fishDeliveryCycle}`,
         });
+      }
+    }
+
+    // 1d. Petting a farm cat or dog makes BOTH the pet and the farmer happier!
+    if (st && st.state === 'petting_pet' && st.petCuddleCycle != null) {
+      const prevCuddle = lastPetCuddleSeen.get(f.id);
+      if (prevCuddle !== st.petCuddleCycle) {
+        lastPetCuddleSeen.set(f.id, st.petCuddleCycle);
+        farmerPetBoostUntil.set(f.id, timeSec + 90);
+        const petEmoji = st.pettingKind === 'cat_farm' ? '🐱' : '🐶';
+        economyRuntime.popups.push({
+          text: `${petEmoji} ♥ Happier!`,
+          bornAt: timeSec,
+          worldPos: [st.pos[0], st.pos[1], 3.1],
+          bg: 'rgba(255, 240, 246, 0.96)',
+          color: '#a82e59',
+          kind: 'cozy',
+        });
+        economyRuntime.version += 1;
+      }
+    }
+
+    // 1e. Relaxing on the riverside cedar bench restores farmer spirits!
+    if (st && st.state === 'bench_relaxing' && st.benchRelaxCycle > 0) {
+      const prevBench = lastBenchRelaxSeen.get(f.id) || 0;
+      if (prevBench !== st.benchRelaxCycle) {
+        lastBenchRelaxSeen.set(f.id, st.benchRelaxCycle);
+        farmerBenchBoostUntil.set(f.id, timeSec + 75);
+        economyRuntime.popups.push({
+          text: '🪑 Rested & Happy',
+          bornAt: timeSec,
+          worldPos: [st.pos[0], st.pos[1], 3.2],
+          bg: 'rgba(238, 249, 255, 0.96)',
+          color: '#225d7a',
+          kind: 'cozy',
+        });
+        economyRuntime.version += 1;
       }
     }
   });
@@ -2112,6 +2204,8 @@ function drawIllustratedFrame() {
     floraTrial,
     forceSkating,
     forceFishing,
+    forceBench,
+    forcePetCuddle,
     crewProfiles: crewProfile.crew,
     hour: almanacState.hour,
     newYearsRollover: rolloverNow,
@@ -3134,6 +3228,23 @@ window.__ATLAS__ = {
   selectWorkbenchAsset,
   previewIceSkating,
   previewPondFishing,
+  previewBenchRelax: () => {
+    forceSkating = false;
+    forceFishing = false;
+    forceBench = true;
+    transitionLightingTo('day', { animate: true });
+    weather = 'clear';
+    drawIllustratedFrame();
+    return Boolean(findRiversideBench(currentParcel));
+  },
+  previewPetCuddle: () => {
+    forceSkating = false;
+    forceFishing = false;
+    forcePetCuddle = true;
+    transitionLightingTo('day', { animate: true });
+    drawIllustratedFrame();
+    return (currentParcel?.fauna?.pets || []).length;
+  },
   shuffleCrewMoods,
   triggerFishCatchNow,
   getCrewProfile: getCurrentCrewProfile,

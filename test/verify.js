@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
 import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
-import { evaluateDuckState, evaluateParcelBarnAnimals, evaluatePetState } from '../src/render/fauna.js';
+import { evaluateDuckState, evaluateParcelBarnAnimals, evaluateParcelPets, evaluatePetState } from '../src/render/fauna.js';
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
   findFishingSpot,
+  findRiversideBench,
+  getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
@@ -1139,6 +1141,98 @@ function runChecks() {
   assert.ok(millFarmsVerified >= 2, `Expected >=2 Watermill showcase farms milling flour, got ${millFarmsVerified}`);
   console.log(
     `✓ Check 19: Barn Animal Shelter & Watermill Milling (${barnAnimalEntries} Barn farms, ${rainShelteredAnimals} rain-sheltered animals, ${smartInsideBarnFarmerFrames} smart inside-barn frames, max animal step ${maxAnimalStep.toFixed(3)}m; ${millFarmsVerified} Watermill farms, ${millWheelFrames} wheel-check & ${millActiveFrames} milling & ${millCarryFrames} flour-carry frames)`
+  );
+
+  // 20. Riverside Bench Relaxation & Petting Cats/Dogs Happiness Loop (Zero Teleports!)
+  let benchFarms = 0;
+  let benchSitFrames = 0;
+  let petCuddleFrames = 0;
+  let petBeingPettedFrames = 0;
+  let petHappyAfterFrames = 0;
+  let maxCozyFarmerStep = 0;
+  let maxCozyPetStep = 0;
+  const pettedKinds = new Set();
+
+  for (const parcel of fixtures) {
+    const bench = findRiversideBench(parcel);
+    if (bench) benchFarms++;
+    let prevF = null;
+    let prevP = null;
+    for (let t = 0; t <= 120; t += 0.1) {
+      const petStates = evaluateParcelPets(parcel, t, {
+        activePetCuddles: getActivePetCuddles(parcel),
+      });
+      const farmerStates = evaluateParcelFarmers(parcel, t, {
+        skatingActive: false,
+        fishingActive: false,
+        nightSleep: false,
+        weather: 'clear',
+        petStates,
+      });
+      farmerStates.forEach((st, idx) => {
+        if (st.state === 'bench_relaxing') benchSitFrames++;
+        if (st.state === 'petting_pet') {
+          petCuddleFrames++;
+          if (st.pettingKind) pettedKinds.add(st.pettingKind);
+        }
+        if (st.visible && prevF?.[idx]?.visible) {
+          const step = Math.hypot(st.pos[0] - prevF[idx].pos[0], st.pos[1] - prevF[idx].pos[1]);
+          if (step > maxCozyFarmerStep) maxCozyFarmerStep = step;
+          assert.ok(
+            step < 0.48,
+            `${parcel.seed} farmer[${idx}] teleported during bench/pet loop (${step.toFixed(3)}m at t=${t.toFixed(1)})`
+          );
+        }
+      });
+      petStates.forEach((pst, idx) => {
+        if (pst.state === 'being_petted') petBeingPettedFrames++;
+        else if ((pst.happyGlow ?? 0) > 0.1) petHappyAfterFrames++;
+        if (prevP?.[idx]) {
+          const step = Math.hypot(pst.pos[0] - prevP[idx].pos[0], pst.pos[1] - prevP[idx].pos[1]);
+          if (step > maxCozyPetStep) maxCozyPetStep = step;
+          assert.ok(
+            step < 0.45,
+            `${parcel.seed} pet[${idx}] teleported during cuddle loop (${step.toFixed(3)}m at t=${t.toFixed(1)})`
+          );
+        }
+      });
+      prevF = farmerStates;
+      prevP = petStates;
+    }
+  }
+  assert.ok(benchFarms >= 9, `Expected >=9 showcase farms with a riverside bench, got ${benchFarms}`);
+  assert.ok(benchSitFrames >= 300, `Expected farmers sitting on riverside benches, got ${benchSitFrames} frames`);
+  assert.ok(petCuddleFrames >= 80, `Expected farmers petting cats/dogs, got ${petCuddleFrames} frames`);
+  assert.ok(petBeingPettedFrames >= 80, `Expected pets pausing happily when petted, got ${petBeingPettedFrames} frames`);
+  assert.ok(petHappyAfterFrames >= 100, `Expected lingering pet happyGlow after cuddles, got ${petHappyAfterFrames} frames`);
+  assert.ok(
+    pettedKinds.has('dog_farm') && pettedKinds.has('cat_farm'),
+    `Expected both dogs & cats to be petted across showcases, got ${[...pettedKinds].join(', ')}`
+  );
+
+  // Verify petting & bench boosts genuinely improve farmer mood scores!
+  let upgradedCount = 0;
+  for (const parcel of fixtures) {
+    for (const f of parcel.farmers) {
+      const baseM = evaluateFarmerDailyMood(parcel, f, { year: 2026, dayOfYear: 88, weather: 'rain' });
+      const boostedM = evaluateFarmerDailyMood(parcel, f, {
+        year: 2026,
+        dayOfYear: 88,
+        weather: 'rain',
+        petCuddleBoostIds: new Set([f.id]),
+        benchRelaxBoostIds: new Set([f.id]),
+      });
+      assert.ok(
+        boostedM.effectiveHarvestMult >= baseM.effectiveHarvestMult,
+        `Pet/bench boost must never reduce mood/harvest multiplier`
+      );
+      assert.equal(boostedM.cozyBadge, '🐾 Pet Boost');
+      if (boostedM.effectiveHarvestMult > baseM.effectiveHarvestMult) upgradedCount++;
+    }
+  }
+  assert.ok(upgradedCount >= 8, `Expected pet+bench boosts to upgrade mood on >=8 showcase farmers, got ${upgradedCount}`);
+  console.log(
+    `✓ Check 20: Riverside Bench & Petting Happiness (${benchFarms}/11 benches, ${benchSitFrames} sit frames, ${petCuddleFrames} cuddle frames [dogs+cats], ${petHappyAfterFrames} happy-glow frames, ${upgradedCount} mood upgrades, max step ${maxCozyFarmerStep.toFixed(3)}m)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

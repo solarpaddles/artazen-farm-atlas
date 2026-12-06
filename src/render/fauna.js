@@ -1981,6 +1981,96 @@ export function evaluatePetState(pet, timeSec = 0) {
   };
 }
 
+const petSimCache = new WeakMap();
+
+/**
+ * Evaluates all farm pets (dogs & cats) on a parcel with continuous zero-teleport
+ * cuddle pauses: when a nearby farmer stops to pet a cat or dog, the pet pauses
+ * smoothly right where it is, turns happily toward the farmer, and keeps an extra
+ * happy tail-wag / purr glow for ~32s afterwards!
+ */
+export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
+  const pets = parcel?.fauna?.pets || [];
+  if (pets.length === 0) return [];
+
+  let sim = petSimCache.get(parcel);
+  if (
+    !sim ||
+    sim.localTimes.length !== pets.length ||
+    timeSec < sim.lastTime - 0.05 ||
+    timeSec - sim.lastTime > 1.5
+  ) {
+    sim = {
+      lastTime: timeSec,
+      localTimes: pets.map(() => timeSec),
+      happyUntil: pets.map(() => -1),
+    };
+    petSimCache.set(parcel, sim);
+  }
+  const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
+  sim.lastTime = timeSec;
+
+  const cuddles = options.activePetCuddles || null;
+  const cuddleByPetId = new Map();
+  if (cuddles instanceof Map) {
+    for (const [k, v] of cuddles.entries()) cuddleByPetId.set(k, v);
+  } else if (Array.isArray(cuddles)) {
+    for (const c of cuddles) {
+      if (c?.petId) cuddleByPetId.set(c.petId, c);
+    }
+  }
+
+  return pets.map((pet, idx) => {
+    const cuddle = cuddleByPetId.get(pet.id) || null;
+    if (!cuddle) {
+      sim.localTimes[idx] += dt;
+    } else {
+      sim.happyUntil[idx] = Math.max(sim.happyUntil[idx], timeSec + 32);
+    }
+
+    const st = evaluatePetState(pet, sim.localTimes[idx]);
+    const happyRem = Math.max(0, sim.happyUntil[idx] - timeSec);
+    const happyGlow = cuddle ? 1.0 : Math.min(1, happyRem / 26);
+
+    if (cuddle) {
+      let facing = st.facing;
+      let view = st.view;
+      let headingRad = null;
+      if (cuddle.farmerPos) {
+        const dx = cuddle.farmerPos[0] - st.pos[0];
+        const dy = cuddle.farmerPos[1] - st.pos[1];
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        facing = screenDx >= -0.02 ? 1 : -1;
+        view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
+        headingRad = Math.atan2(screenToward, screenDx);
+      }
+      return {
+        ...st,
+        facing,
+        view,
+        headingRad,
+        strideAmp: 0,
+        walkCycle: 0,
+        state: 'being_petted',
+        pettedBy: cuddle.farmerName || 'Farmer',
+        petProgress: cuddle.progress ?? 0.5,
+        happyGlow: 1.0,
+        petId: pet.id,
+      };
+    }
+
+    return {
+      ...st,
+      happyGlow,
+      petId: pet.id,
+    };
+  });
+}
+
 /**
  * Draws an adorable wandering Farm Dog (`dog_farm`) in our cohesive storybook ink style!
  * 3 breeds: 0 = Golden Farm Retriever, 1 = Border Collie, 2 = Spotted Barn Hound.

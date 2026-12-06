@@ -58,19 +58,22 @@ import {
   drawSheep,
   evaluateLivestockState,
   evaluateParcelBarnAnimals,
+  evaluateParcelPets,
   evaluatePetState,
   renderWaterFauna,
-} from './fauna.js?v=43';
+} from './fauna.js?v=44';
 import {
   drawFarmer,
+  drawFarmerCozyEmote,
   drawFarmerUmbrella,
   drawFishingRodAndBobber,
   drawHarvestWorkProp,
   evaluateParcelFarmers,
+  getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=56';
+} from './farmers.js?v=57';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -85,7 +88,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=23';
+} from './lowPolyWorld.js?v=24';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -277,6 +280,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     floraTrial = false,
     forceSkating = false,
     forceFishing = false,
+    forceBench = false,
+    forcePetCuddle = false,
     crewProfiles = null,
     hour = null,
     newYearsRollover = false,
@@ -554,10 +559,13 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       depth: cameraDepth([lst.pos[0], lst.pos[1], 0]),
     });
   });
-  for (const pet of parcel.fauna?.pets || []) {
-    const st = evaluatePetState(pet, renderTimeSec);
+  const petStates = evaluateParcelPets(parcel, renderTimeSec, {
+    activePetCuddles: getActivePetCuddles(parcel),
+  });
+  (parcel.fauna?.pets || []).forEach((pet, pIdx) => {
+    const st = petStates[pIdx] || evaluatePetState(pet, renderTimeSec);
     const [px, py] = vp.project(st.pos);
-    if (!inScreen(px, py, flowerMargin)) continue;
+    if (!inScreen(px, py, flowerMargin)) return;
     const pDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
@@ -567,7 +575,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       state: st,
       depth: pDepth,
     });
-  }
+  });
   let farmerIndoors = false;
   const indoorsFarmers = [];
   const barnFarmers = [];
@@ -576,9 +584,13 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     skatingActive,
     fishingActive,
     forceFishing,
+    forceBench,
+    forcePetCuddle,
+    weather,
     nightSleep,
     crewProfiles,
     barnContext: barnAnimals,
+    petStates,
   });
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
@@ -597,9 +609,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (!st.visible || st.opacity <= 0.01) return;
     const [fx, fy] = vp.project(st.pos);
     if (!inScreen(fx, fy, objMargin)) return;
-    const fDepth = st.isBridge
+    let fDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
+    if (st.onBenchDeck && st.benchDockPos) {
+      fDepth = Math.max(fDepth, cameraDepth([st.benchDockPos[0], st.benchDockPos[1], 0]) + 0.45);
+    }
     drawables.push({
       kind: 'farmer',
       obj: fObj,
@@ -642,6 +657,15 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             catchingFish: st.catchingFish,
             fishPhase: st.fishPhase,
             lowPoly3D: true,
+          });
+        } else if (st.state === 'petting_pet' || st.state === 'bench_relaxing') {
+          drawFarmerCozyEmote(ctx, sx, sy, vp.scale, pal, {
+            kind: st.state,
+            facing: st.facing,
+            timeSec: renderTimeSec,
+            phase: f.phase,
+            opacity: st.opacity,
+            petScreenPos: st.pettingPos ? vp.project(st.pettingPos) : null,
           });
         } else if (
           st.state === 'harvesting' ||
@@ -767,16 +791,46 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const opts = {
         facing: st.facing,
         view: st.view || 'side',
+        headingRad: st.headingRad,
         strideAmp: st.strideAmp ?? 1,
         variant: pet.variant,
         walkCycle: st.walkCycle,
         state: st.state,
+        happyGlow: st.happyGlow ?? 0,
         timeSec: renderTimeSec,
         phase: pet.phase,
         night,
       };
       if (lowPoly3D) {
         drawLowPolyCreature(ctx, sx, sy, vp.scale, pal, pet.assetId, { ...opts, lighting });
+        // Lingering subtle happy heart above a recently petted cat or dog!
+        if ((st.happyGlow ?? 0) > 0.15 && st.state !== 'being_petted') {
+          const hp = ((renderTimeSec * 0.55 + (pet.phase || 0) * 4) % 1);
+          if (hp < 0.65) {
+            const a = Math.sin((hp / 0.65) * Math.PI) * Math.min(1, st.happyGlow) * 0.85;
+            const u = vp.scale * 0.056;
+            const hx = sx + Math.sin(hp * 7) * u * 1.4;
+            const hy = sy - u * (11.5 + hp * 7.5);
+            const s = u * 0.92;
+            ctx.save();
+            ctx.translate(hx, hy);
+            ctx.globalAlpha = a;
+            ctx.fillStyle = '#ff84a8';
+            ctx.strokeStyle = pal.ink || '#1d2b20';
+            ctx.lineWidth = Math.max(0.5, u * 0.25);
+            ctx.beginPath();
+            ctx.moveTo(0, s);
+            ctx.lineTo(-s * 1.1, -s * 0.15);
+            ctx.lineTo(-s * 0.58, -s * 0.92);
+            ctx.lineTo(0, -s * 0.3);
+            ctx.lineTo(s * 0.58, -s * 0.92);
+            ctx.lineTo(s * 1.1, -s * 0.15);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
       } else if (pet.assetId === 'dog_farm') drawDog(ctx, sx, sy, vp.scale, pal, opts);
       else if (pet.assetId === 'cat_farm') drawCat(ctx, sx, sy, vp.scale, pal, opts);
       continue;

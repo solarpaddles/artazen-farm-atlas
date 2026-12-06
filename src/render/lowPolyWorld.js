@@ -1572,26 +1572,45 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       ? [[248, 236, 210], [238, 220, 192], [148, 102, 62]][variant % 3]
       : [[248, 242, 228], [224, 122, 64], [246, 240, 228]][variant % 3];
     const cheekCol = [246, 186, 144];
-    const sitting = state === 'sitting';
+    const beingPetted = state === 'being_petted';
+    const happyGlow = Math.max(beingPetted ? 1 : 0, opts.happyGlow ?? 0);
+    const sitting = state === 'sitting' || beingPetted;
     const petMoving = !sitting && (state === 'walking' || state === 'trotting');
     // Unhurried, springy pet stride synced to walkCycle (never frantic!)
     const t = walkCycle ? walkCycle * 0.78 : timeSec * 2.8 + phase * 6;
-    const bob = petMoving ? Math.abs(Math.sin(t)) * 0.68 : breathe * 0.6;
+    const happyBounce = beingPetted
+      ? Math.abs(Math.sin(timeSec * (isDog ? 7.2 : 3.8))) * (isDog ? 0.78 : 0.34)
+      : 0;
+    const bob = petMoving ? Math.abs(Math.sin(t)) * (0.68 + happyGlow * 0.22) : breathe * 0.6 + happyBounce;
     const root = matMul(matT(0, bob, 0), matRY(-heading));
 
-    // When sitting/idle: subtle curious head tilt & sniff cycle!
+    // When sitting/idle: subtle curious head tilt & sniff cycle! When petted: joyful affectionate nuzzle!
     const idleU = ((timeSec + phase * 9.3) % 8.5) / 8.5;
-    const sniffAmt = !petMoving ? phaseWindow(idleU, 0.45, 0.78, 0.08) : 0;
-    const lookYaw = !petMoving ? Math.sin(timeSec * 0.85 + phase * 4) * 0.24 * (1 - sniffAmt) : 0;
-    const curiousTilt = !petMoving ? Math.sin(timeSec * 0.6 + phase * 3) * 0.14 * (1 - sniffAmt) : 0;
-    const bodyTilt = sitting ? 0.34 : petMoving ? Math.sin(t) * 0.09 : 0;
+    const sniffAmt = !petMoving && !beingPetted ? phaseWindow(idleU, 0.45, 0.78, 0.08) : 0;
+    const lookYaw = beingPetted
+      ? Math.sin(timeSec * 3.8) * 0.16
+      : !petMoving
+      ? Math.sin(timeSec * 0.85 + phase * 4) * 0.24 * (1 - sniffAmt)
+      : 0;
+    const curiousTilt = beingPetted
+      ? Math.sin(timeSec * 4.4) * 0.22
+      : !petMoving
+      ? Math.sin(timeSec * 0.6 + phase * 3) * 0.14 * (1 - sniffAmt)
+      : 0;
+    const bodyTilt = beingPetted ? (isDog ? 0.38 : 0.28) : sitting ? 0.34 : petMoving ? Math.sin(t) * 0.09 : 0;
 
     const bodyM = matMul(root, matMul(matT(0, sitting ? 5.0 : 4.8 + breathe * 0.4, 0), matRZ(bodyTilt)));
     pushBox(faces, bodyM, isDog ? 7.4 : 6.4, isDog ? 4.4 : 3.9, isDog ? 4.4 : 3.9, coatPal, { topX: 0.92 });
     pushBox(faces, matMul(bodyM, matT(-2.2, 0.2, 0)), 2.8, isDog ? 4.55 : 4.05, isDog ? 4.55 : 4.05, accentPal);
 
-    const headBob = petMoving ? Math.cos(t * 2 - Math.PI * 0.5) * 0.32 : -sniffAmt * 1.15;
-    const headPitch = -bodyTilt * 0.65 - sniffAmt * 0.42 + (sniffAmt > 0.1 ? Math.sin(timeSec * 6.5) * 0.06 * sniffAmt : 0);
+    const headBob = beingPetted
+      ? Math.sin(timeSec * (isDog ? 7.2 : 4.2)) * 0.48 + 0.35
+      : petMoving
+      ? Math.cos(t * 2 - Math.PI * 0.5) * 0.32
+      : -sniffAmt * 1.15;
+    const headPitch = beingPetted
+      ? -bodyTilt * 0.55 + 0.18 + Math.sin(timeSec * 5.6) * 0.12
+      : -bodyTilt * 0.65 - sniffAmt * 0.42 + (sniffAmt > 0.1 ? Math.sin(timeSec * 6.5) * 0.06 * sniffAmt : 0);
     const headM = matMul(
       bodyM,
       matMul(
@@ -1603,9 +1622,11 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
     pushBox(faces, matMul(headM, matT(isDog ? 3.2 : 2.5, -0.6, 0)), isDog ? 2.4 : 1.5, 1.9, 2.4, accentPal);
     pushBox(faces, matMul(headM, matT(isDog ? 4.5 : 3.3, 0.0, 0)), 1.0, 1.0, 1.1, isDog ? darkEye : nosePink);
     for (const side of [-1, 1]) {
-      pushExpressiveEye(faces, headM, 1.0, 0.55, isDog ? 2.52 : 2.42, side, eyeScaleY);
+      pushExpressiveEye(faces, headM, 1.0, 0.55, isDog ? 2.52 : 2.42, side, beingPetted ? 0.42 : eyeScaleY);
       pushBox(faces, matMul(headM, matT(1.15, -1.15, side * (isDog ? 2.56 : 2.46))), 1.5, 1.38, 0.56, cheekCol);
-      const earWag = petMoving
+      const earWag = beingPetted
+        ? Math.sin(timeSec * 8.5 + side * 0.5) * 0.32
+        : petMoving
         ? Math.cos(t - Math.PI * 0.5 + side * 0.25) * 0.24
         : side > 0 ? earTwitch * 0.7 : 0;
       if (isDog) {
@@ -1616,9 +1637,14 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       }
     }
 
-    // Happy relaxed tail wag (slower & contented when sitting!)
-    const tailFreq = isDog ? (petMoving ? 6.2 : 4.0) : (petMoving ? 2.8 : 1.7);
-    const tailWag = Math.sin(timeSec * tailFreq + phase * 4) * (isDog ? 0.42 : 0.34);
+    // Happy relaxed tail wag (extra lively & joyful while being petted or glowing with pet happiness!)
+    const tailFreq = isDog
+      ? beingPetted ? 12.0 : petMoving ? 6.2 + happyGlow * 3.5 : 4.0 + happyGlow * 3.0
+      : beingPetted ? 4.8 : petMoving ? 2.8 + happyGlow * 1.2 : 1.7 + happyGlow * 1.0;
+    const tailAmp = isDog
+      ? beingPetted ? 0.68 : 0.42 + happyGlow * 0.16
+      : beingPetted ? 0.52 : 0.34 + happyGlow * 0.12;
+    const tailWag = Math.sin(timeSec * tailFreq + phase * 4) * tailAmp;
     const tailM = matMul(bodyM, matMul(matT(isDog ? -3.6 : -3.1, 1.6, 0), matMul(matRY(tailWag), matRZ(-0.55))));
     pushBox(faces, matMul(tailM, matT(-1.1, 1.6, 0)), 1.35, isDog ? 3.8 : 4.6, 1.35, accentPal);
 
@@ -2351,6 +2377,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
 
+  const benchSitting = st.state === 'bench_relaxing';
+  const pettingPet = st.state === 'petting_pet';
   const harvesting =
     st.state === 'harvesting' ||
     st.state === 'barn_chores' ||
@@ -2358,15 +2386,24 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     st.state === 'tending_animals' ||
     st.state === 'checking_wheel';
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
-  const bob = skating
+  const petWave = pettingPet ? Math.sin(timeSec * 7.8 + (farmerObj.phase || 0) * 4) : 0;
+  const bob = benchSitting
+    ? Math.sin(timeSec * 1.45 + (farmerObj.phase || 0) * 5) * 0.22
+    : pettingPet
+    ? -0.45 + Math.sin(timeSec * 3.9) * 0.28
+    : skating
     ? Math.sin(t * 2) * 0.55 + 1.15
     : walking
     ? Math.abs(Math.sin(t)) * 1.3
     : harvesting
     ? -Math.max(0, harvestWave) * 1.15
     : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
-  const hipTwist = skating ? Math.cos(t) * 0.22 : walking ? Math.cos(t) * 0.15 : 0;
-  const shTwist = skating
+  const hipTwist = benchSitting || pettingPet ? 0 : skating ? Math.cos(t) * 0.22 : walking ? Math.cos(t) * 0.15 : 0;
+  const shTwist = benchSitting
+    ? Math.sin(timeSec * 0.72 + (farmerObj.phase || 0) * 4) * 0.14
+    : pettingPet
+    ? petWave * 0.12
+    : skating
     ? -Math.cos(t) * 0.24
     : walking
     ? -Math.cos(t) * 0.18
@@ -2377,14 +2414,21 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
 
   const faces = [];
   const skateRoll = skating ? (st.skateLean ?? 0) * 1.1 : 0;
+  const pelvisY = benchSitting ? 7.4 : pettingPet ? 8.0 : 9.5;
   const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRX(skateRoll)));
-  const pelvis = matMul(root, matMul(matT(0, 9.5, 0), matRY(hipTwist)));
+  const pelvis = matMul(root, matMul(matT(0, pelvisY, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
-  const harvestLean = harvesting ? -0.22 - Math.max(0, harvestWave) * 0.14 : 0;
+  const torsoLean = benchSitting
+    ? 0.10 + Math.sin(timeSec * 1.1) * 0.03
+    : pettingPet
+    ? -0.42 - Math.max(0, petWave) * 0.08
+    : harvesting
+    ? -0.22 - Math.max(0, harvestWave) * 0.14
+    : 0;
   const torso = matMul(
     pelvis,
-    matMul(matT(0, 2.5, 0), matMul(matRY(shTwist - hipTwist), matRZ(harvestLean)))
+    matMul(matT(0, 2.5, 0), matMul(matRY(shTwist - hipTwist), matRZ(torsoLean)))
   );
   if (wearsRainGear) {
     // Cozy flared A-line Low-Poly 3D rain poncho + storm collar, hood drape & snap buttons!
@@ -2458,6 +2502,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const swing =
       holdsLantern || holdsBasket
         ? 0.42
+        : pettingPet
+        ? side === 1
+          ? 0.96 + petWave * 0.26
+          : 0.38
+        : benchSitting
+        ? 0.46 + side * 0.06 + Math.sin(timeSec * 1.4 + side) * 0.04
         : harvesting
         ? 0.58 + side * harvestWave * 0.34
         : skating
@@ -2518,12 +2568,24 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     }
   }
 
-  // Legs + boots (+ glinting 3D steel ice-skate blades when skating!)
+  // Legs + boots (+ seated bench bend, petting crouch, or glinting 3D steel ice-skate blades!)
   for (let li = 0; li < 2; li++) {
     const side = li ? 1 : -1;
     const ph = t + li * Math.PI;
-    const hipSwing = skating ? Math.sin(ph) * 0.52 : walking ? Math.sin(ph) * 0.44 : 0;
-    const kneeBend = skating
+    const hipSwing = benchSitting
+      ? 1.32
+      : pettingPet
+      ? 0.30
+      : skating
+      ? Math.sin(ph) * 0.52
+      : walking
+      ? Math.sin(ph) * 0.44
+      : 0;
+    const kneeBend = benchSitting
+      ? -1.28 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.11
+      : pettingPet
+      ? -0.36
+      : skating
       ? -Math.max(0, -Math.sin(ph)) * 0.52 - 0.12
       : walking
       ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06

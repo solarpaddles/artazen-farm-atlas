@@ -1706,14 +1706,12 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     }
   }
 
-  // ==================== SIGNATURE LANDMARKS (1–2 additional per seed) ====================
-  const landmarkCandidates = ['well_stone', 'cart_wooden', 'dock_creek'];
-  for (let i = landmarkCandidates.length - 1; i > 0; i--) {
-    const j = propRng.int(0, i);
-    [landmarkCandidates[i], landmarkCandidates[j]] = [landmarkCandidates[j], landmarkCandidates[i]];
-  }
+  // ==================== SIGNATURE LANDMARKS (creekside bench + well/cart per seed) ====================
+  const secondaryLandmarks = ['well_stone', 'cart_wooden'];
+  if (propRng.chance(0.5)) secondaryLandmarks.reverse();
+  const landmarkCandidates = ['dock_creek', ...secondaryLandmarks];
 
-  const maxLandmarks = (farmstand ? 1 : 0) + (archetype === 'pond-meadow' || archetype === 'winding-brook' ? 2 : propRng.chance(0.72) ? 2 : 1);
+  const maxLandmarks = (farmstand ? 1 : 0) + 2;
 
   for (const lm of landmarkCandidates) {
     if (landmarks.length >= maxLandmarks) break;
@@ -1766,37 +1764,46 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         }
       }
     } else if (lm === 'dock_creek') {
-      // Quiet creekside cedar bench / lookout facing the water (especially lovely on pond-meadow!)
+      // Quiet creekside cedar bench / lookout facing the water (placed on nearly every farm so farmers can relax!)
       const spots =
         creek.orientation === 'ew'
-          ? [-12, -4, 16, -20]
+          ? [-12, -4, 16, -20, 8, -16, 12, 0, 20]
           : creek.pondCenterY != null
-          ? [creek.pondCenterY, creek.pondCenterY - 4, creek.pondCenterY + 4]
-          : [-10, -3, 12, -14];
-      for (const coord of spots) {
-        let pt;
-        let lookAt;
-        if (creek.orientation === 'ew') {
-          const row = creekAtX(creek, coord);
-          pt = [coord, row.bottomY + 1.9];
-          lookAt = [coord, row.y];
-        } else {
-          const row = creekAtY(creek, coord);
-          const side = propRng.chance(0.5) ? 1 : -1;
-          pt = [side > 0 ? row.rightX + 2.0 : row.leftX - 2.0, coord];
-          lookAt = [row.x, coord];
-        }
-        if (
-          tryPlaceLandmark({
-            id: 'landmark_dock',
-            assetId: 'dock_creek',
-            position: pt,
-            heading: headingFacingPoint(pt, lookAt),
-            scale: 1,
-            variant: 0,
-          })
-        ) {
-          break;
+          ? [creek.pondCenterY, creek.pondCenterY - 4, creek.pondCenterY + 4, -10, 10, -14, 14, -6, 6]
+          : [-10, -3, 12, -14, 7, -7, 15, -16, 16, 3];
+      let placedDock = false;
+      for (const bankOffset of [2.0, 2.65]) {
+        if (placedDock) break;
+        for (const coord of spots) {
+          if (placedDock) break;
+          const firstSide = propRng.chance(0.5) ? 1 : -1;
+          const sides = creek.orientation === 'ew' ? [1, -1] : [firstSide, -firstSide];
+          for (const side of sides) {
+            let pt;
+            let lookAt;
+            if (creek.orientation === 'ew') {
+              const row = creekAtX(creek, coord);
+              pt = [coord, side > 0 ? row.bottomY + bankOffset : row.topY - bankOffset];
+              lookAt = [coord, row.y];
+            } else {
+              const row = creekAtY(creek, coord);
+              pt = [side > 0 ? row.rightX + bankOffset : row.leftX - bankOffset, coord];
+              lookAt = [row.x, coord];
+            }
+            if (
+              tryPlaceLandmark({
+                id: 'landmark_dock',
+                assetId: 'dock_creek',
+                position: pt,
+                heading: headingFacingPoint(pt, lookAt),
+                scale: 1,
+                variant: 0,
+              })
+            ) {
+              placedDock = true;
+              break;
+            }
+          }
         }
       }
     }

@@ -1612,12 +1612,30 @@ export function buildFarmstandMesh(obj) {
 
   // 4 corner canopy posts sized cleanly to the sloping awning underside
   // Awning slopes from y=-0.78 (z=2.92) to y=+0.96 (z=2.42)
+  // Determine which long side of the farmstand (py = -0.52 vs py = +0.46) is closer to the camera
+  // so BOTH camera-near front posts draw cleanly IN FRONT of stocked counter products!
+  const negSideDepth = dot3(mesh.put(0, -0.52, 0), TOWARD_CAMERA);
+  const posSideDepth = dot3(mesh.put(0, 0.46, 0), TOWARD_CAMERA);
+  const nearPostPy = negSideDepth >= posSideDepth ? -0.52 : 0.46;
+  const frontPostDetails = {
+    front: 'canopy-post-front',
+    back: 'canopy-post-front',
+    left: 'canopy-post-front',
+    right: 'canopy-post-front',
+    top: 'canopy-post-front',
+  };
   for (const px of [-1.32, 1.16]) {
-    addBox(mesh, px, -0.52, 0.96, 0.16, 0.16, 1.82, 'beam');
-    addBox(mesh, px, 0.46, 0.96, 0.16, 0.16, 1.48, 'beam');
+    for (const [py, ph] of [
+      [-0.52, 1.82],
+      [0.46, 1.48],
+    ]) {
+      const isNearPost = py === nearPostPy;
+      addBox(mesh, px, py, 0.96, 0.16, 0.16, ph, 'beam', isNearPost ? frontPostDetails : {});
+    }
   }
   // Cozy warm hanging market lantern tucked beneath the front-right canopy corner
-  addBox(mesh, 1.12, 0.62, 2.16, 0.22, 0.22, 0.26, 'lantern-glass');
+  const lanternNear = nearPostPy === 0.46;
+  addBox(mesh, 1.12, 0.62, 2.16, 0.22, 0.22, 0.26, 'lantern-glass', lanternNear ? frontPostDetails : {});
   mesh.lights.push(mesh.put(1.23, 0.73, 2.28));
 
   // Twin recessed wooden display trays shifted toward the bright sunlit counter front
@@ -2746,12 +2764,18 @@ export function drawProjectedMesh(
     for (const item of sorted) drawCargoItem(ctx, item, viewport, palette, lowPoly);
   };
 
-  // Defer overhead market canopy faces (`awning-stripe`) to draw cleanly ABOVE all posts & counter goods!
+  // Defer camera-near canopy posts (`canopy-post-front`) to draw IN FRONT of counter goods,
+  // and overhead market canopy faces (`awning-stripe`) to draw cleanly ABOVE all posts & goods!
+  const frontPostFaces = [];
   const canopyFaces = [];
 
   for (const face of finalizedMesh.visibleFaces) {
     if (face.material === 'awning-stripe') {
       canopyFaces.push(face);
+      continue;
+    }
+    if (face.detail === 'canopy-post-front') {
+      frontPostFaces.push(face);
       continue;
     }
 
@@ -2775,10 +2799,14 @@ export function drawProjectedMesh(
     for (const pl of finalizedMesh.interiorPlants) drawInteriorPlant(ctx, pl, viewport, palette, lowPoly);
   }
 
-  // Draw cart / farmstand cargo BEFORE the overhead striped canopy so awning cleanly shades display goods!
+  // Draw cart / farmstand cargo AFTER back posts & counter, BEFORE front canopy posts & awning!
   if (finalizedMesh.cargoItems && finalizedMesh.cargoItems.length) {
     drawSortedCargo();
     drewAwningCargo = true;
+  }
+
+  for (const face of frontPostFaces) {
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly, Boolean(extraSmoke));
   }
 
   for (const face of canopyFaces) {

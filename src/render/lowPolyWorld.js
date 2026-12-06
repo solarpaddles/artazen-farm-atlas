@@ -758,21 +758,268 @@ export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = '
     }
   }
 
-  // 4. Chunky Low-Poly 3D Swimming Ducks!
-  for (const dObj of parcel.fauna?.waterfowl || []) {
-    const pos = dObj.position || [0, 0];
-    const drift = Math.sin(timeSec * 0.52 + (dObj.phase || 0) * 6) * 0.42;
-    const [dx, dy] = vp.project([pos[0] + drift, pos[1] + Math.cos(timeSec * 0.42 + (dObj.phase || 0) * 5) * 0.32, waterZ + 0.04]);
-    const du = vp.scale / 19;
-    const faces = [];
-    const yaw = Math.cos(timeSec * 0.52 + (dObj.phase || 0) * 6) >= 0 ? 0 : Math.PI;
-    const m = matRY(-yaw);
-    const bodyCol = dObj.variant % 2 === 0 ? [244, 240, 232] : [132, 92, 58];
-    const headCol = dObj.variant % 2 === 0 ? [48, 118, 76] : [116, 78, 48];
-    pushBox(faces, matMul(m, matT(0, 1.8, 0)), 5.2, 2.6, 3.4, bodyCol, { topX: 0.85 });
-    pushBox(faces, matMul(m, matT(2.6, 3.8, 0)), 2.6, 2.6, 2.4, headCol);
-    pushBox(faces, matMul(m, matT(4.2, 3.4, 0)), 1.6, 0.9, 1.3, [238, 152, 42]);
-    flushFaces(ctx, faces, dx, dy, du, lighting, { edged: true, edgeAlpha: 0.42 });
+  // 4. Chunky Low-Poly 3D Swimming Ducks (tucked away when wide creek basin is frozen solid in winter!)
+  if (!(snowy && parcel.pond?.kind === 'creek-basin')) {
+    for (const dObj of parcel.fauna?.waterfowl || []) {
+      const pos = dObj.position || [0, 0];
+      const drift = Math.sin(timeSec * 0.52 + (dObj.phase || 0) * 6) * 0.42;
+      const [dx, dy] = vp.project([pos[0] + drift, pos[1] + Math.cos(timeSec * 0.42 + (dObj.phase || 0) * 5) * 0.32, waterZ + 0.04]);
+      const du = vp.scale / 19;
+      const faces = [];
+      const yaw = Math.cos(timeSec * 0.52 + (dObj.phase || 0) * 6) >= 0 ? 0 : Math.PI;
+      const m = matRY(-yaw);
+      const bodyCol = dObj.variant % 2 === 0 ? [244, 240, 232] : [132, 92, 58];
+      const headCol = dObj.variant % 2 === 0 ? [48, 118, 76] : [116, 78, 48];
+      pushBox(faces, matMul(m, matT(0, 1.8, 0)), 5.2, 2.6, 3.4, bodyCol, { topX: 0.85 });
+      pushBox(faces, matMul(m, matT(2.6, 3.8, 0)), 2.6, 2.6, 2.4, headCol);
+      pushBox(faces, matMul(m, matT(4.2, 3.4, 0)), 1.6, 0.9, 1.3, [238, 152, 42]);
+      flushFaces(ctx, faces, dx, dy, du, lighting, { edged: true, edgeAlpha: 0.42 });
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * TRUE Low-Poly 3D Natural Meadow Pond & Frozen Winter Ice Rink!
+ * - Carved angular 3D polygonal dirt/snow embankment around the pond rim
+ * - Radial triangulated facet mesh (animated crystalline water waves OR glassy frosted winter ice!)
+ * - Angular hexagonal lily pads (Spring/Summer) & etched figure-8 skate arcs (Winter skating!)
+ */
+export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'day', options = {}) {
+  const pond = parcel.pond;
+  if (!pond) return;
+  const { season = pal.season || 'summer', skatingActive = false } = options;
+  const isWinter = season === 'winter' || !!pal.snowy;
+  const night = lighting === 'moonlit';
+  const u = Math.max(0.65, Math.min(2.6, vp.scale / 19));
+
+  const drawLpSkateArcs = () => {
+    const [cx, cy] = pond.center;
+    const rx = (pond.rx || 3.8) * 0.62;
+    const ry = (pond.ry || 3.0) * 0.62;
+    const cosA = Math.cos(pond.angle || 0);
+    const sinA = Math.sin(pond.angle || 0);
+    const toScreen = (lx, ly) =>
+      vp.project([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA, -0.34]);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = night ? 'rgba(218, 242, 255, 0.46)' : 'rgba(255, 255, 255, 0.68)';
+    ctx.lineWidth = 1.15 * u;
+    ctx.beginPath();
+    const steps = 36;
+    for (let i = 0; i <= steps; i++) {
+      const th = (i / steps) * Math.PI * 2;
+      const lx = Math.sin(th) * rx;
+      const ly = Math.sin(th) * Math.cos(th) * ry * 1.48;
+      const [sx, sy] = toScreen(lx, ly);
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // For `creek-basin` (`pond-meadow` like LILY-44), layer faceted glacial ice over the wide basin in Winter!
+  if (pond.kind === 'creek-basin') {
+    if (!isWinter) return;
+    const [cx, cy] = pond.center;
+    const segs = 12;
+    const rx = pond.rx * 0.88;
+    const ry = pond.ry * 0.88;
+    const centerPt = vp.project([cx, cy, -0.36]);
+    const ring = [];
+    for (let k = 0; k < segs; k++) {
+      const th = (k / segs) * Math.PI * 2;
+      ring.push(vp.project([cx + Math.cos(th) * rx, cy + Math.sin(th) * ry, -0.36]));
+    }
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(0.55, Math.min(0.95, vp.scale * 0.024));
+    for (let k = 0; k < segs; k++) {
+      const a = ring[k];
+      const b = ring[(k + 1) % segs];
+      const shade = ((k * 37) % 5) / 5;
+      ctx.fillStyle = night
+        ? `rgba(${104 + Math.round(shade * 32)}, ${158 + Math.round(shade * 34)}, ${206 + Math.round(shade * 26)}, 0.56)`
+        : lighting === 'golden'
+        ? `rgba(${214 + Math.round(shade * 26)}, ${226 + Math.round(shade * 18)}, ${242 + Math.round(shade * 10)}, 0.64)`
+        : `rgba(${176 + Math.round(shade * 48)}, ${220 + Math.round(shade * 28)}, ${246 + Math.round(shade * 9)}, 0.66)`;
+      ctx.strokeStyle = night ? 'rgba(204, 234, 255, 0.34)' : 'rgba(255, 255, 255, 0.48)';
+      ctx.beginPath();
+      ctx.moveTo(centerPt[0], centerPt[1]);
+      ctx.lineTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (skatingActive) drawLpSkateArcs();
+    ctx.restore();
+    return;
+  }
+
+  // Standalone natural Low-Poly Meadow Pond
+  if (!pond.outline || pond.outline.length < 3) return;
+  const waterZ = isWinter ? -0.32 : -0.40;
+  const [cx, cy] = pond.center;
+  const outline = pond.outline;
+  const n = outline.length;
+
+  const bankTop = [];
+  const waterOuter = [];
+  const waterInner = [];
+  for (let i = 0; i < n; i++) {
+    const p = outline[i];
+    const wo = [p[0] + (cx - p[0]) * 0.14, p[1] + (cy - p[1]) * 0.14];
+    const wave = isWinter ? 0 : Math.sin(timeSec * 1.1 + i * 0.9) * 0.08;
+    const wi = [cx + (wo[0] - cx) * 0.5 + wave, cy + (wo[1] - cy) * 0.5 - wave * 0.6];
+    bankTop.push(vp.project([p[0], p[1], 0]));
+    waterOuter.push(vp.project([wo[0], wo[1], waterZ]));
+    waterInner.push(vp.project([wi[0], wi[1], waterZ + (isWinter ? 0 : wave * 0.35)]));
+  }
+  const centerProj = vp.project([cx, cy, waterZ + (isWinter ? 0 : Math.sin(timeSec * 1.2) * 0.04)]);
+
+  const deepRgb = isWinter
+    ? night
+      ? [90, 140, 186]
+      : lighting === 'golden'
+      ? [186, 210, 232]
+      : [162, 212, 240]
+    : hexToRgb(pal.waterDeep);
+  const midRgb = isWinter
+    ? night
+      ? [118, 168, 210]
+      : lighting === 'golden'
+      ? [218, 230, 244]
+      : [198, 232, 250]
+    : hexToRgb(pal.waterMid);
+  const shalRgb = isWinter
+    ? night
+      ? [154, 198, 232]
+      : [236, 248, 255]
+    : hexToRgb(pal.waterShallow);
+  const bankEarthRgb = isWinter
+    ? night
+      ? [102, 128, 152]
+      : [194, 214, 230]
+    : hexToRgb(pal.bankEarth || '#7e6648');
+  const bankLipRgb = isWinter
+    ? night
+      ? [76, 100, 124]
+      : [152, 178, 200]
+    : hexToRgb(pal.bankLip || '#52402c');
+  const mixCol = (a, b, f) =>
+    `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  const bankEdge = night ? 'rgba(14, 28, 36, 0.56)' : 'rgba(43, 22, 13, 0.44)';
+  const waterEdge = isWinter
+    ? night
+      ? 'rgba(204, 236, 255, 0.34)'
+      : 'rgba(255, 255, 255, 0.56)'
+    : night
+    ? 'rgba(130, 206, 226, 0.24)'
+    : 'rgba(235, 252, 255, 0.34)';
+
+  // 1. Carved 3D sloped pond embankment
+  ctx.lineWidth = Math.max(0.65, Math.min(1.15, vp.scale * 0.032));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const sunlit = i >= n * 0.2 && i <= n * 0.7;
+    ctx.fillStyle = mixCol(bankLipRgb, bankEarthRgb, sunlit ? 0.72 : 0.28 + (i % 2) * 0.18);
+    ctx.strokeStyle = bankEdge;
+    ctx.beginPath();
+    ctx.moveTo(bankTop[i][0], bankTop[i][1]);
+    ctx.lineTo(bankTop[j][0], bankTop[j][1]);
+    ctx.lineTo(waterOuter[j][0], waterOuter[j][1]);
+    ctx.lineTo(waterOuter[i][0], waterOuter[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 2. Radial faceted water / glacial ice triangles
+  ctx.lineWidth = Math.max(0.5, Math.min(0.95, vp.scale * 0.024));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const glint = isWinter
+      ? Math.sin(i * 1.45) * 0.24
+      : Math.sin(timeSec * 1.08 + i * 1.2) * 0.22;
+    // Outer ring quad split into 2 crisp facets
+    const tOut = Math.max(0, Math.min(1, 0.62 + glint));
+    ctx.fillStyle = tOut > 0.55 ? mixCol(midRgb, shalRgb, (tOut - 0.55) * 2.1) : mixCol(deepRgb, midRgb, tOut / 0.55);
+    ctx.strokeStyle = waterEdge;
+    ctx.beginPath();
+    ctx.moveTo(waterOuter[i][0], waterOuter[i][1]);
+    ctx.lineTo(waterOuter[j][0], waterOuter[j][1]);
+    ctx.lineTo(waterInner[j][0], waterInner[j][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const tMid = Math.max(0, Math.min(1, 0.44 - glint * 0.8));
+    ctx.fillStyle = mixCol(deepRgb, midRgb, tMid);
+    ctx.beginPath();
+    ctx.moveTo(waterOuter[i][0], waterOuter[i][1]);
+    ctx.lineTo(waterInner[j][0], waterInner[j][1]);
+    ctx.lineTo(waterInner[i][0], waterInner[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Center fan facet
+    const tCen = Math.max(0, Math.min(1, 0.28 + glint * 0.9));
+    ctx.fillStyle = mixCol(deepRgb, midRgb, tCen);
+    ctx.beginPath();
+    ctx.moveTo(centerProj[0], centerProj[1]);
+    ctx.lineTo(waterInner[i][0], waterInner[i][1]);
+    ctx.lineTo(waterInner[j][0], waterInner[j][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 3. Winter skate arcs OR Summer angular lily pads
+  if (isWinter) {
+    if (skatingActive) drawLpSkateArcs();
+  } else if (season !== 'autumn') {
+    const padRng = createRng(`${parcel.seed}::lp-pond-pads`);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + padRng.range(-0.3, 0.3);
+      const distF = padRng.range(0.32, 0.62);
+      const lx = Math.cos(ang) * pond.rx * distF;
+      const ly = Math.sin(ang) * pond.ry * distF;
+      const cosA = Math.cos(pond.angle || 0);
+      const sinA = Math.sin(pond.angle || 0);
+      const [px, py] = vp.project([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA, waterZ + 0.04]);
+      const r = Math.max(3.6, vp.scale * 0.28);
+      ctx.fillStyle = night ? '#2c6848' : '#58a848';
+      ctx.strokeStyle = night ? 'rgba(18, 42, 30, 0.65)' : 'rgba(32, 68, 28, 0.55)';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      for (let v = 0; v < 6; v++) {
+        const va = (v / 6) * Math.PI * 2 + i * 0.5;
+        const vx = px + Math.cos(va) * r;
+        const vy = py + Math.sin(va) * r * 0.58;
+        if (v === 0) ctx.moveTo(vx, vy);
+        else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      if (i < 2) {
+        ctx.fillStyle = night ? '#d98aa8' : '#ffbfd8';
+        ctx.beginPath();
+        ctx.moveTo(px, py - r * 0.45);
+        ctx.lineTo(px + r * 0.34, py - r * 0.1);
+        ctx.lineTo(px, py + r * 0.16);
+        ctx.lineTo(px - r * 0.34, py - r * 0.1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
   }
   ctx.restore();
 }
@@ -1806,12 +2053,46 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       Math.PI) /
       180;
 
+  const skating = st.state === 'skating';
+
   // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!)
   if (farmerObj.assetId === 'farmer_flora_green') {
-    return drawFloraLowPoly3D(ctx, sx, sy, scale, pal, {
+    const uFlora = (scale * 1.56) / 30.0;
+    if (skating) {
+      // Glinting steel skate blades + fluttering winter scarf behind Flora on the frozen ice!
+      ctx.save();
+      const fl = Math.sin(timeSec * 6.2 + (farmerObj.phase || 0) * 5) * uFlora * 1.8;
+      const facing = st.facing ?? 1;
+      for (let k = 0; k < 3; k++) {
+        const p = ((timeSec * 2.1 + k * 0.33) % 1);
+        ctx.fillStyle = `rgba(240, 250, 255, ${(1 - p) * 0.85})`;
+        ctx.fillRect(
+          sx - facing * (uFlora * (5 + p * 10)),
+          sy - uFlora * (1 + Math.sin(p * Math.PI) * 3.5),
+          uFlora * 1.5,
+          uFlora * 1.5
+        );
+      }
+      ctx.strokeStyle = '#e8f5ff';
+      ctx.lineWidth = Math.max(1.2, uFlora * 1.1);
+      ctx.beginPath();
+      ctx.moveTo(sx - uFlora * 4.2, sy + uFlora * 0.4);
+      ctx.lineTo(sx + uFlora * 4.2, sy + uFlora * 0.4);
+      ctx.stroke();
+      ctx.fillStyle = '#cc433b';
+      ctx.beginPath();
+      ctx.moveTo(sx - facing * uFlora * 2.0, sy - uFlora * 15.5);
+      ctx.lineTo(sx - facing * uFlora * 10.5, sy - uFlora * 13.0 + fl);
+      ctx.lineTo(sx - facing * uFlora * 8.8, sy - uFlora * 10.8 + fl);
+      ctx.lineTo(sx - facing * uFlora * 1.6, sy - uFlora * 13.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    return drawFloraLowPoly3D(ctx, sx, sy - (skating ? uFlora * 1.1 : 0), scale, pal, {
       headingRad,
       lighting,
-      walking: st.state === 'walking',
+      walking: st.state === 'walking' || skating,
       walkCycle: st.walkCycle,
       timeSec,
       opacity: st.opacity,
@@ -1843,8 +2124,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const cheek = [226, 118, 100];
   const brass = [206, 152, 52];
   const flame = [255, 224, 118];
+  const skateSteel = [224, 238, 248];
+  const scarfRed = [206, 66, 58];
+  const scarfCream = [248, 238, 218];
 
-  const walking = st.state === 'walking';
+  const walking = st.state === 'walking' || skating;
   const t = st.walkCycle || timeSec * 5.2;
   const u = (scale * 1.52) / 30.0;
   const night = lighting === 'moonlit';
@@ -1852,13 +2136,18 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
 
-  const bob = walking ? Math.abs(Math.sin(t)) * 1.3 : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
-  const hipTwist = walking ? Math.cos(t) * 0.15 : 0;
-  const shTwist = walking ? -Math.cos(t) * 0.18 : 0;
-  const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * 0.36 : 0;
+  const bob = skating
+    ? Math.sin(t * 2) * 0.55 + 1.15
+    : walking
+    ? Math.abs(Math.sin(t)) * 1.3
+    : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
+  const hipTwist = skating ? Math.cos(t) * 0.22 : walking ? Math.cos(t) * 0.15 : 0;
+  const shTwist = skating ? -Math.cos(t) * 0.24 : walking ? -Math.cos(t) * 0.18 : 0;
+  const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * (skating ? 0.22 : 0.36) : 0;
 
   const faces = [];
-  const root = matMul(matT(0, bob, 0), matRY(-headingRad));
+  const skateRoll = skating ? (st.skateLean ?? 0) * 1.1 : 0;
+  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRX(skateRoll)));
   const pelvis = matMul(root, matMul(matT(0, 9.5, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
@@ -1869,8 +2158,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   for (const side of [-1, 1]) {
     pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
   }
-  // Signature neckerchief around collar (e.g. Poppy Lane)
-  if (spec.neckerchief) {
+  // Cozy fluttering 3D winter scarf when ice skating!
+  if (skating) {
+    const fl = Math.sin(timeSec * 6.4 + (farmerObj.phase || 0) * 6) * 0.24;
+    pushBox(faces, matMul(torso, matT(0.1, 5.65, 0)), 5.4, 1.4, 6.4, scarfRed, { depthBias: 1.1 });
+    const tailM = matMul(torso, matMul(matT(-3.6, 5.1, -0.6), matRZ(0.32 + fl)));
+    pushBox(faces, matMul(tailM, matT(-2.4, -0.2, 0)), 5.4, 1.05, 1.9, scarfRed);
+    pushBox(faces, matMul(tailM, matT(-4.8, -0.2, 0)), 1.2, 1.08, 1.95, scarfCream);
+  } else if (spec.neckerchief) {
+    // Signature neckerchief around collar (e.g. Poppy Lane)
     const nk = hexToRgb(spec.neckerchief);
     pushBox(faces, matMul(torso, matT(0.4, 5.55, 0)), 4.4, 1.05, 5.0, nk, { depthBias: 0.9 });
     pushBox(faces, matMul(torso, matT(2.85, 4.4, 0)), 0.85, 1.8, 2.3, nk, { botZ: 0.35, depthBias: 1.1 });
@@ -1891,13 +2187,21 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   // Sculpted character-specific Low-Poly 3D hair (with full side hair, curls, braids, bun, locs, streaks!) & hat!
   buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc);
 
-  // Arms (+ glowing Dusk Lantern when forced or Moonlit, OR cute harvest basket in Workbench/Day!)
+  // Arms (+ glowing Dusk Lantern when forced or Moonlit, OR cute harvest basket in Workbench/Day, OR graceful skating balance!)
   let flameCam = null;
   for (const side of [-1, 1]) {
     const holdsLantern = carriesLantern && side === 1;
     const holdsBasket = !carriesLantern && opts.showProp && side === 1;
-    const swing = holdsLantern || holdsBasket ? 0.42 : walking ? -side * Math.cos(t) * 0.46 : 0;
-    const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matRZ(swing)));
+    const swing =
+      holdsLantern || holdsBasket
+        ? 0.42
+        : skating
+        ? -side * Math.cos(t) * 0.58 + 0.14
+        : walking
+        ? -side * Math.cos(t) * 0.46
+        : 0;
+    const armRoll = skating && !holdsLantern ? side * 0.32 : 0;
+    const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matMul(matRX(armRoll), matRZ(swing))));
     pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 3.0, 3.7, 3.0, shirt);
     pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
     if (holdsLantern) {
@@ -1915,21 +2219,45 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     }
   }
 
-  // Legs + boots
+  // Legs + boots (+ glinting 3D steel ice-skate blades when skating!)
   for (let li = 0; li < 2; li++) {
     const side = li ? 1 : -1;
     const ph = t + li * Math.PI;
-    const hipSwing = walking ? Math.sin(ph) * 0.44 : 0;
-    const kneeBend = walking ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06 : -0.04;
+    const hipSwing = skating ? Math.sin(ph) * 0.52 : walking ? Math.sin(ph) * 0.44 : 0;
+    const kneeBend = skating
+      ? -Math.max(0, -Math.sin(ph)) * 0.52 - 0.12
+      : walking
+      ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06
+      : -0.04;
     const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.0), matRZ(hipSwing)));
     pushBox(faces, matMul(hipM, matT(0, -2.1, 0)), 3.3, 4.3, 3.3, pants);
     const kneeM = matMul(hipM, matMul(matT(0, -4.1, 0), matRZ(kneeBend)));
     pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 2.9, 3.9, 2.9, pants);
     pushBox(faces, matMul(kneeM, matT(0.5, -4.5, 0)), 4.4, 2.2, 2.9, boot);
+    if (skating) {
+      // Crisp silver-steel ice skate runner & stanchions beneath the boot!
+      pushBox(faces, matMul(kneeM, matT(0.8, -6.15, 0)), 5.8, 0.65, 0.72, skateSteel);
+      pushBox(faces, matMul(kneeM, matT(-0.6, -5.65, 0)), 0.7, 0.7, 0.65, skateSteel);
+      pushBox(faces, matMul(kneeM, matT(1.8, -5.65, 0)), 0.7, 0.7, 0.65, skateSteel);
+    }
   }
 
   ctx.save();
   if (st.opacity < 0.999) ctx.globalAlpha *= st.opacity;
+  if (skating) {
+    // Crisp white diamond ice-spray flecks trailing off the skating blade!
+    const facing = st.facing ?? 1;
+    for (let k = 0; k < 3; k++) {
+      const p = ((timeSec * 2.2 + k * 0.33) % 1);
+      ctx.fillStyle = `rgba(242, 251, 255, ${(1 - p) * 0.85})`;
+      ctx.fillRect(
+        sx - facing * (u * (4.5 + p * 9.5)),
+        sy - u * (0.8 + Math.sin(p * Math.PI) * 3.2),
+        u * 1.4,
+        u * 1.4
+      );
+    }
+  }
   ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
   ctx.beginPath();
   ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);

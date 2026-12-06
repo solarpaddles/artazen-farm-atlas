@@ -39,8 +39,8 @@ import {
   drawPig,
   drawRabbit,
   drawSheep,
-} from '../render/fauna.js?v=40';
-import { drawFarmer } from '../render/farmers.js?v=44';
+} from '../render/fauna.js?v=42';
+import { drawFarmer } from '../render/farmers.js?v=46';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';
@@ -51,7 +51,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=11';
+} from '../render/lowPolyWorld.js?v=12';
 import {
   drawAppleTree,
   drawMossyRock,

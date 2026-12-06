@@ -10,7 +10,7 @@
 
 import { lerp } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { isPointInWater } from '../generator/validate.js';
+import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
 
 function mixHex(a, b, t) {
   const pa = parseInt(a.slice(1), 16);
@@ -3109,6 +3109,9 @@ function buildLivestockLoop(aObj, parcel, idx) {
   const isClear = (x, y) => {
     if (Math.abs(x) > halfW || Math.abs(y) > halfH) return false;
     if (parcel.creek && isPointInWater(parcel.creek, [x, y], 1.05 + prof.pad)) return false;
+    if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [x, y], 0.85 + prof.pad)) {
+      return false;
+    }
     for (const [bx, by, br] of entry.blockers) {
       if (Math.hypot(x - bx, y - by) < br + prof.pad) return false;
     }

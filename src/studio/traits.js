@@ -145,7 +145,11 @@ export function extractParcelTraits(
   const landmarkText = landmarkNames.length ? landmarkNames.join(' · ') : 'Open meadow';
 
   const watershedBase = ARCHETYPE_LABELS[parcel.archetype] || parcel.archetype;
-  const watershedLabel = parcel.mirrored ? `${watershedBase} (East)` : watershedBase;
+  const watershedWithBank = parcel.mirrored ? `${watershedBase} (East)` : watershedBase;
+  const watershedLabel =
+    parcel.pond?.kind === 'meadow-pond'
+      ? `${watershedWithBank} + Meadow Pond`
+      : watershedWithBank;
 
   const woodlandLabel = `${counts.oaks} oaks · ${counts.pines} pines`;
 

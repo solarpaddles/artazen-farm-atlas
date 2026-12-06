@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
-import { validateParcel, isPointInWater } from '../src/generator/validate.js';
+import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
 import { evaluateDuckState, evaluatePetState } from '../src/render/fauna.js';
-import { evaluateFarmerState, evaluateParcelFarmers } from '../src/render/farmers.js';
+import { evaluateFarmerState, evaluateParcelFarmers, isIceSkatingActive } from '../src/render/farmers.js';
 import { pointInConvexPoly } from '../src/core/geometry.js';
 import {
   ASSETS,
@@ -510,6 +510,51 @@ function runChecks() {
   assert.equal(liveLights.size, 3, `Live Gallery instant must naturally span Day, Golden Hour & Moonlit skies (saw ${[...liveLights].join(', ')})`);
   console.log(
     `✓ Check 11: World-Spread Live "Today" (${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} simultaneous seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
+  );
+
+  // Check 12: Natural Meadow Ponds & Winter Ice Skating Farmers
+  let showcasePonds = 0;
+  let batchPonds = 0;
+  let skaterFrames = 0;
+  for (const parcel of fixtures) {
+    if (parcel.pond) {
+      showcasePonds++;
+      assert.equal(isIceSkatingActive(parcel, 'summer', null, true), false, 'Skating must never run in Summer');
+      assert.equal(isIceSkatingActive(parcel, 'winter', null, true), true, 'Forced Winter skating must activate on pond parcels');
+      for (let t = 0; t < 20; t += 1.25) {
+        const states = evaluateParcelFarmers(parcel, t, { skatingActive: true });
+        const skaters = states.filter((s) => s.state === 'skating');
+        assert.ok(skaters.length >= 1 && skaters.length <= 2, `${parcel.seed} should have 1–2 winter skaters (got ${skaters.length})`);
+        for (const sk of skaters) {
+          assert.ok(
+            isPointInPond(parcel.pond, [sk.pos[0], sk.pos[1]], 0.05),
+            `${parcel.seed} skater left frozen pond bounds at t=${t}`
+          );
+          skaterFrames++;
+        }
+      }
+      // Verify wandering pets stay cleanly outside standalone meadow ponds
+      if (parcel.pond.kind === 'meadow-pond') {
+        for (const pet of parcel.fauna?.pets || []) {
+          for (let t = 0; t < 60; t += 1.5) {
+            const pst = evaluatePetState(pet, t);
+            assert.ok(
+              !isPointInPond(parcel.pond, [pst.pos[0], pst.pos[1]], 0.0),
+              `${parcel.seed} pet ${pet.id} stepped into standalone meadow pond at t=${t}`
+            );
+          }
+        }
+      }
+    }
+  }
+  for (const seed of batchSeeds) {
+    const p = generateParcel(seed);
+    if (p.pond) batchPonds++;
+  }
+  assert.ok(showcasePonds >= 5, `At least 5 showcase farms should feature natural ponds (saw ${showcasePonds})`);
+  assert.ok(batchPonds >= 40, `At least 40/120 random farms should naturally form ponds (saw ${batchPonds})`);
+  console.log(
+    `✓ Check 12: Natural Ponds & Winter Ice Skating (${showcasePonds}/11 showcases & ${batchPonds}/120 random farms with ponds, ${skaterFrames} in-bounds skater frames, 0 pet pond hits)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

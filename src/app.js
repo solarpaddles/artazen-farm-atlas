@@ -13,12 +13,12 @@ import {
   sanitizeWeatherForSeason,
 } from './core/almanac.js?v=26';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=34';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=73';
-import { evaluateParcelFarmers } from './render/farmers.js?v=43';
-import { renderOverheadPlan } from './render/planRenderer.js';
+import { generateParcel } from './generator/parcel.js?v=36';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=76';
+import { evaluateParcelFarmers, isIceSkatingActive } from './render/farmers.js?v=46';
+import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
-import { extractParcelTraits } from './studio/traits.js?v=34';
+import { extractParcelTraits } from './studio/traits.js?v=35';
 import {
   buildSolarBarGradient,
   createAlmanacGridController,
@@ -29,20 +29,20 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=2';
+} from './studio/gallery.js?v=5';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=67';
+} from './studio/workbench.js?v=70';
 import {
   exportClean4K,
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=43';
+} from './studio/exporter.js?v=46';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
@@ -68,6 +68,7 @@ const elBtnViewPlan = document.getElementById('btn-view-plan');
 const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
 const elBtnTraits = document.getElementById('btn-traits');
 const elBtnTraitsPill = document.getElementById('btn-traits-pill');
+const elBtnTestSkate = document.getElementById('btn-test-skate');
 const elBtnExportMenu = document.getElementById('btn-export-menu');
 const elExportMenu = document.getElementById('export-menu');
 const elBtnExportClean = document.getElementById('btn-export-clean');
@@ -158,6 +159,7 @@ let viewMode = hasExplicitHashView
 let showTraits = hashParams.get('traits') === '1';
 let pixelArt = hashParams.get('pixel') === '1';
 let lowPoly3D = hashParams.get('lowpoly') === '1';
+let forceSkating = false;
 function readFloraTrialFromHash() {
   const p = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('trial');
   return p === 'flora' || p === 'flora-code' || p === 'flora-stack' || p === 'flora-lowpoly' ? p : null;
@@ -542,6 +544,11 @@ function updateUI() {
   updateAlmanacReadout();
 
   if (elBtnViewGallery) elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
+  if (elBtnTestSkate) {
+    const skateOn = !!(currentParcel && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating));
+    elBtnTestSkate.classList.toggle('is-active', forceSkating && skateOn);
+    elBtnTestSkate.setAttribute('aria-pressed', String(forceSkating && skateOn));
+  }
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
   elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
@@ -644,10 +651,13 @@ function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
 
 function getHeroFarmerTarget(timeSec) {
   if (!currentParcel || !currentParcel.farmers?.length) return null;
-  const states = evaluateParcelFarmers(currentParcel, timeSec);
-  // Lock cleanly onto one hero farmer (preferring Meadow Gardener) so camera NEVER whips across the map when she visits the cottage!
+  const skatingActive = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const states = evaluateParcelFarmers(currentParcel, timeSec, { skatingActive });
+  // Lock cleanly onto one hero farmer (preferring skater if skating, else Meadow Gardener) so camera NEVER whips across the map!
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
-    let idx = currentParcel.farmers.findIndex((f) => f.entersHouse);
+    let idx = skatingActive
+      ? states.findIndex((s) => s.state === 'skating')
+      : currentParcel.farmers.findIndex((f) => f.entersHouse);
     if (idx < 0) idx = 0;
     camState.followIdx = idx;
   }
@@ -740,9 +750,12 @@ function updateDatePill() {
       ? 'Golden Hour'
       : 'Clear';
 
+  const skatingNow = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
   const sealGlyph =
     almanacState.driven && activeEvent
       ? '✦'
+      : skatingNow
+      ? '⛸'
       : lighting === 'moonlit'
       ? '☾'
       : weather === 'snow'
@@ -759,6 +772,8 @@ function updateDatePill() {
   if (elDatePillKicker) {
     if (almanacState.driven && activeEvent) {
       elDatePillKicker.textContent = `★ ${activeEvent.shortName} · ${tempF}°F`;
+    } else if (skatingNow) {
+      elDatePillKicker.textContent = `${isToday ? 'Today · ' : ''}Ice Skating · ${tempF}°F`;
     } else if (isToday) {
       elDatePillKicker.textContent = `Today · ${seasonWord} · ${tempF}°F`;
     } else {
@@ -959,6 +974,7 @@ function setLighting(mode) {
 function setSeason(nextSeason) {
   if (!['spring', 'summer', 'autumn', 'winter'].includes(nextSeason)) return;
   season = nextSeason;
+  if (season !== 'winter') forceSkating = false;
   weather = sanitizeWeatherForSeason(season, weather);
   almanacState.driven = false;
   almanacState.liveNow = false;
@@ -1128,6 +1144,7 @@ function drawIllustratedFrame() {
     pixelArt,
     lowPoly3D,
     floraTrial,
+    forceSkating,
   });
 }
 
@@ -1258,6 +1275,72 @@ elBtnViewIllustrated.addEventListener('click', () => { closeExportMenu(); setVie
 elBtnViewSplit.addEventListener('click', () => { closeExportMenu(); setViewMode('split'); });
 elBtnViewPlan.addEventListener('click', () => { closeExportMenu(); setViewMode('plan'); });
 elBtnViewWorkbench.addEventListener('click', () => { closeExportMenu(); setViewMode('workbench'); });
+
+function focusCameraOnWorldPoint(pt, targetZoom = 2.05) {
+  if (!currentParcel || !pt) return;
+  const cssW = canvasIllustrated.clientWidth || 1200;
+  const cssH = canvasIllustrated.clientHeight || 675;
+  const baseVp = createIllustratedViewport(currentParcel.bounds, cssW, cssH, 1, 0, 0);
+  const [u, v] = worldToCameraSpace([pt[0], pt[1], 0]);
+  const c = clampCameraPan(targetZoom, u - baseVp.centerU, v - baseVp.centerV);
+  camState.followFarmer = false;
+  camState.targetZoom = targetZoom;
+  camState.targetPanU = c.panU;
+  camState.targetPanV = c.panV;
+  updateCamUI();
+}
+
+function previewIceSkating(toggle = true) {
+  if (toggle && forceSkating && season === 'winter' && currentParcel?.pond) {
+    forceSkating = false;
+    resetCamera(false);
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Ice skating preview off');
+    return;
+  }
+  const needsPondParcel = viewMode === 'gallery' || !currentParcel?.pond;
+  if (needsPondParcel) {
+    viewMode = 'illustrated';
+    loadSeed('WILLOW-07', { snapToFarmNow: false });
+  } else if (viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  // Pick a crisp clear winter afternoon day on this farm's Almanac so skaters shine!
+  if (currentAlmanac?.days) {
+    const winDays = currentAlmanac.days.filter((d) => d.season === 'winter');
+    const clearWin = winDays.find((d) => d.weather === 'clear') || winDays[Math.floor(winDays.length * 0.45)];
+    const dayNum = clearWin ? clearWin.dayOfYear : 15;
+    setAlmanacMoment(dayNum, 13.5, { openDrawer: false, syncUrl: true, isLiveNow: false });
+  } else {
+    season = 'winter';
+    lighting = 'day';
+    weather = 'clear';
+    updateUI();
+    drawIllustratedFrame();
+  }
+  if (currentParcel?.pond?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.pond.center, 2.05));
+  }
+  const skaters = currentParcel?.farmers || [];
+  const who =
+    skaters.length >= 2
+      ? `${skaters[0].shortName || skaters[0].name} & ${skaters[skaters.length - 1].shortName || skaters[skaters.length - 1].name} are`
+      : skaters.length === 1
+      ? `${skaters[0].shortName || skaters[0].name} is`
+      : 'Farmers are';
+  showToast(`⛸ ${who} ice skating on ${currentParcel.title}'s frozen pond!`);
+}
+
+if (elBtnTestSkate) {
+  elBtnTestSkate.addEventListener('click', () => {
+    closeExportMenu();
+    previewIceSkating(true);
+  });
+}
 
 elBtnTraits.addEventListener('click', () => {
   closeExportMenu();
@@ -1677,6 +1760,7 @@ window.__ATLAS__ = {
   setViewMode,
   setShowTraits,
   selectWorkbenchAsset,
+  previewIceSkating,
   exportClean4K: () => exportClean4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
   exportCollectorPrint4K: () => exportCollectorPrint4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
 };

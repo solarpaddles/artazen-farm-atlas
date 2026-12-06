@@ -2,7 +2,7 @@ import { cameraDepth, createIllustratedViewport } from '../core/camera.js';
 import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=22';
-import { renderCreekWater } from './water.js?v=35';
+import { renderCreekWater, renderMeadowPond } from './water.js?v=37';
 import { renderAtmosphere } from './atmosphere.js?v=26';
 import {
   collectEventDrawables,
@@ -58,8 +58,8 @@ import {
   evaluateLivestockState,
   evaluatePetState,
   renderWaterFauna,
-} from './fauna.js?v=40';
-import { drawFarmer, evaluateParcelFarmers } from './farmers.js?v=44';
+} from './fauna.js?v=42';
+import { drawFarmer, evaluateParcelFarmers, isIceSkatingActive } from './farmers.js?v=46';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -68,12 +68,13 @@ import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
   drawLowPolyRiver,
+  drawLowPolyPond,
   drawLowPolyBedCrops,
   drawLowPolyTree,
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=11';
+} from './lowPolyWorld.js?v=12';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -163,17 +164,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     pixelArt = false,
     lowPoly3D = false,
     floraTrial = false,
+    forceSkating = false,
     width: overrideW,
     height: overrideH,
     dpr: overrideDpr,
   } = options;
   const night = lighting === 'moonlit';
+  const skatingActive = isIceSkatingActive(parcel, season, phenology, forceSkating);
   const pal = getSeasonalPalette(lighting, season, phenology);
   const phenoKey = `${phenology ? (phenology.blossomActive ? 1 : 0) : 'm'}${
     phenology && phenology.snowOnRoofs ? 1 : 0
   }${phenology && phenology.seasonProgress !== undefined ? `p${Math.round(phenology.seasonProgress * 8)}` : ''}${
     activeEvent ? `:${activeEvent.id}` : ''
-  }`;
+  }${skatingActive ? ':sk' : ''}`;
 
   const displayCtx = canvas.getContext('2d');
   const dpr = overrideDpr ?? (window.devicePixelRatio || 1);
@@ -298,14 +301,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
   if (pixelArt) ctx.imageSmoothingEnabled = true;
 
-  // 1b & 2. Low-Poly 3D rolling meadow + grass tufts + faceted paths + chiseled river (OR Classic smooth creek!)
+  // 1b & 2. Low-Poly 3D rolling meadow + grass tufts + faceted paths + chiseled river & pond (OR Classic smooth creek & pond!)
+  const frozenBasin = parcel.pond?.kind === 'creek-basin' && (season === 'winter' || !!pal.snowy);
   if (lowPoly3D) {
     drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, renderTimeSec);
     drawLowPolyPaths(ctx, parcel, vp, pal, lighting);
     drawLowPolyRiver(ctx, parcel, vp, pal, renderTimeSec, lighting);
+    drawLowPolyPond(ctx, parcel, vp, pal, renderTimeSec, lighting, { season, skatingActive });
   } else {
     renderCreekWater(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, activeEvent });
-    renderWaterFauna(ctx, parcel, vp, pal, renderTimeSec, night);
+    renderMeadowPond(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, skatingActive });
+    if (!frozenBasin) {
+      renderWaterFauna(ctx, parcel, vp, pal, renderTimeSec, night);
+    }
   }
 
   // Generous viewport cull bounds so zoomed-in frames never rasterize hundreds of huge off-screen
@@ -432,7 +440,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   }
   let farmerIndoors = false;
-  const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec);
+  const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, { skatingActive });
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
     if (!st) return;
@@ -546,6 +554,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         backView: st.backView,
         profileAmt: st.profileAmt ?? 0.5,
         strideAmp: st.strideAmp ?? 1,
+        skateLean: st.skateLean ?? 0,
         variant: f.variant,
         tool: f.tool,
         crateKind: f.crateKind,

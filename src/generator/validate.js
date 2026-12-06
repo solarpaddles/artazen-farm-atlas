@@ -63,6 +63,24 @@ export function isPointInWater(creek, pt, buffer = 0) {
   return pt[0] >= row.leftX - buffer && pt[0] <= row.rightX + buffer;
 }
 
+/**
+ * Checks whether a world 2D point lies inside (or within `buffer` meters of) a parcel's pond.
+ * Uses the pond's rotated local ellipse bounds (slightly padded by its organic contour wobble).
+ */
+export function isPointInPond(pond, pt, buffer = 0) {
+  if (!pond || !pond.center) return false;
+  const dx = pt[0] - pond.center[0];
+  const dy = pt[1] - pond.center[1];
+  const ang = -(pond.angle || 0);
+  const c = Math.cos(ang);
+  const s = Math.sin(ang);
+  const lx = dx * c - dy * s;
+  const ly = dx * s + dy * c;
+  const rx = (pond.rx || 3.8) * 1.12 + buffer;
+  const ry = (pond.ry || 3.0) * 1.12 + buffer;
+  return (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1.0;
+}
+
 export function isPolyDry(creek, poly, buffer = 0.25) {
   let cx = 0;
   let cy = 0;
@@ -164,6 +182,18 @@ export function validateParcel(parcel) {
     for (let j = i + 1; j < solidFootprints.length; j++) {
       if (convexPolysOverlap(solidFootprints[i].poly, solidFootprints[j].poly)) {
         issues.push(`Collision between ${solidFootprints[i].id} and ${solidFootprints[j].id}`);
+      }
+    }
+  }
+
+  // 2b. Standalone meadow pond must remain clear of buildings, farms, and creek
+  if (parcel.pond && parcel.pond.kind === 'meadow-pond') {
+    for (const sf of solidFootprints) {
+      for (const corner of sf.poly) {
+        if (isPointInPond(parcel.pond, corner, 0.1)) {
+          issues.push(`Meadow pond overlaps ${sf.id}`);
+          break;
+        }
       }
     }
   }

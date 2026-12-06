@@ -86,6 +86,22 @@ export function renderOverheadPlan(canvas, parcel, options = {}) {
   ctx.stroke();
   ctx.restore();
 
+  // Standalone meadow pond polygon on blueprint
+  if (parcel.pond && parcel.pond.kind === 'meadow-pond' && parcel.pond.outline?.length >= 3) {
+    ctx.beginPath();
+    parcel.pond.outline.forEach((pt, i) => {
+      const [sx, sy] = vp.project(pt);
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    });
+    ctx.closePath();
+    ctx.fillStyle = '#92d8e4';
+    ctx.fill();
+    ctx.strokeStyle = '#2d7a8a';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
   // Farm areas (orchard + honey)
   for (const area of farmAreas) {
     ctx.beginPath();

@@ -9,8 +9,8 @@ import {
   getFarmNowMoment,
 } from '../core/almanac.js?v=26';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=34';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=73';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=36';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=76';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 

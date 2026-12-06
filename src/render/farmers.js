@@ -205,14 +205,114 @@ export function evaluateFarmerState(farmer, timeSec = 0) {
 const farmerSimCache = new WeakMap();
 
 /**
+ * Deterministic check for whether farmers lace up ice skates on a farm's frozen winter pond.
+ * Occurs naturally on ~58% of crisp winter days (or anytime `forceSkating` preview is ON!).
+ */
+export function isIceSkatingActive(parcel, season, phenology = null, forceSkating = false) {
+  if (!parcel || !parcel.pond || season !== 'winter') return false;
+  if (forceSkating) return true;
+  const day = phenology?.dayOfYear ?? 15;
+  const key = `${parcel.seed}:${day}:ice-skate`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 100) < 58;
+}
+
+/**
+ * Computes a graceful gliding figure-8 / sweeping oval ice-skating trajectory safely inside
+ * a frozen pond's ice sheet, complete with smooth curve banking (`skateLean`) & long skate strides!
+ */
+function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
+  const [cx, cy] = pond.center;
+  const rx = (pond.rx || 3.8) * (skaterSlot === 0 ? 0.62 : 0.54);
+  const ry = (pond.ry || 3.0) * (skaterSlot === 0 ? 0.62 : 0.54);
+  const cosA = Math.cos(pond.angle || 0);
+  const sinA = Math.sin(pond.angle || 0);
+
+  const omega = skaterSlot === 0 ? 0.56 : 0.52;
+  const phase = skaterSlot === 0 ? (farmer.phase || 0) * 2.0 : Math.PI + (farmer.phase || 0) * 2.0;
+  const th = timeSec * omega + phase;
+  const dt = 0.04;
+
+  const sampleLocal = (ang) => {
+    // Graceful lemniscate figure-8 for skater 0; wide sweeping oval for partner skater 1
+    if (skaterSlot === 0) {
+      return [Math.sin(ang) * rx, Math.sin(ang) * Math.cos(ang) * ry * 1.46];
+    }
+    return [Math.cos(ang) * rx * 0.92, Math.sin(ang) * ry * 0.88];
+  };
+
+  const [lx0, ly0] = sampleLocal(th);
+  const [lx1, ly1] = sampleLocal(th + dt);
+  const [lx2, ly2] = sampleLocal(th + dt * 2);
+
+  const toWorld = (lx, ly) => [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
+  const [wx, wy] = toWorld(lx0, ly0);
+  const [nx, ny] = toWorld(lx1, ly1);
+  const [nx2, ny2] = toWorld(lx2, ly2);
+
+  const vx = (nx - wx) / dt;
+  const vy = (ny - wy) / dt;
+  const speed = Math.hypot(vx, vy) || 1;
+  const ux = vx / speed;
+  const uy = vy / speed;
+
+  // Compute screen-space velocity & banking curvature in Artazen's 40°/30° ortho view
+  const screenDx = 0.866 * ux - 0.5 * uy;
+  const screenToward = 0.5 * ux + 0.866 * uy;
+  const facing = screenDx >= 0 ? 1 : -1;
+  const backView = screenToward < -0.52;
+  const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58));
+
+  const vx2 = (nx2 - nx) / dt;
+  const vy2 = (ny2 - ny) / dt;
+  const cross = (vx * vy2 - vy * vx2) / (speed * speed + 0.5);
+  const skateLean = Math.max(-0.14, Math.min(0.14, cross * 0.16 * facing));
+  const screenHeading = Math.atan2(screenToward, screenDx);
+  const iceZ = pond.kind === 'meadow-pond' ? -0.30 : -0.34;
+
+  return {
+    pos: [wx, wy, iceZ],
+    facing,
+    backView,
+    profileAmt,
+    screenHeading,
+    headingRad: Math.atan2(uy, ux),
+    isBridge: false,
+    walkCycle: timeSec * 3.1 + skaterSlot * 1.8, // Unhurried long gliding skating strokes!
+    strideAmp: 0.72,
+    speed,
+    state: 'skating',
+    isSkating: true,
+    skateLean,
+    visible: true,
+    opacity: 1,
+    dwellProgress: 0,
+  };
+}
+
+/**
  * Evaluates all farmers on a parcel together with polite passing & single-file
  * arched-bridge etiquette: if one farmer is crossing the bridge or approaching
  * head-on on a narrow lane, the yielding farmer pauses calmly, turns to greet
  * them, and resumes strolling once the way is clear!
+ * When `options.skatingActive` is true on a frozen pond, 1–2 farmers lace up skates!
  */
-export function evaluateParcelFarmers(parcel, timeSec = 0) {
+export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const farmers = parcel.farmers || [];
   if (farmers.length === 0) return [];
+
+  const skatingActive = Boolean(options.skatingActive && parcel.pond);
+  const skaterMap = new Map();
+  if (skatingActive) {
+    skaterMap.set(0, 0);
+    if (farmers.length >= 2) {
+      skaterMap.set(farmers.length - 1, 1);
+    }
+  }
 
   let sim = farmerSimCache.get(parcel);
   // Reset cleanly on first frame, rewind, or one-shot static export jump
@@ -236,10 +336,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0) {
   const greetTarget = farmers.map(() => null);
 
   for (let i = 0; i < farmers.length; i++) {
-    if (!cur[i].visible || cur[i].state !== 'walking') continue;
+    if (skaterMap.has(i) || !cur[i].visible || cur[i].state !== 'walking') continue;
 
     for (let j = 0; j < farmers.length; j++) {
-      if (i === j || !cur[j].visible) continue;
+      if (i === j || skaterMap.has(j) || !cur[j].visible) continue;
 
       const dNow = Math.hypot(cur[i].pos[0] - cur[j].pos[0], cur[i].pos[1] - cur[j].pos[1]);
       const dAhead = Math.hypot(ahead[i].pos[0] - cur[j].pos[0], ahead[i].pos[1] - cur[j].pos[1]);
@@ -274,6 +374,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0) {
   }
 
   return farmers.map((f, i) => {
+    if (skaterMap.has(i)) {
+      return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
+    }
     const st = evaluateFarmerState(f, sim.localTimes[i]);
     if (nextYielding[i]) {
       // Face politely toward the passing farmer!
@@ -4211,6 +4314,97 @@ function drawArtazenFarmer(ctx, sx, sy, scale, palette, spec, opts) {
  */
 export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   if ((opts.opacity ?? 1) <= 0.01) return;
+
+  const isSkating = opts.state === 'skating';
+  if (isSkating) {
+    const facing = opts.facing ?? 1;
+    const skateLean = opts.skateLean ?? 0;
+    const timeSec = opts.timeSec ?? 0;
+    const u = scale * 0.056;
+
+    // 1. Crisp white ice-spray flecks kicking off behind the back skating blade!
+    ctx.save();
+    for (let k = 0; k < 4; k++) {
+      const p = ((timeSec * 2.2 + k * 0.25) % 1);
+      const spX = sx - facing * (u * (4.2 + p * 8.5));
+      const spY = sy - u * (0.4 + Math.sin(p * Math.PI) * 3.2) + (k - 1.5) * u * 0.6;
+      ctx.fillStyle = `rgba(242, 251, 255, ${(1 - p) * 0.82})`;
+      ctx.beginPath();
+      ctx.arc(spX, spY, (1.1 + (1 - p) * 1.1) * (u / 1.05), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. Glinting curved steel ice-skate blades under boots!
+    ctx.translate(sx, sy);
+    ctx.rotate(skateLean);
+    const bladeGrad = ctx.createLinearGradient(-u * 5, 0, u * 5, 0);
+    bladeGrad.addColorStop(0, '#c8dce8');
+    bladeGrad.addColorStop(0.5, '#ffffff');
+    bladeGrad.addColorStop(1, '#9ab8cc');
+    ctx.strokeStyle = '#3a5060';
+    ctx.lineWidth = Math.max(1.2, u * 0.95);
+    ctx.lineCap = 'round';
+    for (const bx of [-u * 2.2, u * 2.1]) {
+      ctx.beginPath();
+      ctx.moveTo(bx - facing * u * 2.4, u * 0.45);
+      ctx.lineTo(bx + facing * u * 2.9, u * 0.45);
+      ctx.quadraticCurveTo(bx + facing * u * 3.8, u * 0.1, bx + facing * u * 3.6, -u * 0.45);
+      ctx.stroke();
+      ctx.strokeStyle = bladeGrad;
+      ctx.lineWidth = Math.max(0.8, u * 0.55);
+      ctx.stroke();
+      ctx.strokeStyle = '#3a5060';
+      ctx.lineWidth = Math.max(1.2, u * 0.95);
+    }
+
+    // 3. Draw the farmer with smooth gliding stride (lifted slightly onto blades)
+    const innerOpts = { ...opts, state: 'walking', strideAmp: 0.72 };
+    const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
+    if (artazenSpec) {
+      drawArtazenFarmer(ctx, 0, -u * 0.9, scale, palette, artazenSpec, innerOpts);
+    } else if (opts.assetId === 'farmer_gardener') {
+      drawGardenerGirl(ctx, 0, -u * 0.9, scale, palette, innerOpts);
+    } else if (opts.assetId === 'farmer_hand') {
+      drawFarmHand(ctx, 0, -u * 0.9, scale, palette, innerOpts);
+    } else if (opts.assetId === 'farmer_shepherd') {
+      drawMeadowShepherd(ctx, 0, -u * 0.9, scale, palette, innerOpts);
+    }
+
+    // 4. Cozy fluttering winter scarf streaming behind the skater's collar!
+    const flutter = Math.sin(timeSec * 6.5 + (opts.phase || 0) * 5) * u * 1.2;
+    ctx.fillStyle = '#cc433b';
+    ctx.strokeStyle = palette.ink;
+    ctx.lineWidth = Math.max(0.7, u * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(-facing * u * 1.2, -u * 10.5);
+    ctx.quadraticCurveTo(
+      -facing * u * 5.2,
+      -u * 11.1 + flutter * 0.5,
+      -facing * u * 7.8,
+      -u * 8.9 + flutter
+    );
+    ctx.lineTo(-facing * u * 6.4, -u * 7.5 + flutter);
+    ctx.quadraticCurveTo(
+      -facing * u * 4.0,
+      -u * 9.3 + flutter * 0.5,
+      -facing * u * 1.0,
+      -u * 9.2
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Cream knit stripe on scarf tip
+    ctx.strokeStyle = '#f8eedc';
+    ctx.lineWidth = Math.max(0.85, u * 0.6);
+    ctx.beginPath();
+    ctx.moveTo(-facing * u * 6.5, -u * 8.9 + flutter * 0.85);
+    ctx.lineTo(-facing * u * 5.7, -u * 7.9 + flutter * 0.85);
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
     drawArtazenFarmer(ctx, sx, sy, scale, palette, artazenSpec, opts);

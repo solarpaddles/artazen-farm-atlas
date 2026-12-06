@@ -1,7 +1,7 @@
 import { cameraDepth } from '../core/camera.js';
 import { lerp, localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { isPointInWater } from '../generator/validate.js';
+import { isPointInWater } from '../generator/validate.js?v=2';
 import { evaluateDuckState } from './fauna.js';
 
 /**

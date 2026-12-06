@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { dist2, lerp } from '../core/geometry.js';
-import { creekAtX, creekAtY } from '../generator/validate.js';
+import { creekAtX, creekAtY } from '../generator/validate.js?v=2';
 
 /**
  * Dedicated Living Water Renderer.
@@ -667,4 +667,359 @@ export function renderCreekWater(ctx, parcel, vp, pal, timeSec = 0, options = {}
     }
   }
   ctx.restore();
+}
+
+/**
+ * Draws etched silver-white figure-8 & oval skate-blade arcs on a frozen winter pond.
+ */
+function drawFrozenSkateEtchings(ctx, pond, vp, u, night, timeSec = 0) {
+  const [cx, cy] = pond.center;
+  const rx = (pond.rx || 3.8) * 0.62;
+  const ry = (pond.ry || 3.0) * 0.62;
+  const cosA = Math.cos(pond.angle || 0);
+  const sinA = Math.sin(pond.angle || 0);
+  const toScreen = (lx, ly) =>
+    vp.projectGround([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA]);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Primary figure-8 loop carved smoothly by skaters
+  const loops = [
+    { scale: 1.0, phase: 0, alpha: night ? 0.34 : 0.52, width: 1.15 * u },
+    { scale: 0.86, phase: 0.35, alpha: night ? 0.22 : 0.34, width: 0.85 * u },
+  ];
+  for (const lp of loops) {
+    ctx.strokeStyle = night
+      ? `rgba(215, 240, 255, ${lp.alpha})`
+      : `rgba(255, 255, 255, ${lp.alpha})`;
+    ctx.lineWidth = lp.width;
+    ctx.beginPath();
+    const steps = 44;
+    for (let i = 0; i <= steps; i++) {
+      const th = (i / steps) * Math.PI * 2 + lp.phase;
+      const lx = Math.sin(th) * rx * lp.scale;
+      const ly = Math.sin(th) * Math.cos(th) * ry * 1.48 * lp.scale;
+      const [sx, sy] = toScreen(lx, ly);
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+  }
+
+  // Subtle crystalline ice sparkle glints along the frozen rink
+  for (let i = 0; i < 6; i++) {
+    const pulse = Math.sin(timeSec * 2.2 + i * 1.7);
+    if (pulse <= 0.25) continue;
+    const th = (i / 6) * Math.PI * 2 + 0.4;
+    const [gx, gy] = toScreen(Math.cos(th) * rx * 0.65, Math.sin(th) * ry * 0.65);
+    const r = (2.1 + pulse * 1.6) * u;
+    ctx.fillStyle = night ? 'rgba(218, 242, 255, 0.72)' : 'rgba(255, 255, 255, 0.88)';
+    ctx.beginPath();
+    ctx.moveTo(gx, gy - r);
+    ctx.lineTo(gx + r * 0.28, gy - r * 0.28);
+    ctx.lineTo(gx + r, gy);
+    ctx.lineTo(gx + r * 0.28, gy + r * 0.28);
+    ctx.lineTo(gx, gy + r);
+    ctx.lineTo(gx - r * 0.28, gy + r * 0.28);
+    ctx.lineTo(gx - r, gy);
+    ctx.lineTo(gx - r * 0.28, gy - r * 0.28);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * Renders a parcel's natural pond (`meadow-pond`) in all 4 seasons —
+ * including lush summer lily pads & crystalline frozen winter ice with
+ * etched skate marks when farmers skate (for both standalone ponds & `pond-meadow` basins!).
+ */
+export function renderMeadowPond(ctx, parcel, vp, pal, timeSec = 0, options = {}) {
+  const pond = parcel.pond;
+  if (!pond) return;
+
+  const { season = pal.season || 'summer', lighting = 'day', skatingActive = false } = options;
+  const isSpring = season === 'spring';
+  const isAutumn = season === 'autumn';
+  const isWinter = season === 'winter' || !!pal.snowy;
+  const night = lighting === 'moonlit';
+  const u = Math.max(0.65, Math.min(2.6, vp.scale / 19));
+
+  // For `creek-basin` (`pond-meadow` archetype like LILY-44), the creek itself already painted the pool;
+  // in Winter, layer a luminous frozen skating sheet + crystal sheen & etched skate trails over the basin!
+  if (pond.kind === 'creek-basin') {
+    if (!isWinter) return;
+    const [cx, cy] = pond.center;
+    const rx = pond.rx * 0.92;
+    const ry = pond.ry * 0.92;
+    const pts = [];
+    for (let k = 0; k < 24; k++) {
+      const th = (k / 24) * Math.PI * 2;
+      pts.push(vp.projectGround([cx + Math.cos(th) * rx, cy + Math.sin(th) * ry]));
+    }
+    const [scx, scy] = vp.projectGround([cx, cy]);
+    const sr = Math.max(24, vp.scale * Math.max(rx, ry));
+
+    ctx.save();
+    tracePoly(ctx, pts);
+    const iceGrad = ctx.createRadialGradient(scx - sr * 0.16, scy - sr * 0.12, sr * 0.08, scx, scy, sr * 1.15);
+    if (night) {
+      iceGrad.addColorStop(0, 'rgba(138, 192, 232, 0.56)');
+      iceGrad.addColorStop(0.65, 'rgba(98, 152, 202, 0.42)');
+      iceGrad.addColorStop(1, 'rgba(196, 226, 248, 0.22)');
+    } else if (lighting === 'golden') {
+      iceGrad.addColorStop(0, 'rgba(255, 240, 232, 0.62)');
+      iceGrad.addColorStop(0.62, 'rgba(192, 218, 242, 0.52)');
+      iceGrad.addColorStop(1, 'rgba(242, 248, 255, 0.26)');
+    } else {
+      iceGrad.addColorStop(0, 'rgba(224, 246, 255, 0.68)');
+      iceGrad.addColorStop(0.65, 'rgba(168, 216, 244, 0.52)');
+      iceGrad.addColorStop(1, 'rgba(242, 250, 255, 0.25)');
+    }
+    ctx.fillStyle = iceGrad;
+    ctx.fill();
+    ctx.clip();
+
+    // Diagonal glassy ice sheen streaks
+    ctx.strokeStyle = night ? 'rgba(216, 240, 255, 0.22)' : 'rgba(255, 255, 255, 0.46)';
+    ctx.lineWidth = 4.5 * u;
+    for (let s = -2; s <= 2; s++) {
+      ctx.beginPath();
+      ctx.moveTo(scx - sr + s * 14 * u, scy + sr * 0.5);
+      ctx.lineTo(scx + sr * 0.5 + s * 14 * u, scy - sr * 0.65);
+      ctx.stroke();
+    }
+    if (skatingActive) {
+      drawFrozenSkateEtchings(ctx, pond, vp, u, night, timeSec);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Standalone natural Meadow Pond (`kind === 'meadow-pond'`)
+  if (!pond.outline || pond.outline.length < 3) return;
+  const screenPoly = pond.outline.map((p) => vp.projectGround(p));
+  const [scx, scy] = vp.projectGround(pond.center);
+  const screenR = Math.max(20, vp.scale * Math.max(pond.rx, pond.ry));
+
+  // Quick viewport cull
+  const pad = screenR + 60;
+  if (scx < -pad || scx > vp.canvasW + pad || scy < -pad || scy > vp.canvasH + pad) return;
+
+  ctx.save();
+
+  // 1. Grounded bank verge & undercut shore lip
+  tracePoly(ctx, screenPoly);
+  ctx.strokeStyle = isWinter ? (night ? '#6f8ea8' : '#b8cde0') : pal.bankEarth;
+  ctx.lineWidth = Math.max(6.5, vp.scale * 0.52);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  tracePoly(ctx, screenPoly);
+  ctx.strokeStyle = isWinter ? (night ? '#4e6c88' : '#8aaac4') : pal.bankLip;
+  ctx.lineWidth = Math.max(3.6, vp.scale * 0.28);
+  ctx.stroke();
+
+  // 2. Main fill (Frozen glassy winter ice OR luminous turquoise pond water!)
+  tracePoly(ctx, screenPoly);
+  if (isWinter) {
+    const iceGrad = ctx.createRadialGradient(
+      scx - screenR * 0.18,
+      scy - screenR * 0.16,
+      screenR * 0.08,
+      scx,
+      scy,
+      screenR * 1.15
+    );
+    if (night) {
+      iceGrad.addColorStop(0, '#78aacf');
+      iceGrad.addColorStop(0.55, '#598bb4');
+      iceGrad.addColorStop(0.86, '#8ab4d4');
+      iceGrad.addColorStop(1, '#b8d6ea');
+    } else if (lighting === 'golden') {
+      iceGrad.addColorStop(0, '#eef4fa');
+      iceGrad.addColorStop(0.52, '#bcd6eb');
+      iceGrad.addColorStop(0.86, '#dceaf5');
+      iceGrad.addColorStop(1, '#f5efe8');
+    } else {
+      iceGrad.addColorStop(0, '#d8f1ff');
+      iceGrad.addColorStop(0.52, '#a2d2ee');
+      iceGrad.addColorStop(0.85, '#cde8f8');
+      iceGrad.addColorStop(1, '#edf7fd');
+    }
+    ctx.fillStyle = iceGrad;
+  } else {
+    const waterGrad = ctx.createRadialGradient(
+      scx - screenR * 0.14,
+      scy - screenR * 0.12,
+      screenR * 0.1,
+      scx,
+      scy,
+      screenR * 1.1
+    );
+    waterGrad.addColorStop(0, pal.waterDeep);
+    waterGrad.addColorStop(0.58, pal.waterMid);
+    waterGrad.addColorStop(1, pal.waterShallow);
+    ctx.fillStyle = waterGrad;
+  }
+  ctx.fill();
+  ctx.clip();
+
+  if (isWinter) {
+    // Translucent frosted shoreline ice rim
+    tracePoly(ctx, screenPoly);
+    ctx.strokeStyle = night ? 'rgba(205, 232, 250, 0.38)' : 'rgba(255, 255, 255, 0.68)';
+    ctx.lineWidth = Math.max(5.5, vp.scale * 0.45);
+    ctx.stroke();
+
+    // Diagonal crystalline specular reflection bands
+    ctx.strokeStyle = night ? 'rgba(218, 242, 255, 0.22)' : 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = 4.0 * u;
+    for (let s = -2; s <= 2; s++) {
+      ctx.beginPath();
+      ctx.moveTo(scx - screenR + s * 13 * u, scy + screenR * 0.55);
+      ctx.lineTo(scx + screenR * 0.6 + s * 13 * u, scy - screenR * 0.65);
+      ctx.stroke();
+    }
+
+    // Subtle trapped winter bubbles beneath the ice
+    const bubRng = createRng(`${parcel.seed}::pond-ice-bubbles`);
+    ctx.fillStyle = night ? 'rgba(210, 238, 255, 0.24)' : 'rgba(255, 255, 255, 0.44)';
+    for (let b = 0; b < 9; b++) {
+      const bx = scx + bubRng.range(-screenR * 0.52, screenR * 0.52);
+      const by = scy + bubRng.range(-screenR * 0.34, screenR * 0.34);
+      ctx.beginPath();
+      ctx.arc(bx, by, bubRng.range(1.0, 2.2) * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (skatingActive) {
+      drawFrozenSkateEtchings(ctx, pond, vp, u, night, timeSec);
+    }
+  } else {
+    // Open water: sandy shallow verge, gentle breathing ripples, lily pads & sparkles!
+    tracePoly(ctx, screenPoly);
+    ctx.strokeStyle = pal.bankSand;
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = Math.max(5.5, vp.scale * 0.48);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Gentle expanding calm pond rings
+    const ringCount = 3;
+    for (let r = 0; r < ringCount; r++) {
+      const phase = ((timeSec * 0.22 + r / ringCount) % 1);
+      const radX = (0.22 + phase * 0.55) * screenR * 0.72;
+      const radY = radX * 0.52;
+      ctx.strokeStyle = pal.rippleBright;
+      ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.35;
+      ctx.lineWidth = 1.2 * u;
+      ctx.beginPath();
+      ctx.ellipse(scx, scy, radX, radY, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Floating lily pads with soft pink/cream water lilies (Spring/Summer) or autumn leaves!
+    const padRng = createRng(`${parcel.seed}::pond-pads`);
+    const padCount = isAutumn ? 6 : 5;
+    for (let i = 0; i < padCount; i++) {
+      const ang = (i / padCount) * Math.PI * 2 + padRng.range(-0.35, 0.35);
+      const distF = padRng.range(0.32, 0.66);
+      const lx = Math.cos(ang) * pond.rx * distF;
+      const ly = Math.sin(ang) * pond.ry * distF;
+      const cosA = Math.cos(pond.angle || 0);
+      const sinA = Math.sin(pond.angle || 0);
+      const wx = pond.center[0] + lx * cosA - ly * sinA;
+      const wy = pond.center[1] + lx * sinA + ly * cosA;
+      const bob = Math.sin(timeSec * 1.4 + i * 1.9) * 0.9 * u;
+      const [px, py] = vp.projectGround([wx, wy]);
+
+      if (isAutumn) {
+        ctx.fillStyle = i % 2 === 0 ? '#df7230' : '#e8b342';
+        ctx.beginPath();
+        ctx.ellipse(px, py + bob, 3.8 * u, 2.1 * u, ang, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const pr = padRng.range(4.4, 6.2) * u;
+        ctx.fillStyle = night ? '#2e6b4d' : '#4a9858';
+        ctx.beginPath();
+        ctx.ellipse(px, py + bob, pr, pr * 0.58, 0, 0.35, Math.PI * 2 - 0.15);
+        ctx.lineTo(px, py + bob);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = night ? '#1c4732' : '#2e6e3a';
+        ctx.lineWidth = 0.9 * u;
+        ctx.stroke();
+        // Delicate blossom on two lily pads
+        if (i < 2) {
+          ctx.fillStyle = isSpring ? '#ffd6e6' : '#ffbfd6';
+          for (let p = 0; p < 5; p++) {
+            const pa = (p / 5) * Math.PI * 2 + timeSec * 0.08;
+            ctx.beginPath();
+            ctx.ellipse(
+              px + Math.cos(pa) * 2.1 * u,
+              py + bob - 0.8 * u + Math.sin(pa) * 1.1 * u,
+              2.0 * u,
+              1.1 * u,
+              pa,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+          ctx.fillStyle = '#ffd55a';
+          ctx.beginPath();
+          ctx.arc(px, py + bob - 0.8 * u, 1.1 * u, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Twinkling water star sparkles
+    for (let i = 0; i < 4; i++) {
+      const pulse = Math.sin(timeSec * 2.5 + i * 2.3);
+      if (pulse <= 0.2) continue;
+      const ang = i * 1.65 + 0.5;
+      const [gx, gy] = vp.projectGround([
+        pond.center[0] + Math.cos(ang) * pond.rx * 0.45,
+        pond.center[1] + Math.sin(ang) * pond.ry * 0.45,
+      ]);
+      const r = (2.0 + pulse * 1.5) * u;
+      ctx.fillStyle = pal.waterSparkle;
+      ctx.globalAlpha = 0.5 + pulse * 0.45;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - r);
+      ctx.lineTo(gx + r * 0.28, gy - r * 0.28);
+      ctx.lineTo(gx + r, gy);
+      ctx.lineTo(gx + r * 0.28, gy + r * 0.28);
+      ctx.lineTo(gx, gy + r);
+      ctx.lineTo(gx - r * 0.28, gy + r * 0.28);
+      ctx.lineTo(gx - r, gy);
+      ctx.lineTo(gx - r * 0.28, gy - r * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  ctx.restore();
+
+  // 3. Soft bank grass tufts around the pond edge (non-winter)
+  if (!isWinter) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(1.15, 1.3 * u);
+    for (let i = 0; i < screenPoly.length; i += 2) {
+      const [bx, by] = screenPoly[i];
+      ctx.strokeStyle = i % 4 === 0 ? pal.meadowSun : pal.meadowDeep;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + (i % 4 === 0 ? 2.6 : -2.6) * u, by - 3.6 * u);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 }

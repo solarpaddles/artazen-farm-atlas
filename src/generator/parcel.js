@@ -17,7 +17,7 @@ import {
   resolveConnection2D,
 } from '../catalog/assets.js?v=33';
 import { FARM_RECIPES, PRIMARY_FARM_IDS } from '../catalog/recipes.js';
-import { creekAtX, creekAtY, isPointInWater, isPolyDry, validateParcel } from './validate.js';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js?v=2';
 
 export const GENERATOR_VERSION = '1.6.0';
 
@@ -504,6 +504,16 @@ function mirrorParcelAcrossX(parcel) {
     leftBank: parcel.creek.rightBank.map(mirrorPt),
     rightBank: parcel.creek.leftBank.map(mirrorPt),
   };
+
+  // 1b. Natural Pond (standalone meadow pond or creek basin)
+  if (parcel.pond) {
+    parcel.pond = {
+      ...parcel.pond,
+      center: mirrorPt(parcel.pond.center),
+      angle: -(parcel.pond.angle || 0),
+      outline: parcel.pond.outline ? parcel.pond.outline.map(mirrorPt).reverse() : null,
+    };
+  }
 
   // 2. Paths
   for (const p of parcel.paths) {
@@ -1716,6 +1726,118 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     }
   }
 
+  // ==================== NATURAL MEADOW POND (Creek Basin or Standalone Pond!) ====================
+  // Ponds form naturally across ~62% of random farms + key showcases so winter ice skating,
+  // summer water lilies, and pondside reeds feel like a signature part of the Artazen landscape.
+  const pondRng = createRng(`${seed}::pond::${attempt}`);
+  const SHOWCASE_POND_SEEDS = new Set(['WILLOW-07', 'DAISY-88', 'CEDAR-14', 'MAPLE-31', 'MOREL-52']);
+  let pond = null;
+
+  if (archetype === 'pond-meadow') {
+    const pY = creek.pondCenterY ?? 0;
+    const row = creekAtY(creek, pY);
+    pond = {
+      kind: 'creek-basin',
+      center: [row.x, pY],
+      rx: Math.max(3.1, row.halfWidth * 0.8),
+      ry: 5.2,
+      angle: 0,
+      outline: null,
+    };
+  } else if (SHOWCASE_POND_SEEDS.has(seed) || pondRng.chance(0.62)) {
+    const rx = pondRng.range(3.55, 4.45);
+    const ry = pondRng.range(2.65, 3.45);
+    const angle = pondRng.range(-0.32, 0.32);
+    const p1 = pondRng.range(0, Math.PI * 2);
+    const p2 = pondRng.range(0, Math.PI * 2);
+    const maxR = Math.max(rx, ry);
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+
+    const makePondGuardOctagon = (cx, cy, pad) => {
+      const pts = [];
+      for (let k = 0; k < 8; k++) {
+        const th = (k / 8) * Math.PI * 2;
+        const lx = Math.cos(th) * (rx * 1.12 + pad);
+        const ly = Math.sin(th) * (ry * 1.12 + pad);
+        pts.push([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA]);
+      }
+      return pts;
+    };
+
+    const candidates = [];
+    for (let x = -25.5; x <= 25.5; x += 2.2) {
+      for (let y = -15.0; y <= 15.0; y += 2.0) {
+        const pt = [x, y];
+        if (!pointInBounds(pt, bounds, maxR + 2.0)) continue;
+        if (isPointInWater(creek, pt, maxR + 2.2)) continue;
+        if (nearAnyPath(pt, maxR + 1.85)) continue;
+        if (dist2(pt, bridgeStart) < maxR + 3.6 || dist2(pt, bridgeEnd) < maxR + 3.6) continue;
+        const guard = makePondGuardOctagon(x, y, 1.15);
+        if (protectedPolys.some((poly) => convexPolysOverlap(poly, guard))) continue;
+        // Prefer scenic open meadow spots comfortably near the cottage/farm without feeling jammed in a corner
+        const distCenter = Math.hypot(x * 0.72, y);
+        const score = 24 - distCenter + pondRng.range(-2.2, 2.2);
+        candidates.push({ pt, score });
+      }
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.score - a.score);
+      const pick = candidates[Math.min(candidates.length - 1, pondRng.int(0, Math.min(3, candidates.length - 1)))];
+      const [cx, cy] = pick.pt;
+      const outline = [];
+      const steps = 22;
+      for (let k = 0; k < steps; k++) {
+        const th = (k / steps) * Math.PI * 2;
+        const wob = 1 + 0.08 * Math.sin(2 * th + p1) + 0.05 * Math.cos(3 * th + p2);
+        const lx = Math.cos(th) * rx * wob;
+        const ly = Math.sin(th) * ry * wob;
+        outline.push([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA]);
+      }
+      pond = {
+        kind: 'meadow-pond',
+        center: [cx, cy],
+        rx,
+        ry,
+        angle,
+        outline,
+      };
+      // Protect pond footprint so trees, wildflowers, livestock, and landmarks never land in the water
+      protectedPolys.push(makePondGuardOctagon(cx, cy, 0.85));
+
+      // Tuck 2-3 natural cattail reed clusters & 1-2 mossy stones right along the pond shoreline!
+      const shoreAngles = [0.45, 2.35, 4.15, 5.45];
+      shoreAngles.forEach((sa, sIdx) => {
+        const th = sa + pondRng.range(-0.28, 0.28);
+        const wob = 1 + 0.08 * Math.sin(2 * th + p1) + 0.05 * Math.cos(3 * th + p2);
+        const lx = Math.cos(th) * (rx * wob + 0.42);
+        const ly = Math.sin(th) * (ry * wob + 0.36);
+        const sp = [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
+        if (!pointInBounds(sp, bounds, 1.4) || nearAnyPath(sp, 1.5)) return;
+        if (sIdx < 3) {
+          objects.push({
+            id: `pond_reed_${sIdx}`,
+            assetId: 'reeds_cluster',
+            position: sp,
+            heading: 0,
+            scale: pondRng.range(0.86, 1.12),
+            variant: sIdx % 2,
+          });
+        } else {
+          objects.push({
+            id: `pond_rock_${sIdx}`,
+            assetId: 'rock_mossy',
+            position: sp,
+            heading: pondRng.range(0, Math.PI * 2),
+            scale: pondRng.range(0.75, 1.05),
+            variant: 1,
+          });
+        }
+      });
+    }
+  }
+
   const placedTrees = [];
   const tooCloseToTree = (pt, minDist) => placedTrees.some((t) => dist2(pt, t) < minDist);
   // Keep tall tree canopies from visually crowding gates, front doors, crates, or signature landmarks
@@ -1901,7 +2023,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     const rx = propRng.range(2.6, 4.6);
     const ry = propRng.range(2.0, 3.4);
     const pt = [apiaryCenter[0] + Math.cos(angle) * rx, apiaryCenter[1] + Math.sin(angle) * ry];
-    if (!isPointInWater(creek, pt, 0.6)) {
+    if (!isPointInWater(creek, pt, 0.6) && !(pond && pond.kind === 'meadow-pond' && isPointInPond(pond, pt, 0.55))) {
       objects.push({
         id: `flower_api_${i}`,
         assetId: 'wildflowers',
@@ -1915,6 +2037,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   for (let i = 0; i < 12; i++) {
     const pt = [propRng.range(-26, 26), propRng.range(-16, 16)];
     if (isPointInWater(creek, pt, 1.1) || nearAnyPath(pt, 1.8)) continue;
+    if (pond && pond.kind === 'meadow-pond' && isPointInPond(pond, pt, 0.85)) continue;
     objects.push({
       id: `flower_meadow_${i}`,
       assetId: 'wildflowers',
@@ -2624,6 +2747,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const isGroundClearForPet = (pt, waterBuf = 1.15) => {
     if (!pointInBounds(pt, bounds, 2.1)) return false;
     if (isPointInWater(creek, pt, waterBuf)) return false;
+    if (pond && pond.kind === 'meadow-pond' && isPointInPond(pond, pt, waterBuf * 0.78)) return false;
     for (let i = 0; i < petSolidPolys.length; i++) {
       if (pointInConvexPoly(pt, petSolidPolys[i])) return false;
     }
@@ -3045,6 +3169,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     attempt,
     bounds,
     creek,
+    pond,
     bridge,
     paths,
     farmAreas,

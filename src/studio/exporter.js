@@ -1,7 +1,7 @@
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=73';
-import { renderOverheadPlan } from '../render/planRenderer.js';
-import { renderAssetWorkbench } from './workbench.js?v=67';
-import { extractParcelTraits } from './traits.js?v=33';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=76';
+import { renderOverheadPlan } from '../render/planRenderer.js?v=2';
+import { renderAssetWorkbench } from './workbench.js?v=70';
+import { extractParcelTraits } from './traits.js?v=35';
 
 function triggerDownload(canvas, filename) {
   return new Promise((resolve) => {

@@ -1602,7 +1602,8 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
     // Unhurried grazing dairy cow: Grazing & Chewing (54%) -> Calm Look + Tail Swish (32%) -> Slow Walk (14%)
     heightScale = 1.1;
     const base = [246, 240, 228];
-    const spot = variant % 2 === 0 ? [52, 42, 36] : [156, 94, 52];
+    const spot = variant % 3 === 1 ? [158, 94, 52] : [50, 42, 38];
+    const isBelted = variant % 3 === 2;
     const forceWalk = roamingState === 'moving' || (roamingState == null && walkCycle > 0);
     const forcePause = roamingState === 'paused';
     const u = ((timeSec + phase * 16.0) % 16.0) / 16.0;
@@ -1614,8 +1615,28 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
     const stepBob = stroll * Math.abs(Math.sin(stepT)) * 0.25 + breathe * 0.85;
     const root = matMul(matT(0, stepBob, 0), matRY(-heading));
     const bodyM = matMul(root, matMul(matT(0, 7.0, 0), matRZ(-graze * 0.07)));
-    pushBox(faces, bodyM, 11.8, 6.4, 6.2, base);
-    pushBox(faces, matMul(bodyM, matT(-1.2, 0.4, 0)), 4.2, 6.55, 6.35, spot);
+
+    if (isBelted) {
+      // Belted Galloway: split cleanly into 3 non-overlapping segments (front dark, center white belt, rear dark)
+      pushBox(faces, matMul(bodyM, matT(3.85, 0, 0)), 4.1, 6.4, 6.2, spot);
+      pushBox(faces, matMul(bodyM, matT(0.0, 0, 0)), 3.7, 6.42, 6.22, base);
+      pushBox(faces, matMul(bodyM, matT(-3.85, 0, 0)), 4.1, 6.4, 6.2, spot);
+    } else {
+      // Holstein / Warm Jersey: solid cream torso + crisp raised spot plaques with depthBias
+      // so every flank & saddle spot renders reliably from all 360° camera & cow headings!
+      pushBox(faces, bodyM, 11.8, 6.4, 6.2, base);
+      // Left flank (+z) spots: rear hip patch + front shoulder patch
+      pushBox(faces, matMul(bodyM, matT(-2.4, 0.5, 3.16)), 4.3, 3.9, 0.28, spot, { depthBias: 1.8 });
+      pushBox(faces, matMul(bodyM, matT(2.9, -0.55, 3.16)), 2.9, 2.7, 0.28, spot, { depthBias: 1.8 });
+      // Right flank (-z) spots: mid-back saddle patch + rear rump patch
+      pushBox(faces, matMul(bodyM, matT(0.9, 0.65, -3.16)), 4.1, 3.8, 0.28, spot, { depthBias: 1.8 });
+      pushBox(faces, matMul(bodyM, matT(-3.6, -0.35, -3.16)), 2.8, 3.0, 0.28, spot, { depthBias: 1.8 });
+      // Dorsal back spots bridging cleanly across the spine
+      pushBox(faces, matMul(bodyM, matT(-2.2, 3.26, 0.85)), 4.1, 0.28, 3.6, spot, { depthBias: 1.8 });
+      pushBox(faces, matMul(bodyM, matT(1.8, 3.26, -0.95)), 3.5, 0.28, 3.4, spot, { depthBias: 1.8 });
+      // Rear rump spot
+      pushBox(faces, matMul(bodyM, matT(-5.96, 0.35, 0.7)), 0.28, 3.4, 3.3, spot, { depthBias: 1.8 });
+    }
     // Swishing low-poly cow tail!
     const swish = Math.sin(timeSec * 2.1 + phase * 5) * 0.38;
     const tailM = matMul(bodyM, matMul(matT(-6.1, 1.8, 0), matRX(swish)));
@@ -1628,17 +1649,24 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       bodyM,
       matMul(matT(6.8 + graze * 1.15, 2.0 - graze * 4.25, 0), matMul(matRY(headYaw), matRZ(-graze * 0.68 + chew)))
     );
-    pushBox(faces, headM, 5.2, 5.0, 5.0, base);
+    pushBox(faces, headM, 5.2, 5.0, 5.0, isBelted ? spot : base);
+    if (!isBelted) {
+      // Cute asymmetric forehead/ear patch on spotted cows
+      pushBox(faces, matMul(headM, matT(-0.3, 1.4, 1.25)), 2.8, 2.2, 2.65, spot, { depthBias: 1.4 });
+    }
     pushBox(faces, matMul(headM, matT(2.9, -0.9, 0)), 2.0, 2.6, 4.4, nosePink);
     for (const side of [-1, 1]) {
       pushExpressiveEye(faces, headM, 0.9, 0.9, 2.55, side, eyeScaleY);
       pushBox(faces, matMul(headM, matT(-0.5, 3.0, side * 1.9)), 1.1, 2.0, 1.1, [224, 206, 168]);
+      // Little ears tucked right below the horns
+      pushBox(faces, matMul(headM, matT(-0.7, 1.8, side * 3.05)), 1.3, 1.1, 1.4, spot);
     }
     for (const fx of [4.0, -4.0]) {
       for (const fz of [-2.0, 2.0]) {
         const legSwing = stroll * Math.sin(stepT + (fx > 0 ? 0 : Math.PI)) * 0.24;
         const legM = matMul(root, matMul(matT(fx, 3.6, fz), matRZ(legSwing)));
-        pushBox(faces, matMul(legM, matT(0, -1.8, 0)), 1.85, 4.6, 1.85, fx > 0 ? base : spot);
+        const legCol = isBelted ? spot : fx > 0 ? base : fz > 0 ? spot : base;
+        pushBox(faces, matMul(legM, matT(0, -1.8, 0)), 1.85, 4.6, 1.85, legCol);
       }
     }
   } else if (kind === 'pig_meadow') {

@@ -28,7 +28,7 @@ import {
 } from './core/economy.js?v=9';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=40';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=90';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=91';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,

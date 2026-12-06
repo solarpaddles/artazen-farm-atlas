@@ -142,13 +142,23 @@ export const BONUS_GOODS = {
   },
   barn: {
     id: 'pasture_eggs',
-    name: 'Pasture Eggs & Wool',
+    name: 'Pasture Eggs & Hay',
     shortName: 'Farm Eggs',
     icon: '🥚',
     unit: 'dozen',
-    basePrice: 9,
+    basePrice: 10,
     crateKind: 'eggs',
     color: '#ebd8b4',
+  },
+  barn_hay: {
+    id: 'barn_hay_wool',
+    name: 'Barn Hay & Supplies',
+    shortName: 'Barn Hay',
+    icon: '🌾',
+    unit: 'bale',
+    basePrice: 9,
+    crateKind: 'hay',
+    color: '#d9b45a',
   },
   cider: {
     id: 'spiced_cider',
@@ -422,7 +432,11 @@ export function getFarmGoodsCatalog(parcel) {
   } else if (hero.startsWith('greenhouse')) {
     goods.push({ ...BONUS_GOODS.greenhouse, role: 'bonus' });
   } else if (hero.startsWith('barn')) {
-    goods.push({ ...BONUS_GOODS.barn, role: 'bonus' });
+    const hasChickens = Boolean(parcel.fauna?.livestock?.some((a) => a.assetId === 'hen_barnyard'));
+    goods.push({
+      ...(hasChickens ? BONUS_GOODS.barn : BONUS_GOODS.barn_hay),
+      role: 'bonus',
+    });
   } else if (parcel.primaryFarmId === 'orchard' || parcel.primaryFarmId === 'pumpkin') {
     goods.push({ ...BONUS_GOODS.cider, role: 'bonus' });
   }

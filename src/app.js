@@ -25,10 +25,10 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=8';
+} from './core/economy.js?v=9';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=39';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=89';
+import { generateParcel } from './generator/parcel.js?v=40';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=90';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -36,7 +36,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=54';
+} from './render/farmers.js?v=55';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -1262,6 +1262,10 @@ function renderAlmanacRolloverAndWallet() {
             ? '🐟 To Stand'
             : st?.state === 'skating'
             ? '⛸ Skating'
+            : st?.state === 'feeding_chickens'
+            ? '🐔 Feeding Hens'
+            : st?.state === 'barn_chores'
+            ? '🌾 Barn Chores'
             : st?.state === 'harvesting'
             ? '🌾 Harvesting'
             : st?.carryingGood
@@ -1338,6 +1342,10 @@ function getFarmerActivityLabel(st) {
     ? '🐟 To Stand'
     : st?.state === 'skating'
     ? '⛸ Skating'
+    : st?.state === 'feeding_chickens'
+    ? '🐔 Feeding Hens'
+    : st?.state === 'barn_chores'
+    ? '🌾 Barn Chores'
     : st?.state === 'harvesting'
     ? '🌾 Harvesting'
     : st?.carryingGood
@@ -2171,9 +2179,18 @@ function tick(nowMs = performance.now()) {
 
     if (viewMode === 'illustrated' || viewMode === 'split') {
       drawIllustratedFrame();
-      if (selectedFarmerIdx >= 0 && nowMs - lastFocusCardRefreshMs > 850) {
+      const hubOpen = Boolean(almanacState?.open);
+      if ((selectedFarmerIdx >= 0 || hubOpen) && nowMs - lastFocusCardRefreshMs > 850) {
         lastFocusCardRefreshMs = nowMs;
-        renderSelectedFarmerCard({ statusOnly: true });
+        if (selectedFarmerIdx >= 0) renderSelectedFarmerCard({ statusOnly: true });
+        if (hubOpen && elWalletCrewList) {
+          const liveStates = getLiveFarmerStatesNow();
+          const actNodes = elWalletCrewList.querySelectorAll('.wcrew-act');
+          actNodes.forEach((node, idx) => {
+            const nextTxt = getFarmerActivityLabel(liveStates[idx]);
+            if (node.textContent !== nextTxt) node.textContent = nextTxt;
+          });
+        }
       }
     } else if (viewMode === 'workbench') {
       drawWorkbenchFrame();

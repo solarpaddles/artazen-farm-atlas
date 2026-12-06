@@ -69,7 +69,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=54';
+} from './farmers.js?v=55';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -84,7 +84,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=19';
+} from './lowPolyWorld.js?v=20';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -580,12 +580,17 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             fishPhase: st.fishPhase,
             lowPoly3D: true,
           });
-        } else if (st.state === 'harvesting') {
+        } else if (
+          st.state === 'harvesting' ||
+          st.state === 'barn_chores' ||
+          st.state === 'feeding_chickens'
+        ) {
           drawHarvestWorkProp(ctx, sx, sy, vp.scale, pal, {
             facing: st.facing,
             timeSec: renderTimeSec,
             phase: f.phase,
             opacity: st.opacity,
+            state: st.state,
             harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,
             harvestKind: st.harvestKind || f.standGoodRole || 'primary',
             crateKind: f.crateKind,

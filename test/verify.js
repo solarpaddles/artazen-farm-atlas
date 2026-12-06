@@ -956,6 +956,73 @@ function runChecks() {
     `✓ Check 17: Zero Farmer Teleports (max step ${maxStepMeters.toFixed(3)}m/0.1s), Interior Stone-Wall Harvesting (${interiorHarvestParcels}/11 farms, ${harvestingFramesSeen} harvest frames) & Gallery Year/Date Parity (${galleryParityCount}/11)`
   );
 
+  // 18. Timber Barn Interactions: Hay/Supply Gathering, Chicken Feeding & Barn Harvest Goods
+  let barnShowcasesChecked = 0;
+  let barnChoreFrames = 0;
+  let chickenFeedFrames = 0;
+  let barnEggFarms = 0;
+  let barnHayFarms = 0;
+  for (const parcel of fixtures) {
+    if (parcel.style?.heroBuilding !== 'barn_timber') continue;
+    const goods = getFarmGoodsCatalog(parcel);
+    const hasChickens = Boolean(parcel.fauna?.livestock?.some((a) => a.assetId === 'hen_barnyard'));
+    const bonusGood = goods.find((g) => g.role === 'bonus');
+    assert.ok(bonusGood, `${parcel.seed} Barn farm must produce a bonus Barn harvest good`);
+    if (hasChickens) {
+      assert.strictEqual(bonusGood.crateKind, 'eggs', `${parcel.seed} Barn + Chickens must sell Pasture Eggs`);
+      barnEggFarms++;
+    } else {
+      assert.strictEqual(bonusGood.crateKind, 'hay', `${parcel.seed} Barn without chickens must sell Barn Hay & Supplies`);
+      barnHayFarms++;
+    }
+    if (parcel.farmers.length < 2) continue;
+    barnShowcasesChecked++;
+    const barnFarmerIdx = parcel.farmers.findIndex((f) => f.barnChore);
+    assert.ok(barnFarmerIdx >= 0, `${parcel.seed} 2+ farmer Barn farm must assign a Barn Chore farmer`);
+    const bf = parcel.farmers[barnFarmerIdx];
+    assert.strictEqual(bf.worksStand, true, `${parcel.seed} Barn Chore farmer must deliver goods to the Farm Stand`);
+    assert.strictEqual(bf.standGoodRole, 'bonus', `${parcel.seed} Barn Chore farmer must carry bonus Barn goods`);
+    let sawBarn = false;
+    let sawFeed = false;
+    let sawCarry = false;
+    for (let t = 0; t <= 160; t += 0.1) {
+      const states = evaluateParcelFarmers(parcel, t, {
+        skatingActive: false,
+        fishingActive: false,
+        nightSleep: false,
+      });
+      const st = states[barnFarmerIdx];
+      if (!st || !st.visible) continue;
+      if (st.state === 'barn_chores') {
+        sawBarn = true;
+        barnChoreFrames++;
+      }
+      if (st.state === 'feeding_chickens') {
+        sawFeed = true;
+        chickenFeedFrames++;
+      }
+      if (st.carryingGood === 'bonus') {
+        sawCarry = true;
+      }
+      if (!st.isBridge) {
+        assert.ok(
+          !isPointInWater(parcel.creek, st.pos, 0.25),
+          `${parcel.seed} Barn Chore farmer ${bf.name} must never step in creek off-bridge during barn/chicken chores`
+        );
+      }
+    }
+    assert.ok(sawBarn, `${parcel.seed} Barn Chore farmer must gather hay/supplies at the barn`);
+    assert.ok(sawCarry, `${parcel.seed} Barn Chore farmer must carry harvested Barn goods to the Farm Stand`);
+    if (bf.feedsChickens) {
+      assert.ok(sawFeed, `${parcel.seed} Barn + Chickens farmer must feed barnyard chickens`);
+    }
+  }
+  assert.ok(barnShowcasesChecked >= 2, `Expected at least 2 multi-farmer Barn showcase farms, got ${barnShowcasesChecked}`);
+  assert.ok(chickenFeedFrames > 0, 'Expected active chicken-feeding frames on Barn + Chicken farms');
+  console.log(
+    `✓ Check 18: Barn Chores & Chicken Feeding (${barnShowcasesChecked} Barn farms, ${barnEggFarms} Egg + ${barnHayFarms} Hay catalogs, ${barnChoreFrames} barn-chore & ${chickenFeedFrames} chicken-feed frames, 0 water hits)`
+  );
+
   console.log('\nAll Artazen Farm Atlas verification checks passed!');
 }
 

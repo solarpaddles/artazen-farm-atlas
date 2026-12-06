@@ -220,6 +220,113 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     return makeWork(s0, anchorSample.facing);
   };
 
+  // Continuous, zero-teleport Barn Chores & Chicken Feeding dwell:
+  // 1) Gather hay & grain supplies right at the Timber Barn doors (s0 = route[0])
+  // 2) Walk smoothly over to nearby barnyard chickens (or barn hay yard, s1)
+  // 3) Scatter golden feed seeds & gather fresh Pasture Eggs (or tend hay bales)
+  // 4) Walk smoothly back to s0 to carry fresh Eggs / Barn Hay to the Roadside Farm Stand!
+  const evalBarnChoreDwell = (spots, anchorSample, dwellT, dwellDur, workPhase, feedsChickens) => {
+    const p = Math.max(0, Math.min(1, dwellT / Math.max(0.01, dwellDur)));
+    const feedState = feedsChickens ? 'feeding_chickens' : 'barn_chores';
+    const feedKind = feedsChickens ? 'eggs' : 'hay';
+    if (!Array.isArray(spots) || spots.length < 2) {
+      const inSecondHalf = p >= 0.45;
+      return {
+        ...anchorSample,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: inSecondHalf ? feedState : 'barn_chores',
+        harvestProgress: inSecondHalf ? (p - 0.45) / 0.55 : p / 0.45,
+        harvestKind: inSecondHalf ? feedKind : 'hay',
+        visible: true,
+        opacity: 1,
+        dwellProgress: p,
+        cycleIdx,
+        workPhase,
+        carryingGood: null,
+      };
+    }
+
+    const s0 = spots[0];
+    const s1 = spots[1];
+    const dx01 = s1[0] - s0[0];
+    const dy01 = s1[1] - s0[1];
+    const d01 = Math.hypot(dx01, dy01);
+    const faceToSpot = 0.866 * dx01 - 0.5 * dy01 >= -0.02 ? 1 : -1;
+    const tendWalkSpeed = Math.max(0.82, walkSpeed * 0.88);
+    const wLeg = Math.min(dwellDur * 0.24, d01 / tendWalkSpeed);
+    const workBudget = Math.max(2.0, dwellDur - 2 * wLeg);
+    const tBarn = workBudget * 0.36;
+    const tFeed = workBudget * 0.54;
+    // Remaining 10% packs the egg/hay crate at s0 (= route[0]) for seamless departure!
+
+    const t1 = tBarn;
+    const t2 = t1 + wLeg;
+    const t3 = t2 + tFeed;
+    const t4 = t3 + wLeg;
+
+    const makeBarnMove = (fromPt, toPt, localP) => {
+      const e = localP * localP * (3 - 2 * localP);
+      const x = lerp(fromPt[0], toPt[0], e);
+      const y = lerp(fromPt[1], toPt[1], e);
+      const dx = toPt[0] - fromPt[0];
+      const dy = toPt[1] - fromPt[1];
+      const dLen = Math.hypot(dx, dy) || 1;
+      const ux = dx / dLen;
+      const uy = dy / dLen;
+      const screenDx = 0.866 * ux - 0.5 * uy;
+      const screenToward = 0.5 * ux + 0.866 * uy;
+      return {
+        pos: [x, y, 0],
+        facing: screenDx >= -0.02 ? 1 : -1,
+        backView: screenToward < -0.58,
+        profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+        screenHeading: Math.atan2(screenToward, screenDx),
+        isBridge: false,
+        walkCycle: timeSec * 5.8 + (farmer.phase || 0) * 11,
+        strideAmp: 0.72,
+        speed: walkSpeed * 0.78,
+        state: 'walking',
+        harvestProgress: p,
+        harvestKind: feedKind,
+        visible: true,
+        opacity: 1,
+        dwellProgress: p,
+        cycleIdx,
+        workPhase,
+        carryingGood: null,
+      };
+    };
+
+    const makeBarnWork = (pt, faceDir, stateName, kindName, prog) => ({
+      pos: [pt[0], pt[1], 0],
+      facing: faceDir,
+      backView: false,
+      profileAmt: 0.42,
+      screenHeading: faceDir >= 0 ? 0.35 : Math.PI - 0.35,
+      isBridge: false,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: stateName,
+      harvestProgress: Math.max(0, Math.min(1, prog)),
+      harvestKind: kindName,
+      visible: true,
+      opacity: 1,
+      dwellProgress: p,
+      cycleIdx,
+      workPhase,
+      carryingGood: null,
+    });
+
+    if (dwellT < t1) return makeBarnWork(s0, anchorSample.facing, 'barn_chores', 'hay', dwellT / Math.max(0.01, t1));
+    if (dwellT < t2) return makeBarnMove(s0, s1, (dwellT - t1) / Math.max(0.01, wLeg));
+    if (dwellT < t3) return makeBarnWork(s1, faceToSpot, feedState, feedKind, (dwellT - t2) / Math.max(0.01, tFeed));
+    if (dwellT < t4) return makeBarnMove(s1, s0, (dwellT - t3) / Math.max(0.01, wLeg));
+    return makeBarnWork(s0, anchorSample.facing, 'barn_chores', feedKind, 0.92);
+  };
+
   if (t < dwellHome) {
     if (farmer.entersHouse) {
       const fadeSec = Math.min(0.9, dwellHome * 0.22);
@@ -269,6 +376,16 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       };
     }
     const s = sampleAlong(0, true);
+    if (farmer.barnChore) {
+      return evalBarnChoreDwell(
+        farmer.harvestSpots,
+        s,
+        t,
+        dwellHome,
+        worksStand ? 'gathering' : 'harvesting',
+        Boolean(farmer.feedsChickens)
+      );
+    }
     if (farmer.harvestAt === 'home' || worksStand) {
       return evalInteriorHarvestDwell(
         farmer.harvestSpots,
@@ -5301,6 +5418,41 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.stroke();
       ctx.restore();
     }
+  } else if (opts.crateKind === 'eggs') {
+    // Cozy golden straw cushion + 3 fresh speckled farm eggs peeking above the crate!
+    ctx.fillStyle = '#e5be58';
+    ctx.beginPath();
+    ctx.roundRect(-u * 2.15, -u * 0.95, u * 4.3, u * 0.95, u * 0.35);
+    ctx.fill();
+    ctx.stroke();
+    const eggColors = ['#fbf5e6', '#ebd2ab', '#f5e7cb'];
+    const eggs = [
+      [-u * 1.25, -u * 1.35],
+      [0, -u * 1.65],
+      [u * 1.25, -u * 1.3],
+    ];
+    eggs.forEach(([dx, dy], i) => {
+      ctx.fillStyle = eggColors[i % eggColors.length];
+      ctx.beginPath();
+      ctx.ellipse(dx, dy, u * 0.78, u * 1.02, i === 0 ? -0.18 : i === 2 ? 0.18 : 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+  } else if (opts.crateKind === 'hay') {
+    // Golden bundled hay sheaves tied neatly with barn twine!
+    ctx.fillStyle = '#e6be56';
+    ctx.beginPath();
+    ctx.roundRect(-u * 2.15, -u * 2.05, u * 4.3, u * 1.9, u * 0.45);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = '#9c6828';
+    ctx.lineWidth = Math.max(0.6, u * 0.36);
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.65, -u * 2.05);
+    ctx.lineTo(-u * 0.65, -u * 0.15);
+    ctx.moveTo(u * 0.65, -u * 2.05);
+    ctx.lineTo(u * 0.65, -u * 0.15);
+    ctx.stroke();
   } else {
     const ck = opts.crateKind || 'apples';
     const colors =
@@ -5358,9 +5510,15 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
   ctx.globalAlpha = opacity;
 
   // Fill basket visibly as harvestProgress climbs from 0 -> 1!
+  const isFeedingChickens = opts.state === 'feeding_chickens';
+  const isBarnChores = opts.state === 'barn_chores';
   const itemCount = Math.max(1, Math.min(5, Math.ceil(progress * 5)));
   const itemColors =
-    kind === 'honey'
+    kind === 'eggs' || isFeedingChickens
+      ? ['#fbf5e6', '#ebd2ab', '#f4e3c1', '#e4c290']
+      : kind === 'hay' || (isBarnChores && crateKind === 'hay')
+      ? ['#ebc45c', '#d8a93e', '#f4d67c']
+      : kind === 'honey'
       ? ['#f4b632', '#e89d1c', '#f8cf5c']
       : kind === 'bonus' || crateKind === 'flowers'
       ? ['#f078a8', '#b782eb', '#ffd85e', '#f28b5a']
@@ -5454,25 +5612,71 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
       drawIsoCube(bx + ox * u, by + oy * u, u * sz, u * sz * 0.56, u * sz * 1.15, itemColors[i % itemColors.length]);
     }
 
-    // Crisp tiny rotated low-poly square/diamond harvest flecks rising while working!
+    // Crisp tiny rotated low-poly square/diamond harvest flecks (or golden grain + hearts when feeding hens!)
     const workRate = timeSec * 1.45 + phase * 7;
-    for (let k = 0; k < 3; k++) {
-      const fp = ((workRate + k * 0.33) % 1);
-      const fx = sx + facing * u * (3.6 + k * 1.8) + Math.sin(fp * Math.PI * 2 + k) * u * 1.4;
-      const fy = sy - u * (4.2 + fp * 7.4);
-      const alpha = Math.sin(fp * Math.PI) * 0.88;
-      if (alpha <= 0.04) continue;
-      ctx.save();
-      ctx.translate(fx, fy);
-      ctx.rotate(fp * 2.2 + k * 0.8);
-      ctx.fillStyle = k === 1 ? '#f8e080' : itemColors[k % itemColors.length];
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = Math.max(0.55, u * 0.28);
-      ctx.globalAlpha = opacity * alpha;
-      const s = u * 1.25;
-      ctx.fillRect(-s * 0.5, -s * 0.5, s, s);
-      ctx.strokeRect(-s * 0.5, -s * 0.5, s, s);
-      ctx.restore();
+    if (isFeedingChickens) {
+      // Arcing golden feed seeds scattered onto the grass in front of the farmer!
+      for (let g = 0; g < 5; g++) {
+        const gp = ((timeSec * 1.9 + phase * 5 + g * 0.21) % 1);
+        const gx = sx + facing * u * (3.2 + gp * (7.2 + g * 1.4));
+        const gy = sy - u * 6.8 + gp * u * 7.6 - Math.sin(gp * Math.PI) * u * 3.4;
+        const a = Math.sin(gp * Math.PI) * 0.95;
+        if (a <= 0.04) continue;
+        ctx.save();
+        ctx.globalAlpha = opacity * a;
+        ctx.fillStyle = g % 2 === 0 ? '#f4cd56' : '#e0a932';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.45, u * 0.24);
+        const s = u * 0.95;
+        ctx.fillRect(gx - s * 0.5, gy - s * 0.5, s, s);
+        ctx.strokeRect(gx - s * 0.5, gy - s * 0.5, s, s);
+        ctx.restore();
+      }
+      // Cute faceted pink hearts rising warmly above the fed chickens!
+      for (let h = 0; h < 2; h++) {
+        const hp = ((timeSec * 0.95 + phase * 4 + h * 0.5) % 1);
+        const hx = sx + facing * u * (7.4 + h * 3.0) + Math.sin(hp * Math.PI * 2 + h) * u * 1.1;
+        const hy = sy - u * (4.6 + hp * 8.2);
+        const a = Math.sin(hp * Math.PI) * 0.9;
+        if (a <= 0.04) continue;
+        ctx.save();
+        ctx.translate(hx, hy);
+        ctx.globalAlpha = opacity * a;
+        ctx.fillStyle = '#f07898';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.5, u * 0.26);
+        const r = u * 1.05;
+        ctx.beginPath();
+        ctx.moveTo(0, r * 1.15);
+        ctx.lineTo(-r * 1.2, -r * 0.15);
+        ctx.lineTo(-r * 0.6, -r * 1.0);
+        ctx.lineTo(0, -r * 0.45);
+        ctx.lineTo(r * 0.6, -r * 1.0);
+        ctx.lineTo(r * 1.2, -r * 0.15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      for (let k = 0; k < 3; k++) {
+        const fp = ((workRate + k * 0.33) % 1);
+        const fx = sx + facing * u * (3.6 + k * 1.8) + Math.sin(fp * Math.PI * 2 + k) * u * 1.4;
+        const fy = sy - u * (4.2 + fp * 7.4);
+        const alpha = Math.sin(fp * Math.PI) * 0.88;
+        if (alpha <= 0.04) continue;
+        ctx.save();
+        ctx.translate(fx, fy);
+        ctx.rotate(fp * 2.2 + k * 0.8);
+        ctx.fillStyle = k === 1 ? '#f8e080' : itemColors[k % itemColors.length];
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.55, u * 0.28);
+        ctx.globalAlpha = opacity * alpha;
+        const s = u * 1.25;
+        ctx.fillRect(-s * 0.5, -s * 0.5, s, s);
+        ctx.strokeRect(-s * 0.5, -s * 0.5, s, s);
+        ctx.restore();
+      }
     }
 
     ctx.restore();
@@ -5519,19 +5723,52 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
     ctx.stroke();
   }
 
-  // Subtle rhythmic floating harvest flecks (leaves / petals / golden glints) rising while working!
+  // Subtle rhythmic floating harvest flecks (or golden grain + hearts when feeding chickens!)
   const workRate = timeSec * 1.45 + phase * 7;
-  for (let k = 0; k < 3; k++) {
-    const fp = ((workRate + k * 0.33) % 1);
-    const fx = sx + facing * u * (3.6 + k * 1.8) + Math.sin(fp * Math.PI * 2 + k) * u * 1.4;
-    const fy = sy - u * (4.2 + fp * 7.4);
-    const alpha = Math.sin(fp * Math.PI) * 0.85;
-    if (alpha <= 0.04) continue;
-    ctx.fillStyle = k === 1 ? '#f8e080' : itemColors[k % itemColors.length];
-    ctx.globalAlpha = opacity * alpha;
-    ctx.beginPath();
-    ctx.ellipse(fx, fy, u * 0.9, u * 0.55, fp * 2.4 + k, 0, Math.PI * 2);
-    ctx.fill();
+  if (isFeedingChickens) {
+    for (let g = 0; g < 5; g++) {
+      const gp = ((timeSec * 1.9 + phase * 5 + g * 0.21) % 1);
+      const gx = sx + facing * u * (3.2 + gp * (7.2 + g * 1.4));
+      const gy = sy - u * 6.8 + gp * u * 7.6 - Math.sin(gp * Math.PI) * u * 3.4;
+      const a = Math.sin(gp * Math.PI) * 0.92;
+      if (a <= 0.04) continue;
+      ctx.fillStyle = g % 2 === 0 ? '#f4cd56' : '#dfa62c';
+      ctx.globalAlpha = opacity * a;
+      ctx.beginPath();
+      ctx.ellipse(gx, gy, u * 0.72, u * 0.45, gp * 3.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let h = 0; h < 2; h++) {
+      const hp = ((timeSec * 0.95 + phase * 4 + h * 0.5) % 1);
+      const hx = sx + facing * u * (7.2 + h * 3.0) + Math.sin(hp * Math.PI * 2 + h) * u * 1.1;
+      const hy = sy - u * (4.6 + hp * 8.2);
+      const a = Math.sin(hp * Math.PI) * 0.88;
+      if (a <= 0.04) continue;
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.globalAlpha = opacity * a;
+      ctx.fillStyle = '#f07898';
+      const r = u * 0.95;
+      ctx.beginPath();
+      ctx.moveTo(0, r);
+      ctx.bezierCurveTo(-r * 1.5, 0, -r * 1.2, -r * 1.3, 0, -r * 0.45);
+      ctx.bezierCurveTo(r * 1.2, -r * 1.3, r * 1.5, 0, 0, r);
+      ctx.fill();
+      ctx.restore();
+    }
+  } else {
+    for (let k = 0; k < 3; k++) {
+      const fp = ((workRate + k * 0.33) % 1);
+      const fx = sx + facing * u * (3.6 + k * 1.8) + Math.sin(fp * Math.PI * 2 + k) * u * 1.4;
+      const fy = sy - u * (4.2 + fp * 7.4);
+      const alpha = Math.sin(fp * Math.PI) * 0.85;
+      if (alpha <= 0.04) continue;
+      ctx.fillStyle = k === 1 ? '#f8e080' : itemColors[k % itemColors.length];
+      ctx.globalAlpha = opacity * alpha;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, u * 0.9, u * 0.55, fp * 2.4 + k, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   ctx.restore();
@@ -5825,7 +6062,8 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
 
   const artazenSpec = ARTAZEN_FARMER_BY_ID[opts.assetId];
   if (artazenSpec) {
-    const isHarvesting = opts.state === 'harvesting';
+    const isHarvesting =
+      opts.state === 'harvesting' || opts.state === 'barn_chores' || opts.state === 'feeding_chickens';
     if (isHarvesting) {
       const timeSec = opts.timeSec ?? 0;
       const facing = opts.facing ?? 1;

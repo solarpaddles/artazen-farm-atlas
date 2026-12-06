@@ -2792,6 +2792,95 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   ];
 
   const hasGreenhouse = Boolean(heroBuildingPlaced && heroBuildingPlaced.startsWith('greenhouse'));
+  const hasBarn = heroBuildingPlaced === 'barn_timber';
+
+  // Barn Chore & Chicken-Feeding Spots (only when a Timber Barn is on the farm):
+  // Farmer gathers hay/feed supplies right at the barn doors (heroDoorPt), then walks
+  // smoothly along a guaranteed dry, obstacle-free segment to feed nearby barnyard chickens
+  // (or tend nearby barn livestock / stack hay beside the barn) before carrying fresh
+  // Pasture Eggs & Hay to the Roadside Farm Stand!
+  const isBarnChoreSegClear = (a, b) => {
+    const buildingIds = new Set([
+      'cottage_stone',
+      'barn_timber',
+      'greenhouse_glass',
+      'greenhouse_large',
+      'watermill_stone',
+      'farmstand_wood',
+    ]);
+    const solidBuildings = objects.filter((o) => buildingIds.has(o.assetId));
+    const steps = 10;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      if (!pointInBounds(p, bounds, 2.0)) return false;
+      if (isPointInWater(creek, p, 0.52)) return false;
+      if (pond && pond.kind === 'meadow-pond' && isPointInPond(pond, p, 0.52)) return false;
+      // Stay outside the enclosed stone-wall crop beds
+      if (farmAreas.some((fa) => Array.isArray(fa.polygon) && pointInConvexPoly(p, fa.polygon))) return false;
+      // Stay outside building interiors (allowing heroDoorPt right beside the barn doorway!)
+      for (const bld of solidBuildings) {
+        const minR = bld === heroObjForHand ? 2.15 : 2.6;
+        if (dist2(p, bld.position) < minR) return false;
+      }
+    }
+    return true;
+  };
+
+  let barnChoreSpots = null;
+  let barnFeedsChickens = false;
+  if (hasBarn && heroDoorPt) {
+    const hens = livestock
+      .filter((a) => a.assetId === 'hen_barnyard')
+      .sort((a, b) => dist2(a.position, heroDoorPt) - dist2(b.position, heroDoorPt));
+    const barnStock = livestock
+      .filter((a) => ['sheep_meadow', 'pig_meadow', 'cow_dairy', 'goose_white'].includes(a.assetId))
+      .sort((a, b) => dist2(a.position, heroDoorPt) - dist2(b.position, heroDoorPt));
+
+    let chosenSpot = null;
+    const tryAnimalCandidates = (list, isChicken) => {
+      for (const animal of list) {
+        const d = dist2(heroDoorPt, animal.position);
+        if (d > 14.0) continue;
+        // Stand ~1.1m on the barn-facing side of the hen/animal so we face them warmly
+        const dx = animal.position[0] - heroDoorPt[0];
+        const dy = animal.position[1] - heroDoorPt[1];
+        const standDist = Math.max(1.2, Math.min(d - 1.05, 7.0));
+        const ux = d > 1e-4 ? dx / d : 1;
+        const uy = d > 1e-4 ? dy / d : 0;
+        const cand = [heroDoorPt[0] + ux * standDist, heroDoorPt[1] + uy * standDist];
+        if (dist2(heroDoorPt, cand) >= 1.1 && isBarnChoreSegClear(heroDoorPt, cand)) {
+          chosenSpot = cand;
+          if (isChicken) barnFeedsChickens = true;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!tryAnimalCandidates(hens, true)) {
+      tryAnimalCandidates(barnStock, false);
+    }
+
+    // Fallback: dry hay-stacking / supply spot ~2.2m beside the barn doors
+    if (!chosenSpot) {
+      const hayAngles = [0, 0.65, -0.65, 1.35, -1.35, Math.PI, 2.2, -2.2];
+      for (const ang of hayAngles) {
+        const cand = [heroDoorPt[0] + Math.cos(ang) * 2.2, heroDoorPt[1] + Math.sin(ang) * 2.2];
+        if (isBarnChoreSegClear(heroDoorPt, cand)) {
+          chosenSpot = cand;
+          break;
+        }
+      }
+    }
+
+    barnChoreSpots = chosenSpot ? [heroDoorPt, chosenSpot] : [heroDoorPt];
+    // If hens exist anywhere on this Barn farm, the farmer scatters feed & collects Pasture Eggs!
+    if (!barnFeedsChickens && hens.length > 0) {
+      barnFeedsChickens = true;
+    }
+  }
+  const barnCrateKind = barnFeedsChickens ? 'eggs' : 'hay';
 
   for (let idx = 0; idx < chosenFarmerIds.length; idx++) {
     const assetId = chosenFarmerIds[idx];
@@ -2805,6 +2894,8 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     let farmerCrateKind = primaryRecipe.crateVariant || 'apples';
     let harvestAt = null;
     let harvestSpots = null;
+    let barnChore = false;
+    let feedsChickens = false;
 
     if (idx === 0) {
       route = stewardRoute;
@@ -2818,9 +2909,14 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       }
     } else if (idx === 1) {
       // On 2-farmer Greenhouse farms, dedicate the stand runner to Greenhouse Botanicals -> Stand!
-      // Otherwise run Apiary Honey -> Roadside Farm Stand!
+      // On 2- or 3-farmer Barn farms, dedicate idx 1 to Barn Chores + Chicken Feeding -> Stand!
+      // (On 4-farmer Barn farms, idx 3 handles Barn Chores so idx 1 still runs Apiary Honey!)
       const greenhouseStandRoute =
         hasGreenhouse && chosenFarmerIds.length === 2 ? buildStandDeliveryRoute(heroDoorPt) : null;
+      const barnStandRoute =
+        hasBarn && (chosenFarmerIds.length === 2 || chosenFarmerIds.length === 3)
+          ? buildStandDeliveryRoute(heroDoorPt)
+          : null;
       const honeyStandRoute = buildStandDeliveryRoute(apiaryAccess);
       if (greenhouseStandRoute) {
         route = greenhouseStandRoute;
@@ -2828,6 +2924,23 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         standGoodRole = 'bonus';
         farmerCrateKind = 'flowers';
         harvestAt = 'home';
+      } else if (barnStandRoute) {
+        const barnAnchor =
+          dist2(heroDoorPt, barnStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, barnStandRoute[0])
+            ? heroDoorPt
+            : [barnStandRoute[0][0], barnStandRoute[0][1]];
+        route =
+          dist2(barnAnchor, barnStandRoute[0]) > 0.25 ? [barnAnchor, ...barnStandRoute] : barnStandRoute;
+        worksStand = true;
+        standGoodRole = 'bonus';
+        farmerCrateKind = barnCrateKind;
+        harvestAt = 'home';
+        barnChore = true;
+        feedsChickens = barnFeedsChickens;
+        harvestSpots =
+          barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
+            ? [barnAnchor, barnChoreSpots[1]]
+            : [barnAnchor];
       } else if (honeyStandRoute) {
         route = honeyStandRoute;
         worksStand = true;
@@ -2870,6 +2983,22 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         worksStand = true;
         standGoodRole = 'bonus';
         if (hasGreenhouse) farmerCrateKind = 'flowers';
+        else if (hasBarn) {
+          const barnAnchor =
+            dist2(heroDoorPt, bonusStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, bonusStandRoute[0])
+              ? heroDoorPt
+              : [bonusStandRoute[0][0], bonusStandRoute[0][1]];
+          if (dist2(barnAnchor, bonusStandRoute[0]) > 0.25) {
+            route = [barnAnchor, ...bonusStandRoute];
+          }
+          farmerCrateKind = barnCrateKind;
+          barnChore = true;
+          feedsChickens = barnFeedsChickens;
+          harvestSpots =
+            barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
+              ? [barnAnchor, barnChoreSpots[1]]
+              : [barnAnchor];
+        }
         harvestAt = 'home';
       } else {
         route = buildLandmarkRoute();
@@ -2895,9 +3024,13 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       standGoodRole,
       harvestAt,
       harvestSpots,
+      barnChore,
+      feedsChickens,
       walkSpeed: farmerRng.range(0.92, 1.16),
       dwellHome: entersHouse
         ? farmerRng.range(5.2, 7.2)
+        : barnChore
+        ? farmerRng.range(13.5, 16.5)
         : hasInteriorHarvestHome
         ? farmerRng.range(15.5, 19.0)
         : farmerRng.range(8.5, 11.5),

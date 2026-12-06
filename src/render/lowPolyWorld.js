@@ -2170,7 +2170,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
 
-  const harvesting = st.state === 'harvesting';
+  const harvesting =
+    st.state === 'harvesting' || st.state === 'barn_chores' || st.state === 'feeding_chickens';
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
   const bob = skating
     ? Math.sin(t * 2) * 0.55 + 1.15
@@ -2303,6 +2304,17 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         // Two shimmering faceted Low-Poly fresh pond fish peeking out of the woven basket!
         pushBox(faces, matMul(bskM, matMul(matT(0.4, -0.6, -0.8), matRZ(0.42))), 2.8, 1.3, 1.2, [120, 192, 218]);
         pushBox(faces, matMul(bskM, matMul(matT(-0.3, -0.5, 0.8), matRZ(-0.38))), 2.6, 1.2, 1.2, [90, 162, 192]);
+      } else if (farmerObj.crateKind === 'eggs') {
+        // Golden straw nest + 3 crisp 3D cream & speckled tan egg cubes!
+        pushBox(faces, matMul(bskM, matT(0, -1.25, 0)), 2.9, 0.75, 3.2, [230, 190, 86]);
+        pushBox(faces, matMul(bskM, matT(0.45, -0.5, -0.75)), 1.25, 1.45, 1.25, [252, 245, 230]);
+        pushBox(faces, matMul(bskM, matT(-0.45, -0.5, 0.75)), 1.25, 1.45, 1.25, [235, 208, 168]);
+        pushBox(faces, matMul(bskM, matT(0.0, -0.25, 0.0)), 1.2, 1.4, 1.2, [246, 232, 204]);
+      } else if (farmerObj.crateKind === 'hay') {
+        // Bundled golden 3D hay bales tied with barn twine!
+        pushBox(faces, matMul(bskM, matT(0, -0.75, 0)), 2.9, 1.9, 3.2, [232, 192, 84]);
+        pushBox(faces, matMul(bskM, matT(0, -0.75, -0.65)), 3.05, 1.95, 0.35, [156, 104, 40]);
+        pushBox(faces, matMul(bskM, matT(0, -0.75, 0.65)), 3.05, 1.95, 0.35, [156, 104, 40]);
       } else if (st.carryingGood === 'bonus' || farmerObj.crateKind === 'flowers') {
         // Vibrant Greenhouse Botanicals flower cubes!
         pushBox(faces, matMul(bskM, matT(0.5, -0.8, -0.8)), 1.45, 1.45, 1.45, [242, 124, 166]);

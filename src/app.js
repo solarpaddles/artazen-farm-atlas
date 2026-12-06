@@ -28,17 +28,19 @@ import {
 } from './core/economy.js?v=10';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=42';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=99';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=100';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
+  exportFarmerSimSnapshot,
   findFishingSpot,
   findRiversideBench,
   getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=57';
+  restoreFarmerSimSnapshot,
+} from './render/farmers.js?v=58';
 import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=44';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -340,7 +342,97 @@ const wbState = {
 
 let currentParcel = null;
 let selectedFarmerIdx = -1;
-let startTime = performance.now();
+// Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
+// pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
+const WORLD_SIM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
+const PAGE_LOAD_WALL_SEC = ((Date.now() - WORLD_SIM_EPOCH_MS) * 0.001) % 86400;
+const PAGE_LOAD_PERF_MS = performance.now();
+function getWorldTimeSec(nowPerfMs = performance.now()) {
+  return PAGE_LOAD_WALL_SEC + (nowPerfMs - PAGE_LOAD_PERF_MS) * 0.001;
+}
+const FARM_MEM_PREFIX = 'artazen_farm_mem_v1:';
+const FARM_MEM_TTL_MS = 2 * 60 * 60 * 1000; // 2-hour short-term memory window
+let lastMemSaveMs = 0;
+
+function saveFarmShortTermMemory(parcel = currentParcel) {
+  if (!parcel || !parcel.seed || typeof localStorage === 'undefined') return;
+  try {
+    const nowSec = getWorldTimeSec();
+    const farmerSim = exportFarmerSimSnapshot(parcel);
+    if (!farmerSim) return;
+    const petBoostRem = {};
+    for (const [fid, exp] of farmerPetBoostUntil.entries()) {
+      if (exp > nowSec + 1) petBoostRem[fid] = +(exp - nowSec).toFixed(1);
+    }
+    const benchBoostRem = {};
+    for (const [fid, exp] of farmerBenchBoostUntil.entries()) {
+      if (exp > nowSec + 1) benchBoostRem[fid] = +(exp - nowSec).toFixed(1);
+    }
+    const payload = {
+      v: 1,
+      savedAtMs: Date.now(),
+      farmerSim,
+      petBoostRem,
+      benchBoostRem,
+      lastPetCuddleSeen: Object.fromEntries(lastPetCuddleSeen.entries()),
+      lastBenchRelaxSeen: Object.fromEntries(lastBenchRelaxSeen.entries()),
+      lastFarmerCycleSeen: economyRuntime?.lastFarmerCycleSeen
+        ? Object.fromEntries(economyRuntime.lastFarmerCycleSeen.entries())
+        : {},
+    };
+    localStorage.setItem(`${FARM_MEM_PREFIX}${parcel.seed}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private-mode errors gracefully
+  }
+}
+
+function restoreFarmShortTermMemory(parcel, nowSec = getWorldTimeSec()) {
+  if (!parcel || !parcel.seed || typeof localStorage === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(`${FARM_MEM_PREFIX}${parcel.seed}`);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!data || data.v !== 1) return false;
+    const ageMs = Date.now() - (data.savedAtMs || 0);
+    if (ageMs < 0 || ageMs > FARM_MEM_TTL_MS) return false;
+    const elapsedSec = ageMs * 0.001;
+
+    if (data.farmerSim) {
+      restoreFarmerSimSnapshot(parcel, data.farmerSim, nowSec);
+    }
+    for (const [fid, rem] of Object.entries(data.petBoostRem || {})) {
+      const left = Number(rem) - elapsedSec;
+      if (left > 1) farmerPetBoostUntil.set(fid, nowSec + left);
+    }
+    for (const [fid, rem] of Object.entries(data.benchBoostRem || {})) {
+      const left = Number(rem) - elapsedSec;
+      if (left > 1) farmerBenchBoostUntil.set(fid, nowSec + left);
+    }
+    for (const [fid, val] of Object.entries(data.lastPetCuddleSeen || {})) {
+      lastPetCuddleSeen.set(fid, val);
+    }
+    for (const [fid, val] of Object.entries(data.lastBenchRelaxSeen || {})) {
+      lastBenchRelaxSeen.set(fid, val);
+    }
+    if (economyRuntime?.lastFarmerCycleSeen && data.lastFarmerCycleSeen) {
+      for (const [fid, val] of Object.entries(data.lastFarmerCycleSeen)) {
+        economyRuntime.lastFarmerCycleSeen.set(fid, val);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => saveFarmShortTermMemory());
+  window.addEventListener('beforeunload', () => saveFarmShortTermMemory());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveFarmShortTermMemory();
+  });
+}
+
 let toastTimer = null;
 
 function showToast(msg) {
@@ -841,7 +933,7 @@ function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
   updateCamUI();
 }
 
-function getActiveBoostSets(nowSec = (performance.now() - startTime) * 0.001) {
+function getActiveBoostSets(nowSec = getWorldTimeSec()) {
   const petCuddleBoostIds = new Set();
   for (const [fid, exp] of farmerPetBoostUntil.entries()) {
     if (exp > nowSec) petCuddleBoostIds.add(fid);
@@ -1224,7 +1316,7 @@ function renderAlmanacRolloverAndWallet() {
   }
 
   if (elWalletCrewList) {
-    const timeSec = (performance.now() - startTime) * 0.001;
+    const timeSec = getWorldTimeSec();
     const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
     const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
     const fishingNow =
@@ -1378,7 +1470,7 @@ function getFarmerActivityLabel(st) {
 
 function getLiveFarmerStatesNow() {
   if (!currentParcel) return [];
-  const tSec = (performance.now() - startTime) * 0.001;
+  const tSec = getWorldTimeSec();
   const crewProfile = getCurrentCrewProfile();
   const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
   const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
@@ -1809,6 +1901,7 @@ function rerollCurrentYearEvents() {
 }
 
 function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) {
+  if (currentParcel) saveFarmShortTermMemory(currentParcel);
   forceSkating = false;
   forceFishing = false;
   forceBench = false;
@@ -1827,6 +1920,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
     almanacState.year = farmNow.year || new Date().getUTCFullYear();
   }
   rebuildCurrentAlmanac();
+  restoreFarmShortTermMemory(currentParcel, getWorldTimeSec());
   resetCamera(true);
   if (targetMoment || snapToFarmNow || almanacState.liveNow) {
     almanacState.dayOfYear = farmNow.dayOfYear;
@@ -2143,6 +2237,11 @@ function stepFarmEconomy(timeSec) {
   }
 
   economyRuntime.prunePopups(timeSec);
+  const nowPerf = performance.now();
+  if (nowPerf - lastMemSaveMs > 2500) {
+    lastMemSaveMs = nowPerf;
+    saveFarmShortTermMemory(currentParcel);
+  }
   if (economyRuntime.version !== lastRenderedWalletVersion) {
     renderAlmanacRolloverAndWallet();
   }
@@ -2150,7 +2249,7 @@ function stepFarmEconomy(timeSec) {
 
 function drawIllustratedFrame() {
   if (!currentParcel || (viewMode !== 'illustrated' && viewMode !== 'split')) return;
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   stepFarmEconomy(timeSec);
 
   // Gently track the active farmer when Follow Farmer mode is enabled
@@ -2215,7 +2314,7 @@ function drawIllustratedFrame() {
 
 function drawWorkbenchFrame() {
   if (viewMode !== 'workbench') return;
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   const item = getWorkbenchItem(wbState.assetId);
   const headingRad =
     item.rotatable && wbState.spin
@@ -2421,7 +2520,7 @@ function getActiveEconomicModifiers() {
 
 function triggerFishCatchNow() {
   if (!currentParcel || !economyRuntime) return null;
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   const mods = getActiveEconomicModifiers();
   const crewProfile = getCurrentCrewProfile();
   const spot = findFishingSpot(currentParcel);
@@ -2513,7 +2612,7 @@ function shuffleCrewMoods() {
 
 function triggerStandStockNow(role = null) {
   if (!currentParcel || !economyRuntime) return null;
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   const mods = getActiveEconomicModifiers();
   const standPos = currentParcel.farmstand?.position || [0, 0];
   const worker =
@@ -2538,7 +2637,7 @@ function triggerStandStockNow(role = null) {
 
 function triggerStandSaleNow() {
   if (!currentParcel || !economyRuntime) return null;
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   const mods = getActiveEconomicModifiers();
   const standPos = currentParcel.farmstand?.position || [0, 0];
   const sale = economyRuntime.recordSale({
@@ -2732,7 +2831,7 @@ if (elBtnDockFollow) {
 if (elBtnTestPayday) {
   elBtnTestPayday.addEventListener('click', () => {
     if (!currentParcel || !economyRuntime) return;
-    const timeSec = (performance.now() - startTime) * 0.001;
+    const timeSec = getWorldTimeSec();
     const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
     const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
     const fishingNow =
@@ -2809,7 +2908,7 @@ document.addEventListener('keydown', (e) => {
 elBtnExportClean.addEventListener('click', async () => {
   closeExportMenu();
   showToast('Rendering 4K Clean Art (3840 × 2160)…');
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   await exportClean4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
   showToast('Saved 4K Clean Art PNG!');
 });
@@ -2817,7 +2916,7 @@ elBtnExportClean.addEventListener('click', async () => {
 elBtnExportPrint.addEventListener('click', async () => {
   closeExportMenu();
   showToast('Rendering 4K Collector Print (3840 × 2160)…');
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
   showToast('Saved 4K Collector Print PNG!');
 });
@@ -2831,7 +2930,7 @@ elBtnExportPlan.addEventListener('click', async () => {
 
 elBtnExportAsset.addEventListener('click', async () => {
   closeExportMenu();
-  const timeSec = (performance.now() - startTime) * 0.001;
+  const timeSec = getWorldTimeSec();
   await exportWorkbenchSpecimen({
     assetId: wbState.assetId,
     lighting,

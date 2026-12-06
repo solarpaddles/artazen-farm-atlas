@@ -10,12 +10,14 @@ import {
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
+  exportFarmerSimSnapshot,
   findFishingSpot,
   findRiversideBench,
   getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
+  restoreFarmerSimSnapshot,
 } from '../src/render/farmers.js';
 import { pointInConvexPoly } from '../src/core/geometry.js';
 import {
@@ -29,6 +31,7 @@ import {
   buildBarnMesh,
   buildBridgeMesh,
   buildCottageMesh,
+  buildDockMesh,
   buildGreenhouseMesh,
   buildHiveMesh,
   buildTimberBridgeMesh,
@@ -1333,6 +1336,59 @@ function runChecks() {
   );
   console.log(
     `✓ Check 21: Low-Poly Christmas & Halloween (${xmasTreeLightCount} lit trees, One-Santa 6-phase visits ${santaCompleteVisits}/11 [fly_in->land->wander->board->takeoff->away], walk/wave ${santaWalkFrames}/${santaWaveFrames}; Halloween ${[...hlwKindsSeen].join('/')}, spooky ${hlwSpookyCount} vs farm-help ${hlwHelpCount})`
+  );
+
+  // 22. Timber Bridge 3D Back Railing, Standalone Small Cedar Bench & Short-Term Reload Memory
+  const timberBridgeParcel = fixtures.find((p) => p.objects.some((o) => o.assetId === 'bridge_timber'));
+  assert.ok(timberBridgeParcel, 'At least one showcase parcel must have a timber bridge');
+  const tBridgeObj = timberBridgeParcel.objects.find((o) => o.assetId === 'bridge_timber');
+  const tBridgeBase = buildTimberBridgeMesh(tBridgeObj, 'base');
+  const tBridgeFront = buildTimberBridgeMesh(tBridgeObj, 'front');
+  // Base must include deck planks + 3D back railing bars (outer + inner + top faces = 60 rail faces across 10 steps!) + 5 back posts
+  const backRailFaces = tBridgeBase.faces.filter((f) => f.material === 'fence' && f.detail !== 'deck-plank').length;
+  assert.ok(
+    backRailFaces >= 60 && tBridgeFront.faces.length >= 60,
+    `Timber bridge must render solid 3D railings on BOTH front (${tBridgeFront.faces.length}) & back (${backRailFaces} fence faces)`
+  );
+
+  // Standalone small bench (no giant dock deck!) & 2-part backrest depth split
+  const benchObj = pondParcel.objects.find((o) => o.assetId === 'dock_creek');
+  assert.ok(benchObj, 'WILLOW-07 must have a riverside cedar bench');
+  const benchAll = buildDockMesh(benchObj, 'all');
+  const xs = benchAll.faces.flatMap((f) => f.world.map((v) => v[0]));
+  const ys = benchAll.faces.flatMap((f) => f.world.map((v) => v[1]));
+  const benchSpanX = Math.max(...xs) - Math.min(...xs);
+  const benchSpanY = Math.max(...ys) - Math.min(...ys);
+  assert.ok(
+    benchSpanX < 2.25 && benchSpanY < 2.25,
+    `Standalone bench must be compact without giant dock deck (got ${benchSpanX.toFixed(2)}m x ${benchSpanY.toFixed(2)}m)`
+  );
+
+  // Short-term reload memory: simulate a farmer sitting on the bench, snapshot, reload 2s later -> STILL sitting!
+  const memParcelA = generateParcel('WILLOW-07');
+  let sittingAtT = -1;
+  for (let t = 0; t <= 45; t += 0.25) {
+    const sts = evaluateParcelFarmers(memParcelA, t, { weather: 'clear', forceBench: true });
+    if (sts.some((s) => s.state === 'bench_relaxing')) {
+      sittingAtT = t;
+      break;
+    }
+  }
+  assert.ok(sittingAtT > 0, 'Expected farmer to sit on the bench during clear weather');
+  const snap = exportFarmerSimSnapshot(memParcelA);
+  assert.ok(snap && snap.benchDetour && snap.benchDetour.phase === 'sitting', 'Snapshot must capture active bench sitting state');
+  // Simulate reloading into a fresh parcel instance 2 seconds later!
+  const memParcelB = generateParcel('WILLOW-07');
+  const fakeSnap = { ...snap, savedAtMs: Date.now() - 2000 };
+  const restored = restoreFarmerSimSnapshot(memParcelB, fakeSnap, sittingAtT + 2.0);
+  assert.equal(restored, true, 'restoreFarmerSimSnapshot must succeed on fresh parcel');
+  const afterReload = evaluateParcelFarmers(memParcelB, sittingAtT + 2.1, { weather: 'clear', forceBench: true });
+  assert.ok(
+    afterReload.some((s) => s.state === 'bench_relaxing'),
+    'Reloading 2 seconds later must resume the farmer STILL sitting on the bench!'
+  );
+  console.log(
+    `✓ Check 22: Timber Bridge Back Railing (${backRailFaces} back rail faces), Standalone Bench (${benchSpanX.toFixed(2)}×${benchSpanY.toFixed(2)}m) & Short-Term Reload Memory (resumed mid-bench-sit +2s)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

@@ -1310,6 +1310,47 @@ export function buildTimberBridgeMesh(obj, part = 'all') {
     for (const side of [-1, 1]) {
       if (!includeSide(side)) continue;
       const yOut = side * halfW;
+      const yIn = side * (halfW - 0.11);
+      // Helper to build a true 3D cedar rail beam (outer, inner & top faces so BOTH front & back railings render cleanly!)
+      const addRailBar = (z0Lo, z1Lo, z0Hi, z1Hi, mat) => {
+        // Outer face
+        addFace(
+          mesh,
+          [
+            [u0, yOut, z0Lo],
+            [u1, yOut, z1Lo],
+            [u1, yOut, z1Hi],
+            [u0, yOut, z0Hi],
+          ],
+          mat,
+          side > 0
+        );
+        // Inner face (facing toward deck — visible on the back railing!)
+        addFace(
+          mesh,
+          [
+            [u0, yIn, z0Lo],
+            [u1, yIn, z1Lo],
+            [u1, yIn, z1Hi],
+            [u0, yIn, z0Hi],
+          ],
+          mat,
+          side < 0
+        );
+        // Top cap face
+        addFace(
+          mesh,
+          [
+            [u0, Math.min(yIn, yOut), z0Hi],
+            [u1, Math.min(yIn, yOut), z1Hi],
+            [u1, Math.max(yIn, yOut), z1Hi],
+            [u0, Math.max(yIn, yOut), z0Hi],
+          ],
+          mat,
+          false
+        );
+      };
+
       // Side curved beam skirt
       addFace(
         mesh,
@@ -1322,32 +1363,12 @@ export function buildTimberBridgeMesh(obj, part = 'all') {
         'beam',
         side > 0
       );
-      // Top cedar handrail
-      addFace(
-        mesh,
-        [
-          [u0, yOut, r0 - 0.10],
-          [u1, yOut, r1 - 0.10],
-          [u1, yOut, r1 + 0.05],
-          [u0, yOut, r0 + 0.05],
-        ],
-        'fence',
-        side > 0
-      );
-      // Mid safety rail
+      // Top 3D cedar handrail
+      addRailBar(r0 - 0.10, r1 - 0.10, r0 + 0.06, r1 + 0.06, 'fence');
+      // Mid 3D safety rail
       const m0 = d0 + 0.46;
       const m1 = d1 + 0.46;
-      addFace(
-        mesh,
-        [
-          [u0, yOut, m0 - 0.06],
-          [u1, yOut, m1 - 0.06],
-          [u1, yOut, m1 + 0.06],
-          [u0, yOut, m0 + 0.06],
-        ],
-        'fence',
-        side > 0
-      );
+      addRailBar(m0 - 0.06, m1 - 0.06, m0 + 0.06, m1 + 0.06, 'fence');
     }
   }
 
@@ -1530,20 +1551,32 @@ export function buildCartMesh(obj) {
   return mesh;
 }
 
-export function buildDockMesh(obj) {
+export function buildDockMesh(obj, part = 'all') {
   const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
-  // Cedar deck platform on short corner pilings
-  for (const px of [-1.25, 1.07]) {
-    for (const py of [-0.72, 0.54]) {
-      addBox(mesh, px, py, 0, 0.18, 0.18, 0.34, 'beam');
-    }
+  // Standalone cozy low-poly cedar park bench sitting directly on the ground (facing +Y toward the creek!)
+  const pBack = mesh.put(0, -0.26, 0.72);
+  const pSeat = mesh.put(0, 0.16, 0.42);
+  const backIsFront = dot3(pBack, TOWARD_CAMERA) >= dot3(pSeat, TOWARD_CAMERA);
+  const includeBase = part === 'all' || part === 'base';
+  const includeBackrest =
+    part === 'all' || (part === 'front' ? backIsFront : !backIsFront);
+
+  if (includeBase) {
+    // Sturdy cedar legs & side frames grounded cleanly at z = 0
+    addBox(mesh, -0.82, -0.26, 0.0, 0.14, 0.56, 0.42, 'beam');
+    addBox(mesh, 0.68, -0.26, 0.0, 0.14, 0.56, 0.42, 'beam');
+    // Beveled cedar seat plank
+    addBox(mesh, -0.92, -0.24, 0.38, 1.84, 0.56, 0.12, 'fence');
+    // Cozy low cedar armrests on left & right ends
+    addBox(mesh, -0.92, -0.24, 0.50, 0.14, 0.54, 0.14, 'beam');
+    addBox(mesh, 0.78, -0.24, 0.50, 0.14, 0.54, 0.14, 'beam');
   }
-  addBox(mesh, -1.35, -0.82, 0.24, 2.70, 1.64, 0.16, 'fence');
-  // Cozy cedar park bench facing forward (+Y)
-  addBox(mesh, -0.82, -0.42, 0.38, 0.14, 0.52, 0.38, 'beam');
-  addBox(mesh, 0.68, -0.42, 0.38, 0.14, 0.52, 0.38, 'beam');
-  addBox(mesh, -0.92, -0.44, 0.72, 1.84, 0.54, 0.12, 'fence');
-  addBox(mesh, -0.92, -0.46, 0.84, 1.84, 0.12, 0.48, 'fence');
+  if (includeBackrest) {
+    // Solid cedar backrest slats + rear backrest posts
+    addBox(mesh, -0.82, -0.32, 0.42, 0.14, 0.12, 0.56, 'beam');
+    addBox(mesh, 0.68, -0.32, 0.42, 0.14, 0.12, 0.56, 'beam');
+    addBox(mesh, -0.92, -0.34, 0.52, 1.84, 0.12, 0.46, 'fence');
+  }
   return mesh;
 }
 

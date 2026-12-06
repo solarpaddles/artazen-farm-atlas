@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=33';
+} from './projection3d.js?v=34';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=57';
+} from './farmers.js?v=58';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -195,8 +195,13 @@ function getRawStructures(parcel) {
       cached.set(`${obj.id}__front`, buildTimberBridgeMesh(obj, 'front'));
     } else if (obj.assetId === 'well_stone') raw = buildWellMesh(obj);
     else if (obj.assetId === 'cart_wooden') raw = buildCartMesh(obj);
-    else if (obj.assetId === 'dock_creek') raw = buildDockMesh(obj);
-    else if (obj.assetId === 'farmstand_timber') raw = buildFarmstandMesh(obj);
+    else if (obj.assetId === 'dock_creek') {
+      raw = buildDockMesh(obj, 'base');
+      const frontRaw = buildDockMesh(obj, 'front');
+      if (frontRaw.faces && frontRaw.faces.length > 0) {
+        cached.set(`${obj.id}__front`, frontRaw);
+      }
+    } else if (obj.assetId === 'farmstand_timber') raw = buildFarmstandMesh(obj);
     if (raw) cached.set(obj.id, raw);
   }
   rawStructureCache.set(parcel, cached);
@@ -540,6 +545,15 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       }
       continue;
     }
+    if (obj.assetId === 'dock_creek') {
+      const benchDepth = cameraDepth(sortPt);
+      drawables.push({ kind: 'object', obj, depth: benchDepth });
+      const frontKey = `${obj.id}__front`;
+      if (meshes.has(frontKey)) {
+        drawables.push({ kind: 'benchFront', obj, meshKey: frontKey, depth: benchDepth + 0.55 });
+      }
+      continue;
+    }
     drawables.push({ kind: 'object', obj, depth: cameraDepth(sortPt) });
   }
   const barnAnimals = evaluateParcelBarnAnimals(parcel, renderTimeSec, {
@@ -612,8 +626,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     let fDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
-    if (st.onBenchDeck && st.benchDockPos) {
-      fDepth = Math.max(fDepth, cameraDepth([st.benchDockPos[0], st.benchDockPos[1], 0]) + 0.45);
+    if (st.state === 'bench_relaxing' && st.benchDockPos) {
+      fDepth = cameraDepth([st.benchDockPos[0], st.benchDockPos[1], 0]) + 0.25;
     }
     drawables.push({
       kind: 'farmer',
@@ -869,7 +883,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       continue;
     }
 
-    if (item.kind === 'bridgeFront') {
+    if (item.kind === 'bridgeFront' || item.kind === 'benchFront') {
       const frontMesh = meshes.get(item.meshKey);
       if (frontMesh) {
         drawProjectedMesh(ctx, frontMesh, vp, pal, night, renderTimeSec, false, lowPoly3D);

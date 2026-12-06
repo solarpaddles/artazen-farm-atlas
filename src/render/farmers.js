@@ -1168,12 +1168,13 @@ export function findRiversideBench(parcel) {
   if (!dock || !dock.position) return null;
   const origin = dock.position;
   const h = dock.heading ?? 0;
-  // Local +Y faces the creek; -Y is the dry landward side behind the bench backrest!
-  const approachPt = localToWorld(origin, h, [0, -1.62, 0]);
-  const sideStepPt = localToWorld(origin, h, [1.02, -0.78, 0.24]);
-  const frontCornerPt = localToWorld(origin, h, [0.98, 0.34, 0.40]);
-  const frontSeatPt = localToWorld(origin, h, [0.0, 0.34, 0.40]);
-  const seatPt = localToWorld(origin, h, [0.0, -0.05, 0.40]);
+  // Standalone cedar park bench sitting directly on the ground (local +Y faces creek; -Y is behind backrest!)
+  // Farmers ALWAYS walk cleanly behind & around the side of the bench to sit — never through the backrest!
+  const approachPt = localToWorld(origin, h, [0, -1.32, 0]);
+  const sideStepPt = localToWorld(origin, h, [1.30, -0.62, 0]);
+  const frontCornerPt = localToWorld(origin, h, [1.26, 0.62, 0]);
+  const frontSeatPt = localToWorld(origin, h, [0.0, 0.62, 0]);
+  const seatPt = localToWorld(origin, h, [0.0, 0.08, 0.02]);
   const fwdX = -Math.sin(h);
   const fwdY = Math.cos(h);
   const screenDx = 0.866 * fwdX - 0.5 * fwdY;
@@ -1184,12 +1185,12 @@ export function findRiversideBench(parcel) {
     heading: h,
     approachPt: [approachPt[0], approachPt[1], 0, 0],
     deckEntryPts: [
-      [sideStepPt[0], sideStepPt[1], 0.24, 0],
-      [frontCornerPt[0], frontCornerPt[1], 0.40, 0],
-      [frontSeatPt[0], frontSeatPt[1], 0.40, 0],
-      [seatPt[0], seatPt[1], 0.40, 0],
+      [sideStepPt[0], sideStepPt[1], 0, 0],
+      [frontCornerPt[0], frontCornerPt[1], 0, 0],
+      [frontSeatPt[0], frontSeatPt[1], 0, 0],
+      [seatPt[0], seatPt[1], 0.02, 0],
     ],
-    seatPt: [seatPt[0], seatPt[1], 0.40],
+    seatPt: [seatPt[0], seatPt[1], 0.02],
     facing: screenDx >= -0.02 ? 1 : -1,
     backView: screenToward < -0.58,
     profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
@@ -1200,7 +1201,7 @@ export function findRiversideBench(parcel) {
 
 /**
  * Builds a dry ground walking route between any two land points, crossing the parcel's
- * arched bridge whenever they sit on opposite sides of the creek and curving around the pond!
+ * arched bridge whenever they sit on opposite sides of the creek and curving around the pond & bench!
  */
 function buildDryRouteBetween(parcel, startPt, targetPt) {
   const a = [startPt[0], startPt[1], startPt[2] || 0, 0];
@@ -1208,6 +1209,7 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
   const pts = [a];
   const bridge = parcel?.bridge;
   const creek = parcel?.creek;
+  const benchObj = parcel?.objects?.find((o) => o.assetId === 'dock_creek');
 
   const pushPondSafeSeg = (fromPt, toPt) => {
     const pond = parcel?.pond;
@@ -1226,6 +1228,36 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
         const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
         const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
         pts.push(d1 <= d2 ? c1 : c2);
+      }
+    }
+    // Curve cleanly behind/around the standalone bench so farmers NEVER walk through the backrest!
+    if (benchObj && benchObj.position) {
+      const bx = benchObj.position[0];
+      const by = benchObj.position[1];
+      const dx = toPt[0] - fromPt[0];
+      const dy = toPt[1] - fromPt[1];
+      const len2 = dx * dx + dy * dy;
+      if (len2 > 0.25) {
+        const tProj = Math.max(0.05, Math.min(0.95, ((bx - fromPt[0]) * dx + (by - fromPt[1]) * dy) / len2));
+        const cx = fromPt[0] + dx * tProj;
+        const cy = fromPt[1] + dy * tProj;
+        if (Math.hypot(cx - bx, cy - by) < 1.15) {
+          const bh = benchObj.heading ?? 0;
+          const behindPt = localToWorld(benchObj.position, bh, [0, -1.48, 0]);
+          const sideL = localToWorld(benchObj.position, bh, [-1.45, -1.10, 0]);
+          const sideR = localToWorld(benchObj.position, bh, [1.45, -1.10, 0]);
+          const cands = [behindPt, sideL, sideR];
+          let best = behindPt;
+          let bestD = Infinity;
+          for (const cp of cands) {
+            const dd = Math.hypot(cp[0] - cx, cp[1] - cy);
+            if (dd < bestD) {
+              bestD = dd;
+              best = cp;
+            }
+          }
+          pts.push([best[0], best[1], 0, 0]);
+        }
       }
     }
     pts.push(toPt);
@@ -1279,6 +1311,128 @@ export function getActivePetCuddles(parcel) {
     });
   }
   return out.size ? out : null;
+}
+
+/**
+ * Exports a compact short-term memory snapshot of every farmer's active simulation state
+ * (local progress, active bench relaxation break, barn indoor mode) so reloading the page
+ * resumes right where the crew left off!
+ */
+export function exportFarmerSimSnapshot(parcel) {
+  const sim = farmerSimCache.get(parcel);
+  if (!sim) return null;
+  return {
+    v: 1,
+    savedAtMs: Date.now(),
+    lastTime: sim.lastTime,
+    localTimes: [...sim.localTimes],
+    barnInsideMode: [...sim.barnInsideMode],
+    barnModeCycle: [...sim.barnModeCycle],
+    nextBenchAt: sim.nextBenchAt,
+    benchRelaxCount: [...sim.benchRelaxCount],
+    cuddleSeq: sim.cuddleSeq || 0,
+    benchDetour: sim.benchDetour
+      ? {
+          farmerIdx: sim.benchDetour.farmerIdx,
+          pts: sim.benchDetour.pts,
+          approachDist: sim.benchDetour.approachDist,
+          totalDist: sim.benchDetour.totalDist,
+          phase: sim.benchDetour.phase,
+          dist: sim.benchDetour.dist,
+          sitTimer: sim.benchDetour.sitTimer,
+          sitDur: sim.benchDetour.sitDur,
+          countedRelax: Boolean(sim.benchDetour.countedRelax),
+        }
+      : null,
+  };
+}
+
+/**
+ * Restores a saved short-term farmer memory snapshot and advances every farmer & active
+ * bench break smoothly by the real elapsed wall-clock seconds since the page was closed/reloaded!
+ */
+export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
+  const farmers = parcel?.farmers || [];
+  if (!snap || snap.v !== 1 || !Array.isArray(snap.localTimes) || snap.localTimes.length !== farmers.length) {
+    return false;
+  }
+  const elapsedWall = Math.max(0, Math.min(3600, (Date.now() - (snap.savedAtMs || Date.now())) * 0.001));
+  const localTimes = snap.localTimes.map((lt) => Number(lt || 0) + elapsedWall);
+  const bench = findRiversideBench(parcel);
+  let benchDetour = null;
+
+  if (snap.benchDetour && bench && snap.benchDetour.farmerIdx < farmers.length) {
+    const bd = { ...snap.benchDetour, bench };
+    let rem = elapsedWall;
+    const walkSpeed = 1.28;
+    if (rem <= 0.001) {
+      benchDetour = bd;
+      localTimes[bd.farmerIdx] = Number(snap.localTimes[bd.farmerIdx] || 0);
+    } else {
+      while (rem > 0) {
+        if (bd.phase === 'to_bench') {
+          const need = Math.max(0, (bd.totalDist - bd.dist) / walkSpeed);
+          if (rem < need) {
+            bd.dist += rem * walkSpeed;
+            rem = 0;
+          } else {
+            rem -= need;
+            bd.dist = bd.totalDist;
+            bd.phase = 'sitting';
+            bd.sitTimer = 0;
+          }
+        } else if (bd.phase === 'sitting') {
+          const need = Math.max(0, bd.sitDur - bd.sitTimer);
+          if (rem < need) {
+            bd.sitTimer += rem;
+            rem = 0;
+          } else {
+            rem -= need;
+            bd.sitTimer = bd.sitDur;
+            bd.phase = 'from_bench';
+          }
+        } else if (bd.phase === 'from_bench') {
+          const need = Math.max(0, bd.dist / walkSpeed);
+          if (rem < need) {
+            bd.dist -= rem * walkSpeed;
+            rem = 0;
+          } else {
+            rem -= need;
+            bd.dist = 0;
+            benchDetour = null;
+            localTimes[bd.farmerIdx] = Number(snap.localTimes[bd.farmerIdx] || 0) + rem;
+            rem = 0;
+            break;
+          }
+        } else {
+          break;
+        }
+        if (rem === 0) {
+          benchDetour = bd;
+          localTimes[bd.farmerIdx] = Number(snap.localTimes[bd.farmerIdx] || 0);
+        }
+      }
+    }
+  }
+
+  const sim = {
+    lastTime: currentTimeSec,
+    localTimes,
+    yielding: farmers.map(() => false),
+    barnInsideMode: Array.isArray(snap.barnInsideMode) ? [...snap.barnInsideMode] : farmers.map(() => false),
+    barnModeCycle: Array.isArray(snap.barnModeCycle) ? [...snap.barnModeCycle] : farmers.map(() => -999),
+    benchDetour,
+    nextBenchAt: Number.isFinite(snap.nextBenchAt)
+      ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextBenchAt - (snap.lastTime || 0)) - elapsedWall)
+      : currentTimeSec + 8.0,
+    benchRelaxCount: Array.isArray(snap.benchRelaxCount) ? [...snap.benchRelaxCount] : farmers.map(() => 0),
+    petCuddles: farmers.map(() => null),
+    petCooldownUntil: farmers.map(() => currentTimeSec + 2.5),
+    petTargetCooldown: new Map(),
+    cuddleSeq: Number(snap.cuddleSeq || 0),
+  };
+  farmerSimCache.set(parcel, sim);
+  return true;
 }
 
 /**
@@ -1738,7 +1892,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       const s = sampleFishingWaypoints(bd.pts, bd.dist, forward);
       return {
         ...s,
-        onBenchDeck: bd.dist >= bd.approachDist - 0.15,
+        onBenchDeck: false,
         benchDockPos: bd.bench.origin,
         walkCycle: timeSec * 6.2 + (f.phase || 0) * 12,
         strideAmp: 0.88,

@@ -3721,27 +3721,53 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   pushBox(faces, torso, 6.2, 7.6, 7.8, v.coat, { botX: 1.06, botZ: 1.06 });
   pushBox(faces, matMul(torso, matT(2.9, 2.5, 0)), 0.9, 2.2, 3.4, v.shirt, { depthBias: 0.7 });
 
-  // Head + face + hair + townsfolk hat
+  // Head + face + full 360° hair (crown, back, side locks & front bangs) + townsfolk hat
   const head = matMul(root, matT(0.1, 16.6, 0));
+  const hairLight = v.hair.map((c) => Math.min(255, Math.round(c * 1.16 + 10)));
   pushBox(faces, matMul(head, matT(0, 4.2, 0)), 7.6, 7.8, 8.0, v.skin, { topX: 0.92, topZ: 0.92 });
-  // Hair cap + back hair
-  pushBox(faces, matMul(head, matT(-1.4, 4.8, 0)), 6.2, 6.4, 8.5, v.hair, { depthBias: 0.3 });
+  // Full crown hair cap covering top from back all the way past front hairline (+3.8)
+  pushBox(faces, matMul(head, matT(-0.1, 7.65, 0)), 8.3, 1.85, 8.6, v.hair, {
+    topX: 0.94,
+    topZ: 0.94,
+    depthBias: 0.35,
+  });
+  // Back hair slab
+  pushBox(faces, matMul(head, matT(-3.45, 4.7, 0)), 2.1, 6.2, 8.5, v.hair, { depthBias: 0.3 });
+  // Side framing hair / temples on both sides + eyes & blush
   for (const side of [-1, 1]) {
+    pushBox(faces, matMul(head, matT(-0.7, 5.75, side * 4.15)), 5.6, 3.3, 0.9, v.hair, { depthBias: 0.35 });
     pushBox(faces, matMul(head, matT(3.9, 4.5, side * 1.85)), 0.45, 1.5, 1.35, darkEye, { depthBias: 2.0 });
     pushBox(faces, matMul(head, matT(3.85, 3.0, side * 2.7)), 0.35, 0.95, 1.15, blush, { depthBias: 1.8 });
   }
+  // Sculpted side-swept forehead bangs (visible from front, 3/4, and profile!)
+  pushBox(faces, matMul(head, matMul(matT(3.85, 7.15, -1.1), matRX(-0.12))), 1.05, 1.55, 4.8, v.hair, {
+    depthBias: 1.2,
+  });
+  pushBox(faces, matMul(head, matMul(matT(3.85, 7.25, 2.35), matRX(0.10))), 0.95, 1.30, 2.8, hairLight, {
+    depthBias: 1.2,
+  });
   if (v.hatStyle === 'beret') {
-    pushBox(faces, matMul(head, matMul(matT(-0.6, 8.4, 0.4), matRZ(0.14))), 9.4, 2.3, 9.6, v.hat, { topX: 0.85, topZ: 0.85 });
+    pushBox(faces, matMul(head, matMul(matT(-0.6, 8.85, 0.4), matRZ(0.14))), 9.4, 2.3, 9.6, v.hat, {
+      topX: 0.85,
+      topZ: 0.85,
+    });
   } else if (v.hatStyle === 'sunhat') {
-    pushBox(faces, matMul(head, matT(0, 7.9, 0)), 13.0, 1.1, 13.0, v.hat);
-    pushBox(faces, matMul(head, matT(0, 9.4, 0)), 7.4, 2.6, 7.6, v.hat, { topX: 0.86, topZ: 0.86 });
-    pushBox(faces, matMul(head, matT(0, 8.5, 0)), 7.8, 0.8, 8.0, v.coat, { depthBias: 0.4 });
+    pushBox(faces, matMul(head, matT(0, 8.35, 0)), 13.0, 1.1, 13.0, v.hat);
+    pushBox(faces, matMul(head, matT(0, 9.85, 0)), 7.4, 2.6, 7.6, v.hat, { topX: 0.86, topZ: 0.86 });
+    pushBox(faces, matMul(head, matT(0, 8.95, 0)), 7.8, 0.8, 8.0, v.coat, { depthBias: 0.4 });
   } else if (v.hatStyle === 'cap') {
-    pushBox(faces, matMul(head, matT(-0.2, 8.3, 0)), 8.2, 2.4, 8.4, v.hat);
-    pushBox(faces, matMul(head, matT(3.8, 7.5, 0)), 4.0, 0.8, 6.8, v.hat);
+    pushBox(faces, matMul(head, matT(-0.2, 8.75, 0)), 8.4, 2.4, 8.6, v.hat);
+    pushBox(faces, matMul(head, matT(3.9, 7.95, 0)), 4.0, 0.8, 6.8, v.hat);
   } else if (v.hatStyle === 'beanie') {
-    pushBox(faces, matMul(head, matT(0, 8.4, 0)), 8.2, 3.2, 8.4, v.hat, { topX: 0.82, topZ: 0.82 });
-    pushBox(faces, matMul(head, matT(-0.4, 10.6, 0)), 2.2, 2.2, 2.2, v.shirt);
+    pushBox(faces, matMul(head, matT(0, 8.85, 0)), 8.4, 3.2, 8.6, v.hat, { topX: 0.82, topZ: 0.82 });
+    pushBox(faces, matMul(head, matT(-0.4, 11.05, 0)), 2.2, 2.2, 2.2, v.shirt);
+  } else {
+    // Styled sculpted crown volume for hatless townsfolk (e.g. Kenji)
+    pushBox(faces, matMul(head, matT(0.45, 8.85, -0.25)), 6.8, 1.2, 7.3, hairLight, {
+      topX: 0.86,
+      topZ: 0.86,
+      depthBias: 0.45,
+    });
   }
 
   // Arms + shopping bag (right arm) + umbrella in rain (left arm)

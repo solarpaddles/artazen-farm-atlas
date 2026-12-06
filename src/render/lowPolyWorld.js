@@ -3158,7 +3158,8 @@ export function drawLowPolySanta(ctx, sx, sy, scale, pal, st = {}, opts = {}) {
  * Santa inside the sleigh uses the EXACT same human unit scale (`u = (scale * 1.52) / 30`)
  * as our ground farmers, and lives in 3D world space so zooming stays locked to his sky spot!
  */
-export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 0, lighting = 'day', dir = 1) {
+export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 0, lighting = 'day', dir = 1, opts = {}) {
+  const { santaSeated = true, parked = false, pitch: extraPitch = 0, boarding = false } = opts;
   const u = (scale * 1.52) / 30.0;
   const headingRad = dir >= 0 ? 0.0 : Math.PI;
   const faces = [];
@@ -3179,8 +3180,9 @@ export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 
     [248, 198, 66],
   ];
 
-  const bob = Math.sin(timeSec * 3.1) * 1.6;
-  const pitch = Math.sin(timeSec * 2.4) * 0.05;
+  // When parked on the snow, rest runners flush on the ground (`y = 0`) with zero sky bob!
+  const bob = parked ? 1.8 : Math.sin(timeSec * 3.1) * 1.6;
+  const pitch = parked ? 0 : Math.sin(timeSec * 2.4) * 0.05 + extraPitch;
   const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRZ(pitch)));
 
   // ---- 1. FACETED 3D CRIMSON SLEIGH WITH GOLD RUNNERS ----
@@ -3196,44 +3198,50 @@ export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 
   pushBox(faces, matMul(root, matT(0, 8.1, 0)), 22.4, 1.1, 13.4, gold, { depthBias: 0.5 });
   pushBox(faces, matMul(root, matT(-9.8, 10.6, 0)), 3.2, 7.2, 12.6, redDark);
   pushBox(faces, matMul(root, matMul(matT(10.6, 8.6, 0), matRZ(-0.35))), 3.4, 5.4, 12.2, red);
+  // Plush crimson velvet bench seat (visible when Santa steps out to wander!)
+  pushBox(faces, matMul(root, matT(1.8, 8.2, 0)), 7.8, 1.8, 10.4, redDark, { depthBias: 0.2 });
   // Stacked 3D wrapped gifts behind Santa
   pushBox(faces, matMul(root, matT(-6.6, 10.4, -2.5)), 4.6, 4.6, 4.6, giftCols[0]);
   pushBox(faces, matMul(root, matT(-6.2, 10.8, 2.4)), 4.4, 5.2, 4.4, giftCols[1]);
   pushBox(faces, matMul(root, matT(-5.4, 14.4, -0.2)), 4.0, 3.8, 4.0, giftCols[2]);
 
-  // ---- 2. HUMAN-SCALE 3D SANTA SEATED IN SLEIGH (SAME SIZE AS GROUND FARMERS!) ----
-  const santa = matMul(root, matT(2.2, 8.6, 0));
-  pushBox(faces, matMul(santa, matT(0, 3.2, 0)), 6.6, 6.4, 8.4, red);
-  pushBox(faces, matMul(santa, matT(3.4, 3.2, 0)), 0.7, 5.6, 1.6, fur, { depthBias: 1.0 });
-  const sHead = matMul(santa, matT(0.2, 6.6, 0));
-  pushBox(faces, matMul(sHead, matT(0, 4.4, 0)), 8.2, 8.4, 8.8, skin, { topX: 0.92, topZ: 0.92 });
-  pushBox(faces, matMul(sHead, matT(2.8, 0.7, 0)), 4.5, 4.8, 7.8, fur, { botX: 0.72, botZ: 0.68, depthBias: 1.4 });
-  for (const side of [-1, 1]) {
-    pushBox(faces, matMul(sHead, matT(4.25, 4.8, side * 1.9)), 0.55, 1.65, 1.5, darkEye, { depthBias: 2.2 });
+  // ---- 2. HUMAN-SCALE 3D SANTA SEATED IN SLEIGH (OMITTED WHILE OUT WANDERING!) ----
+  if (santaSeated) {
+    const santa = matMul(root, matT(2.2, 8.6, 0));
+    pushBox(faces, matMul(santa, matT(0, 3.2, 0)), 6.6, 6.4, 8.4, red);
+    pushBox(faces, matMul(santa, matT(3.4, 3.2, 0)), 0.7, 5.6, 1.6, fur, { depthBias: 1.0 });
+    const sHead = matMul(santa, matT(0.2, 6.6, 0));
+    pushBox(faces, matMul(sHead, matT(0, 4.4, 0)), 8.2, 8.4, 8.8, skin, { topX: 0.92, topZ: 0.92 });
+    pushBox(faces, matMul(sHead, matT(2.8, 0.7, 0)), 4.5, 4.8, 7.8, fur, { botX: 0.72, botZ: 0.68, depthBias: 1.4 });
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(sHead, matT(4.25, 4.8, side * 1.9)), 0.55, 1.65, 1.5, darkEye, { depthBias: 2.2 });
+    }
+    pushBox(faces, matMul(sHead, matT(0, 8.4, 0)), 9.4, 2.0, 10.0, fur);
+    pushPyramid(faces, matMul(sHead, matT(0, 9.2, 0)), 8.0, 7.2, 8.4, red, -3.2, 0);
+    pushBox(faces, matMul(sHead, matT(-3.4, 16.0, 0)), 2.4, 2.4, 2.4, fur);
+    // Waving right arm + left arm holding reins!
+    const waveArm = matMul(santa, matMul(matT(0.4, 5.4, 4.8), matRZ(2.15 + Math.sin(timeSec * 6.5) * 0.34)));
+    pushBox(faces, matMul(waveArm, matT(0, -2.5, 0)), 3.0, 5.2, 3.0, redDark);
+    pushBox(faces, matMul(waveArm, matT(0, -5.2, 0)), 2.3, 2.0, 2.3, [34, 30, 34]);
+    const reinArm = matMul(santa, matMul(matT(0.6, 5.0, -4.8), matRZ(0.85)));
+    pushBox(faces, matMul(reinArm, matT(0, -2.5, 0)), 3.0, 5.2, 3.0, redDark);
   }
-  pushBox(faces, matMul(sHead, matT(0, 8.4, 0)), 9.4, 2.0, 10.0, fur);
-  pushPyramid(faces, matMul(sHead, matT(0, 9.2, 0)), 8.0, 7.2, 8.4, red, -3.2, 0);
-  pushBox(faces, matMul(sHead, matT(-3.4, 16.0, 0)), 2.4, 2.4, 2.4, fur);
-  // Waving right arm + left arm holding reins!
-  const waveArm = matMul(santa, matMul(matT(0.4, 5.4, 4.8), matRZ(2.15 + Math.sin(timeSec * 6.5) * 0.34)));
-  pushBox(faces, matMul(waveArm, matT(0, -2.5, 0)), 3.0, 5.2, 3.0, redDark);
-  pushBox(faces, matMul(waveArm, matT(0, -5.2, 0)), 2.3, 2.0, 2.3, [34, 30, 34]);
-  const reinArm = matMul(santa, matMul(matT(0.6, 5.0, -4.8), matRZ(0.85)));
-  pushBox(faces, matMul(reinArm, matT(0, -2.5, 0)), 3.0, 5.2, 3.0, redDark);
 
-  // ---- 3. THREE PRANCING 3D LOW-POLY REINDEER (WITH GLOWING RUDOLPH LEADING!) ----
+  // ---- 3. THREE 3D LOW-POLY REINDEER (PRANCING IN FLIGHT, STANDING CALMLY ON SNOW!) ----
   let rudolphNoseCam = null;
   for (let r = 0; r < 3; r++) {
     const rxOff = 24.5 + r * 17.5;
-    const gallop = timeSec * 8.2 + r * 1.25;
-    const rBob = Math.sin(gallop) * 1.85;
-    const rPitch = Math.cos(gallop) * 0.14;
-    const deerM = matMul(root, matMul(matT(rxOff, 6.2 + rBob, (r === 1 ? -1.4 : r === 2 ? 1.4 : 0)), matRZ(rPitch)));
+    const gallop = timeSec * (parked ? (boarding ? 5.2 : 1.6) : 8.2) + r * 1.25;
+    const rBob = parked ? (boarding ? Math.abs(Math.sin(gallop)) * 0.65 : Math.sin(gallop) * 0.18) : Math.sin(gallop) * 1.85;
+    const rPitch = parked ? (boarding ? Math.sin(gallop) * 0.05 : 0) : Math.cos(gallop) * 0.14;
+    const deerY = parked ? 5.4 + rBob : 6.2 + rBob;
+    const deerM = matMul(root, matMul(matT(rxOff, deerY, (r === 1 ? -1.4 : r === 2 ? 1.4 : 0)), matRZ(rPitch)));
     // Body + tan belly + harness band
     pushBox(faces, deerM, 10.4, 5.2, 5.2, deerBrown, { topX: 0.94 });
     pushBox(faces, matMul(deerM, matT(0.8, 0.2, 0)), 1.6, 5.5, 5.6, red, { depthBias: 0.6 });
-    // Neck + head + snout + antlers
-    const dHead = matMul(deerM, matMul(matT(5.4, 4.4, 0), matRZ(-0.18)));
+    // Neck + head + snout + antlers (gently bobbing/grazing when parked!)
+    const headNod = parked ? Math.sin(timeSec * 1.9 + r * 1.7) * 0.09 : 0;
+    const dHead = matMul(deerM, matMul(matT(5.4, 4.4, 0), matRZ(-0.18 + headNod)));
     pushBox(faces, matMul(dHead, matT(-0.6, -1.6, 0)), 3.2, 4.2, 3.2, deerBrown);
     pushBox(faces, matMul(dHead, matT(1.4, 1.4, 0)), 5.4, 4.0, 4.0, deerBrown);
     pushBox(faces, matMul(dHead, matT(4.4, 0.8, 0)), 2.2, 2.4, 2.6, deerTan);
@@ -3247,10 +3255,12 @@ export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 
       pushBox(faces, matMul(dHead, matT(5.8, 1.1, 0)), 1.7, 1.7, 1.7, rudolphRed, { emissive: 1.0, depthBias: 2.2 });
       rudolphNoseCam = xfPt(dHead, [5.8, 1.1, 0]);
     }
-    // Animated prancing legs
+    // Animated prancing legs in flight, calm stance (with occasional pawing) on snow!
     for (const lx of [3.4, -3.4]) {
       for (const lz of [-1.7, 1.7]) {
-        const legAng = Math.sin(gallop + (lx > 0 ? 0 : Math.PI) + (lz > 0 ? 0.3 : 0)) * 0.68;
+        const legAng = parked
+          ? (boarding ? Math.sin(gallop + (lx > 0 ? 0 : Math.PI)) * 0.28 : (lx > 0 && lz > 0 ? Math.sin(timeSec * 1.6 + r) * 0.08 : 0))
+          : Math.sin(gallop + (lx > 0 ? 0 : Math.PI) + (lz > 0 ? 0.3 : 0)) * 0.68;
         const legM = matMul(deerM, matMul(matT(lx, -2.4, lz), matRZ(legAng)));
         pushBox(faces, matMul(legM, matT(0, -2.4, 0)), 1.5, 5.0, 1.5, deerBrown);
       }
@@ -3263,23 +3273,31 @@ export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 
   const trailStart = xfPt(root, [-14.0, 5.0, 0]);
 
   ctx.save();
-  // Sparkling faceted diamond starlight trail behind the sleigh!
-  for (let k = 1; k <= 12; k++) {
-    const tx = sx + trailStart[0] * u - dir * k * u * 7.5;
-    const ty = sy - trailStart[1] * u + Math.sin(timeSec * 4.5 + k) * u * 2.6;
-    const a = Math.max(0, 1 - k / 13) * 0.88;
-    const r = Math.max(1.2, u * (2.6 - k * 0.14));
-    ctx.globalAlpha = a;
-    ctx.fillStyle = k % 2 === 0 ? '#ffe87c' : '#d8f4ff';
+  if (parked) {
+    // Soft grounded snow shadow right beneath the parked sleigh & reindeer team!
+    ctx.fillStyle = pal?.ao || 'rgba(20, 32, 46, 0.20)';
     ctx.beginPath();
-    ctx.moveTo(tx, ty - r * 1.25);
-    ctx.lineTo(tx + r, ty);
-    ctx.lineTo(tx, ty + r * 1.25);
-    ctx.lineTo(tx - r, ty);
-    ctx.closePath();
+    ctx.ellipse(sx + dir * u * 24, sy + u * 2.0, u * 44, u * 10.5, 0, 0, Math.PI * 2);
     ctx.fill();
+  } else {
+    // Sparkling faceted diamond starlight trail behind the flying sleigh!
+    for (let k = 1; k <= 12; k++) {
+      const tx = sx + trailStart[0] * u - dir * k * u * 7.5;
+      const ty = sy - trailStart[1] * u + Math.sin(timeSec * 4.5 + k) * u * 2.6;
+      const a = Math.max(0, 1 - k / 13) * 0.88;
+      const r = Math.max(1.2, u * (2.6 - k * 0.14));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = k % 2 === 0 ? '#ffe87c' : '#d8f4ff';
+      ctx.beginPath();
+      ctx.moveTo(tx, ty - r * 1.25);
+      ctx.lineTo(tx + r, ty);
+      ctx.lineTo(tx, ty + r * 1.25);
+      ctx.lineTo(tx - r, ty);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
-  ctx.globalAlpha = 1;
 
   // Golden reins connecting sleigh to the reindeer team
   ctx.strokeStyle = 'rgba(255, 224, 118, 0.85)';

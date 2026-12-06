@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
 import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
 import { evaluateDuckState, evaluateParcelBarnAnimals, evaluateParcelPets, evaluatePetState } from '../src/render/fauna.js';
-import { collectEventDrawables, evaluateHalloweenRoamers, evaluateSantaRoamer } from '../src/render/events.js';
+import {
+  collectEventDrawables,
+  evaluateChristmasSantaVisit,
+  evaluateHalloweenRoamers,
+} from '../src/render/events.js';
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
@@ -1236,35 +1240,70 @@ function runChecks() {
     `✓ Check 20: Riverside Bench & Petting Happiness (${benchFarms}/11 benches, ${benchSitFrames} sit frames, ${petCuddleFrames} cuddle frames [dogs+cats], ${petHappyAfterFrames} happy-glow frames, ${upgradedCount} mood upgrades, max step ${maxCozyFarmerStep.toFixed(3)}m)`
   );
 
-  // 21. Low-Poly Christmas (Roaming Santa, Lit Landscape Trees) & Halloween (Zombies, Witches, Skeletons)
+  // 21. Low-Poly Christmas (Unified One-Santa Fly-In -> Land -> Wander -> Board -> Takeoff Visit, Lit Trees) & Halloween
   let xmasTreeLightCount = 0;
   let santaWalkFrames = 0;
   let santaWaveFrames = 0;
+  let santaCompleteVisits = 0;
   let hlwSpookyCount = 0;
   let hlwHelpCount = 0;
   const hlwKindsSeen = new Set();
 
   for (const parcel of fixtures) {
     const vpTest = createIllustratedViewport(parcel.bounds, 1280, 720);
-    const xBundle = collectEventDrawables(parcel, { id: 'christmas' }, vpTest, {}, 12.5, true, true);
-    // Cottage tree + snowman + cottage lights + roaming Santa + lit landscape trees
+    const xBundle = collectEventDrawables(parcel, { id: 'christmas' }, vpTest, {}, 35.0, true, true);
+    // Cottage tree + snowman + cottage lights + parked sleigh + wandering Santa + lit landscape trees
     assert.ok(xBundle.drawables.length >= 10, `${parcel.seed} Christmas must light up landscape trees + Santa`);
-    xmasTreeLightCount += Math.max(0, xBundle.drawables.length - 4);
+    xmasTreeLightCount += Math.max(0, xBundle.drawables.length - 5);
 
+    const halfX = (parcel.bounds.maxX - parcel.bounds.minX) * 0.5;
+    const phasesSeen = new Set();
+    let minSkyX = Infinity;
+    let maxSkyX = -Infinity;
+    let sawEmptyParkedSleigh = false;
     let prevSanta = null;
-    for (let t = 0; t <= 80; t += 0.5) {
-      const s = evaluateSantaRoamer(parcel, t);
-      if (s.walking) santaWalkFrames++;
-      else santaWaveFrames++;
-      if (!s.isBridge) {
-        assert.ok(!isPointInWater(parcel.creek, s.pos, 0.25), `${parcel.seed} Santa stepped in creek off-bridge`);
+    const sampleVisit = evaluateChristmasSantaVisit(parcel, 0);
+    const maxT = Math.ceil(sampleVisit.cycleSec + 2);
+    for (let t = 0; t <= maxT; t += 0.5) {
+      const v = evaluateChristmasSantaVisit(parcel, t);
+      phasesSeen.add(v.phase);
+      if (v.sleighActive) {
+        if (v.sleigh.wx < minSkyX) minSkyX = v.sleigh.wx;
+        if (v.sleigh.wx > maxSkyX) maxSkyX = v.sleigh.wx;
+        if (v.phase === 'wandering' && v.sleigh.parked && !v.sleigh.santaSeated) {
+          sawEmptyParkedSleigh = true;
+        }
+        // Never have Santa BOTH seated in sleigh AND walking on foot simultaneously!
+        assert.ok(
+          !(v.santaOnFoot && v.sleigh.santaSeated),
+          `${parcel.seed} One-Santa rule violated at t=${t}: seated & walking at the same time!`
+        );
       }
-      if (prevSanta) {
-        const step = Math.hypot(s.pos[0] - prevSanta.pos[0], s.pos[1] - prevSanta.pos[1]);
-        assert.ok(step < 0.85, `${parcel.seed} Santa teleported (${step.toFixed(2)}m)`);
+      if (v.santaOnFoot && v.santa) {
+        const s = v.santa;
+        if (s.walking) santaWalkFrames++;
+        else santaWaveFrames++;
+        if (!s.isBridge) {
+          assert.ok(!isPointInWater(parcel.creek, s.pos, 0.25), `${parcel.seed} Santa stepped in creek off-bridge`);
+        }
+        if (prevSanta) {
+          const step = Math.hypot(s.pos[0] - prevSanta.pos[0], s.pos[1] - prevSanta.pos[1]);
+          assert.ok(step < 0.85, `${parcel.seed} Santa teleported (${step.toFixed(2)}m)`);
+        }
+        prevSanta = s;
+      } else {
+        prevSanta = null;
       }
-      prevSanta = s;
     }
+    for (const req of ['fly_in', 'landing', 'wandering', 'boarding', 'takeoff', 'away']) {
+      assert.ok(phasesSeen.has(req), `${parcel.seed} Santa visit missing phase "${req}"`);
+    }
+    assert.ok(sawEmptyParkedSleigh, `${parcel.seed} Sleigh must sit parked & empty while Santa wanders`);
+    assert.ok(
+      minSkyX < -halfX * 1.65 && maxSkyX > halfX * 1.65,
+      `${parcel.seed} Sleigh must fly in from & take off completely off-screen (got [${minSkyX.toFixed(1)}, ${maxSkyX.toFixed(1)}])`
+    );
+    santaCompleteVisits++;
 
     const sampleHlw = evaluateHalloweenRoamers(parcel, 5);
     assert.ok(sampleHlw.length >= 4, `${parcel.seed} Halloween must spawn >=4 roaming spooky visitors`);
@@ -1293,7 +1332,7 @@ function runChecks() {
     `Helping on the farm (${hlwHelpCount}) must be less likely than random spooky antics (${hlwSpookyCount})`
   );
   console.log(
-    `✓ Check 21: Low-Poly Christmas & Halloween (${xmasTreeLightCount} lit landscape trees, Santa walk/wave ${santaWalkFrames}/${santaWaveFrames}; Halloween ${[...hlwKindsSeen].join('/')}, spooky ${hlwSpookyCount} vs farm-help ${hlwHelpCount})`
+    `✓ Check 21: Low-Poly Christmas & Halloween (${xmasTreeLightCount} lit trees, One-Santa 6-phase visits ${santaCompleteVisits}/11 [fly_in->land->wander->board->takeoff->away], walk/wave ${santaWalkFrames}/${santaWaveFrames}; Halloween ${[...hlwKindsSeen].join('/')}, spooky ${hlwSpookyCount} vs farm-help ${hlwHelpCount})`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

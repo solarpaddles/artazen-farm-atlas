@@ -15,7 +15,7 @@ import {
   drawLowPolySnowman,
   drawLowPolyTreeHolidayLights,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=25';
+} from './lowPolyWorld.js?v=26';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -122,75 +122,324 @@ function worldDirToScreen(dx, dy) {
   };
 }
 
+const santaVisitPlanCache = new WeakMap();
+
+function smoothstep01(x) {
+  const c = Math.max(0, Math.min(1, x));
+  return c * c * (3 - 2 * c);
+}
+
+function evalCubicBezier3D(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  const tt = t * t;
+  const uu = u * u;
+  const uuu = uu * u;
+  const ttt = tt * t;
+  return [
+    uuu * p0[0] + 3 * uu * t * p1[0] + 3 * u * tt * p2[0] + ttt * p3[0],
+    uuu * p0[1] + 3 * uu * t * p1[1] + 3 * u * tt * p2[1] + ttt * p3[1],
+    uuu * p0[2] + 3 * uu * t * p1[2] + 3 * u * tt * p2[2] + ttt * p3[2],
+  ];
+}
+
+function evalCubicBezierDeriv2D(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return [
+    3 * u * u * (p1[0] - p0[0]) + 6 * u * t * (p2[0] - p1[0]) + 3 * t * t * (p3[0] - p2[0]),
+    3 * u * u * (p1[1] - p0[1]) + 6 * u * t * (p2[1] - p1[1]) + 3 * t * t * (p3[1] - p2[1]),
+  ];
+}
+
 /**
- * Evaluates our jolly roaming Low-Poly 3D Santa Claus strolling across the farm on Christmas!
- * Reuses the parcel's real road & arched bridge waypoints so Santa never walks on water,
- * pausing merrily near the Cottage/Christmas Tree and the Farm Stand to wave!
+ * Computes Santa's dry snowy landing runway & connected bridge-safe walking route on any parcel!
+ * Picks the most open spot along the parcel's entrance road comfortably inside the viewport,
+ * then splices cleanly onto the farm's real road/bridge path straight to the Cottage & Christmas Tree.
  */
-export function evaluateSantaRoamer(parcel, timeSec = 0) {
-  const mainFarmer = parcel?.farmers?.[0];
-  const rawPts = mainFarmer?.waypoints?.length >= 2 ? [...mainFarmer.waypoints].reverse() : [[0, 0, 0]];
-  const pts = rawPts.length > 2 ? rawPts.slice(0, rawPts.length - 1) : rawPts;
-  if (pts.length < 2) {
-    const p = pts[0] || [0, 0, 0];
-    return { pos: [p[0], p[1], p[2] || 0], facing: 1, screenHeading: 0.4, isBridge: false, walking: false, walkCycle: 0 };
+function buildSantaVisitPlan(parcel) {
+  const b = parcel?.bounds || { minX: -32, maxX: 32, minY: -21, maxY: 21, halfX: 32, halfY: 21 };
+  const isOut = (pt) => pt[0] < b.minX - 2 || pt[0] > b.maxX + 2 || pt[1] < b.minY - 2 || pt[1] > b.maxY + 2;
+
+  let entryPts = null;
+  for (const p of parcel?.paths || []) {
+    const s = p.samples || [];
+    if (s.length < 2) continue;
+    if (isOut(s[0])) {
+      entryPts = s;
+      break;
+    }
+    if (isOut(s[s.length - 1])) {
+      entryPts = [...s].reverse();
+      break;
+    }
   }
+
+  const mainFarmer = parcel?.farmers?.[0];
+  const rawFarmer = mainFarmer?.waypoints?.length >= 2 ? [...mainFarmer.waypoints].reverse() : [[0, 0, 0, 0]];
+  const farmPts = rawFarmer.length > 2 ? rawFarmer.slice(0, rawFarmer.length - 1) : rawFarmer;
+
+  let walkPts = farmPts;
+  if (entryPts && entryPts.length >= 2) {
+    // Pick the openest dry snowy landing spot along the entrance lane well inside the viewport!
+    let bestLandIdx = -1;
+    let bestClear = -1;
+    for (let i = 0; i < entryPts.length; i++) {
+      const pt = entryPts[i];
+      if (pt[0] < b.minX + 8.5 || pt[0] > b.maxX - 8.5 || pt[1] < b.minY + 4.5 || pt[1] > b.maxY - 4.5) continue;
+      if (isPointInWater(parcel.creek, pt, 0.7)) continue;
+      let minObjD = 99;
+      for (const o of parcel.objects || []) {
+        if (o.assetId === 'wildflowers' || o.assetId === 'stepping_stone') continue;
+        const d = Math.hypot(o.position[0] - pt[0], o.position[1] - pt[1]);
+        if (d < minObjD) minObjD = d;
+      }
+      if (minObjD > bestClear) {
+        bestClear = minObjD;
+        bestLandIdx = i;
+      }
+    }
+
+    if (bestLandIdx >= 0) {
+      const subEntry = entryPts.slice(bestLandIdx).map((pt) => [pt[0], pt[1], 0, 0]);
+      // Splice cleanly onto farmPts at the closest junction point (zero water cut!)
+      let bestEntryI = subEntry.length - 1;
+      let bestFarmK = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < subEntry.length; i++) {
+        for (let k = 0; k < farmPts.length; k++) {
+          const d = Math.hypot(subEntry[i][0] - farmPts[k][0], subEntry[i][1] - farmPts[k][1]);
+          if (d < bestD - 0.1) {
+            bestD = d;
+            bestEntryI = i;
+            bestFarmK = k;
+          }
+        }
+      }
+      const combined = [...subEntry.slice(0, bestEntryI + 1)];
+      for (let k = bestFarmK; k < farmPts.length; k++) {
+        const prev = combined[combined.length - 1];
+        const nxt = farmPts[k];
+        if (Math.hypot(nxt[0] - prev[0], nxt[1] - prev[1]) > 0.25) {
+          combined.push(nxt);
+        }
+      }
+      if (combined.length >= 2) walkPts = combined;
+    }
+  }
+
   const segLens = [];
   let totalDist = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  for (let i = 0; i < walkPts.length - 1; i++) {
+    const d = Math.hypot(walkPts[i + 1][0] - walkPts[i][0], walkPts[i + 1][1] - walkPts[i][1]);
     segLens.push(d);
     totalDist += d;
   }
-  const speed = 1.04;
-  const legSec = Math.max(4.5, totalDist / speed);
-  const dwell = 4.6;
-  const cycle = legSec + dwell + legSec + dwell;
-  const t = (((timeSec + 0.14 * cycle) % cycle) + cycle) % cycle;
+  const landingPt = [walkPts[0][0], walkPts[0][1]];
+  const legSec = Math.max(8.0, totalDist / 1.38);
+  const dwellYard = 6.0;
+  const walkDur = legSec + dwellYard + legSec;
+  return { landingPt, walkPts, segLens, totalDist, legSec, dwellYard, walkDur };
+}
 
-  let dist = 0;
-  let forward = true;
-  let walking = true;
-  if (t < legSec) {
-    dist = (t / legSec) * totalDist;
-    forward = true;
-  } else if (t < legSec + dwell) {
-    dist = totalDist;
-    forward = true;
-    walking = false;
-  } else if (t < legSec * 2 + dwell) {
-    dist = (1 - (t - legSec - dwell) / legSec) * totalDist;
-    forward = false;
-  } else {
-    dist = 0;
-    forward = false;
-    walking = false;
+/**
+ * Evaluates our unified ONE-SANTA Christmas Visit!
+ * Happens a few times a day during Christmas:
+ *   1. `fly_in`    — Flies in from off-screen, circles gracefully around the snowy sky
+ *   2. `landing`   — Glides smoothly down onto an open snowy landing spot on the farm
+ *   3. `wandering` — Parks the sleigh & reindeer, hops out & strolls across the bridge to the Cottage/Tree & back!
+ *   4. `boarding`  — Climbs back into his sleigh & waves as reindeer perk up
+ *   5. `takeoff`   — Lifts off & flies ALL the way off the screen
+ *   6. `away`      — Quiet starry snowy sky for ~105s before his next visit!
+ */
+export function evaluateChristmasSantaVisit(parcel, timeSec = 0) {
+  let plan = santaVisitPlanCache.get(parcel);
+  if (!plan) {
+    plan = buildSantaVisitPlan(parcel);
+    santaVisitPlanCache.set(parcel, plan);
+  }
+  const halfX = parcel?.bounds ? (parcel.bounds.maxX - parcel.bounds.minX) * 0.5 : 32;
+  const halfY = parcel?.bounds ? (parcel.bounds.maxY - parcel.bounds.minY) * 0.5 : 21;
+  const [lx, ly] = plan.landingPt;
+
+  const tFlyIn = 20.0;
+  const tLand = 6.0;
+  const tWander = plan.walkDur;
+  const tBoard = 3.5;
+  const tTakeoff = 17.0;
+  const visitDur = tFlyIn + tLand + tWander + tBoard + tTakeoff;
+  const awayDur = 105.0;
+  const cycleSec = visitDur + awayDur;
+
+  // Starts cleanly off-screen left at t=0 and sweeps into the sky within ~2 seconds!
+  const t = ((timeSec % cycleSec) + cycleSec) % cycleSec;
+
+  // Approach anchor lined up smoothly behind the landing runway
+  const appPt = [lx - 9.0, ly - 1.0, 4.6];
+
+  // ---- PHASE 1: FLY IN FROM OFF-SCREEN & CIRCLE THE SKY ----
+  if (t < tFlyIn) {
+    const f = t / tFlyIn;
+    let pos;
+    let vel;
+    if (f < 0.52) {
+      // Sweeping entrance from far off-screen left across the northern sky
+      const u = f / 0.52;
+      const p0 = [-halfX * 1.95, -halfY * 0.44, 7.6];
+      const p1 = [-halfX * 0.55, -halfY * 0.68, 7.4];
+      const p2 = [halfX * 0.35, -halfY * 0.58, 7.2];
+      const p3 = [halfX * 0.52, -halfY * 0.05, 6.6];
+      pos = evalCubicBezier3D(p0, p1, p2, p3, u);
+      vel = evalCubicBezierDeriv2D(p0, p1, p2, p3, u);
+    } else {
+      // Graceful sky turn banking around the meadow to line up with the landing approach!
+      const u = (f - 0.52) / 0.48;
+      const p0 = [halfX * 0.52, -halfY * 0.05, 6.6];
+      const p1 = [halfX * 0.62, halfY * 0.48, 6.0];
+      const p2 = [lx - 17.0, ly + 4.5, 5.2];
+      const p3 = appPt;
+      pos = evalCubicBezier3D(p0, p1, p2, p3, u);
+      vel = evalCubicBezierDeriv2D(p0, p1, p2, p3, u);
+    }
+    const dir = worldDirToScreen(vel[0], vel[1]).facing;
+    return {
+      phase: 'fly_in',
+      cycleSec,
+      visitDur,
+      sleighActive: true,
+      sleigh: { wx: pos[0], wy: pos[1], wz: pos[2], dir, santaSeated: true, parked: false, boarding: false, pitch: 0 },
+      santaOnFoot: false,
+      santa: null,
+    };
   }
 
-  let rem = Math.max(0, Math.min(totalDist, dist));
-  let idx = 0;
-  while (idx < segLens.length - 1 && rem > segLens[idx]) {
-    rem -= segLens[idx];
-    idx++;
+  // ---- PHASE 2: SMOOTH TOUCHDOWN ON THE SNOW ----
+  if (t < tFlyIn + tLand) {
+    const f = (t - tFlyIn) / tLand;
+    const u = smoothstep01(f);
+    const wx = lerp(appPt[0], lx, u);
+    const wy = lerp(appPt[1], ly, u);
+    const wz = appPt[2] * (1 - u);
+    const pitch = -0.10 * Math.sin(f * Math.PI);
+    return {
+      phase: 'landing',
+      cycleSec,
+      visitDur,
+      sleighActive: true,
+      sleigh: { wx, wy, wz, dir: 1, santaSeated: true, parked: wz < 0.08, boarding: false, pitch },
+      santaOnFoot: false,
+      santa: null,
+    };
   }
-  const len = segLens[idx] || 1;
-  const f = Math.max(0, Math.min(1, rem / len));
-  const a = pts[idx];
-  const b = pts[idx + 1];
-  const x = lerp(a[0], b[0], f);
-  const y = lerp(a[1], b[1], f);
-  const z = lerp(a[2] || 0, b[2] || 0, f);
-  const dx = forward ? b[0] - a[0] : a[0] - b[0];
-  const dy = forward ? b[1] - a[1] : a[1] - b[1];
-  const dir = walking ? worldDirToScreen(dx, dy) : { facing: 1, screenHeading: Math.PI * 0.32 };
+
+  // ---- PHASE 3: SLEIGH PARKED EMPTY & SANTA WANDERING THE FARM! ----
+  if (t < tFlyIn + tLand + tWander) {
+    const wt = t - (tFlyIn + tLand);
+    let dist = 0;
+    let forward = true;
+    let walking = true;
+    if (wt < plan.legSec) {
+      dist = (wt / plan.legSec) * plan.totalDist;
+      forward = true;
+    } else if (wt < plan.legSec + plan.dwellYard) {
+      dist = plan.totalDist;
+      forward = true;
+      walking = false;
+    } else {
+      dist = (1 - (wt - plan.legSec - plan.dwellYard) / plan.legSec) * plan.totalDist;
+      forward = false;
+    }
+
+    let rem = Math.max(0, Math.min(plan.totalDist, dist));
+    let idx = 0;
+    while (idx < plan.segLens.length - 1 && rem > plan.segLens[idx]) {
+      rem -= plan.segLens[idx];
+      idx++;
+    }
+    const len = plan.segLens[idx] || 1;
+    const f = Math.max(0, Math.min(1, rem / len));
+    const a = plan.walkPts[idx];
+    const b = plan.walkPts[idx + 1] || a;
+    const sx = lerp(a[0], b[0], f);
+    const sy = lerp(a[1], b[1], f);
+    const sz = lerp(a[2] || 0, b[2] || 0, f);
+    const dx = forward ? b[0] - a[0] : a[0] - b[0];
+    const dy = forward ? b[1] - a[1] : a[1] - b[1];
+    const dirInfo = walking ? worldDirToScreen(dx, dy) : { facing: 1, screenHeading: Math.PI * 0.32 };
+
+    return {
+      phase: 'wandering',
+      cycleSec,
+      visitDur,
+      sleighActive: true,
+      sleigh: { wx: lx, wy: ly, wz: 0, dir: 1, santaSeated: false, parked: true, boarding: false, pitch: 0 },
+      santaOnFoot: true,
+      santa: {
+        pos: [sx, sy, sz],
+        facing: dirInfo.facing,
+        screenHeading: dirInfo.screenHeading,
+        isBridge: !!(a[3] || b[3] || sz > 0.14),
+        walking,
+        walkCycle: walking ? timeSec * 5.6 : 0,
+      },
+    };
+  }
+
+  // ---- PHASE 4: SANTA CLIMBS BACK INTO HIS SLEIGH ----
+  if (t < tFlyIn + tLand + tWander + tBoard) {
+    return {
+      phase: 'boarding',
+      cycleSec,
+      visitDur,
+      sleighActive: true,
+      sleigh: { wx: lx, wy: ly, wz: 0, dir: 1, santaSeated: true, parked: true, boarding: true, pitch: 0 },
+      santaOnFoot: false,
+      santa: null,
+    };
+  }
+
+  // ---- PHASE 5: LIFTOFF & FLY ALL THE WAY OFF-SCREEN ----
+  if (t < visitDur) {
+    const f = (t - (tFlyIn + tLand + tWander + tBoard)) / tTakeoff;
+    const p0 = [lx, ly, 0.0];
+    const p1 = [lx + 12.0, ly - 1.5, 2.8];
+    const p2 = [halfX * 0.85, -halfY * 0.36, 7.0];
+    const p3 = [halfX * 1.95, -halfY * 0.44, 7.8];
+    const u = Math.pow(f, 1.18);
+    const pos = evalCubicBezier3D(p0, p1, p2, p3, u);
+    const pitch = 0.13 * Math.sin(Math.min(1, f * 2.1) * Math.PI);
+    return {
+      phase: 'takeoff',
+      cycleSec,
+      visitDur,
+      sleighActive: true,
+      sleigh: { wx: pos[0], wy: pos[1], wz: pos[2], dir: 1, santaSeated: true, parked: pos[2] < 0.08, boarding: false, pitch },
+      santaOnFoot: false,
+      santa: null,
+    };
+  }
+
+  // ---- PHASE 6: AWAY (PEACEFUL QUIET SNOWY SKY BETWEEN VISITS) ----
   return {
-    pos: [x, y, z],
-    facing: dir.facing,
-    screenHeading: dir.screenHeading,
-    isBridge: !!(a[3] || b[3] || z > 0.14),
-    walking,
-    walkCycle: walking ? timeSec * 5.2 : 0,
+    phase: 'away',
+    cycleSec,
+    visitDur,
+    sleighActive: false,
+    sleigh: null,
+    santaOnFoot: false,
+    santa: null,
   };
+}
+
+/** Backwards-compatible wrapper returning Santa's on-foot state when wandering. */
+export function evaluateSantaRoamer(parcel, timeSec = 0) {
+  const visit = evaluateChristmasSantaVisit(parcel, timeSec);
+  return visit.santa;
+}
+
+/** Backwards-compatible wrapper returning Santa's sleigh state when present. */
+export function evaluateSantaSleighSky(parcel, timeSec = 0) {
+  const visit = evaluateChristmasSantaVisit(parcel, timeSec);
+  if (!visit.sleighActive) return { active: false, phase: visit.phase };
+  return { active: true, phase: visit.phase, ...visit.sleigh };
 }
 
 /**
@@ -2990,17 +3239,36 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       lights.push([tx, ty - vp.scale * 1.35 * (obj.scale ?? 1)]);
     }
 
-    // Jolly Roaming Low-Poly 3D Santa Claus strolling across the farm!
-    const santa = evaluateSantaRoamer(parcel, timeSec);
-    pushVisitor(
-      santa,
-      (ctx, sx, sy, st) =>
-        drawLowPolySanta(ctx, sx, sy, vp.scale, pal, st, {
-          lighting: xLight,
-          timeSec,
-        }),
-      night
-    );
+    // Unified ONE-SANTA Christmas Visit:
+    // Ground-layer Y-sorted parked sleigh + wandering Santa when landed!
+    const visit = evaluateChristmasSantaVisit(parcel, timeSec);
+    if (visit.sleighActive && visit.sleigh.wz < 1.2) {
+      const sl = visit.sleigh;
+      const [sx, sy] = vp.project([sl.wx, sl.wy, sl.wz]);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([sl.wx, sl.wy, 0]),
+        draw: (ctx) =>
+          drawLowPolySleighAndReindeer(ctx, sx, sy, vp.scale, pal, timeSec, xLight, sl.dir, {
+            santaSeated: sl.santaSeated,
+            parked: sl.parked,
+            boarding: sl.boarding,
+            pitch: sl.pitch,
+          }),
+      });
+      if (night) lights.push([sx + sl.dir * vp.scale * 1.4, sy - vp.scale * 0.5]);
+    }
+    if (visit.santaOnFoot && visit.santa) {
+      pushVisitor(
+        visit.santa,
+        (ctx, sx, sy, st) =>
+          drawLowPolySanta(ctx, sx, sy, vp.scale, pal, st, {
+            lighting: xLight,
+            timeSec,
+          }),
+        night
+      );
+    }
   } else if (id === 'stargazer_visit') {
     const stargazer = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.88, phase: 0.34 });
     pushVisitor(
@@ -3734,24 +4002,26 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     drawLowPolySkyWitch(ctx, sx, sy, vp.scale, pal, timeSec, lighting, -1);
     ctx.restore();
   } else if (id === 'christmas') {
-    // World-Space, Human-Scale Low-Poly 3D Flying Santa Sleigh & Prancing Reindeer!
-    // Locked to 3D world coordinates (`vp.project` + `vp.scale`) so Santa is the EXACT same
-    // human scale as our farmers AND stays anchored to his exact sky spot when zooming!
-    ctx.save();
-    const halfX = parcel?.bounds?.halfX || 26;
-    const halfY = parcel?.bounds?.halfY || 18;
-    const cycle = (timeSec * 0.038 + 0.18) % 1;
-    const wx = lerp(-halfX * 1.08, halfX * 1.08, cycle);
-    const wy = -halfY * 0.42 + Math.sin(cycle * Math.PI * 2) * 3.0;
-    const wz = 7.0 + Math.sin(timeSec * 1.5) * 0.32;
-    const [sx, sy] = vp.project([wx, wy, wz]);
-    const [shX, shY] = vp.project([wx + 2.2, wy + 1.5, 0.05]);
-    ctx.fillStyle = 'rgba(20, 32, 46, 0.14)';
-    ctx.beginPath();
-    ctx.ellipse(shX, shY, vp.scale * 1.85, vp.scale * 0.62, -0.08, 0, Math.PI * 2);
-    ctx.fill();
-    drawLowPolySleighAndReindeer(ctx, sx, sy, vp.scale, pal, timeSec, lighting, 1);
-    ctx.restore();
+    // Unified ONE-SANTA Christmas Visit (airborne phases: fly_in, upper landing glide, takeoff):
+    // When wz < 1.2 the sleigh hands off seamlessly into Y-sorted ground drawables!
+    const visit = evaluateChristmasSantaVisit(parcel, timeSec);
+    if (visit.sleighActive && visit.sleigh.wz >= 1.2) {
+      const sl = visit.sleigh;
+      ctx.save();
+      const [sx, sy] = vp.project([sl.wx, sl.wy, sl.wz]);
+      const shadowShift = Math.min(1, sl.wz / 7.0);
+      const [shX, shY] = vp.project([sl.wx + 2.2 * shadowShift, sl.wy + 1.5 * shadowShift, 0.05]);
+      ctx.fillStyle = `rgba(20, 32, 46, ${(0.12 + (1 - shadowShift) * 0.08).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(shX, shY, vp.scale * 1.85, vp.scale * 0.62, -0.08, 0, Math.PI * 2);
+      ctx.fill();
+      drawLowPolySleighAndReindeer(ctx, sx, sy, vp.scale, pal, timeSec, lighting, sl.dir, {
+        santaSeated: sl.santaSeated,
+        parked: false,
+        pitch: sl.pitch,
+      });
+      ctx.restore();
+    }
   } else if (id === 'hot_air_balloon') {
     // Vintage Striped Patchwork Hot-Air Balloon drifting serenely in world space above the farm
     // (with full Low-Poly 3D faceted envelope + wicker basket when Low-Poly 3D is active!)

@@ -22,17 +22,17 @@ import {
   evaluateParcelCrewProfile,
   getSavedYearRollNonce,
   incrementYearRollNonce,
-} from './core/economy.js?v=4';
+} from './core/economy.js?v=5';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=37';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=82';
+import { generateParcel } from './generator/parcel.js?v=38';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=84';
 import {
   evaluateParcelFarmers,
   findFishingSpot,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './render/farmers.js?v=49';
+} from './render/farmers.js?v=50';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -53,7 +53,7 @@ import {
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=71';
+} from './studio/workbench.js?v=72';
 import {
   exportClean4K,
   exportCollectorPrint4K,
@@ -980,6 +980,10 @@ function renderAlmanacRolloverAndWallet() {
             ? '🏠 In House'
             : st?.state === 'fishing'
             ? '🎣 Fishing'
+            : st?.fishingPhase === 'walk_to_pond'
+            ? '🎣 To Pond'
+            : st?.carryingGood === 'fish'
+            ? '🐟 To Stand'
             : st?.state === 'skating'
             ? '⛸ Skating'
             : st?.carryingGood
@@ -1524,20 +1528,38 @@ function stepFarmEconomy(timeSec) {
       }
     }
 
-    // 1b. Detect whenever a farmer on a pond/creek fishing break reels in a catch & earns coins!
+    // 1b. Step 1 of fishing: farmer catches a fish at the pond & puts it in their basket (no cash yet!)
     if (st && st.state === 'fishing' && st.catchingFish && st.fishCatchCycle != null) {
       const prevFishCycle = economyRuntime.lastFishCatchSeen.get(f.id);
       if (prevFishCycle !== st.fishCatchCycle) {
         economyRuntime.lastFishCatchSeen.set(f.id, st.fishCatchCycle);
         economyRuntime.recordFishCatch({
+          farmerId: f.id,
           farmerName: f.shortName || f.name,
           moodEmoji: member?.mood?.emoji || '',
           fishingMult: member?.effectiveFishingMult || 1,
           timeSec,
           hour: almanacState.hour,
           fishPos: st.bobberPos || st.pos,
-          priceMult: mods.priceMult,
           catchKey: `${currentParcel.seed}|${almanacState.year}|${almanacState.dayOfYear}|${f.id}|${st.fishCatchCycle}`,
+        });
+      }
+    }
+
+    // 1c. Step 2 of fishing: farmer walks back to the Roadside Farm Stand & drops off their catch to be sold!
+    if (st && st.workPhase === 'stocking_fish' && st.fishDeliveryCycle != null) {
+      const prevDropCycle = economyRuntime.lastFishDropSeen.get(f.id);
+      if (prevDropCycle !== st.fishDeliveryCycle) {
+        economyRuntime.lastFishDropSeen.set(f.id, st.fishDeliveryCycle);
+        economyRuntime.recordFishDelivery({
+          farmerId: f.id,
+          farmerName: f.shortName || f.name,
+          moodEmoji: member?.mood?.emoji || '',
+          fishingMult: member?.effectiveFishingMult || 1,
+          timeSec,
+          hour: almanacState.hour,
+          standPos,
+          catchKey: `${currentParcel.seed}|${almanacState.year}|${almanacState.dayOfYear}|${f.id}|${st.fishDeliveryCycle}`,
         });
       }
     }
@@ -1893,9 +1915,8 @@ function previewPondFishing(toggle = true) {
       (spot.bankPt[0] + spot.bobberPt[0]) * 0.5,
       (spot.bankPt[1] + spot.bobberPt[1]) * 0.5,
     ];
-    requestAnimationFrame(() => focusCameraOnWorldPoint(focusPt, 2.35));
+    requestAnimationFrame(() => focusCameraOnWorldPoint(focusPt, 2.2));
   }
-  const caught = triggerFishCatchNow();
   const crewProfile = getCurrentCrewProfile();
   const angler =
     [...crewProfile.crew].sort(
@@ -1904,9 +1925,8 @@ function previewPondFishing(toggle = true) {
         b.effectiveBreakShare -
         ((a.personality.id === 'angler' ? 0.5 : 0) + a.effectiveBreakShare)
     )[0];
-  const fishTxt = caught ? ` — reeled in ${caught.fish.name} (+$${caught.amount})!` : '!';
   showToast(
-    `🎣 ${angler?.name || 'Farmer'} (${angler?.personality?.label || 'Angler'}, ${angler?.mood?.emoji || ''} ${angler?.mood?.label || 'Content'}) is fishing on ${currentParcel.title}${fishTxt}`
+    `🎣 ${angler?.name || 'Farmer'} (${angler?.personality?.label || 'Angler'}, ${angler?.mood?.emoji || ''} ${angler?.mood?.label || 'Content'}) is walking to the pond to fish — they'll carry their catch back to the Farm Stand to cash in!`
   );
 }
 

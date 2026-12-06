@@ -2220,6 +2220,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         pushBox(faces, matMul(bskM, matT(-0.2, -0.8, 0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
         pushBox(faces, matMul(bskM, matT(0.2, 0.2, -0.8)), 1.3, 0.45, 1.3, [252, 242, 214]);
         pushBox(faces, matMul(bskM, matT(-0.2, 0.2, 0.8)), 1.3, 0.45, 1.3, [252, 242, 214]);
+      } else if (st.carryingGood === 'fish') {
+        // Two shimmering faceted Low-Poly fresh pond fish peeking out of the woven basket!
+        pushBox(faces, matMul(bskM, matMul(matT(0.4, -0.6, -0.8), matRZ(0.42))), 2.8, 1.3, 1.2, [120, 192, 218]);
+        pushBox(faces, matMul(bskM, matMul(matT(-0.3, -0.5, 0.8), matRZ(-0.38))), 2.6, 1.2, 1.2, [90, 162, 192]);
+      } else if (st.carryingGood === 'bonus' || farmerObj.crateKind === 'flowers') {
+        // Vibrant Greenhouse Botanicals flower cubes!
+        pushBox(faces, matMul(bskM, matT(0.5, -0.8, -0.8)), 1.45, 1.45, 1.45, [242, 124, 166]);
+        pushBox(faces, matMul(bskM, matT(-0.4, -0.7, 0.7)), 1.45, 1.45, 1.45, [184, 133, 235]);
+        pushBox(faces, matMul(bskM, matT(0.0, -0.4, 0.0)), 1.35, 1.35, 1.35, [255, 217, 102]);
       } else {
         pushBox(faces, matMul(bskM, matT(0.3, -1.0, -0.6)), 1.5, 1.2, 1.5, [218, 72, 62]);
         pushBox(faces, matMul(bskM, matT(-0.3, -1.0, 0.6)), 1.5, 1.2, 1.5, [242, 198, 66]);

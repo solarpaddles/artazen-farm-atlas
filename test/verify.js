@@ -711,37 +711,81 @@ function runChecks() {
     `Happy vs Glum moods must meaningfully shift harvest effectiveness (${minHarvest.toFixed(2)}× vs ${maxHarvest.toFixed(2)}×)`
   );
 
-  // Verify summer fishing state enters 'fishing', reels in a fish catch, and deposits coins into the Farm Wallet!
+  // Verify full physical summer fishing trip: walk to pond -> fish & catch -> walk carrying fish to Farm Stand -> drop off at Stand -> Stand sells fish!
   const crew195 = evaluateParcelCrewProfile(pondParcel, { year: 2026, dayOfYear: 195, weather: 'clear' }).crew;
-  for (let t = 0; t < 36; t += 0.5) {
+  let sawWalkToPond = false;
+  let sawWalkWithFish = false;
+  let sawStockFish = false;
+  for (let t = 0; t < 65; t += 0.5) {
     const sts = evaluateParcelFarmers(pondParcel, t, {
       skatingActive: false,
       fishingActive: true,
       forceFishing: true,
       crewProfiles: crew195,
     });
+    if (sts.some((s) => s.fishingPhase === 'walk_to_pond')) sawWalkToPond = true;
     if (sts.some((s) => s.state === 'fishing')) sawFishingState = true;
     if (sts.some((s) => s.state === 'fishing' && s.catchingFish)) sawFishCatch = true;
+    if (sts.some((s) => s.fishingPhase === 'walk_to_stand' && s.carryingGood === 'fish')) sawWalkWithFish = true;
+    if (sts.some((s) => s.workPhase === 'stocking_fish')) sawStockFish = true;
   }
-  assert.ok(sawFishingState && sawFishCatch, 'Summer pond fishing must visibly fish and trigger catch animations');
+  assert.ok(
+    sawWalkToPond && sawFishingState && sawFishCatch && sawWalkWithFish && sawStockFish,
+    'Fishing farmer must physically walk to pond, fish, catch, carry fish back to Farm Stand, and drop it off'
+  );
 
-  const preFishEarned = runtime.liveEarned;
-  const caught = runtime.recordFishCatch({
+  // Catching a fish at the pond must NOT earn cash yet — ONLY dropping off at the Farm Stand & selling earns money!
+  const fishRuntime = createFarmEconomyRuntime(pondParcel, 2026);
+  const caught = fishRuntime.recordFishCatch({
+    farmerId: testFarmer.id,
     farmerName: testFarmer.shortName,
     moodEmoji: '😄',
     fishingMult: 1.25,
     timeSec: 10.0,
     hour: 15.0,
     fishPos: findFishingSpot(pondParcel).bobberPt,
-    priceMult: 1.1,
     catchKey: 'verify-fish-1',
   });
+  assert.equal(fishRuntime.liveEarned, 0, 'Catching a fish at the pond must NOT earn money before reaching the Farm Stand');
+  const fishDrop = fishRuntime.recordFishDelivery({
+    farmerId: testFarmer.id,
+    farmerName: testFarmer.shortName,
+    moodEmoji: '😄',
+    fishingMult: 1.25,
+    timeSec: 22.0,
+    hour: 15.0,
+    standPos: pondParcel.farmstand.position,
+    catchKey: 'verify-fish-1',
+  });
+  assert.ok(fishDrop && fishRuntime.stock[fishDrop.good.id] === 1, 'Dropping fish at Farm Stand must stock Fresh Pond Fish');
+  const fishSale = fishRuntime.recordSale({
+    timeSec: 26.0,
+    hour: 15.0,
+    standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
+    preferGoodId: fishDrop.good.id,
+  });
   assert.ok(
-    caught && caught.amount >= 6 && runtime.liveEarned === preFishEarned + caught.amount && runtime.fishCount === 1,
-    'Fishing catches must earn real coins into the Farm Wallet'
+    fishSale && fishSale.revenue >= 6 && fishRuntime.liveEarned === fishSale.revenue && fishRuntime.fishCount === 1,
+    'Selling farmer-delivered fish at the Farm Stand must earn real coins into the Farm Wallet'
   );
+
+  // Verify every Greenhouse showcase farm includes Greenhouse Botanicals & routes a farmer to gather flowers for the Stand!
+  const ghFarms = fixtures.filter((p) => (p.style?.heroBuilding || '').startsWith('greenhouse'));
+  assert.ok(ghFarms.length >= 2, 'Showcases should include Greenhouse farms');
+  for (const gp of ghFarms) {
+    const ghGoods = getFarmGoodsCatalog(gp);
+    assert.ok(
+      ghGoods.some((g) => g.id === 'hothouse_herbs'),
+      `${gp.seed} Greenhouse farm must list Greenhouse Blooms in its Farm Stand catalog`
+    );
+    assert.ok(
+      gp.farmers.some((f) => f.worksStand && f.standGoodRole === 'bonus'),
+      `${gp.seed} Greenhouse farm must route a farmer to gather Greenhouse crops for the Farm Stand`
+    );
+  }
   console.log(
-    `✓ Check 14: Personalities, Daily Moods & Summer Pond Fishing (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${minHarvest.toFixed(2)}×–${maxHarvest.toFixed(2)}× harvest range, ${fishingSpotFarms}/11 fishable farms, caught ${caught.fish.name} +$${caught.amount})`
+    `✓ Check 14: Personalities, Moods, Full-Trip Fishing & Greenhouse Harvest (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${fishingSpotFarms}/11 fishable farms, ${ghFarms.length} Greenhouse harvesters, sold ${caught.fish.name} at Stand for +$${fishSale.revenue})`
   );
 
   // Check 15: Nighttime Cottage Sleep & Personality-Driven Daytime House Breaks

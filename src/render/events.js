@@ -6,7 +6,7 @@ import { evaluateDuckState } from './fauna.js';
 import {
   drawLowPolyHotAirBalloon,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=15';
+} from './lowPolyWorld.js?v=16';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.

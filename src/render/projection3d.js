@@ -2344,16 +2344,95 @@ function drawSpokedWheel(ctx, pt, viewport, palette, lowPoly = false) {
   ctx.restore();
 }
 
-function drawInteriorPlant(ctx, item, viewport, palette) {
+function drawInteriorPlant(ctx, item, viewport, palette, lowPoly = false) {
   const [sx, sy] = viewport.project(item.pt);
   const s = viewport.scale * (item.scale || 1);
   const ink = palette.ink;
   ctx.save();
   ctx.translate(sx, sy);
 
-  // Warm terracotta clay planter pot
   const pw = Math.max(3.6, s * 0.22);
   const ph = Math.max(3.2, s * 0.20);
+
+  if (lowPoly) {
+    // Crisp faceted 3D Low-Poly terracotta pot + angular foliage & geometric blooms!
+    const vIdx = Math.abs(Math.floor(item.variant || 0));
+    const lw = Math.min(0.85, Math.max(0.55, s * 0.032));
+    drawIsoCube(ctx, 0, -ph * 0.05, pw * 0.96, pw * 0.52, ph * 0.92, '#c86842', lw);
+    drawIsoCube(ctx, 0, -ph * 0.95, pw * 1.12, pw * 0.60, ph * 0.30, '#de8057', lw);
+
+    const drawFacetLeaf = (ox, oy, lx, ly, col) => {
+      ctx.fillStyle = col;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + lx * 0.52, oy + ly - s * 0.06);
+      ctx.lineTo(ox + lx, oy + ly * 0.45);
+      ctx.lineTo(ox + lx * 0.48, oy + ly + s * 0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    if (item.theme === 'tomatoes') {
+      // Faceted wooden stake + angular foliage cubes + red/gold tomato cubes!
+      drawIsoCube(ctx, 0, -ph * 1.15, Math.max(1.1, s * 0.038), Math.max(0.7, s * 0.022), s * 0.72, '#9c7847', lw);
+      drawIsoCube(ctx, -s * 0.13, -ph - s * 0.22, s * 0.14, s * 0.08, s * 0.16, '#4f9c4d', lw);
+      drawIsoCube(ctx, s * 0.13, -ph - s * 0.38, s * 0.14, s * 0.08, s * 0.16, '#428741', lw);
+      drawIsoCube(ctx, 0, -ph - s * 0.54, s * 0.13, s * 0.08, s * 0.15, '#59ab56', lw);
+      const tCol = item.variant === 2 ? '#ebb634' : '#e04238';
+      for (const [tx, ty] of [[-s * 0.13, -ph - s * 0.19], [s * 0.13, -ph - s * 0.37], [-s * 0.03, -ph - s * 0.52]]) {
+        drawIsoCube(ctx, tx, ty, Math.max(1.8, s * 0.085), Math.max(1.1, s * 0.05), Math.max(1.8, s * 0.085), tCol, lw);
+      }
+    } else if (item.theme === 'orchids') {
+      // Faceted diamond emerald leaves + angled stems + crisp Low-Poly 3D flower blossom cubes!
+      drawFacetLeaf(-s * 0.04, -ph - s * 0.06, -s * 0.30, -s * 0.06, '#3d8754');
+      drawFacetLeaf(s * 0.04, -ph - s * 0.06, s * 0.30, -s * 0.06, '#337547');
+      drawFacetLeaf(0, -ph - s * 0.10, -s * 0.14, -s * 0.16, '#4fa165');
+      // Crisp angular flower stems
+      ctx.strokeStyle = '#367549';
+      ctx.lineWidth = Math.max(1.1, s * 0.045);
+      ctx.beginPath();
+      ctx.moveTo(0, -ph - s * 0.10);
+      ctx.lineTo(-s * 0.12, -ph - s * 0.30);
+      ctx.moveTo(0, -ph - s * 0.10);
+      ctx.lineTo(0, -ph - s * 0.43);
+      ctx.moveTo(0, -ph - s * 0.10);
+      ctx.lineTo(s * 0.13, -ph - s * 0.32);
+      ctx.stroke();
+
+      const bloomCols = ['#f27ca6', '#b885eb', '#ffd966'];
+      const bCol = bloomCols[vIdx % bloomCols.length];
+      for (const [bx, by, bs] of [
+        [-s * 0.13, -ph - s * 0.28, Math.max(2.4, s * 0.105)],
+        [s * 0.13, -ph - s * 0.30, Math.max(2.4, s * 0.105)],
+        [0, -ph - s * 0.42, Math.max(2.6, s * 0.115)],
+      ]) {
+        drawIsoCube(ctx, bx, by, bs, bs * 0.58, bs * 1.05, bCol, lw);
+      }
+    } else if (item.theme === 'citrus') {
+      // Faceted mini potted citrus tree with square trunk, crystal canopy & bright citrus cubes!
+      drawIsoCube(ctx, 0, -ph * 1.15, Math.max(1.6, s * 0.065), Math.max(1.0, s * 0.038), s * 0.34, '#6b4728', lw);
+      drawIsoCube(ctx, 0, -ph - s * 0.32, s * 0.24, s * 0.14, s * 0.28, '#479447', lw);
+      drawIsoCube(ctx, 0, -ph - s * 0.56, s * 0.18, s * 0.10, s * 0.18, '#58ab58', lw);
+      const fCol = vIdx % 2 === 0 ? '#f2952c' : '#f7d84a';
+      for (const [fx, fy] of [[-s * 0.13, -ph - s * 0.44], [s * 0.12, -ph - s * 0.52], [s * 0.02, -ph - s * 0.38]]) {
+        drawIsoCube(ctx, fx, fy, Math.max(1.7, s * 0.075), Math.max(1.0, s * 0.045), Math.max(1.7, s * 0.075), fCol, lw);
+      }
+    } else {
+      // Faceted Low-Poly rosemary, basil & leafy green herb cube mounds!
+      const herbCols = ['#52a650', '#69ba59', '#418f58'];
+      const hCol = herbCols[vIdx % herbCols.length];
+      drawIsoCube(ctx, -s * 0.12, -ph - s * 0.06, s * 0.14, s * 0.08, s * 0.16, hCol, lw);
+      drawIsoCube(ctx, s * 0.12, -ph - s * 0.07, s * 0.13, s * 0.08, s * 0.15, '#418f58', lw);
+      drawIsoCube(ctx, 0, -ph - s * 0.16, s * 0.15, s * 0.09, s * 0.18, '#69ba59', lw);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Warm terracotta clay planter pot (Classic Illustrated)
   ctx.fillStyle = '#c86842';
   ctx.strokeStyle = ink;
   ctx.lineWidth = 0.9;
@@ -2646,7 +2725,7 @@ export function drawProjectedMesh(
       const sortedPlants = finalizedMesh.interiorPlants
         .slice()
         .sort((a, b) => dot3(a.pt, TOWARD_CAMERA) - dot3(b.pt, TOWARD_CAMERA));
-      for (const pl of sortedPlants) drawInteriorPlant(ctx, pl, viewport, palette);
+      for (const pl of sortedPlants) drawInteriorPlant(ctx, pl, viewport, palette, lowPoly);
       drewInteriorPlants = true;
     }
 
@@ -2654,7 +2733,7 @@ export function drawProjectedMesh(
   }
 
   if (hasInteriorPlants && !drewInteriorPlants) {
-    for (const pl of finalizedMesh.interiorPlants) drawInteriorPlant(ctx, pl, viewport, palette);
+    for (const pl of finalizedMesh.interiorPlants) drawInteriorPlant(ctx, pl, viewport, palette, lowPoly);
   }
 
   // Draw cart / farmstand cargo BEFORE the overhead striped canopy so awning cleanly shades display goods!

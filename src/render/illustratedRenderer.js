@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=35';
+} from './events.js?v=36';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=30';
+} from './projection3d.js?v=32';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -67,7 +67,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=49';
+} from './farmers.js?v=50';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -82,7 +82,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from './lowPolyWorld.js?v=15';
+} from './lowPolyWorld.js?v=16';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -519,6 +519,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             nibbling: st.nibbling,
             catchingFish: st.catchingFish,
             fishPhase: st.fishPhase,
+            lowPoly3D: true,
           });
         }
         if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {

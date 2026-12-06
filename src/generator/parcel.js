@@ -2761,6 +2761,8 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     [0.72, 0.94],
   ];
 
+  const hasGreenhouse = Boolean(heroBuildingPlaced && heroBuildingPlaced.startsWith('greenhouse'));
+
   for (let idx = 0; idx < chosenFarmerIds.length; idx++) {
     const assetId = chosenFarmerIds[idx];
     const spec = rosterById[assetId];
@@ -2770,18 +2772,28 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     let entersHouse = false;
     let worksStand = false;
     let standGoodRole = 'primary';
+    let farmerCrateKind = primaryRecipe.crateVariant || 'apples';
 
     if (idx === 0) {
       route = stewardRoute;
       entersHouse = true;
       if (chosenFarmerIds.length === 1 && standFrontPt) {
         worksStand = true;
-        standGoodRole = 'primary';
+        standGoodRole = hasGreenhouse ? 'bonus' : 'primary';
+        if (hasGreenhouse) farmerCrateKind = 'flowers';
       }
     } else if (idx === 1) {
-      // Dedicated Apiary Honey -> Roadside Farm Stand runner (falls back to standard apiary route if needed)
+      // On 2-farmer Greenhouse farms, dedicate the stand runner to Greenhouse Botanicals -> Stand!
+      // Otherwise run Apiary Honey -> Roadside Farm Stand!
+      const greenhouseStandRoute =
+        hasGreenhouse && chosenFarmerIds.length === 2 ? buildStandDeliveryRoute(heroDoorPt) : null;
       const honeyStandRoute = buildStandDeliveryRoute(apiaryAccess);
-      if (honeyStandRoute) {
+      if (greenhouseStandRoute) {
+        route = greenhouseStandRoute;
+        worksStand = true;
+        standGoodRole = 'bonus';
+        farmerCrateKind = 'flowers';
+      } else if (honeyStandRoute) {
         route = honeyStandRoute;
         worksStand = true;
         standGoodRole = 'honey';
@@ -2789,9 +2801,16 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         route = buildApiaryRoute();
       }
     } else if (idx === 2) {
-      // Primary Crop Harvest -> Roadside Farm Stand runner!
+      // On 3-farmer Greenhouse farms, gather Greenhouse Botanicals -> Roadside Farm Stand!
+      // Otherwise Primary Crop Harvest -> Roadside Farm Stand!
+      const ghRoute = hasGreenhouse ? buildStandDeliveryRoute(heroDoorPt) : null;
       const cropStandRoute = buildStandDeliveryRoute(gateOutside) || buildStandDeliveryRoute(heroDoorPt);
-      if (cropStandRoute) {
+      if (ghRoute) {
+        route = ghRoute;
+        worksStand = true;
+        standGoodRole = 'bonus';
+        farmerCrateKind = 'flowers';
+      } else if (cropStandRoute) {
         route = cropStandRoute;
         worksStand = true;
         standGoodRole = 'primary';
@@ -2804,6 +2823,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         route = bonusStandRoute;
         worksStand = true;
         standGoodRole = 'bonus';
+        if (hasGreenhouse) farmerCrateKind = 'flowers';
       } else {
         route = buildLandmarkRoute();
       }
@@ -2818,7 +2838,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       shortName: spec.shortName,
       specialty: spec.specialty,
       tool: spec.defaultTool,
-      crateKind: primaryRecipe.crateVariant || 'apples',
+      crateKind: farmerCrateKind,
       variant: 0,
       entersHouse,
       worksStand,

@@ -108,6 +108,17 @@ export const HONEY_GOOD = {
   color: '#e5a324',
 };
 
+export const FISH_GOOD = {
+  id: 'fresh_pond_fish',
+  name: 'Fresh Pond Fish',
+  shortName: 'Pond Fish',
+  icon: '🐟',
+  unit: 'catch',
+  basePrice: 16,
+  crateKind: 'fish',
+  color: '#4c9bb8',
+};
+
 export const BONUS_GOODS = {
   watermill: {
     id: 'millstone_flour',
@@ -121,13 +132,13 @@ export const BONUS_GOODS = {
   },
   greenhouse: {
     id: 'hothouse_herbs',
-    name: 'Hothouse Herbs',
-    shortName: 'Herbs',
-    icon: '🌿',
+    name: 'Greenhouse Blooms',
+    shortName: 'Blooms',
+    icon: '💐',
     unit: 'bundle',
-    basePrice: 10,
-    crateKind: 'herbs',
-    color: '#4e9e5c',
+    basePrice: 11,
+    crateKind: 'flowers',
+    color: '#d96ba0',
   },
   barn: {
     id: 'pasture_eggs',
@@ -320,15 +331,18 @@ export function getFarmGoodsCatalog(parcel) {
   if (!parcel) return [FARM_GOODS_CATALOG.orchard, HONEY_GOOD];
   const primary = FARM_GOODS_CATALOG[parcel.primaryFarmId] || FARM_GOODS_CATALOG.orchard;
   const goods = [{ ...primary, role: 'primary' }, { ...HONEY_GOOD, role: 'honey' }];
-  const hero = parcel.style?.heroBuilding;
-  if (hero === 'watermill') {
+  const hero = parcel.style?.heroBuilding || '';
+  if (hero.startsWith('watermill')) {
     goods.push({ ...BONUS_GOODS.watermill, role: 'bonus' });
-  } else if (hero === 'greenhouse' || hero === 'greenhouse_large') {
+  } else if (hero.startsWith('greenhouse')) {
     goods.push({ ...BONUS_GOODS.greenhouse, role: 'bonus' });
-  } else if (hero === 'barn') {
+  } else if (hero.startsWith('barn')) {
     goods.push({ ...BONUS_GOODS.barn, role: 'bonus' });
   } else if (parcel.primaryFarmId === 'orchard' || parcel.primaryFarmId === 'pumpkin') {
     goods.push({ ...BONUS_GOODS.cider, role: 'bonus' });
+  }
+  if (parcel.pond || parcel.creek) {
+    goods.push({ ...FISH_GOOD, role: 'fish' });
   }
   return goods;
 }
@@ -625,7 +639,9 @@ export function createFarmEconomyRuntime(parcel, year) {
     popups: [], // { text, color, kind: 'stock'|'sale', bornAt, worldPos, offsetY }
     lastSaleSec: -10,
     lastFarmerCycleSeen: new Map(), // farmerId -> last cycle index delivered
-    lastFishCatchSeen: new Map(), // farmerId -> last catch index earned
+    lastFishCatchSeen: new Map(), // farmerId -> last catch cycle caught at pond
+    lastFishDropSeen: new Map(), // farmerId -> last trip index dropped at stand
+    pendingFishByFarmer: new Map(), // farmerId -> { fish, catchPrice } carried in basket to Farm Stand!
     version: 0,
 
     addLog(entry) {
@@ -660,20 +676,21 @@ export function createFarmEconomyRuntime(parcel, year) {
       return { good: g, qty };
     },
 
-    recordFishCatch({ farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, fishPos, priceMult = 1.0, catchKey = null }) {
+    /**
+     * Step 1 of fishing economy: farmer catches a fish at the pond/creek and puts it in their basket!
+     * Does NOT cash in money yet — farmer must walk back to the Roadside Farm Stand to stock & sell it!
+     */
+    recordFishCatch({ farmerId = 'angler', farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, fishPos, catchKey = null }) {
       const fish = pickFishCatch(
-        catchKey || `${this.seed}:fish:${this.year}:${Math.round(timeSec * 10)}:${this.soldCount}`,
+        catchKey || `${this.seed}:fish:${this.year}:${Math.round(timeSec * 10)}:${this.fishCount}`,
         fishingMult
       );
-      const revenue = Math.max(5, Math.round(fish.basePrice * priceMult * (0.9 + fishingMult * 0.1)));
-      this.liveEarned += revenue;
-      this.soldCount += 1;
-      this.fishCount += 1;
+      this.pendingFishByFarmer.set(farmerId, { fish, fishingMult });
       this.popups.push({
-        text: `${fish.icon} ${fish.shortName} +$${revenue}`,
+        text: `${fish.icon} ${fish.shortName} → Stand`,
         color: '#1b5575',
         bg: 'rgba(236, 250, 255, 0.96)',
-        kind: 'sale',
+        kind: 'stock',
         bornAt: timeSec,
         worldPos: fishPos ? [fishPos[0], fishPos[1], 2.55] : [0, 0, 2.55],
       });
@@ -682,10 +699,50 @@ export function createFarmEconomyRuntime(parcel, year) {
         time: formatHour12(hour),
         kind: 'fish',
         icon: fish.icon,
-        text: `${who} caught ${fish.name}`,
-        amount: revenue,
+        text: `${who} caught ${fish.name} (heading to Stand)`,
+        amount: 0,
       });
-      return { fish, revenue, amount: revenue };
+      return { fish, pending: true };
+    },
+
+    /**
+     * Step 2 of fishing economy: farmer walks up to the Roadside Farm Stand and drops off their fresh catch!
+     * Stocks the stand's Fresh Pond Fish shelf so customers can buy it & deposit coins into the Farm Wallet!
+     */
+    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, standPos, catchKey = null }) {
+      const held = this.pendingFishByFarmer.get(farmerId);
+      const fish =
+        held?.fish ||
+        pickFishCatch(
+          catchKey || `${this.seed}:fish-drop:${this.year}:${this.fishCount}`,
+          fishingMult
+        );
+      this.pendingFishByFarmer.delete(farmerId);
+      const fishGood = this.goods.find((g) => g.role === 'fish') || FISH_GOOD;
+      // Reflect the actual caught species' value on the stand shelf!
+      fishGood.basePrice = fish.basePrice;
+      const maxCap = 12;
+      this.stock[fishGood.id] = Math.min(maxCap, (this.stock[fishGood.id] || 0) + 1);
+      this.stockedCount += 1;
+      this.deliveredCount += 1;
+      this.fishCount += 1;
+      this.popups.push({
+        text: `+1 ${fish.icon} ${fish.shortName} stocked`,
+        color: '#1b5575',
+        bg: 'rgba(236, 250, 255, 0.96)',
+        kind: 'stock',
+        bornAt: timeSec,
+        worldPos: standPos ? [standPos[0], standPos[1], 3.15] : [0, 0, 3.15],
+      });
+      const who = moodEmoji ? `${moodEmoji} ${farmerName}` : farmerName;
+      this.addLog({
+        time: formatHour12(hour),
+        kind: 'stock',
+        icon: fish.icon,
+        text: `${who} stocked ${fish.name} at Stand`,
+        amount: 0,
+      });
+      return { good: fishGood, fish, qty: 1 };
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {

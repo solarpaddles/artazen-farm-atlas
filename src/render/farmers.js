@@ -507,59 +507,217 @@ export function findFishingSpot(parcel) {
 }
 
 /**
- * Evaluates a farmer taking a warm-weather fishing break at the pond or creek bank!
- * Periodically gets a lively bobber nibble -> leaping fish catch (`fishCatchCycle`) that earns coins!
+ * Builds a dry ground walking route between the Roadside Farm Stand and the pond/creek fishing bank,
+ * automatically crossing the farm's arched bridge whenever they sit on opposite sides of the creek!
  */
-function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, breakShare = 0.55 } = {}) {
-  const spot = findFishingSpot(parcel);
-  if (!spot) return null;
-  const { bankPt, bobberPt } = spot;
+function buildFishingTripWaypoints(parcel, spot) {
+  const standPt =
+    parcel.farmstand?.frontPoint ||
+    parcel.farmstand?.position ||
+    parcel.farmers?.[0]?.home ||
+    [0, 0];
+  const a = [standPt[0], standPt[1], 0, 0];
+  const b = [spot.bankPt[0], spot.bankPt[1], 0, 0];
+  const bridge = parcel.bridge;
+  const creek = parcel.creek;
 
-  const dx = bobberPt[0] - bankPt[0];
-  const dy = bobberPt[1] - bankPt[1];
+  if (bridge && creek) {
+    const isEW = creek.orientation === 'ew';
+    const bPos = bridge.position || [0, 0];
+    const sideA = isEW ? a[1] - bPos[1] : a[0] - bPos[0];
+    const sideB = isEW ? b[1] - bPos[1] : b[0] - bPos[0];
+    if (sideA * sideB < -0.5 && bridge.landingWest && bridge.landingEast) {
+      const wL = bridge.landingWest;
+      const eL = bridge.landingEast;
+      const dAW = Math.hypot(a[0] - wL[0], a[1] - wL[1]);
+      const dAE = Math.hypot(a[0] - eL[0], a[1] - eL[1]);
+      const firstL = dAW <= dAE ? wL : eL;
+      const secondL = dAW <= dAE ? eL : wL;
+      const midDeck = [
+        (firstL[0] + secondL[0]) * 0.5,
+        (firstL[1] + secondL[1]) * 0.5,
+        0.52,
+        1,
+      ];
+      return [
+        a,
+        [firstL[0], firstL[1], 0, 0],
+        midDeck,
+        [secondL[0], secondL[1], 0, 0],
+        b,
+      ];
+    }
+  }
+  return [a, b];
+}
+
+function sampleFishingWaypoints(pts, distTarget, forward) {
+  const segLens = [];
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(d);
+    totalDist += d;
+  }
+  let rem = Math.max(0, Math.min(totalDist, distTarget));
+  let idx = 0;
+  while (idx < segLens.length - 1 && rem > segLens[idx]) {
+    rem -= segLens[idx];
+    idx++;
+  }
+  const len = segLens[idx] || 1;
+  const f = Math.max(0, Math.min(1, rem / len));
+  const p0 = pts[idx];
+  const p1 = pts[idx + 1];
+  const x = lerp(p0[0], p1[0], f);
+  const y = lerp(p0[1], p1[1], f);
+  const z = lerp(p0[2] || 0, p1[2] || 0, f);
+  const dx = forward ? p1[0] - p0[0] : p0[0] - p1[0];
+  const dy = forward ? p1[1] - p0[1] : p0[1] - p1[1];
   const dLen = Math.hypot(dx, dy) || 1;
   const ux = dx / dLen;
   const uy = dy / dLen;
   const screenDx = 0.866 * ux - 0.5 * uy;
   const screenToward = 0.5 * ux + 0.866 * uy;
-  const facing = screenDx >= 0 ? 1 : -1;
-  const backView = screenToward < -0.52;
-  const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58));
-  const screenHeading = Math.atan2(screenToward, screenDx);
-
-  // Catch cadence: every ~10.5s during a fishing break (or 8.5s during live preview!)
-  const catchPeriod = forceFishing ? 8.5 : Math.max(9.5, 13.5 - breakShare * 4.0);
-  const phaseSec = (farmer.phase || 0) * catchPeriod;
-  const totalT = timeSec + phaseSec;
-  const fishCatchCycle = Math.floor(totalT / catchPeriod);
-  const inCatchT = ((totalT % catchPeriod) + catchPeriod) % catchPeriod;
-  const nibbleStart = catchPeriod - 2.9;
-  const catchStart = catchPeriod - 1.5;
-
-  const nibbling = inCatchT >= nibbleStart && inCatchT < catchStart;
-  const catchingFish = inCatchT >= catchStart;
-  const fishPhase = catchingFish ? (inCatchT - catchStart) / 1.5 : 0;
-
   return {
-    pos: bankPt,
-    facing,
-    backView,
-    profileAmt,
-    screenHeading,
-    headingRad: Math.atan2(uy, ux),
-    isBridge: false,
+    pos: [x, y, z],
+    facing: screenDx >= -0.02 ? 1 : -1,
+    backView: screenToward < -0.58,
+    profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+    screenHeading: Math.atan2(screenToward, screenDx),
+    isBridge: !!(p0[3] || p1[3] || z > 0.14),
+    totalDist,
+  };
+}
+
+/**
+ * Evaluates a full physical warm-weather fishing trip:
+ *   1. Walk along dry paths (and bridge if needed) from the Farm Stand -> Pond/Creek bank!
+ *   2. Cast line & fish by the water until a fish nibbles & leaps onto the line (`catchingFish`)!
+ *   3. Walk all the way back carrying the fresh fish basket (`carryingGood: 'fish'`) -> Roadside Farm Stand!
+ *   4. Drop off the caught fish at the Farm Stand (`workPhase: 'stocking_fish'`) so customers can buy it!
+ */
+function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, breakShare = 0.55 } = {}) {
+  const spot = findFishingSpot(parcel);
+  if (!spot) return null;
+  const { bankPt, bobberPt } = spot;
+  const tripPts = buildFishingTripWaypoints(parcel, spot);
+  let totalDist = 0;
+  for (let i = 0; i < tripPts.length - 1; i++) {
+    totalDist += Math.hypot(tripPts[i + 1][0] - tripPts[i][0], tripPts[i + 1][1] - tripPts[i][1]);
+  }
+
+  const walkSpeed = 1.48;
+  const walkDur = Math.max(3.2, totalDist / walkSpeed);
+  const fishDur = forceFishing ? 9.5 : Math.max(10.0, 14.0 - breakShare * 3.5);
+  const dropDur = 2.6;
+  const tripSec = walkDur + fishDur + walkDur + dropDur;
+
+  // During forced preview, phase cleanly near the pond arrival so you immediately see the walk-up -> cast -> catch -> walk to Stand!
+  const phaseOffset = forceFishing
+    ? Math.max(0, walkDur - 1.6)
+    : ((farmer.phase || 0) * tripSec) % tripSec;
+  const totalT = timeSec + phaseOffset;
+  const tripIdx = Math.floor(totalT / tripSec);
+  const t = ((totalT % tripSec) + tripSec) % tripSec;
+
+  // Phase 1: Walking from Roadside Farm Stand -> Pond/Creek fishing bank!
+  if (t < walkDur) {
+    const f = t / walkDur;
+    const s = sampleFishingWaypoints(tripPts, f * totalDist, true);
+    return {
+      ...s,
+      walkCycle: timeSec * 6.8,
+      strideAmp: 0.92,
+      speed: walkSpeed,
+      state: 'walking',
+      fishingPhase: 'walk_to_pond',
+      carryingGood: null,
+      visible: true,
+      opacity: 1,
+      dwellProgress: 0,
+    };
+  }
+
+  // Phase 2: Fishing at the pond/creek bank until catching a leaping fish!
+  if (t < walkDur + fishDur) {
+    const inFishT = t - walkDur;
+    const dx = bobberPt[0] - bankPt[0];
+    const dy = bobberPt[1] - bankPt[1];
+    const dLen = Math.hypot(dx, dy) || 1;
+    const ux = dx / dLen;
+    const uy = dy / dLen;
+    const screenDx = 0.866 * ux - 0.5 * uy;
+    const screenToward = 0.5 * ux + 0.866 * uy;
+    const facing = screenDx >= 0 ? 1 : -1;
+    const backView = screenToward < -0.52;
+    const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58));
+    const screenHeading = Math.atan2(screenToward, screenDx);
+
+    const nibbleStart = fishDur - 3.1;
+    const catchStart = fishDur - 1.6;
+    const nibbling = inFishT >= nibbleStart && inFishT < catchStart;
+    const catchingFish = inFishT >= catchStart;
+    const fishPhase = catchingFish ? Math.min(1, (inFishT - catchStart) / 1.6) : 0;
+
+    return {
+      pos: bankPt,
+      facing,
+      backView,
+      profileAmt,
+      screenHeading,
+      headingRad: Math.atan2(uy, ux),
+      isBridge: false,
+      walkCycle: 0,
+      strideAmp: 0,
+      speed: 0,
+      state: 'fishing',
+      fishingPhase: 'fishing',
+      fishPhase,
+      nibbling,
+      catchingFish,
+      fishCatchCycle: tripIdx,
+      bobberPos: bobberPt,
+      carryingGood: null,
+      visible: true,
+      opacity: 1,
+      dwellProgress: inFishT / fishDur,
+    };
+  }
+
+  // Phase 3: Walking back carrying the caught fish basket -> Roadside Farm Stand!
+  if (t < walkDur + fishDur + walkDur) {
+    const f = (t - walkDur - fishDur) / walkDur;
+    const s = sampleFishingWaypoints(tripPts, (1 - f) * totalDist, false);
+    return {
+      ...s,
+      walkCycle: timeSec * 6.5,
+      strideAmp: 0.9,
+      speed: walkSpeed,
+      state: 'walking',
+      fishingPhase: 'walk_to_stand',
+      carryingGood: 'fish',
+      visible: true,
+      opacity: 1,
+      dwellProgress: 0,
+    };
+  }
+
+  // Phase 4: Dropping off fresh caught fish onto the Roadside Farm Stand shelf!
+  const standSample = sampleFishingWaypoints(tripPts, 0, true);
+  return {
+    ...standSample,
     walkCycle: 0,
     strideAmp: 0,
     speed: 0,
-    state: 'fishing',
-    fishPhase,
-    nibbling,
-    catchingFish,
-    fishCatchCycle,
-    bobberPos: bobberPt,
+    state: 'tending',
+    fishingPhase: 'stocking_fish',
+    workPhase: 'stocking_fish',
+    fishDeliveryCycle: tripIdx,
+    carryingGood: 'fish',
     visible: true,
     opacity: 1,
-    dwellProgress: 0,
+    dwellProgress: (t - (walkDur + fishDur + walkDur)) / dropDur,
   };
 }
 
@@ -4689,6 +4847,7 @@ export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) 
   const nibbling = !!opts.nibbling;
   const catching = !!opts.catchingFish;
   const fishPhase = opts.fishPhase ?? 0;
+  const lowPoly3D = !!opts.lowPoly3D;
 
   const handX = sx + facing * u * 3.0;
   const handY = sy - u * 8.2;
@@ -4702,6 +4861,181 @@ export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) 
   const flex = catching ? u * 4.8 * Math.sin(fishPhase * Math.PI) : nibbling ? u * 2.2 * Math.abs(Math.sin(timeSec * 14)) : u * 0.5 * Math.sin(timeSec * 1.8);
   const tipX = handX + rodDirX * rodLen * 0.86;
   const tipY = handY - rodLen * 0.52 + flex;
+  const bobDip = nibbling ? Math.sin(timeSec * 18) * u * 1.6 + u * 1.0 : Math.sin(timeSec * 2.6) * u * 0.45;
+  const fishArcY = catching ? -Math.sin(fishPhase * Math.PI) * u * 16.5 : 0;
+  const fishX = catching ? lerp(bobX, handX + rodDirX * u * 8, fishPhase * 0.65) : bobX;
+  const lineEndX = catching ? fishX : bobX;
+  const lineEndY = catching ? bobY + fishArcY : bobY + bobDip;
+
+  if (lowPoly3D) {
+    // True Faceted Low-Poly 3D Fishing Kit (Artazen Edged polygons, hexagonal ripples, diamond bobber & faceted leaping fish!)
+    const ink = palette?.ink || '#1d2b20';
+    ctx.save();
+    ctx.lineJoin = 'miter';
+
+    // 1. Geometric hexagonal water ripples expanding across the faceted pond triangles!
+    const rippleRate = catching ? 2.8 : nibbling ? 2.2 : 0.75;
+    for (let r = 0; r < 2; r++) {
+      const rp = (timeSec * rippleRate + r * 0.5) % 1;
+      const rad = u * 1.8 + rp * u * (catching ? 11.5 : nibbling ? 8.5 : 6.4);
+      ctx.strokeStyle = `rgba(235, 250, 255, ${(1 - rp) * (catching ? 0.85 : 0.62)})`;
+      ctx.lineWidth = Math.max(0.95, u * 0.48);
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + 0.25;
+        const rx = bobX + Math.cos(a) * rad;
+        const ry = bobY + Math.sin(a) * rad * 0.54;
+        if (k === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // 2. Angular 3-segment faceted bamboo fishing rod (tapered flat-shaded polygon segments!)
+    const p0 = [handX - rodDirX * u * 1.3, handY + u * 0.8];
+    const p1 = [handX + rodDirX * rodLen * 0.36, handY - rodLen * 0.36 - flex * 0.1];
+    const p2 = [handX + rodDirX * rodLen * 0.68, handY - rodLen * 0.50 + flex * 0.35];
+    const p3 = [tipX, tipY];
+    const segPts = [p0, p1, p2, p3];
+    const widths = [u * 0.92, u * 0.70, u * 0.46, u * 0.26];
+    for (let i = 0; i < 3; i++) {
+      const a = segPts[i];
+      const b = segPts[i + 1];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const wa = widths[i];
+      const wb = widths[i + 1];
+      ctx.fillStyle = i % 2 === 0 ? '#c89b52' : '#b2823c';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.85, u * 0.36);
+      ctx.beginPath();
+      ctx.moveTo(a[0] + nx * wa, a[1] + ny * wa);
+      ctx.lineTo(b[0] + nx * wb, b[1] + ny * wb);
+      ctx.lineTo(b[0] - nx * wb, b[1] - ny * wb);
+      ctx.lineTo(a[0] - nx * wa, a[1] - ny * wa);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 3. Crisp two-segment polygonal fishing line
+    const midX = (tipX + lineEndX) * 0.5;
+    const midY = (tipY + lineEndY) * 0.5 + (catching ? 0 : u * 1.9);
+    ctx.strokeStyle = 'rgba(248, 252, 255, 0.88)';
+    ctx.lineWidth = Math.max(0.85, u * 0.38);
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(midX, midY);
+    ctx.lineTo(lineEndX, lineEndY);
+    ctx.stroke();
+
+    if (!catching) {
+      // 4a. Faceted 3D diamond / octahedral red-and-white Low-Poly bobber!
+      const br = Math.max(2.2, u * 1.65);
+      const by = bobY + bobDip;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.8, u * 0.38);
+      // Upper crimson sunlit & shaded facets
+      ctx.fillStyle = '#f25c52';
+      ctx.beginPath();
+      ctx.moveTo(bobX, by - br * 1.15);
+      ctx.lineTo(bobX - br, by);
+      ctx.lineTo(bobX, by + br * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#c4372d';
+      ctx.beginPath();
+      ctx.moveTo(bobX, by - br * 1.15);
+      ctx.lineTo(bobX + br, by);
+      ctx.lineTo(bobX, by + br * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Lower white facets
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(bobX - br, by);
+      ctx.lineTo(bobX, by + br * 0.18);
+      ctx.lineTo(bobX, by + br * 1.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#d4e2eb';
+      ctx.beginPath();
+      ctx.moveTo(bobX + br, by);
+      ctx.lineTo(bobX, by + br * 0.18);
+      ctx.lineTo(bobX, by + br * 1.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // 4b. Faceted geometric Low-Poly leaping fish + angular diamond water splash shards!
+      const fy = bobY + fishArcY;
+      for (let s = 0; s < 5; s++) {
+        const ang = -Math.PI * (0.18 + s * 0.16);
+        const sd = fishPhase * u * 11.5;
+        const sx2 = bobX + Math.cos(ang) * sd;
+        const sy2 = bobY + Math.sin(ang) * sd * 0.72 + fishPhase * fishPhase * u * 6.5;
+        const dr = Math.max(1.3, u * 0.95);
+        ctx.fillStyle = `rgba(232, 250, 255, ${Math.max(0, 1 - fishPhase) * 0.92})`;
+        ctx.beginPath();
+        ctx.moveTo(sx2, sy2 - dr);
+        ctx.lineTo(sx2 + dr * 0.85, sy2);
+        ctx.lineTo(sx2, sy2 + dr);
+        ctx.lineTo(sx2 - dr * 0.85, sy2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.save();
+      ctx.translate(fishX, fy);
+      ctx.rotate((0.5 - fishPhase) * 1.35 * -rodDirX);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.85, u * 0.44);
+      const fl = u * 3.4;
+      const fh = u * 1.8;
+      // Sunlit upper dorsal facet
+      ctx.fillStyle = '#9be0f5';
+      ctx.beginPath();
+      ctx.moveTo(-rodDirX * fl, 0);
+      ctx.lineTo(-rodDirX * fl * 0.15, -fh);
+      ctx.lineTo(rodDirX * fl * 0.85, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Shaded lower belly facet
+      ctx.fillStyle = '#4e96b3';
+      ctx.beginPath();
+      ctx.moveTo(-rodDirX * fl, 0);
+      ctx.lineTo(rodDirX * fl * 0.85, 0);
+      ctx.lineTo(-rodDirX * fl * 0.15, fh * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Crisp triangular tail fin
+      ctx.fillStyle = '#6dbad6';
+      ctx.beginPath();
+      ctx.moveTo(rodDirX * fl * 0.75, 0);
+      ctx.lineTo(rodDirX * fl * 1.48, -fh * 0.95);
+      ctx.lineTo(rodDirX * fl * 1.48, fh * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Crisp geometric eye dot
+      ctx.fillStyle = '#18242b';
+      ctx.fillRect(-rodDirX * fl * 0.56 - u * 0.35, -u * 0.55, u * 0.72, u * 0.72);
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
 
   ctx.save();
   // 1. Concentric rippling water rings around the bobber
@@ -4732,12 +5066,6 @@ export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) 
   ctx.stroke();
 
   // 3. Glistening fishing line from rod tip down to bobber (or leaping fish!)
-  const bobDip = nibbling ? Math.sin(timeSec * 18) * u * 1.6 + u * 1.0 : Math.sin(timeSec * 2.6) * u * 0.45;
-  const fishArcY = catching ? -Math.sin(fishPhase * Math.PI) * u * 16.5 : 0;
-  const fishX = catching ? lerp(bobX, handX + rodDirX * u * 8, fishPhase * 0.65) : bobX;
-  const lineEndX = catching ? fishX : bobX;
-  const lineEndY = catching ? bobY + fishArcY : bobY + bobDip;
-
   ctx.strokeStyle = 'rgba(248, 252, 255, 0.82)';
   ctx.lineWidth = Math.max(0.75, u * 0.36);
   ctx.beginPath();
@@ -4853,6 +5181,26 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.stroke();
       ctx.fillStyle = '#fff5dc';
       ctx.fillRect(dx - u * 0.72, -u * 2.35, u * 1.44, u * 0.48);
+    }
+  } else if (opts.carryingGood === 'fish') {
+    // Two shimmering fresh pond fish peeking out of the woven creel basket!
+    for (const [dx, ang, col] of [[-u * 0.95, -0.45, '#76bdd6'], [u * 0.95, 0.42, '#5ba0bf']]) {
+      ctx.save();
+      ctx.translate(dx, -u * 1.35);
+      ctx.rotate(ang);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, u * 1.55, u * 0.82, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(u * 1.3, 0);
+      ctx.lineTo(u * 2.2, -u * 0.85);
+      ctx.lineTo(u * 2.2, u * 0.85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
   } else {
     const ck = opts.crateKind || 'apples';

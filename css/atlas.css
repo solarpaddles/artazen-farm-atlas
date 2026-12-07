@@ -3481,8 +3481,14 @@ body {
 .almanac-drawer .alm-dock-btn,
 .almanac-drawer .alm-ev-chip:not(.is-active),
 .almanac-drawer .alm-ev-tab:not(.is-active),
-.almanac-drawer .alm-act-btn {
+.almanac-drawer .alm-act-btn:not(.is-active) {
   background: rgba(252, 249, 242, 0.64);
+}
+
+.almanac-drawer .alm-act-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #f6fbf2;
 }
 
 .almanac-drawer .alm-tab.is-active,

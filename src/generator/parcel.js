@@ -623,6 +623,21 @@ function mirrorParcelAcrossX(parcel) {
     }
   }
 
+  // 9. Optional Farm Square courtyard plaza (mirror center, danceSpots, and lanternPosts cleanly across X!)
+  if (parcel.farmSquare) {
+    const sq = parcel.farmSquare;
+    if (sq.center) sq.center = [-sq.center[0], sq.center[1]];
+    if (Array.isArray(sq.danceSpots)) {
+      sq.danceSpots = sq.danceSpots.map((pt) => [-pt[0], pt[1]]);
+    }
+    if (Array.isArray(sq.lanternPosts)) {
+      sq.lanternPosts = sq.lanternPosts.map((lp) => ({
+        ...lp,
+        position: [-lp.position[0], lp.position[1]],
+      }));
+    }
+  }
+
   parcel.mirrored = true;
   return parcel;
 }
@@ -1268,14 +1283,20 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     ];
     primaryHub = courtyardHub;
     throughEastHub = bridgeEnd;
+    // Keep incoming west_entry cleanly separated from cottage_spur so all 4 lanes radiate
+    // out of ONE crisp joining point (courtyardHub) without acute-angle ribbon overlap!
+    const westEntryMidY =
+      cottageApproach[1] >= courtyardHub[1]
+        ? Math.max(bounds.minY + 4.0, courtyardHub[1] - 1.35)
+        : Math.min(bounds.maxY - 4.0, courtyardHub[1] + 1.35);
     addPath(
       'west_entry',
       [
-        [bounds.minX - 24, bounds.maxY - 2.5],
-        [bounds.minX - 6, bounds.maxY - 4.5],
-        [lerp(bounds.minX, courtyardHub[0], 0.45), lerp(bounds.maxY - 5, courtyardHub[1], 0.45)],
+        [bounds.minX - 24, westEntryMidY],
+        [bounds.minX - 6, westEntryMidY],
+        [lerp(bounds.minX, courtyardHub[0], 0.48), lerp(westEntryMidY, courtyardHub[1], 0.55)],
         courtyardHub,
-        [lerp(courtyardHub[0], bridgeStart[0], 0.55), bridgeStart[1]],
+        [lerp(courtyardHub[0], bridgeStart[0], 0.55), lerp(courtyardHub[1], bridgeStart[1], 0.55)],
         bridgeStart,
       ],
       2.2
@@ -2155,6 +2176,105 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           variant: i % 2,
         });
       }
+    }
+  }
+
+  // Optional Cozy Farm Square (Village Courtyard Plaza) on ~60% of farms — NOT all farms!
+  // Placed after hero buildings & landmarks so existing barn/mill/stand geometry stays untouched,
+  // and protected BEFORE woodland trees/shrubs/rocks so the plaza dance floor stays wide open!
+  let farmSquare = null;
+  const squareRng = createRng(`${seed}::farm-square`);
+  const SHOWCASE_SQUARE_SEEDS = new Set([
+    'WILLOW-07',
+    'POPPY-08',
+    'CLOVER-19',
+    'MAPLE-31',
+    'LILY-44',
+    'HARVEST-95',
+  ]);
+  const wantsFarmSquare = SHOWCASE_SEEDS[seed]
+    ? SHOWCASE_SQUARE_SEEDS.has(seed)
+    : squareRng.chance(0.58);
+  if (wantsFarmSquare && primaryHub) {
+    const sqRad = Number((3.05 + squareRng.range(0, 0.35)).toFixed(2));
+    const cotCheck = objectFootprint(cottageObj, 0.85);
+    const farmCheck = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 0.95);
+    const placedLandmarkChecks = objects
+      .filter((o) =>
+        ['barn_timber', 'watermill_stone', 'greenhouse_glass', 'greenhouse_large', 'farmstand_wood', 'well_stone', 'cart_wood'].includes(
+          o.assetId
+        )
+      )
+      .map((o) => objectFootprint(o, 0.65));
+    const sqClear = (pt, r) => {
+      if (!pointInBounds(pt, bounds, r + 1.8)) return false;
+      if (isPointInWater(creek, pt, r + 0.95)) return false;
+      if (pond && pond.kind === 'meadow-pond' && isPointInPond(pond, pt, r + 0.8)) return false;
+      if (dist2(pt, bridgeStart) < r + 1.9 || dist2(pt, bridgeEnd) < r + 1.9) return false;
+      const sqPoly = obbCorners(pt, 0, r * 1.82, r * 1.82, 0);
+      if (convexPolysOverlap(sqPoly, cotCheck) || convexPolysOverlap(sqPoly, farmCheck)) return false;
+      if (placedLandmarkChecks.some((lp) => convexPolysOverlap(sqPoly, lp))) return false;
+      return true;
+    };
+    let sqCenter = null;
+    const nudgeCandidates = [
+      primaryHub,
+      [primaryHub[0] + 0.8, primaryHub[1] + 0.5],
+      [primaryHub[0] - 0.8, primaryHub[1] + 0.5],
+      [primaryHub[0] + 0.8, primaryHub[1] - 0.5],
+      [primaryHub[0] - 0.8, primaryHub[1] - 0.5],
+      [primaryHub[0], primaryHub[1] + 1.3],
+      [primaryHub[0], primaryHub[1] - 1.3],
+    ];
+    for (const c of nudgeCandidates) {
+      if (sqClear(c, sqRad)) {
+        sqCenter = [c[0], c[1]];
+        break;
+      }
+    }
+    if (!sqCenter) {
+      for (const c of nudgeCandidates) {
+        if (sqClear(c, 2.55)) {
+          sqCenter = [c[0], c[1]];
+          break;
+        }
+      }
+    }
+    if (sqCenter) {
+      const finalR = sqClear(sqCenter, sqRad) ? sqRad : 2.65;
+      const spotR = finalR * 0.44;
+      const danceSpots = [
+        [sqCenter[0] - spotR, sqCenter[1] - spotR * 0.35],
+        [sqCenter[0] + spotR, sqCenter[1] + spotR * 0.35],
+        [sqCenter[0] + spotR * 0.45, sqCenter[1] - spotR * 0.88],
+        [sqCenter[0] - spotR * 0.45, sqCenter[1] + spotR * 0.88],
+      ];
+      const allLines = paths.map((p) => p.samples);
+      const lanternPosts = [];
+      const rimR = finalR + 0.32;
+      const rimAngles = [-Math.PI * 0.72, Math.PI * 0.28, -Math.PI * 0.28, Math.PI * 0.72, -Math.PI * 0.5, Math.PI * 0.5];
+      for (const ang of rimAngles) {
+        if (lanternPosts.length >= 2) break;
+        const lx = sqCenter[0] + Math.cos(ang) * rimR;
+        const ly = sqCenter[1] + Math.sin(ang) * rimR;
+        const pt = [lx, ly];
+        const nearSpoke = allLines.some((line) => pointToPolylineDist(pt, line) < 1.35);
+        if (
+          !nearSpoke &&
+          !isPointInWater(creek, pt, 1.0) &&
+          lanternPosts.every((lp) => dist2(pt, lp.position) >= finalR * 1.35)
+        ) {
+          lanternPosts.push({ id: `square_lantern_${lanternPosts.length}`, position: pt });
+        }
+      }
+      farmSquare = {
+        center: sqCenter,
+        radius: finalR,
+        danceSpots,
+        lanternPosts,
+      };
+      protectedPolys.push(obbCorners(sqCenter, 0, finalR * 2.1, finalR * 2.1, 0.8));
+      treeProtectedPolys.push(obbCorners(sqCenter, 0, finalR * 2.35, finalR * 2.35, 1.2));
     }
   }
 
@@ -4037,6 +4157,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     bounds,
     creek,
     pond,
+    farmSquare,
     farmstand,
     bridge,
     paths,

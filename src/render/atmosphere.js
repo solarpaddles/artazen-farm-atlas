@@ -168,7 +168,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       ctx.stroke();
     }
 
-    // Gentle ambient petals / autumn leaves on clear days (superseded when dedicated Blossoms weather is on)
+    // Gentle ambient Low-Poly 3D faceted petals / tumbling autumn leaves on clear days!
     if (weather === 'clear') {
       ctx.save();
       const petalCount = lighting === 'golden' ? 12 : 9;
@@ -179,17 +179,50 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
         const driftZ = 1.6 + Math.abs(Math.sin(timeSec * 0.8 + i * 1.3)) * 3.8;
         const [px, py] = vp.project([driftX, driftY, driftZ]);
         const spin = timeSec * 1.9 + i * 1.4;
+        const tumble = 0.52 + Math.abs(Math.sin(timeSec * 2.3 + i * 1.7)) * 0.48;
+        const rx = (season === 'autumn' ? 4.2 : 3.2);
+        const ry = (season === 'autumn' ? 2.6 : 1.9) * tumble;
+        const baseCol =
+          lighting === 'golden' && season !== 'autumn' && i % 2 === 0
+            ? '#ffe898'
+            : paletteSet[i % paletteSet.length];
         ctx.save();
         ctx.translate(px, py);
         ctx.rotate(spin);
-        ctx.fillStyle =
-          lighting === 'golden' && season !== 'autumn' && i % 2 === 0
-            ? 'rgba(255, 232, 152, 0.72)'
-            : paletteSet[i % paletteSet.length];
-        ctx.globalAlpha = lighting === 'golden' ? 0.78 : 0.74;
+        ctx.globalAlpha = lighting === 'golden' ? 0.88 : 0.86;
+        // Faceted two-plane Low-Poly diamond leaf (sunlit top facet + shaded bottom facet + crisp ink edge)
+        ctx.fillStyle = baseCol;
         ctx.beginPath();
-        ctx.ellipse(0, 0, season === 'autumn' ? 3.2 : 2.6, season === 'autumn' ? 1.8 : 1.35, 0, 0, Math.PI * 2);
+        ctx.moveTo(-rx, 0);
+        ctx.lineTo(0, -ry);
+        ctx.lineTo(rx, 0);
+        ctx.closePath();
         ctx.fill();
+        ctx.fillStyle = 'rgba(28, 18, 12, 0.22)';
+        ctx.beginPath();
+        ctx.moveTo(-rx, 0);
+        ctx.lineTo(rx, 0);
+        ctx.lineTo(0, ry);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = baseCol;
+        ctx.globalAlpha *= 0.82;
+        ctx.beginPath();
+        ctx.moveTo(-rx, 0);
+        ctx.lineTo(rx, 0);
+        ctx.lineTo(0, ry);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = pal.ink || '#1d2b20';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(-rx, 0);
+        ctx.lineTo(0, -ry);
+        ctx.lineTo(rx, 0);
+        ctx.lineTo(0, ry);
+        ctx.closePath();
+        ctx.stroke();
         ctx.restore();
       }
       ctx.restore();
@@ -438,19 +471,39 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       const sway = Math.sin(timeSec * (1.7 + layer * 0.45) + i * 1.9) * (14 + layer * 6);
       const y = (((i * 59.3 + timeSec * vy + sway) % spanY) + spanY) % spanY - 60;
       const spin = timeSec * (1.8 + (i % 4) * 0.55) + i * 1.3;
-      const rx = (isAutumn ? 4.4 : 3.4) + layer * 1.1;
-      const ry = (isAutumn ? 2.5 : 1.9) + layer * 0.55;
+      const tumble = 0.5 + Math.abs(Math.sin(timeSec * 2.4 + i * 1.6)) * 0.5;
+      const rx = (isAutumn ? 5.2 : 4.0) + layer * 1.25;
+      const ry = ((isAutumn ? 3.1 : 2.3) + layer * 0.7) * tumble;
+      const col = colors[i % colors.length];
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(spin);
-      ctx.fillStyle = colors[i % colors.length];
-      ctx.strokeStyle = pal.ink;
-      ctx.lineWidth = pixelArt ? 1.0 : 0.7;
-      ctx.globalAlpha = lighting === 'moonlit' ? 0.82 : 0.94;
+      ctx.globalAlpha = lighting === 'moonlit' ? 0.84 : 0.95;
+      // Faceted Low-Poly 3D diamond leaf with sunlit top facet & shaded lower facet!
+      ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.moveTo(-rx, 0);
+      ctx.lineTo(0, -ry);
+      ctx.lineTo(rx, 0);
+      ctx.lineTo(0, ry);
+      ctx.closePath();
       ctx.fill();
-      if (layer === 2 || isAutumn) ctx.stroke();
+      ctx.fillStyle = 'rgba(26, 16, 10, 0.22)';
+      ctx.beginPath();
+      ctx.moveTo(-rx, 0);
+      ctx.lineTo(rx, 0);
+      ctx.lineTo(0, ry);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = pal.ink || '#1d2b20';
+      ctx.lineWidth = pixelArt ? 1.05 : 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-rx, 0);
+      ctx.lineTo(0, -ry);
+      ctx.lineTo(rx, 0);
+      ctx.lineTo(0, ry);
+      ctx.closePath();
+      ctx.stroke();
       ctx.restore();
     }
     ctx.restore();

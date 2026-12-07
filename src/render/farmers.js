@@ -2287,10 +2287,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       cowSideChoice: farmers.map(() => new Map()),
       actualPos: farmers.map(() => null),
       cowLag: farmers.map(() => 0),
+      squareDetour: null,
+      nextSquareAt: timeSec + 125.0,
+      campfireDetour: null,
+      nextCampfireAt: timeSec + 5.0,
     };
     farmerSimCache.set(parcel, sim);
   }
   if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
+  if (sim.nextSquareAt === undefined) sim.nextSquareAt = timeSec + 125.0;
+  if (sim.nextCampfireAt === undefined) sim.nextCampfireAt = timeSec + 5.0;
   if (!sim.poopDodgeToast) sim.poopDodgeToast = farmers.map(() => null);
   if (!sim.dodgedPoopIds) sim.dodgedPoopIds = farmers.map(() => new Set());
   if (!sim.actualPos) {
@@ -2353,6 +2359,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   // ==================== 1. RIVERSIDE BENCH RELAXATION & COUPLE BENCH DATE (ZERO-TELEPORT) ====================
   const relGraph = options.relationshipGraph || null;
   let completedBenchDate = null;
+  // Never hijack a farmer for a meadow bench/square/campfire detour while they're inside the walled/fenced farm enclosure!
+  const primaryArea = (parcel.farmAreas || []).find((fa) => fa.role === 'primary') || null;
+  const isInsideEnclosedFarm = (pt) => {
+    if (!primaryArea || !pt) return false;
+    const h = primaryArea.heading || 0;
+    const dx = pt[0] - primaryArea.center[0];
+    const dy = pt[1] - primaryArea.center[1];
+    const lx = dx * Math.cos(-h) - dy * Math.sin(-h);
+    const ly = dx * Math.sin(-h) + dy * Math.cos(-h);
+    return Math.abs(lx) < primaryArea.w * 0.5 + 0.35 && Math.abs(ly) < primaryArea.d * 0.5 + 0.35;
+  };
   const isOnBenchDetour = (idx) => {
     const bd = sim.benchDetour;
     if (!bd) return false;
@@ -2361,6 +2378,20 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       return !(bd.partner.phase === 'from_bench' && bd.partner.dist <= 0);
     }
     return false;
+  };
+  const isOnSquareDetour = (idx) => {
+    const sd = sim.squareDetour;
+    if (!sd) return false;
+    if (sd.farmerIdx === idx) return !(sd.phase === 'from_square' && sd.dist <= 0);
+    if (sd.partner && sd.partner.farmerIdx === idx) {
+      return !(sd.partner.phase === 'from_square' && sd.partner.dist <= 0);
+    }
+    return false;
+  };
+  const isOnCampfireDetour = (idx) => {
+    const cf = sim.campfireDetour;
+    if (!cf) return false;
+    return cf.actors.some((a) => a.farmerIdx === idx && !(a.phase === 'from_fire' && a.dist <= 0));
   };
 
   if (sim.benchDetour) {
@@ -2376,8 +2407,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         bd.dist += benchSpeed * dt;
         if (bd.dist >= bd.totalDist) {
           bd.dist = bd.totalDist;
-          bd.phase = 'sitting';
-          bd.sitTimer = 0;
+          const ap = sim.actualPos?.[bd.farmerIdx];
+          const seatDist = ap && bd.seatPt ? Math.hypot(ap[0] - bd.seatPt[0], ap[1] - bd.seatPt[1]) : 0;
+          if (seatDist <= 1.05) {
+            bd.phase = 'sitting';
+            bd.sitTimer = 0;
+          } else {
+            bd.stuckTimer = (bd.stuckTimer || 0) + dt;
+            if (bd.stuckTimer > 2.0) {
+              bd.phase = 'from_bench';
+            }
+          }
         }
       }
     } else if (bd.phase === 'sitting') {
@@ -2505,10 +2545,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (skaterMap.has(i) || isFisher(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+      if (skaterMap.has(i) || isFisher(i) || isOnSquareDetour(i) || isOnCampfireDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
-      if (!options.forceBench && !options.forceCoupleBench && st.carryingGood) continue;
+      const curRealPos = sim.actualPos?.[i] || st.pos;
+      if (!options.forceBench && !options.forceCoupleBench && (st.carryingGood || isInsideEnclosedFarm(curRealPos))) continue;
       if (st.state !== 'walking' && st.state !== 'tending') continue;
       const d = Math.hypot(st.pos[0] - bench.approachPt[0], st.pos[1] - bench.approachPt[1]);
       const breakShare = crewProfiles?.[i]?.breakShare ?? 0.55;
@@ -2531,7 +2572,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
 
       const buildBenchRoute = (fIdx, entryPts, approachTarget) => {
-        const landRoute = buildDryRouteBetween(parcel, cur[fIdx].pos, approachTarget || bench.approachPt);
+        const startPos = sim.actualPos?.[fIdx] || cur[fIdx].pos;
+        const landRoute = buildDryRouteBetween(parcel, startPos, approachTarget || bench.approachPt);
         let approachDist = 0;
         for (let k = 0; k < landRoute.length - 1; k++) {
           approachDist += Math.hypot(landRoute[k + 1][0] - landRoute[k][0], landRoute[k + 1][1] - landRoute[k][1]);
@@ -2590,6 +2632,269 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
+  // ==================== 1b. FARM SQUARE DANCING & ROMANTIC MOMENTS (ZERO-TELEPORT!) ====================
+  // Only on farms with a Farm Square (`parcel.farmSquare`):
+  //   - When a villager starts dancing in the square (`options.squareDanceActive`), nearby farmers eagerly join!
+  //   - Romantic farmer pairs/crushes can also share sweet slow-dance moments right in the square!
+  const farmSquare = parcel.farmSquare || null;
+  const squareAllowed = Boolean(farmSquare && !skatingActive && weather !== 'rain' && weather !== 'snow');
+  const squareDanceActive = Boolean(options.squareDanceActive);
+  const occupiedSquareSpots = new Set(Array.isArray(options.occupiedSquareSpots) ? options.occupiedSquareSpots : []);
+
+  if (sim.squareDetour) {
+    const sd = sim.squareDetour;
+    const sqSpeed = 1.32;
+    const forceSq = Boolean(options.forceSquareDance || options.forceSquareRomance);
+    const stepActor = (actor) => {
+      if (actor.phase === 'to_square') {
+        if (!squareAllowed) {
+          actor.phase = 'from_square';
+        } else {
+          actor.dist += sqSpeed * dt;
+          if (actor.dist >= actor.totalDist) {
+            actor.dist = actor.totalDist;
+            actor.phase = 'in_square';
+            actor.dwellTimer = 0;
+          }
+        }
+      } else if (actor.phase === 'in_square') {
+        actor.dwellTimer += dt;
+        if (!squareAllowed || (!forceSq && actor.dwellTimer >= actor.dwellDur)) {
+          actor.phase = 'from_square';
+        }
+      } else if (actor.phase === 'from_square') {
+        actor.dist = Math.max(0, actor.dist - sqSpeed * dt);
+      }
+      return actor.phase === 'from_square' && actor.dist <= 0;
+    };
+    const pDone = stepActor(sd);
+    const bDone = sd.partner ? stepActor(sd.partner) : true;
+    if (pDone && bDone) {
+      sim.squareDetour = null;
+      sim.nextSquareAt = timeSec + 46.0;
+      sim.nextSquareJoinAt = timeSec + 14.0;
+    }
+  } else if (
+    squareAllowed &&
+    farmSquare.danceSpots?.length >= 2 &&
+    (options.forceSquareDance ||
+      options.forceSquareRomance ||
+      (squareDanceActive && timeSec >= (sim.nextSquareJoinAt ?? 0)) ||
+      timeSec >= sim.nextSquareAt)
+  ) {
+    const [sqCx, sqCy] = farmSquare.center;
+    const eligible = [];
+    for (let i = 0; i < farmers.length; i++) {
+      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+      if (
+        skaterMap.has(i) ||
+        isFisher(i) ||
+        isOnBenchDetour(i) ||
+        isOnCampfireDetour(i) ||
+        sim.petCuddles[i] ||
+        inSocial ||
+        sim.heartbreakShock?.[i] ||
+        sim.poopMad?.[i]
+      ) {
+        continue;
+      }
+      const st = cur[i];
+      if (!st || !st.visible || st.isBridge) continue;
+      if (
+        !options.forceSquareDance &&
+        !options.forceSquareRomance &&
+        (st.carryingGood || isInsideEnclosedFarm(st.pos) || farmers[i].role === 'barn_chore' || farmers[i].role === 'watermill_chore' || farmers[i].barnChore)
+      ) {
+        continue;
+      }
+      if (st.state !== 'walking' && st.state !== 'tending') continue;
+      const d = Math.hypot(st.pos[0] - sqCx, st.pos[1] - sqCy);
+      eligible.push({ idx: i, dist: d });
+    }
+    eligible.sort((a, b) => a.dist - b.dist);
+
+    if (eligible.length > 0) {
+      // Pick unoccupied spots on the Farm Square dance floor
+      const freeSpotIdxs = farmSquare.danceSpots
+        .map((_, idx) => idx)
+        .filter((idx) => !occupiedSquareSpots.has(idx));
+      const spotPool = freeSpotIdxs.length > 0 ? freeSpotIdxs : [0, 1];
+
+      // Decide between romantic couple slow-dance OR joining/starting a cheerful square dance!
+      let partnerIdx = -1;
+      let mode = 'dance';
+      if (options.forceSquareRomance && eligible.length >= 2) {
+        partnerIdx = eligible[1].idx;
+        mode = 'romance';
+      } else if (!squareDanceActive && !options.forceSquareDance && eligible.length >= 2) {
+        const candidateIds = eligible.slice(1).map((e) => farmers[e.idx].id);
+        const matchId = relGraph?.findBenchDatePartner(farmers[eligible[0].idx].id, candidateIds) || null;
+        if (matchId) {
+          partnerIdx = farmers.findIndex((f) => f.id === matchId);
+          mode = 'romance';
+        }
+      } else if (squareDanceActive && eligible.length >= 2 && spotPool.length >= 2) {
+        // When a villager starts dancing, up to 2 farmers can joyfully join in!
+        partnerIdx = eligible[1].idx;
+        mode = 'dance';
+      }
+
+      const buildSqRoute = (fIdx, targetSpotIdx) => {
+        const targetPos = farmSquare.danceSpots[targetSpotIdx];
+        const pts = buildDryRouteBetween(parcel, cur[fIdx].pos, targetPos);
+        let totalDist = 0;
+        for (let k = 0; k < pts.length - 1; k++) {
+          totalDist += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+        }
+        return { pts, totalDist, spotIdx: targetSpotIdx, spotPos: targetPos };
+      };
+
+      const rA = buildSqRoute(eligible[0].idx, spotPool[0]);
+      const partnerObj =
+        partnerIdx >= 0 && spotPool.length >= 2
+          ? (() => {
+              const rB = buildSqRoute(partnerIdx, spotPool[1]);
+              return {
+                farmerIdx: partnerIdx,
+                pts: rB.pts,
+                totalDist: rB.totalDist,
+                spotIdx: rB.spotIdx,
+                spotPos: rB.spotPos,
+                phase: 'to_square',
+                dist: 0,
+                dwellTimer: 0,
+                dwellDur: mode === 'romance' ? 10.5 : 12.0,
+              };
+            })()
+          : null;
+
+      sim.squareDetour = {
+        mode,
+        farmerIdx: eligible[0].idx,
+        pts: rA.pts,
+        totalDist: rA.totalDist,
+        spotIdx: rA.spotIdx,
+        spotPos: rA.spotPos,
+        phase: 'to_square',
+        dist: 0,
+        dwellTimer: 0,
+        dwellDur: mode === 'romance' ? 10.5 : 12.0,
+        partner: partnerObj,
+      };
+    }
+  }
+
+  // ==================== 1c. COZY CAMPFIRE GATHERING (S'MORES, WARMING HANDS, CHATTING & ROMANCE!) ====================
+  const campfirePos = options.campfirePos || null;
+  const campfireAllowed = Boolean(campfirePos && !skatingActive && weather !== 'rain' && weather !== 'snow');
+  if (sim.campfireDetour) {
+    const cf = sim.campfireDetour;
+    const cfSpeed = 1.3;
+    const forceCf = Boolean(options.forceCampfire);
+    let allDone = true;
+    for (const actor of cf.actors) {
+      if (actor.phase === 'to_fire') {
+        if (!campfireAllowed) {
+          actor.phase = 'from_fire';
+        } else {
+          actor.dist += cfSpeed * dt;
+          if (actor.dist >= actor.totalDist) {
+            actor.dist = actor.totalDist;
+            actor.phase = 'by_fire';
+            actor.dwellTimer = 0;
+          }
+        }
+      } else if (actor.phase === 'by_fire') {
+        actor.dwellTimer += dt;
+        if (!campfireAllowed || (!forceCf && actor.dwellTimer >= actor.dwellDur)) {
+          actor.phase = 'from_fire';
+        }
+      } else if (actor.phase === 'from_fire') {
+        actor.dist = Math.max(0, actor.dist - cfSpeed * dt);
+      }
+      if (!(actor.phase === 'from_fire' && actor.dist <= 0)) allDone = false;
+    }
+    if (allDone) {
+      sim.campfireDetour = null;
+      sim.nextCampfireAt = timeSec + 18.0;
+    }
+  } else if (campfireAllowed && (options.forceCampfire || timeSec >= sim.nextCampfireAt)) {
+    const [fx, fy] = campfirePos;
+    const eligible = [];
+    for (let i = 0; i < farmers.length; i++) {
+      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+      if (
+        skaterMap.has(i) ||
+        isFisher(i) ||
+        isOnBenchDetour(i) ||
+        isOnSquareDetour(i) ||
+        sim.petCuddles[i] ||
+        inSocial ||
+        sim.heartbreakShock?.[i] ||
+        sim.poopMad?.[i]
+      ) {
+        continue;
+      }
+      const st = cur[i];
+      if (!st || !st.visible || st.isBridge) continue;
+      if (!options.forceCampfire && (st.carryingGood || isInsideEnclosedFarm(st.pos))) continue;
+      if (st.state !== 'walking' && st.state !== 'tending') continue;
+      eligible.push({ idx: i, dist: Math.hypot(st.pos[0] - fx, st.pos[1] - fy) });
+    }
+    eligible.sort((a, b) => a.dist - b.dist);
+    const chosen = eligible.slice(0, Math.min(3, eligible.length));
+    if (chosen.length > 0) {
+      // Pick up to 3 dry cozy ring spots around the crackling fire (facing directly into the warm flames!)
+      const ringAngles = [Math.PI * 0.65, Math.PI * 0.25, -Math.PI * 0.25, -Math.PI * 0.72, Math.PI * 0.92];
+      const fireSpots = [];
+      for (const ang of ringAngles) {
+        if (fireSpots.length >= chosen.length) break;
+        const sx = fx + Math.cos(ang) * 2.45;
+        const sy = fy + Math.sin(ang) * 2.45;
+        if (!isPointInWater(parcel.creek, [sx, sy], 0.75) && !isPointInPond(parcel, sx, sy, 0.75)) {
+          fireSpots.push([sx, sy]);
+        }
+      }
+      if (fireSpots.length >= chosen.length) {
+        const hasRomancePair =
+          chosen.length >= 2 &&
+          (options.forceCampfireActivity === 'romance' ||
+            Boolean(relGraph?.findBenchDatePartner(farmers[chosen[0].idx].id, [farmers[chosen[1].idx].id])));
+        const cycleActivities = ['campfire_smores', 'campfire_warm', 'campfire_chat'];
+        const actors = chosen.map((c, k) => {
+          const spotPos = fireSpots[k];
+          const pts = buildDryRouteBetween(parcel, cur[c.idx].pos, spotPos);
+          let totalDist = 0;
+          for (let m = 0; m < pts.length - 1; m++) {
+            totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+          }
+          let actState =
+            options.forceCampfireActivity === 'smores'
+              ? 'campfire_smores'
+              : options.forceCampfireActivity === 'warm'
+              ? 'campfire_warm'
+              : options.forceCampfireActivity === 'chat'
+              ? 'campfire_chat'
+              : hasRomancePair && k < 2
+              ? 'campfire_romance'
+              : cycleActivities[(k + Math.floor(timeSec / 25)) % cycleActivities.length];
+          return {
+            farmerIdx: c.idx,
+            pts,
+            totalDist,
+            spotPos,
+            actState,
+            phase: 'to_fire',
+            dist: 0,
+            dwellTimer: 0,
+            dwellDur: 15.0 + k * 2.0,
+          };
+        });
+        sim.campfireDetour = { firePos: [fx, fy], actors };
+      }
+    }
+  }
+
   // ==================== 2. PETTING FARM CATS & DOGS (ZERO-TELEPORT, HAPPINESS BOOST) ====================
   const claimedPetIds = new Set();
   for (let i = 0; i < farmers.length; i++) {
@@ -2640,7 +2945,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.petCuddles[i] ||
         inSocial ||
         sim.heartbreakShock?.[i] ||
-        isOnBenchDetour(i)
+        isOnBenchDetour(i) ||
+        isOnSquareDetour(i) ||
+        isOnCampfireDetour(i)
       ) {
         continue;
       }
@@ -2740,6 +3047,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isFisher(j) ||
         sim.petCuddles[j] ||
         isOnBenchDetour(j) ||
+        isOnSquareDetour(j) ||
+        isOnCampfireDetour(j) ||
         !cur[j].visible
       ) {
         continue;
@@ -2831,7 +3140,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.poopMad[k] ||
         sim.heartbreakShock[k] ||
         sim.petCuddles[k] ||
-        isOnBenchDetour(k)
+        isOnBenchDetour(k) ||
+        isOnSquareDetour(k) ||
+        isOnCampfireDetour(k)
       ) {
         continue;
       }
@@ -2911,7 +3222,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           skaterMap.has(k) ||
           isFisher(k) ||
           sim.petCuddles[k] ||
-          isOnBenchDetour(k)
+          isOnBenchDetour(k) ||
+          isOnSquareDetour(k) ||
+          isOnCampfireDetour(k)
         ) {
           continue;
         }
@@ -2965,7 +3278,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isFisher(i) ||
         sim.petCuddles[i] ||
         sim.heartbreakShock[i] ||
-        isOnBenchDetour(i)
+        isOnBenchDetour(i) ||
+        isOnSquareDetour(i) ||
+        isOnCampfireDetour(i)
       ) {
         continue;
       }
@@ -2980,7 +3295,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           isFisher(j) ||
           sim.petCuddles[j] ||
           sim.heartbreakShock[j] ||
-          isOnBenchDetour(j)
+          isOnBenchDetour(j) ||
+          isOnSquareDetour(j) ||
+          isOnCampfireDetour(j)
         ) {
           continue;
         }
@@ -3029,6 +3346,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       sim.bedStates?.[i] ||
         sim.petCuddles[i] ||
         isOnBenchDetour(i) ||
+        isOnSquareDetour(i) ||
+        isOnCampfireDetour(i) ||
         inSocial ||
         sim.heartbreakShock[i] ||
         sim.poopMad?.[i]
@@ -3162,6 +3481,100 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         visible: true,
         opacity: 1,
         socialCompleted: isA ? completedSocial : null,
+      };
+    }
+
+    // Active Cozy Campfire Gathering state (roasting s'mores, warming hands, chatting, or firelight romance!)
+    if (isOnCampfireDetour(i)) {
+      const cf = sim.campfireDetour;
+      const actor = cf.actors.find((a) => a.farmerIdx === i);
+      if (actor.phase === 'by_fire') {
+        const dx = cf.firePos[0] - actor.spotPos[0];
+        const dy = cf.firePos[1] - actor.spotPos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        const isRom = actor.actState === 'campfire_romance';
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.58,
+          profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: actor.actState,
+          romanticMoment: isRom,
+          happyGlow: 1.0,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = actor.phase === 'to_fire';
+      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.2 + i * 2.1,
+        strideAmp: 0.88,
+        speed: 1.3,
+        state: 'walking',
+        visible: true,
+        opacity: 1,
+      };
+    }
+
+    // Active Farm Square Dance & Romantic Slow-Dance Moment state!
+    if (isOnSquareDetour(i)) {
+      const sd = sim.squareDetour;
+      const isPartner = Boolean(sd.partner && sd.partner.farmerIdx === i);
+      const actor = isPartner ? sd.partner : sd;
+      if (actor.phase === 'in_square') {
+        const lookTarget =
+          sd.partner && sd.mode === 'romance'
+            ? (isPartner ? sd.spotPos : sd.partner.spotPos)
+            : parcel.farmSquare.center;
+        const dx = lookTarget[0] - actor.spotPos[0];
+        const dy = lookTarget[1] - actor.spotPos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        const isRomance = sd.mode === 'romance';
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.58,
+          profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: isRomance ? 'square_romance' : 'dancing',
+          dancing: true,
+          romanticMoment: isRomance,
+          squareSpotIdx: actor.spotIdx,
+          happyGlow: 1.0,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = actor.phase === 'to_square';
+      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.4 + i * 2.1,
+        strideAmp: 0.88,
+        speed: 1.32,
+        state: 'walking',
+        squareSpotIdx: actor.spotIdx,
+        visible: true,
+        opacity: 1,
       };
     }
 

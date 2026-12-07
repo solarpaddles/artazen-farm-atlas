@@ -23,7 +23,7 @@ import {
   drawLowPolyTreeHolidayLights,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=37';
+} from './lowPolyWorld.js?v=38';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -3765,13 +3765,23 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       );
     }
   } else if (id === 'harvest_supper') {
+    const hLight = night ? 'moonlit' : 'day';
     const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.30 });
     pushVisitor(
       baker,
       (ctx, sx, sy, st) =>
-        drawLowPolyPieBaker(ctx, sx, sy, vp.scale, pal, st, { lighting: night ? 'moonlit' : 'day', timeSec }),
+        drawLowPolyPieBaker(ctx, sx, sy, vp.scale, pal, st, { lighting: hLight, timeSec }),
       true
     );
+    // Cozy crackling Low-Poly 3D Harvest Supper Campfire in a dry meadow clearing!
+    const firePos = findDryMeadowClearing(parcel, 'bonfire', parcel.mirrored ? 1 : -1);
+    const [bfx, bfy] = vp.projectGround(firePos);
+    drawables.push({
+      kind: 'event',
+      depth: cameraDepth([firePos[0], firePos[1], 0]),
+      draw: (ctx) => drawLowPolyBonfire(ctx, bfx, bfy, vp.scale, pal, timeSec, hLight),
+    });
+    lights.push([bfx, bfy - vp.scale * 0.45]);
     if (cottage) {
       const h = cottage.heading || 0;
       const tblPos = localToWorld2D(cottage.position, h, [2.35, 3.25]);
@@ -4508,44 +4518,101 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     }
     ctx.restore();
   } else if (id === 'rainbow_day') {
-    // Luminous World-Anchored Storybook Rainbow arching serenely across the farm sky
-    // (stays locked to the exact farm coordinates as you zoom & pan!) + golden dragonflies!
+    // World-Woven Low-Poly 3D Prism Rainbow arching directly across the creek & sunlit meadow!
+    // Both ends anchor in 3D world coordinates (`z = 0`) and dissolve gently into glowing creek mist
+    // and dappled golden ground shimmer so it feels genuinely part of the farm world!
     ctx.save();
-    const halfX = parcel?.bounds?.halfX || 24;
+    const halfX = parcel?.bounds?.halfX || 26;
     const halfY = parcel?.bounds?.halfY || 18;
-    // Anchor base center in farm world space so zooming/panning moves right under the rainbow!
-    const [cx, cy] = vp.project([0, halfY * 0.24, 0.2]);
-    const baseR = vp.scale * (halfX * 0.72);
-    const bandW = Math.max(4.8, vp.scale * 0.62);
+    // Anchor the two rainbow feet diagonally across the creek & open meadow in world space
+    const footA = [-halfX * 0.62, halfY * 0.28];
+    const footB = [halfX * 0.62, -halfY * 0.24];
+    const archH = Math.max(15.5, halfX * 0.56);
+    const segments = 22;
     const spectral = [
-      'rgba(255, 96, 96, 0.26)',
-      'rgba(255, 174, 78, 0.26)',
-      'rgba(255, 236, 106, 0.26)',
-      'rgba(108, 224, 144, 0.25)',
-      'rgba(96, 196, 255, 0.25)',
-      'rgba(174, 134, 255, 0.23)',
+      [255, 102, 102],
+      [255, 178, 86],
+      [255, 238, 118],
+      [112, 224, 148],
+      [104, 198, 255],
+      [178, 142, 255],
     ];
-    ctx.lineCap = 'round';
-    spectral.forEach((col, idx) => {
-      ctx.strokeStyle = col;
-      ctx.lineWidth = bandW;
+    const bandStepZ = 0.68;
+
+    // 1) Soft misty ground halos & dappled prismatic sun-glow where each rainbow foot kisses the world!
+    for (const foot of [footA, footB]) {
+      const [fx, fy] = vp.project([foot[0], foot[1], 0.15]);
+      const mistR = Math.max(24, vp.scale * 2.75);
+      const mistG = ctx.createRadialGradient(fx, fy, 1, fx, fy, mistR);
+      mistG.addColorStop(0, 'rgba(255, 253, 240, 0.44)');
+      mistG.addColorStop(0.52, 'rgba(220, 246, 255, 0.22)');
+      mistG.addColorStop(1, 'rgba(255, 252, 236, 0)');
+      ctx.fillStyle = mistG;
       ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(8, baseR - idx * bandW * 0.86), Math.PI * 1.08, Math.PI * 1.92);
-      ctx.stroke();
-    });
-    // Subtle shimmering mist glow where the rainbow ends kiss the meadow!
-    for (const endAng of [Math.PI * 1.09, Math.PI * 1.91]) {
-      const ex = cx + Math.cos(endAng) * (baseR - bandW * 2.2);
-      const ey = cy + Math.sin(endAng) * (baseR - bandW * 2.2);
-      const mistR = bandW * 3.4;
-      const g = ctx.createRadialGradient(ex, ey, 1, ex, ey, mistR);
-      g.addColorStop(0, 'rgba(255, 252, 236, 0.28)');
-      g.addColorStop(1, 'rgba(255, 252, 236, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(ex, ey, mistR, 0, Math.PI * 2);
+      ctx.ellipse(fx, fy, mistR * 1.15, mistR * 0.62, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // 2) Faceted Low-Poly 3D Prism Ribbon bands arching smoothly through 3D world space (feathered at both feet!)
+    for (let b = 0; b < spectral.length; b++) {
+      const [r, g, bl] = spectral[b];
+      const zOffTop = (spectral.length * 0.5 - b) * bandStepZ;
+      const zOffBot = zOffTop - bandStepZ * 1.04;
+      for (let s = 0; s < segments; s++) {
+        const t0 = s / segments;
+        const t1 = (s + 1) / segments;
+        const tMid = (t0 + t1) * 0.5;
+        // Soft atmospheric fade right into the ground mist at both ends + gentle faceted shimmer!
+        const endFade = Math.pow(Math.sin(tMid * Math.PI), 0.65);
+        const shimmer = 0.88 + 0.12 * Math.sin(timeSec * 1.4 + s * 0.6 + b * 0.5);
+        const alpha = (0.25 + (s % 2) * 0.04) * endFade * shimmer;
+        if (alpha < 0.015) continue;
+
+        const wx0 = footA[0] + (footB[0] - footA[0]) * t0;
+        const wy0 = footA[1] + (footB[1] - footA[1]) * t0;
+        const wz0 = Math.sin(t0 * Math.PI) * archH;
+
+        const wx1 = footA[0] + (footB[0] - footA[0]) * t1;
+        const wy1 = footA[1] + (footB[1] - footA[1]) * t1;
+        const wz1 = Math.sin(t1 * Math.PI) * archH;
+
+        const p0 = vp.project([wx0, wy0, Math.max(0.05, wz0 + zOffTop)]);
+        const p1 = vp.project([wx1, wy1, Math.max(0.05, wz1 + zOffTop)]);
+        const p2 = vp.project([wx1, wy1, Math.max(0.02, wz1 + zOffBot)]);
+        const p3 = vp.project([wx0, wy0, Math.max(0.02, wz0 + zOffBot)]);
+
+        ctx.fillStyle = `rgba(${r}, ${g}, ${bl}, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.lineTo(p2[0], p2[1]);
+        ctx.lineTo(p3[0], p3[1]);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // 3) Subtle golden dewdrop motes rising gently from both rainbow feet!
+    for (let k = 0; k < 10; k++) {
+      const foot = k % 2 === 0 ? footA : footB;
+      const p = (timeSec * 0.35 + k * 0.17) % 1;
+      const ang = k * 2.1 + timeSec * 0.6;
+      const rad = 0.6 + (k % 3) * 0.7;
+      const [mx, my] = vp.project([foot[0] + Math.cos(ang) * rad, foot[1] + Math.sin(ang) * rad, 0.3 + p * 3.2]);
+      const ma = Math.sin(p * Math.PI) * 0.72;
+      if (ma > 0.05) {
+        const ms = Math.max(1.8, vp.scale * 0.11);
+        ctx.fillStyle = `rgba(255, 248, 198, ${ma.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - ms);
+        ctx.lineTo(mx + ms * 0.75, my);
+        ctx.lineTo(mx, my + ms);
+        ctx.lineTo(mx - ms * 0.75, my);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     // Shimmering golden dragonflies zipping gently above the meadow & creek (world-scaled!)
     const dfS = Math.max(0.75, vp.scale / 22);
     for (let i = 0; i < 10; i++) {
@@ -5018,4 +5085,16 @@ export function renderNewYearsRolloverFireworks(ctx, vp, timeSec = 0) {
     }
   }
   ctx.restore();
+}
+
+/**
+ * Returns the world position `[x, y]` of an active crackling campfire/bonfire on the parcel (if lit),
+ * so farmers can gather around to roast s'mores, warm their hands, chat, or share a romantic moment!
+ */
+export function getActiveCampfirePos(parcel, activeEvent) {
+  if (!parcel || !activeEvent) return null;
+  if (activeEvent.id === 'harvest_moon' || activeEvent.id === 'harvest_supper') {
+    return findDryMeadowClearing(parcel, 'bonfire', parcel.mirrored ? 1 : -1);
+  }
+  return null;
 }

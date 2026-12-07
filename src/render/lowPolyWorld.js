@@ -544,11 +544,11 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
     });
   }
 
-  // Detect true path-to-path T-junctions & crossings so intersections merge smoothly without overlapping end-caps!
+  // Detect true path-to-path T-junctions & crossings so intersections merge cleanly into ONE neat joining point!
   const junctions = [];
   const addJunction = (wx, wy, rad) => {
     for (const j of junctions) {
-      if (Math.hypot(j.x - wx, j.y - wy) < 1.8) {
+      if (Math.hypot(j.x - wx, j.y - wy) < 2.65) {
         j.x = (j.x + wx) * 0.5;
         j.y = (j.y + wy) * 0.5;
         j.r = Math.max(j.r, rad);
@@ -568,8 +568,8 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
         const ep = pa.samples[endIdx];
         for (let k = 0; k < pb.samples.length - 1; k++) {
           const d = ptSegDist(ep[0], ep[1], pb.samples[k][0], pb.samples[k][1], pb.samples[k + 1][0], pb.samples[k + 1][1]);
-          if (d <= Math.max(pa.halfW, pb.halfW) * 1.45) {
-            addJunction(ep[0], ep[1], Math.max(pa.halfW, pb.halfW) * 1.08);
+          if (d <= Math.max(pa.halfW, pb.halfW) * 1.35) {
+            addJunction(ep[0], ep[1], Math.max(pa.halfW, pb.halfW) * 0.94);
             break;
           }
         }
@@ -580,8 +580,8 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
           const sp = pa.samples[i];
           for (let k = 0; k < pb.samples.length - 1; k++) {
             const d = ptSegDist(sp[0], sp[1], pb.samples[k][0], pb.samples[k][1], pb.samples[k + 1][0], pb.samples[k + 1][1]);
-            if (d <= (pa.halfW + pb.halfW) * 0.72) {
-              addJunction(sp[0], sp[1], Math.max(pa.halfW, pb.halfW) * 1.12);
+            if (d <= (pa.halfW + pb.halfW) * 0.65) {
+              addJunction(sp[0], sp[1], Math.max(pa.halfW, pb.halfW) * 0.96);
               break;
             }
           }
@@ -590,15 +590,24 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
     }
   }
 
-  // Helper to project a neat rounded low-poly octagon in world space around a junction/endcap
-  const makeOctagon = (wx, wy, rad) => {
+  // Optional Village Farm Square courtyard plaza seamlessly unified with the central crossroads!
+  const farmSquare = parcel.farmSquare || null;
+  const makePolygon = (wx, wy, rad, sides = 8, phase = 0.2) => {
     const pts = [];
-    for (let k = 0; k < 8; k++) {
-      const ang = (k / 8) * Math.PI * 2 + 0.2;
+    for (let k = 0; k < sides; k++) {
+      const ang = (k / sides) * Math.PI * 2 + phase;
       pts.push(vp.projectGround([wx + Math.cos(ang) * rad, wy + Math.sin(ang) * rad]));
     }
     return pts;
   };
+  const makeOctagon = (wx, wy, rad) => makePolygon(wx, wy, rad, 8, 0.2);
+
+  // Drop smaller redundant junctions already subsumed inside a Farm Square courtyard
+  const visibleJunctions = farmSquare
+    ? junctions.filter(
+        (j) => Math.hypot(j.x - farmSquare.center[0], j.y - farmSquare.center[1]) >= farmSquare.radius * 0.85
+      )
+    : junctions;
 
   ctx.save();
   ctx.lineJoin = 'round';
@@ -624,10 +633,17 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
     traceRibbon(b);
     ctx.stroke();
   }
-  for (const j of junctions) {
+  for (const j of visibleJunctions) {
     const oct = makeOctagon(j.x, j.y, j.r);
     ctx.beginPath();
     oct.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.stroke();
+  }
+  if (farmSquare) {
+    const sqOuter = makePolygon(farmSquare.center[0], farmSquare.center[1], farmSquare.radius, 12, Math.PI / 12);
+    ctx.beginPath();
+    sqOuter.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
     ctx.closePath();
     ctx.stroke();
   }
@@ -638,19 +654,27 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
     traceRibbon(b);
     ctx.fill();
   }
-  for (const j of junctions) {
+  for (const j of visibleJunctions) {
     const oct = makeOctagon(j.x, j.y, j.r);
     ctx.beginPath();
     oct.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
     ctx.closePath();
     ctx.fill();
   }
+  if (farmSquare) {
+    const sqOuter = makePolygon(farmSquare.center[0], farmSquare.center[1], farmSquare.radius, 12, Math.PI / 12);
+    ctx.beginPath();
+    sqOuter.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.fill();
+  }
 
-  // PASS 3: Soft Faceted Low-Poly Gravel Triangulation + Unified Radial Crossroads Hubs!
+  // PASS 3: Soft Faceted Low-Poly Gravel Triangulation + Unified Radial Crossroads Hubs + Farm Square!
   // Clip facets strictly inside the merged union silhouette and skip overlapping end triangles
-  // inside junction hubs so T-junctions & crossings blend cleanly without square cut lines.
+  // inside junction hubs & Farm Square so T-junctions & plazas blend cleanly without cut lines.
   const inAnyJunction = (wx, wy, pad = 0.85) =>
-    junctions.some((j) => Math.hypot(wx - j.x, wy - j.y) < j.r * pad);
+    visibleJunctions.some((j) => Math.hypot(wx - j.x, wy - j.y) < j.r * pad) ||
+    (farmSquare && Math.hypot(wx - farmSquare.center[0], wy - farmSquare.center[1]) < farmSquare.radius * 0.96);
 
   ctx.lineWidth = Math.max(0.45, Math.min(0.9, vp.scale * 0.022));
   for (const b of built) {
@@ -685,8 +709,8 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
   }
 
   // Faceted octagonal low-poly crossroads hubs seamlessly stitching every junction!
-  for (const j of junctions) {
-    const oct = makeOctagon(j.x, j.y, j.r * 0.96);
+  for (const j of visibleJunctions) {
+    const oct = makeOctagon(j.x, j.y, j.r * 0.95);
     const center = vp.projectGround([j.x, j.y]);
     for (let k = 0; k < 8; k++) {
       const p0 = oct[k];
@@ -696,6 +720,72 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
       ctx.strokeStyle = facetStroke;
       ctx.beginPath();
       ctx.moveTo(center[0], center[1]);
+      ctx.lineTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Cozy Low-Poly 3D Farm Square Courtyard Plaza (faceted radial stone apron + inlaid compass medallion!)
+  if (farmSquare) {
+    const [sx0, sy0] = farmSquare.center;
+    const sqR = farmSquare.radius;
+    const sqCenter = vp.projectGround([sx0, sy0]);
+    const outerRing = makePolygon(sx0, sy0, sqR * 0.98, 12, Math.PI / 12);
+    const midRing = makePolygon(sx0, sy0, sqR * 0.72, 12, Math.PI / 12);
+    const innerRing = makePolygon(sx0, sy0, sqR * 0.34, 8, Math.PI / 8);
+
+    // Outer beveled stone apron wedges
+    for (let k = 0; k < 12; k++) {
+      const a0 = outerRing[k], a1 = outerRing[(k + 1) % 12];
+      const b0 = midRing[k], b1 = midRing[(k + 1) % 12];
+      const tone = k % 2 === 0 ? 0.58 : 0.44;
+      ctx.fillStyle = tone > 0.5 ? mixCol(baseRgb, lightRgb, 0.38) : mixCol(edgeRgb, baseRgb, 0.72);
+      ctx.strokeStyle = facetStroke;
+      ctx.beginPath();
+      ctx.moveTo(a0[0], a0[1]);
+      ctx.lineTo(a1[0], a1[1]);
+      ctx.lineTo(b1[0], b1[1]);
+      ctx.lineTo(b0[0], b0[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Inner sunlit flagstone dance floor ring
+    for (let k = 0; k < 12; k++) {
+      const b0 = midRing[k], b1 = midRing[(k + 1) % 12];
+      ctx.fillStyle = k % 2 === 0 ? mixCol(stoneRgb, lightRgb, 0.58) : mixCol(baseRgb, stoneRgb, 0.52);
+      ctx.strokeStyle = facetStroke;
+      ctx.beginPath();
+      ctx.moveTo(sqCenter[0], sqCenter[1]);
+      ctx.lineTo(b0[0], b0[1]);
+      ctx.lineTo(b1[0], b1[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Subtle stone ring inlay around dance floor
+    ctx.strokeStyle = night ? 'rgba(186, 206, 220, 0.32)' : 'rgba(92, 68, 44, 0.36)';
+    ctx.lineWidth = Math.max(0.85, Math.min(1.6, vp.scale * 0.036));
+    ctx.beginPath();
+    midRing.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.stroke();
+
+    // Central compass / sunburst stone medallion (inviting focal point for dancing & romantic moments!)
+    const warmAccent = night ? [136, 152, 168] : [224, 188, 134];
+    for (let k = 0; k < 8; k++) {
+      const p0 = innerRing[k];
+      const p1 = innerRing[(k + 1) % 8];
+      ctx.fillStyle = k % 2 === 0 ? mixCol(stoneRgb, warmAccent, 0.52) : mixCol(baseRgb, lightRgb, 0.42);
+      ctx.strokeStyle = night ? 'rgba(26, 40, 52, 0.35)' : 'rgba(72, 50, 30, 0.32)';
+      ctx.lineWidth = Math.max(0.65, Math.min(1.15, vp.scale * 0.025));
+      ctx.beginPath();
+      ctx.moveTo(sqCenter[0], sqCenter[1]);
       ctx.lineTo(p0[0], p0[1]);
       ctx.lineTo(p1[0], p1[1]);
       ctx.closePath();
@@ -724,8 +814,11 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
       const sd = halfW * pRng.range(0.24, 0.36);
       const brightTop = pRng.chance(0.48);
 
-      // Skip overlapping/piled-up stones right on top of another path's stone at crossings!
-      if (placedStoneCenters.some((sc) => Math.hypot(sc[0] - cx, sc[1] - cy) < 1.05)) continue;
+      // Keep Farm Square dance floor completely smooth & skip piled-up stones at crossings!
+      if (farmSquare && Math.hypot(cx - farmSquare.center[0], cy - farmSquare.center[1]) < farmSquare.radius * 1.02) {
+        continue;
+      }
+      if (placedStoneCenters.some((sc) => Math.hypot(sc[0] - cx, sc[1] - cy) < 1.38)) continue;
       placedStoneCenters.push([cx, cy]);
 
       const poly = [
@@ -756,6 +849,53 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
     }
   }
   ctx.restore();
+}
+
+/**
+ * Cozy Low-Poly 3D Farm Square Corner Lantern Post (stone plinth, warm cedar post, iron bracket & glowing glass lantern!)
+ * Gently illuminates the courtyard at dusk/night and whenever farmers or villagers are dancing in the Farm Square!
+ */
+export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {}) {
+  const { lighting = 'day', timeSec = 0, dancingActive = false } = opts;
+  const u = (scale * 1.45) / 28.0;
+  const night = lighting === 'moonlit';
+  const golden = lighting === 'golden';
+  const lit = night || golden || dancingActive;
+  const faces = [];
+
+  const stoneCol = [166, 158, 144];
+  const timberCol = [124, 84, 52];
+  const ironCol = [56, 62, 70];
+  const glassCol = lit ? [255, 224, 126] : [218, 228, 232];
+
+  pushBox(faces, matT(0, 2.2, 0), 5.0, 4.4, 5.0, stoneCol, { topX: 0.78, topZ: 0.78 });
+  pushBox(faces, matT(0, 14.5, 0), 2.3, 21.0, 2.3, timberCol, { topX: 0.88, topZ: 0.88 });
+  pushBox(faces, matT(2.6, 23.6, 0), 6.2, 1.35, 1.35, ironCol);
+  pushBox(faces, matT(4.6, 21.8, 0), 3.4, 3.6, 3.4, glassCol, { topX: 0.9, topZ: 0.9 });
+  pushPyramid(faces, matT(4.6, 24.4, 0), 4.6, 2.2, 4.6, ironCol, 0, 0);
+
+  ctx.save();
+  ctx.fillStyle = pal?.ao || 'rgba(18, 30, 20, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.4, u * 4.4, u * 4.4 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.56 });
+
+  const lampX = sx + u * 4.2;
+  const lampY = sy - u * 21.2;
+  if (lit) {
+    const pulse = 0.88 + Math.sin(timeSec * 3.6) * 0.12;
+    const glowR = u * (night ? 14.5 : dancingActive ? 11.0 : 9.0) * pulse;
+    const grad = ctx.createRadialGradient(lampX, lampY, u * 0.8, lampX, lampY, glowR);
+    grad.addColorStop(0, night ? 'rgba(255, 228, 136, 0.62)' : 'rgba(255, 222, 128, 0.36)');
+    grad.addColorStop(1, 'rgba(255, 214, 110, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(lampX, lampY, glowR, 0, TAU);
+    ctx.fill();
+  }
+  ctx.restore();
+  return { lightPos: [lampX, lampY], lit };
 }
 
 /**
@@ -2132,29 +2272,48 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       }
     }
   } else if (kind === 'duck_mallard') {
-    // Plump Low-Poly 3D Mallard Duck with emerald drake head & orange bill!
-    heightScale = 0.56;
+    // Plump Low-Poly 3D Mallard Duck with emerald drake head, white neck ring & bright orange bill!
+    heightScale = 0.94;
     const isHen = variant % 2 === 1;
-    const bodyCol = isHen ? [168, 128, 86] : [236, 232, 224];
-    const wingCol = isHen ? [126, 92, 60] : [132, 118, 108];
-    const headCol = isHen ? [152, 112, 74] : [36, 116, 74];
-    const billCol = [242, 166, 46];
-    const floatY = Math.sin(timeSec * 1.6 + phase * 4) * 0.35;
+    const bodyCol = isHen ? [174, 132, 86] : [242, 238, 230];
+    const wingCol = isHen ? [124, 88, 56] : [124, 114, 108];
+    const headCol = isHen ? [154, 112, 72] : [26, 128, 78];
+    const billCol = [248, 166, 38];
+    const floatY = Math.sin(timeSec * 1.8 + phase * 4) * 0.4;
     const root = matMul(matT(0, floatY, 0), matRY(-heading));
     const bodyM = matMul(root, matT(0, 2.4, 0));
-    pushBox(faces, bodyM, 6.4, 3.2, 4.0, bodyCol, { topX: 0.88 });
-    pushBox(faces, matMul(bodyM, matT(-0.3, 0.2, 0)), 4.2, 2.4, 4.3, wingCol);
-    const headM = matMul(bodyM, matT(3.0, 2.6, 0));
-    pushBox(faces, headM, 3.1, 3.0, 2.9, headCol);
-    if (!isHen) pushBox(faces, matMul(bodyM, matT(2.6, 1.15, 0)), 2.2, 0.7, 2.3, creamWhite);
-    pushBox(faces, matMul(headM, matT(2.1, -0.3, 0)), 1.9, 1.0, 1.5, billCol, { topX: 0.7 });
+    pushBox(faces, bodyM, 6.8, 3.4, 4.4, bodyCol, { topX: 0.88 });
+    pushBox(faces, matMul(bodyM, matT(-0.3, 0.25, 0)), 4.6, 2.5, 4.7, wingCol);
+    // Upturned tail feather wedge
+    pushBox(faces, matMul(bodyM, matT(-3.4, 1.1, 0)), 2.0, 1.8, 2.2, isHen ? [112, 80, 50] : [58, 62, 66]);
+    const headM = matMul(bodyM, matT(3.1, 2.8, 0));
+    pushBox(faces, headM, 3.3, 3.2, 3.1, headCol);
+    if (!isHen) pushBox(faces, matMul(bodyM, matT(2.8, 1.25, 0)), 2.5, 0.85, 2.6, creamWhite);
+    pushBox(faces, matMul(headM, matT(2.2, -0.3, 0)), 2.1, 1.1, 1.65, billCol, { topX: 0.72 });
     for (const side of [-1, 1]) {
-      pushExpressiveEye(faces, headM, 0.55, 0.45, 1.48, side, eyeScaleY);
+      pushExpressiveEye(faces, headM, 0.6, 0.48, 1.58, side, eyeScaleY);
+    }
+  } else if (kind === 'duckling') {
+    // Adorable golden-yellow Low-Poly 3D baby duckling trailing Mama Duck on the river!
+    heightScale = 0.56;
+    const fluffCol = [252, 214, 68];
+    const wingCol = [234, 186, 44];
+    const billCol = [246, 146, 38];
+    const floatY = Math.sin(timeSec * 2.8 + phase * 5) * 0.35;
+    const root = matMul(matT(0, floatY, 0), matRY(-heading));
+    const bodyM = matMul(root, matT(0, 2.0, 0));
+    pushBox(faces, bodyM, 5.0, 2.8, 3.5, fluffCol, { topX: 0.88 });
+    pushBox(faces, matMul(bodyM, matT(-0.2, 0.1, 0)), 3.2, 1.9, 3.8, wingCol);
+    const headM = matMul(bodyM, matT(2.2, 2.1, 0));
+    pushBox(faces, headM, 2.7, 2.6, 2.6, fluffCol);
+    pushBox(faces, matMul(headM, matT(1.6, -0.25, 0)), 1.5, 0.85, 1.2, billCol);
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.45, 0.35, 1.32, side, eyeScaleY);
     }
   } else {
     // Hen or Goose: Crisp 2-3 seed pecks (44%) -> Perky Look-Around (36%) -> Gentle Waddle (20%)
     const isGoose = kind === 'goose_white';
-    heightScale = isGoose ? 0.66 : 0.52;
+    heightScale = isGoose ? (opts.swimming ? 0.96 : 0.66) : 0.52;
     const bodyCol = isGoose
       ? [248, 245, 238]
       : [[228, 142, 72], [246, 238, 224], [128, 78, 48]][variant % 3];
@@ -2622,7 +2781,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const pettingPet = st.state === 'petting_pet';
   const kissing = st.state === 'kissing';
   const flirting = st.state === 'flirting';
-  const chatting = st.state === 'chatting' || st.state === 'apologizing';
+  const dancing = st.state === 'dancing' || Boolean(st.dancing);
+  const campfireSmores = st.state === 'campfire_smores';
+  const campfireWarm = st.state === 'campfire_warm';
+  const campfireChat = st.state === 'campfire_chat';
+  const campfireRomance = st.state === 'campfire_romance';
+  const squareRomance = st.state === 'square_romance' || campfireRomance || Boolean(st.romanticMoment);
+  const chatting = st.state === 'chatting' || st.state === 'apologizing' || campfireChat;
   const heartbrokenShock = st.state === 'heartbroken_shock';
   const steppedInPoop = st.state === 'stepped_in_poop';
   const harvesting =
@@ -2633,8 +2798,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     st.state === 'checking_wheel';
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
   const petWave = pettingPet ? Math.sin(timeSec * 7.8 + (farmerObj.phase || 0) * 4) : 0;
+  const danceBeat = timeSec * 6.4 + (farmerObj.phase || 0) * 5;
   const bob = benchSitting
     ? Math.sin(timeSec * 1.45 + (farmerObj.phase || 0) * 5) * 0.22
+    : squareRomance
+    ? Math.abs(Math.sin(timeSec * 3.1 + (farmerObj.phase || 0) * 3)) * 0.52
+    : dancing
+    ? Math.abs(Math.sin(danceBeat)) * 1.65
     : kissing
     ? Math.sin(timeSec * 2.8) * 0.22
     : steppedInPoop
@@ -2652,9 +2822,23 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : harvesting
     ? -Math.max(0, harvestWave) * 1.15
     : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
-  const hipTwist = benchSitting || pettingPet || kissing || heartbrokenShock ? 0 : skating ? Math.cos(t) * 0.22 : walking ? Math.cos(t) * 0.15 : 0;
+  const hipTwist = benchSitting || pettingPet || kissing || heartbrokenShock
+    ? 0
+    : squareRomance
+    ? Math.sin(timeSec * 2.4 + (farmerObj.phase || 0) * 2) * 0.22
+    : dancing
+    ? Math.sin(danceBeat * 0.5) * 0.42
+    : skating
+    ? Math.cos(t) * 0.22
+    : walking
+    ? Math.cos(t) * 0.15
+    : 0;
   const shTwist = benchSitting
     ? Math.sin(timeSec * 0.72 + (farmerObj.phase || 0) * 4) * 0.14
+    : squareRomance
+    ? Math.sin(timeSec * 2.4 + (farmerObj.phase || 0) * 2) * 0.26
+    : dancing
+    ? Math.cos(danceBeat * 0.5) * 0.38
     : flirting
     ? Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 3) * 0.18
     : chatting
@@ -2758,13 +2942,20 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc);
   }
 
-  // Arms (+ glowing Dusk Lantern when forced or Moonlit, OR cute harvest basket in Workbench/Day, OR graceful skating balance!)
+  // Arms (+ glowing Dusk Lantern, OR harvest basket, OR s'mores roasting stick, OR warming hands by the campfire, OR dancing!)
   let flameCam = null;
   for (const side of [-1, 1]) {
-    const holdsLantern = carriesLantern && side === 1;
-    const holdsBasket = !carriesLantern && (opts.showProp || !!st.carryingGood) && side === 1;
+    const holdsSmores = campfireSmores && side === 1;
+    const holdsLantern = carriesLantern && !holdsSmores && !campfireWarm && side === 1;
+    const holdsBasket = !carriesLantern && !holdsSmores && !campfireWarm && (opts.showProp || !!st.carryingGood) && side === 1;
     const swing =
-      holdsLantern || holdsBasket
+      holdsSmores
+        ? 1.18 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 4) * 0.08
+        : campfireWarm
+        ? 1.12 + Math.sin(timeSec * 4.2 + side * 1.4) * 0.10
+        : dancing && !holdsLantern && !holdsBasket
+        ? 2.15 + Math.sin(danceBeat + (side < 0 ? 0 : Math.PI)) * 0.45
+        : holdsLantern || holdsBasket
         ? 0.42
         : pettingPet
         ? side === 1
@@ -2779,11 +2970,17 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         : walking
         ? -side * Math.cos(t) * 0.46
         : 0;
-    const armRoll = skating && !holdsLantern ? side * 0.32 : 0;
+    const armRoll = skating && !holdsLantern ? side * 0.32 : campfireWarm ? -side * 0.18 : 0;
     const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matMul(matRX(armRoll), matRZ(swing))));
     pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 3.0, 3.7, 3.0, shirt);
     pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
-    if (holdsLantern) {
+    if (holdsSmores) {
+      // Wooden roasting stick extending out toward the fire + plump golden-toasted marshmallow!
+      const stickM = matMul(armM, matMul(matT(0.4, -6.5, 0), matRZ(-0.22)));
+      pushBox(faces, matMul(stickM, matT(0, -5.2, 0)), 0.72, 10.6, 0.72, [132, 86, 48]);
+      pushBox(faces, matMul(stickM, matT(0, -10.8, 0)), 2.0, 2.3, 2.0, [252, 244, 224]);
+      pushBox(faces, matMul(stickM, matT(0, -11.4, 0)), 2.05, 0.75, 2.05, [218, 152, 74]); // golden toasted tip!
+    } else if (holdsLantern) {
       const lanM = matMul(armM, matMul(matT(0.2, -7.2, 0.2), matRZ(-swing)));
       pushBox(faces, matMul(lanM, matT(0, -0.6, 0)), 2.4, 0.7, 2.4, brass);
       pushBox(faces, matMul(lanM, matT(0, -2.3, 0)), 2.1, 2.8, 2.1, flame, { emissive: 0.88 * flamePower });
@@ -2893,6 +3090,33 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     lanternCamPos: flameCam,
     lanternStrength: lightStrength * flamePower,
   });
+  // Joyful floating music notes (Farm Square dancing), hearts (Square/Campfire romance), or warm fire icons!
+  if (squareRomance || dancing || campfireSmores || campfireWarm || campfireChat) {
+    const p = (timeSec * 0.78 + (farmerObj.phase || 0) * 1.7) % 1;
+    const ny = sy - u * (24 + p * 8.5);
+    const nx = sx + Math.sin(p * Math.PI * 2 + (farmerObj.phase || 0)) * u * 2.4;
+    const a = Math.sin(p * Math.PI) * 0.92;
+    if (a > 0.06) {
+      ctx.globalAlpha = a;
+      ctx.font = `${Math.max(10, Math.round(scale * 0.46))}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = squareRomance ? '#f06292' : '#ffcf5c';
+      const glyph = squareRomance
+        ? '💕'
+        : campfireSmores
+        ? '🔥'
+        : campfireChat
+        ? '💬'
+        : campfireWarm
+        ? '✨'
+        : Math.floor(timeSec * 1.2 + (farmerObj.phase || 0) * 5) % 2 === 0
+        ? '♪'
+        : '♫';
+      ctx.fillText(glyph, nx, ny);
+      ctx.globalAlpha = 1;
+    }
+  }
   ctx.restore();
 
   const flameScreen = flameCam
@@ -4031,20 +4255,25 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   const sitting = Boolean(st.sitting);
   const fishing = Boolean(st.fishing);
   const pettingDog = Boolean(st.pettingDog);
+  const dancing = Boolean(st.dancing || st.phase === 'dancing');
   const wc = st.walkCycle ?? timeSec * 5.8;
+  const danceT = timeSec * 6.4 + (st.slot || 0) * 2.1;
   const bob = sitting
     ? Math.sin(timeSec * 2.0) * 0.18
-    : walking
-      ? Math.abs(Math.sin(wc)) * 1.05
-      : Math.sin(timeSec * 2.3) * 0.22;
+    : dancing
+      ? Math.abs(Math.sin(danceT)) * 1.65
+      : walking
+        ? Math.abs(Math.sin(wc)) * 1.05
+        : Math.sin(timeSec * 2.3) * 0.22;
   const faces = [];
 
   const darkEye = [28, 22, 18];
   const boot = [74, 48, 32];
   const blush = [232, 134, 136];
   const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.4) : 0;
-  const leanPitch = pettingDog ? -0.22 : 0;
-  const root = matMul(matT(0, bob + sitDrop, 0), matMul(matRY(-headingRad), matRZ(leanPitch)));
+  const leanPitch = pettingDog ? -0.22 : dancing ? Math.sin(danceT * 0.5) * 0.14 : 0;
+  const danceSpinYaw = dancing ? Math.sin(danceT * 0.5) * 0.45 : 0;
+  const root = matMul(matT(0, bob + sitDrop, 0), matMul(matRY(-(headingRad + danceSpinYaw)), matRZ(leanPitch)));
 
   // Legs (bent forward cleanly when sitting on a bench or picnic blanket!)
   for (const side of [-1, 1]) {
@@ -4126,6 +4355,8 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
     const waveFreeArm = Boolean(st.waving) && !holdUmb && !holdBag && (side === -1 || st.hasUmbrella);
     const swing = holdUmb
       ? 1.15
+      : dancing
+      ? 2.15 + Math.sin(danceT + (side < 0 ? 0 : Math.PI)) * 0.48
       : fishing && side === 1
       ? 0.92 + Math.sin(timeSec * 2.4) * 0.08
       : pettingDog && side === 1
@@ -4186,6 +4417,25 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+    }
+  } else if (dancing) {
+    // Joyful floating musical notes while dancing in the Farm Square!
+    const p = (timeSec * 0.85 + (st.slot || 0) * 0.42) % 1;
+    const ny = sy - u * (24 + p * 8.5);
+    const nx = sx + Math.sin(p * Math.PI * 2 + (st.slot || 0)) * u * 2.4;
+    const a = Math.sin(p * Math.PI) * 0.94;
+    if (a > 0.06) {
+      ctx.globalAlpha = a;
+      ctx.font = `700 ${Math.max(11, Math.round(scale * 0.48))}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = (st.slot || 0) % 2 === 0 ? '#ffd54f' : '#ff8fb1';
+      ctx.strokeStyle = 'rgba(28, 22, 18, 0.72)';
+      ctx.lineWidth = Math.max(1.2, u * 0.55);
+      const glyph = Math.floor(timeSec * 1.4 + (st.slot || 0) * 3) % 2 === 0 ? '♪' : '♫';
+      ctx.strokeText(glyph, nx, ny);
+      ctx.fillText(glyph, nx, ny);
+      ctx.globalAlpha = 1;
     }
   } else if (pettingDog) {
     // Floating happy heart while petting a farm dog!

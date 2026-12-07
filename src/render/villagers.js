@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=76';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=77';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -172,6 +172,7 @@ const villagerRouteCache = new WeakMap();
 const picnicSpotCache = new WeakMap();
 const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute, petPos, standPt }>
 const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
+const visitSquarePlanCache = new WeakMap(); // parcel -> Map<visitKey, { activity, spotIdx }>
 const treeObsCache = new WeakMap();
 
 const TREE_ASSET_RADII = {
@@ -613,6 +614,16 @@ export function buildVillagerStandRoute(parcel) {
       })()
     : null;
 
+  const squareOptions = parcel.farmSquare?.danceSpots?.length
+    ? parcel.farmSquare.danceSpots
+        .map((pos, spotIdx) => ({
+          spotIdx,
+          pos,
+          route: buildDrySubRoute(parcel, browsePt, pos),
+        }))
+        .filter((o) => o.route)
+    : [];
+
   const built = {
     ...metrics,
     entranceRoutes,
@@ -627,6 +638,7 @@ export function buildVillagerStandRoute(parcel) {
     fishRoute: fishOptions[0]?.route || (fishSpot?.bankPt ? buildDrySubRoute(parcel, browsePt, fishSpot.bankPt) : null),
     picnicSpot,
     picnicRoute: picnicSpot ? buildDrySubRoute(parcel, browsePt, picnicSpot.pos) : null,
+    squareOptions,
   };
   villagerRouteCache.set(parcel, built);
   return built;
@@ -736,14 +748,35 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const maxLegDist = Math.max(...entranceRoutes.map((r) => r.totalDist || 12));
 
   const fishOptions = route.fishOptions && route.fishOptions.length > 0 ? route.fishOptions : [];
+  const squareOptions = route.squareOptions && route.squareOptions.length > 0 ? route.squareOptions : [];
   // Compute the worst-case excursion length ONCE so `cycleSec` is 100% invariant across frames!
   const maxSubDist = Math.max(
     route.benchRoute?.totalDist || 0,
     ...fishOptions.map((o) => o.route?.totalDist || 0),
+    ...squareOptions.map((o) => o.route?.totalDist || 0),
     route.fishRoute?.totalDist || 0,
     route.picnicRoute?.totalDist || 0,
     24
   );
+
+  // Track if a farmer or earlier villager is dancing in the Farm Square -> contagious dance boost!
+  const claimedSquareSpots = new Set();
+  let someoneDancingInSquare = Boolean(options.squareDanceBoost);
+  if (Array.isArray(farmerStates)) {
+    for (const fst of farmerStates) {
+      if (!fst || !fst.visible) continue;
+      if (fst.state === 'dancing' || fst.state === 'square_romance' || fst.dancing) {
+        someoneDancingInSquare = true;
+        if (typeof fst.squareSpotIdx === 'number') claimedSquareSpots.add(fst.squareSpotIdx);
+      }
+    }
+  }
+  let squarePlanCache = visitSquarePlanCache.get(parcel);
+  if (!squarePlanCache) {
+    squarePlanCache = new Map();
+    visitSquarePlanCache.set(parcel, squarePlanCache);
+  }
+  if (squarePlanCache.size > 48) squarePlanCache.clear();
 
   // Track ALL fishing spots currently claimed by live fishing farmers (or earlier villager slots in this frame)
   // so no two people ever fish on top of each other!
@@ -804,18 +837,25 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       if (route.benchRoute && route.benchSpot) avail.push('bench');
       if (route.fishRoute && route.fishSpot) avail.push('fish');
       if (route.picnicRoute && route.picnicSpot) avail.push('picnic');
+      if (squareOptions.length > 0) avail.push('square_dance');
     }
     if (hasAnyPets) avail.push('pet_dog');
 
-    let activity = 'shop';
+    // Lock activity once chosen for this visitKey (prevents mid-excursion teleporting when dance boost changes!)
+    const lockedSquarePlan = !forceActivity ? squarePlanCache.get(visitKey) : null;
+    let activity = lockedSquarePlan ? lockedSquarePlan.activity : 'shop';
     if (forceActivity && (forceActivity === 'shop' || avail.includes(forceActivity))) {
       activity = forceActivity;
-    } else if (avail.length > 1) {
-      // ~70% chance to enjoy a farm activity after shopping (bench, fish, pet dog, or picnic!), ~30% quick shop
-      if (actRng() < 0.72) {
+    } else if (!lockedSquarePlan && avail.length > 1) {
+      // Contagious Farm Square Dancing! If someone (villager or farmer) is ALREADY dancing in the
+      // Farm Square, arriving villagers are MUCH more likely (~82%) to join the dance!
+      if (someoneDancingInSquare && avail.includes('square_dance') && actRng() < 0.82) {
+        activity = 'square_dance';
+      } else if (actRng() < 0.72) {
         const leisure = avail.filter((a) => a !== 'shop');
         activity = leisure[Math.floor(actRng() * leisure.length)];
       }
+      squarePlanCache.set(visitKey, { activity, spotIdx: null });
     }
 
     // Build the selected leisure excursion sub-route & dwell duration (locked for this visitKey!)
@@ -871,6 +911,32 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       } else {
         activity = 'shop';
       }
+    } else if (activity === 'square_dance' && squareOptions.length > 0 && parcel.farmSquare) {
+      // Claim an unoccupied dance floor spot on the Farm Square & face the center / dance partner!
+      const lockedIdx = squarePlanCache.get(visitKey)?.spotIdx;
+      let chosenSq =
+        typeof lockedIdx === 'number'
+          ? squareOptions.find((o) => o.spotIdx === lockedIdx)
+          : null;
+      if (!chosenSq || claimedSquareSpots.has(chosenSq.spotIdx)) {
+        const startI = slot % squareOptions.length;
+        for (let k = 0; k < squareOptions.length; k++) {
+          const cand = squareOptions[(startI + k) % squareOptions.length];
+          if (!claimedSquareSpots.has(cand.spotIdx)) {
+            chosenSq = cand;
+            break;
+          }
+        }
+      }
+      chosenSq = chosenSq || squareOptions[slot % squareOptions.length];
+      claimedSquareSpots.add(chosenSq.spotIdx);
+      squarePlanCache.set(visitKey, { activity: 'square_dance', spotIdx: chosenSq.spotIdx });
+      someoneDancingInSquare = true;
+      subRoute = chosenSq.route;
+      actDwell = 16.0;
+      const [sqCx, sqCy] = parcel.farmSquare.center;
+      actFacingDir = worldDirToScreen(sqCx - chosenSq.pos[0], sqCy - chosenSq.pos[1]);
+      extraMeta = { squareSpotIdx: chosenSq.spotIdx, squareCenter: parcel.farmSquare.center };
     } else if (activity === 'picnic' && route.picnicRoute && route.picnicSpot) {
       subRoute = route.picnicRoute;
       actDwell = 18.0;
@@ -910,6 +976,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     let fishing = false;
     let pettingDog = false;
     let picnicking = false;
+    let dancing = false;
     let carryingBag = false;
     let purchaseReady = false;
 
@@ -955,6 +1022,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       } else if (activity === 'pet_dog') {
         phase = 'petting_dog';
         pettingDog = true;
+      } else if (activity === 'square_dance') {
+        phase = 'dancing';
+        dancing = true;
       }
     } else if (subRoute && t < tSubBackEnd) {
       phase = 'walking_from_activity';
@@ -1012,10 +1082,11 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       fishing,
       pettingDog,
       picnicking,
+      dancing,
       walkCycle: walking ? timeSec * 5.8 + slot * 3.1 : 0,
       carryingBag,
       purchaseReady,
-      waving: steppedInPoop ? false : waving,
+      waving: steppedInPoop || dancing ? false : waving,
       steppedInPoop,
       hasUmbrella: weather === 'rain',
       standPos: route.standPos,
@@ -1024,6 +1095,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       ...(picnicking ? { picnicPos: extraMeta.picnicPos, picnicRadius: extraMeta.picnicRadius } : {}),
       ...(fishing ? { bobberPos: extraMeta.bobberPos, fishingSpotId: extraMeta.fishingSpotId } : {}),
       ...(activity === 'fish' && extraMeta.fishingSpotId ? { fishingSpotId: extraMeta.fishingSpotId } : {}),
+      ...(dancing || activity === 'square_dance' ? { squareSpotIdx: extraMeta.squareSpotIdx, squareCenter: extraMeta.squareCenter } : {}),
       ...(pettingDog ? { petPos: extraMeta.petPos } : {}),
     });
   }
@@ -1090,4 +1162,20 @@ export function getActiveVillagerPicnics(parcel, timeSec = 0, options = {}) {
       steerR: (v.picnicRadius || 1.55) + 1.25,
       villagerName: v.villager?.name || 'Visitor',
     }));
+}
+
+/**
+ * Returns whether any visiting villager is currently dancing (or heading to dance) in `parcel.farmSquare`,
+ * along with the danceSpot indices they have claimed so farmers can smoothly join an unoccupied spot!
+ */
+export function getActiveSquareDancers(parcel, timeSec = 0, options = {}) {
+  if (!parcel?.farmSquare) return { active: false, spots: [] };
+  const villagers = evaluateParcelVillagers(parcel, timeSec, options);
+  const spots = [];
+  for (const v of villagers) {
+    if (v.dancing || (v.activity === 'square_dance' && v.phase === 'walking_to_activity')) {
+      if (typeof v.squareSpotIdx === 'number') spots.push(v.squareSpotIdx);
+    }
+  }
+  return { active: spots.length > 0, spots };
 }

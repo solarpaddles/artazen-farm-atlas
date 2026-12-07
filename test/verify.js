@@ -2659,6 +2659,101 @@ function runChecks() {
     `✓ Check 35: Zero Farmer Pond Walk-Throughs (0 hits across ${pondFarmsChecked} pond farms), Hive-Clear Winding Through-Road (min ${minHiveEastExitDist.toFixed(2)}m, POPPY-08 ${poppyHiveClearance.toFixed(2)}m), Meadow Goats (${goatFarms.map((f) => f.seed).join(', ')}), 6 Natural Rabbit Coats & Multi-Spot Unoccupied Fishing (min ${minFishSpotsPerFarm} spots/farm, ${multiAnglerFrames} multi-angler frames, 0 shared spots)`
   );
 
+  // Check 36: Optional Farm Square Courtyard Plaza (NOT all farms!), Contagious Dancing & Romantic Square Moments
+  const squareFixtures = fixtures.filter((fp) => Boolean(fp.farmSquare));
+  const rusticFixtures = fixtures.filter((fp) => !fp.farmSquare);
+  assert.ok(
+    squareFixtures.length >= 4 && rusticFixtures.length >= 3,
+    `Farm Square must appear on SOME farms but NOT all (got ${squareFixtures.length} with square, ${rusticFixtures.length} without)`
+  );
+  // Check random-seed mix too
+  const randSquareCount = batchSeeds.filter((s) => Boolean(generateParcel(s).farmSquare)).length;
+  assert.ok(
+    randSquareCount >= 20 && randSquareCount <= 105,
+    `Random farms must include both Farm Square and rustic crossroads farms (got ${randSquareCount}/120 with square)`
+  );
+  for (const sf of squareFixtures) {
+    const sq = sf.farmSquare;
+    assert.ok(sq.radius >= 2.5 && sq.danceSpots.length >= 4, `${sf.seed} Farm Square must have >= 4 dance spots`);
+    assert.ok(!isPointInWater(sf.creek, sq.center, 1.5), `${sf.seed} Farm Square must stay dry`);
+  }
+
+  // Verify contagious villager dancing & farmer joining + romantic slow-dance in the Farm Square with 0 teleports!
+  const sqParcel = fixtures.find((fp) => fp.farmSquare && fp.farmers.length >= 2) || squareFixtures[0];
+  let villagerDanceFrames = 0;
+  for (let t = 0; t <= 160; t += 1.0) {
+    const vs = evaluateParcelVillagers(sqParcel, t, {
+      weather: 'clear',
+      hasStock: true,
+      forceActivity: 'square_dance',
+    });
+    for (const v of vs) {
+      if (v.dancing) villagerDanceFrames++;
+    }
+  }
+  assert.ok(villagerDanceFrames >= 10, `Villagers must dance in the Farm Square (got ${villagerDanceFrames} frames)`);
+
+  let farmerDanceFrames = 0;
+  let maxDanceStep = 0;
+  let prevDancePos = [];
+  for (let t = 0; t <= 45; t += 0.1) {
+    const fSts = evaluateParcelFarmers(sqParcel, t, {
+      weather: 'clear',
+      squareDanceActive: true,
+      forceSquareDance: true,
+      occupiedSquareSpots: [0],
+    });
+    for (let i = 0; i < fSts.length; i++) {
+      const st = fSts[i];
+      if (st.state === 'dancing') farmerDanceFrames++;
+      if (st.visible && prevDancePos[i]) {
+        const step = Math.hypot(st.pos[0] - prevDancePos[i][0], st.pos[1] - prevDancePos[i][1]);
+        if (step > maxDanceStep) maxDanceStep = step;
+        assert.ok(step < 0.65, `Farmer ${i} teleported during Farm Square dance (${step.toFixed(2)}m at t=${t.toFixed(1)})`);
+      }
+      prevDancePos[i] = st.visible ? st.pos : null;
+    }
+  }
+  assert.ok(farmerDanceFrames >= 20, `Farmers must smoothly join Farm Square dances (got ${farmerDanceFrames} frames)`);
+
+  const romParcel = generateParcel(sqParcel.seed); // fresh parcel instance for clean romance sim
+  let farmerRomanceFrames = 0;
+  for (let t = 0; t <= 45; t += 0.2) {
+    const fSts = evaluateParcelFarmers(romParcel, t, {
+      weather: 'clear',
+      forceSquareRomance: true,
+    });
+    for (const st of fSts) {
+      if (st.state === 'square_romance' && st.romanticMoment) farmerRomanceFrames++;
+    }
+  }
+  assert.ok(farmerRomanceFrames >= 15, `Farmer couples must share romantic moments in the Farm Square (got ${farmerRomanceFrames} frames)`);
+
+  // Verify Cozy Campfire Gatherings (s'mores, warming hands, chatting & romance) + River Ducks!
+  const cfParcel = generateParcel('POPPY-08');
+  const fireSpot = [0, 0];
+  let campfireFrames = 0;
+  const cfStatesSeen = new Set();
+  for (let t = 0; t <= 45; t += 0.25) {
+    const fSts = evaluateParcelFarmers(cfParcel, t, {
+      weather: 'clear',
+      campfirePos: fireSpot,
+      forceCampfire: true,
+    });
+    for (const st of fSts) {
+      if (st.state && st.state.startsWith('campfire_')) {
+        campfireFrames++;
+        cfStatesSeen.add(st.state);
+      }
+    }
+  }
+  assert.ok(campfireFrames >= 20 && cfStatesSeen.size >= 2, `Farmers must gather by the campfire (saw ${campfireFrames}f: ${[...cfStatesSeen].join(',')})`);
+  assert.ok((cfParcel.fauna?.ducks?.length || 0) >= 1, 'POPPY-08 must have swimming river ducks');
+
+  console.log(
+    `✓ Check 36: Optional Farm Square (${squareFixtures.length}/11 showcases, ${randSquareCount}/120 randoms), Contagious Dancing (villager=${villagerDanceFrames}f, farmer=${farmerDanceFrames}f, max step ${maxDanceStep.toFixed(3)}m), Romantic Square Moments (${farmerRomanceFrames}f), Campfire Gatherings (${campfireFrames}f [${[...cfStatesSeen].join('/')}]) & River Ducks`
+  );
+
   console.log('\nAll Artazen Farm Atlas verification checks passed!');
 }
 

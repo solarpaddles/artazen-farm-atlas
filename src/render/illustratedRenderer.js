@@ -3,13 +3,14 @@ import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=22';
 import { renderCreekWater, renderMeadowPond } from './water.js?v=37';
-import { renderAtmosphere } from './atmosphere.js?v=28';
+import { renderAtmosphere } from './atmosphere.js?v=29';
 import {
   collectEventDrawables,
+  getActiveCampfirePos,
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=46';
+} from './events.js?v=48';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -57,6 +58,7 @@ import {
   drawPig,
   drawRabbit,
   drawSheep,
+  evaluateDuckState,
   evaluateLivestockState,
   evaluateParcelBarnAnimals,
   drawPetPoop,
@@ -76,7 +78,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=76';
+} from './farmers.js?v=77';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -94,8 +96,13 @@ import {
   drawLowPolyFarmer,
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
-} from './lowPolyWorld.js?v=37';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=8';
+  drawLowPolyFarmSquareLantern,
+} from './lowPolyWorld.js?v=39';
+import {
+  evaluateParcelVillagers,
+  getActiveSquareDancers,
+  getActiveVillagerPicnics,
+} from './villagers.js?v=9';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -446,6 +453,62 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     drawLowPolyPaths(ctx, parcel, vp, pal, lighting);
     drawLowPolyRiver(ctx, parcel, vp, pal, renderTimeSec, lighting);
     drawLowPolyPond(ctx, parcel, vp, pal, renderTimeSec, lighting, { season, skatingActive });
+    // Render swimming Low-Poly 3D river ducks & geese (with trailing water wake rings!) right on the river!
+    if (!frozenBasin && parcel.fauna?.ducks?.length) {
+      for (const bird of parcel.fauna.ducks) {
+        const dState = evaluateDuckState(parcel.creek, bird, renderTimeSec);
+        const [sx, sy] = vp.project([dState.pos[0], dState.pos[1], -0.26]);
+        const vLen = Math.hypot(dState.vel[0], dState.vel[1]) || 1;
+        const ux = dState.vel[0] / vLen;
+        const uy = dState.vel[1] / vLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        const facing = screenDx >= -0.02 ? 1 : -1;
+        const view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
+        // Crisp Low-Poly hexagonal water wake ring around each swimming duck/goose
+        ctx.save();
+        const wr = Math.max(5.5, vp.scale * 0.52);
+        ctx.strokeStyle = night ? 'rgba(175, 222, 248, 0.42)' : 'rgba(248, 253, 255, 0.68)';
+        ctx.lineWidth = Math.max(0.95, vp.scale * 0.048);
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2 + renderTimeSec * 0.4;
+          const rx = sx + Math.cos(a) * wr;
+          const ry = sy + Math.sin(a) * wr * 0.52;
+          if (k === 0) ctx.moveTo(rx, ry);
+          else ctx.lineTo(rx, ry);
+        }
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+        drawLowPolyCreature(ctx, sx, sy, vp.scale * 1.18, pal, bird.assetId, {
+          facing,
+          view,
+          variant: bird.variant,
+          swimming: true,
+          timeSec: renderTimeSec,
+          phase: bird.phase,
+          lighting,
+        });
+        // Render cute bobbing Low-Poly 3D golden baby ducklings trailing right behind Mama Duck!
+        const nBabies = bird.ducklings || 0;
+        for (let b = 1; b <= nBabies; b++) {
+          const lag = b * 0.72;
+          const sway = Math.sin(renderTimeSec * 2.4 + bird.phase * 3 + b * 1.4) * 0.14;
+          const bx = dState.pos[0] - ux * lag - uy * sway;
+          const by = dState.pos[1] - uy * lag + ux * sway;
+          const [bsx, bsy] = vp.project([bx, by, -0.24]);
+          drawLowPolyCreature(ctx, bsx, bsy, vp.scale * 1.08, pal, 'duckling', {
+            facing,
+            view,
+            swimming: true,
+            timeSec: renderTimeSec,
+            phase: bird.phase + b * 0.6,
+            lighting,
+          });
+        }
+      }
+    }
   } else {
     renderCreekWater(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, activeEvent });
     renderMeadowPond(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, skatingActive });
@@ -549,11 +612,21 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       ctx.save();
       ctx.translate(px, py);
       ctx.rotate(renderTimeSec * 0.9 + k * 1.3);
+      const rx = Math.max(2.4, vp.scale * 0.16);
+      const ry = Math.max(1.4, vp.scale * 0.095);
+      ctx.globalAlpha = 0.88;
+      // Faceted Low-Poly diamond leaf / petal drifting down the creek!
       ctx.fillStyle = colors[k % colors.length];
-      ctx.globalAlpha = 0.82;
       ctx.beginPath();
-      ctx.ellipse(0, 0, Math.max(1.8, vp.scale * 0.14), Math.max(1.0, vp.scale * 0.08), 0, 0, Math.PI * 2);
+      ctx.moveTo(-rx, 0);
+      ctx.lineTo(0, -ry);
+      ctx.lineTo(rx, 0);
+      ctx.lineTo(0, ry);
+      ctx.closePath();
       ctx.fill();
+      ctx.strokeStyle = pal.ink || '#1d2b20';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
       ctx.restore();
     }
     ctx.restore();
@@ -663,6 +736,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petStates,
     forceActivity: options.forceVisitorActivity || null,
   });
+  const squareDanceInfo = getActiveSquareDancers(parcel, renderTimeSec, {
+    nightSleep,
+    weather,
+    hasStock: options.standHasStock !== false,
+    petStates,
+    forceActivity: options.forceVisitorActivity || null,
+  });
+  const campfirePos = getActiveCampfirePos(parcel, activeEvent);
   const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
     skatingActive,
     fishingActive,
@@ -675,6 +756,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     nightSleep,
     crewProfiles,
     activePicnics,
+    squareDanceActive: squareDanceInfo.active,
+    occupiedSquareSpots: squareDanceInfo.spots,
+    campfirePos,
     barnContext: barnAnimals,
     petStates,
     petPoops: activePoops,
@@ -806,6 +890,24 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   }
 
+  // Optional Farm Square corner lantern posts (y-sorted cleanly alongside farmers & villagers!)
+  const anySquareDancer =
+    squareDanceInfo.active ||
+    farmerStates.some((st) => st && st.visible && (st.state === 'dancing' || st.state === 'square_romance')) ||
+    villagers.some((v) => v && v.dancing);
+  if (parcel.farmSquare?.lanternPosts?.length) {
+    for (const lp of parcel.farmSquare.lanternPosts) {
+      const [lx, ly] = vp.project([lp.position[0], lp.position[1], 0]);
+      if (!inScreen(lx, ly, objMargin)) continue;
+      drawables.push({
+        kind: 'square_lantern',
+        pos: [lp.position[0], lp.position[1], 0],
+        dancingActive: anySquareDancer,
+        depth: cameraDepth([lp.position[0], lp.position[1], 0]),
+      });
+    }
+  }
+
   const eventBundle = activeEvent
     ? collectEventDrawables(parcel, activeEvent, vp, pal, renderTimeSec, night, lowPoly3D)
     : { drawables: [], lights: [] };
@@ -842,6 +944,18 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (item.kind === 'picnic_blanket') {
       const [px, py] = vp.project(item.pos);
       drawLowPolyPicnicBlanket(ctx, px, py, vp.scale, pal, { lighting });
+      continue;
+    }
+    if (item.kind === 'square_lantern') {
+      const [lx, ly] = vp.project(item.pos);
+      const res = drawLowPolyFarmSquareLantern(ctx, lx, ly, vp.scale, pal, {
+        lighting,
+        timeSec: renderTimeSec,
+        dancingActive: item.dancingActive,
+      });
+      if (night && res?.lightPos) {
+        emissiveLights.push({ x: res.lightPos[0], y: res.lightPos[1], r: vp.scale * 2.4, color: 'rgba(255, 218, 128, 0.34)' });
+      }
       continue;
     }
     if (item.kind === 'villager') {

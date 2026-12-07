@@ -29,8 +29,8 @@ import {
 } from './core/economy.js?v=17';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=46';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=127';
+import { generateParcel } from './generator/parcel.js?v=47';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=129';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -42,9 +42,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=76';
+} from './render/farmers.js?v=77';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=49';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=8';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=9';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=38';
@@ -875,12 +875,15 @@ function updateUI() {
 }
 
 function clampCameraPan(zoom, panU, panV) {
-  if (!currentParcel || zoom <= 1.001) return { panU: 0, panV: 0 };
+  if (!currentParcel) return { panU: 0, panV: 0 };
   const cssW = canvasIllustrated.clientWidth || 1200;
   const cssH = canvasIllustrated.clientHeight || 675;
   const baseVp = createIllustratedViewport(currentParcel.bounds, cssW, cssH, 1, 0, 0);
-  const maxPanU = Math.max(0, ((cssW * (zoom - 1)) / (2 * baseVp.baseScale * zoom)) * 1.05);
-  const maxPanV = Math.max(0, ((cssH * (zoom - 1)) / (2 * baseVp.baseScale * zoom)) * 1.05);
+  // Allow smooth drag & vertical/horizontal scroll panning across the full parcel even at 1× zoom!
+  const halfVisibleU = cssW / (2 * baseVp.baseScale * zoom);
+  const halfVisibleV = cssH / (2 * baseVp.baseScale * zoom);
+  const maxPanU = Math.max(0, baseVp.spanU * 0.50 - halfVisibleU + 1.8);
+  const maxPanV = Math.max(0, baseVp.spanV * 0.50 - halfVisibleV + 1.8);
   return {
     panU: Math.max(-maxPanU, Math.min(maxPanU, panU)),
     panV: Math.max(-maxPanV, Math.min(maxPanV, panV)),
@@ -904,7 +907,7 @@ function updateCamUI() {
     elBtnDockFollow.setAttribute('aria-pressed', String(camState.followFarmer));
     elBtnDockFollow.textContent = camState.followFarmer ? 'Following ✓' : 'Follow Farmer';
   }
-  canvasIllustrated.classList.toggle('is-pannable', camState.targetZoom > 1.02 && !camState.dragging);
+  canvasIllustrated.classList.toggle('is-pannable', !camState.dragging);
   canvasIllustrated.classList.toggle('is-dragging', camState.dragging);
 }
 
@@ -2711,8 +2714,6 @@ function drawIllustratedFrame() {
   camState.panV += (camState.targetPanV - camState.panV) * ease;
   if (Math.abs(camState.zoom - 1) < 0.002 && camState.targetZoom === 1) {
     camState.zoom = 1;
-    camState.panU = 0;
-    camState.panV = 0;
   }
 
   const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
@@ -3736,17 +3737,43 @@ canvasIllustrated.addEventListener(
   'wheel',
   (e) => {
     if (viewMode !== 'illustrated' && viewMode !== 'split') return;
+    if (!currentParcel) return;
     e.preventDefault();
-    // Ignore pure horizontal trackpad drift (deltaY === 0) so zoom never bounces!
-    if (Math.abs(e.deltaY) < 0.5) return;
     camState.followFarmer = false;
-    const clampedDelta = Math.max(-90, Math.min(90, e.deltaY));
-    const factor = Math.exp(-clampedDelta * 0.0028);
-    const nextZoom = camState.targetZoom * factor;
-    if (nextZoom <= 1.02) {
-      resetCamera(false);
+    // Trackpad pinch-to-zoom (ctrlKey) or Cmd/Shift+wheel -> smooth zoom;
+    // regular two-finger / mouse scroll up/down/left/right -> smooth pan across the farm!
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      if (Math.abs(e.deltaY) < 0.5) return;
+      const clampedDelta = Math.max(-90, Math.min(90, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0045);
+      const nextZoom = camState.targetZoom * factor;
+      if (nextZoom <= 1.02) {
+        camState.targetZoom = 1;
+        const c = clampCameraPan(1, camState.targetPanU, camState.targetPanV);
+        camState.targetPanU = c.panU;
+        camState.targetPanV = c.panV;
+        updateCamUI();
+      } else {
+        setCameraZoom(nextZoom, e.clientX, e.clientY);
+      }
     } else {
-      setCameraZoom(nextZoom, e.clientX, e.clientY);
+      const cssW = canvasIllustrated.clientWidth || 1200;
+      const cssH = canvasIllustrated.clientHeight || 675;
+      const curVp = createIllustratedViewport(
+        currentParcel.bounds,
+        cssW,
+        cssH,
+        camState.zoom,
+        camState.panU,
+        camState.panV
+      );
+      const c = clampCameraPan(
+        camState.targetZoom,
+        camState.targetPanU + (e.deltaX * 0.85) / curVp.scale,
+        camState.targetPanV + (e.deltaY * 0.85) / curVp.scale
+      );
+      camState.targetPanU = c.panU;
+      camState.targetPanV = c.panV;
     }
   },
   { passive: false }
@@ -3808,14 +3835,12 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
   if (!currentParcel) return;
   if (pointerDownInfo && pointerDownInfo.pointerId === e.pointerId) {
     const moveDist = Math.hypot(e.clientX - pointerDownInfo.startX, e.clientY - pointerDownInfo.startY);
-    if (!camState.dragging && moveDist >= 6 && camState.targetZoom > 1.02) {
+    if (!camState.dragging && moveDist >= 6) {
       pointerDownInfo.moved = true;
       camState.dragging = true;
       camState.followFarmer = false;
       canvasIllustrated.setPointerCapture(e.pointerId);
       updateCamUI();
-    } else if (moveDist >= 6) {
-      pointerDownInfo.moved = true;
     }
   }
 

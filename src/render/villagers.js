@@ -170,6 +170,7 @@ export const VILLAGER_CAST = [
 
 const villagerRouteCache = new WeakMap();
 const picnicSpotCache = new WeakMap();
+const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute, petPos, standPt }>
 
 /**
  * Finds an open-grass meadow clearing suitable for a visitor picnic:
@@ -588,7 +589,7 @@ function sampleRoute(route, dist, forward) {
   };
 }
 
-function findDogTarget(parcel, petStates) {
+function getStableDogTarget(parcel, petStates) {
   // Prefer a live awake dog (or cat) on open dry land!
   if (Array.isArray(petStates) && petStates.length > 0) {
     const liveDog =
@@ -597,9 +598,9 @@ function findDogTarget(parcel, petStates) {
     if (liveDog) {
       const standPt = [liveDog.pos[0] + 0.85, liveDog.pos[1] + 0.55];
       if (!isPointInWater(parcel.creek, standPt, 0.7) && !isPointInPond(parcel, standPt[0], standPt[1], 0.7)) {
-        return { standPt, petPos: liveDog.pos };
+        return { standPt, petPos: [liveDog.pos[0], liveDog.pos[1], 0] };
       }
-      return { standPt: [liveDog.pos[0], liveDog.pos[1]], petPos: liveDog.pos };
+      return { standPt: [liveDog.pos[0], liveDog.pos[1]], petPos: [liveDog.pos[0], liveDog.pos[1], 0] };
     }
   }
   const dogs = (parcel?.fauna?.pets || []).filter((p) => p.assetId === 'dog_farm' || p.assetId === 'cat_farm');
@@ -613,6 +614,26 @@ function findDogTarget(parcel, petStates) {
   return null;
 }
 
+function getLockedDogPlan(parcel, route, visitKey, petStates) {
+  let byVisit = dogVisitRouteCache.get(parcel);
+  if (!byVisit) {
+    byVisit = new Map();
+    dogVisitRouteCache.set(parcel, byVisit);
+  }
+  if (byVisit.has(visitKey)) return byVisit.get(visitKey);
+  if (byVisit.size > 24) byVisit.clear();
+
+  const target = getStableDogTarget(parcel, petStates);
+  if (!target) {
+    byVisit.set(visitKey, null);
+    return null;
+  }
+  const subRoute = buildDrySubRoute(parcel, route.browsePt, target.standPt);
+  const plan = subRoute ? { subRoute, petPos: target.petPos, standPt: target.standPt } : null;
+  byVisit.set(visitKey, plan);
+  return plan;
+}
+
 /**
  * Evaluates visiting Low-Poly 3D townsfolk strolling in from the off-screen entrance road,
  * browsing & buying fresh goods at the Farm Stand, and occasionally enjoying the farm:
@@ -620,6 +641,8 @@ function findDogTarget(parcel, petStates) {
  *   - casting a fishing line at the pond/creek (`fishing`)
  *   - petting a farm dog (`petting_dog`)
  *   - having a checkered-blanket picnic in an open grass clearing (`picnicking`, NEVER on a path!)
+ * Uses a strictly CONSTANT cycle period per slot & locked visit plans so visitors NEVER warp,
+ * jump, or zoom when stock changes or dogs move!
  * Other visitors smoothly steer around any active picnic so nobody walks through it!
  */
 export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
@@ -639,42 +662,57 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const slotCount = 2;
   const out = [];
   const rainOrSnow = weather === 'rain' || weather === 'snow';
-  const dogTarget = findDogTarget(parcel, petStates);
+  const hasAnyPets = (parcel?.fauna?.pets?.length || 0) > 0;
+
+  // Compute the worst-case excursion length ONCE so `cycleSec` is 100% invariant across frames!
+  const maxSubDist = Math.max(
+    route.benchRoute?.totalDist || 0,
+    route.fishRoute?.totalDist || 0,
+    route.picnicRoute?.totalDist || 0,
+    24
+  );
 
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
+    const castBias = Math.floor(rng() * 8);
     const legSec = Math.max(10.0, route.totalDist / speed);
     const browseDur = 5.4;
 
-    // Pick activity deterministically per visit cycle!
-    // Slot 0 & Slot 1 have slightly staggered cycles so visitors naturally overlap at the farm.
-    const baseAwayDur = rainOrSnow ? 62.0 : hasStock ? 30.0 : 44.0;
-    const baseCycleSeed = legSec * 2 + browseDur + 26.0 + baseAwayDur;
-    const phaseOff = slot === 0 ? 0.04 * baseCycleSeed : 0.52 * baseCycleSeed;
-    const approxCycle = Math.floor(Math.max(0, timeSec + phaseOff) / baseCycleSeed);
+    // Strictly CONSTANT cycle length regardless of stock, weather, or chosen activity!
+    const maxExcursionDur = (maxSubDist / (speed * 0.94)) * 2 + 18.0;
+    const cycleSec = legSec * 2 + browseDur + maxExcursionDur + 26.0;
+    const phaseOff = slot === 0 ? 0.04 * cycleSec : 0.52 * cycleSec;
 
-    const actRng = createRng(`${parcel.seed}:v-act:${slot}:${approxCycle}`);
+    const absT = Math.max(0, timeSec + phaseOff);
+    const visitCycle = Math.floor(absT / cycleSec);
+    const t = absT % cycleSec;
+
+    const visitKey = `${parcel.seed}:v${slot}:${visitCycle}`;
+    const castIdx = Math.abs((visitCycle * 3 + slot * 5 + castBias) % VILLAGER_CAST.length);
+    const villager = VILLAGER_CAST[castIdx];
+
+    // Pick activity deterministically for this entire visitCycle (never flips mid-visit!)
+    const actRng = createRng(`${parcel.seed}:v-act:${slot}:${visitCycle}`);
     const avail = ['shop'];
     if (!rainOrSnow) {
       if (route.benchRoute && route.benchSpot) avail.push('bench');
       if (route.fishRoute && route.fishSpot) avail.push('fish');
       if (route.picnicRoute && route.picnicSpot) avail.push('picnic');
     }
-    if (dogTarget) avail.push('pet_dog');
+    if (hasAnyPets) avail.push('pet_dog');
 
     let activity = 'shop';
     if (forceActivity && (forceActivity === 'shop' || avail.includes(forceActivity))) {
       activity = forceActivity;
     } else if (avail.length > 1) {
       // ~70% chance to enjoy a farm activity after shopping (bench, fish, pet dog, or picnic!), ~30% quick shop
-      const roll = actRng();
-      if (roll < 0.72) {
+      if (actRng() < 0.72) {
         const leisure = avail.filter((a) => a !== 'shop');
         activity = leisure[Math.floor(actRng() * leisure.length)];
       }
     }
 
-    // Build the selected leisure excursion sub-route & dwell duration
+    // Build the selected leisure excursion sub-route & dwell duration (locked for this visitKey!)
     let subRoute = null;
     let actDwell = 0;
     let actFacingDir = null;
@@ -701,16 +739,16 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         picnicPos: route.picnicSpot.pos,
         picnicRadius: route.picnicSpot.radius,
       };
-    } else if (activity === 'pet_dog' && dogTarget) {
-      const dogSub = buildDrySubRoute(parcel, route.browsePt, dogTarget.standPt);
-      if (dogSub) {
-        subRoute = dogSub;
+    } else if (activity === 'pet_dog') {
+      const dogPlan = getLockedDogPlan(parcel, route, visitKey, petStates);
+      if (dogPlan && dogPlan.subRoute) {
+        subRoute = dogPlan.subRoute;
         actDwell = 7.5;
         actFacingDir = worldDirToScreen(
-          dogTarget.petPos[0] - dogTarget.standPt[0],
-          dogTarget.petPos[1] - dogTarget.standPt[1]
+          dogPlan.petPos[0] - dogPlan.standPt[0],
+          dogPlan.petPos[1] - dogPlan.standPt[1]
         );
-        extraMeta = { petPos: dogTarget.petPos };
+        extraMeta = { petPos: dogPlan.petPos };
       } else {
         activity = 'shop';
       }
@@ -721,17 +759,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const subLegSec = subRoute ? Math.max(3.2, subRoute.totalDist / (speed * 0.94)) : 0;
     const excursionDur = subRoute ? subLegSec + actDwell + subLegSec : 0;
     const activeDur = legSec + browseDur + excursionDur + legSec;
-    const cycleSec = activeDur + baseAwayDur;
 
-    const absT = Math.max(0, timeSec + (slot === 0 ? 0.04 * cycleSec : 0.52 * cycleSec));
-    const visitCycle = Math.floor(absT / cycleSec);
-    const t = absT % cycleSec;
-
-    if (t >= activeDur) continue; // Currently away off-screen
-
-    const castIdx = Math.abs((visitCycle * 3 + slot * 5 + Math.floor(rng() * 8)) % VILLAGER_CAST.length);
-    const villager = VILLAGER_CAST[castIdx];
-    const visitKey = `${parcel.seed}:v${slot}:${visitCycle}`;
+    if (t >= activeDur) continue; // Currently peacefully away off-screen
 
     let phase = 'walking_in';
     let sampled;

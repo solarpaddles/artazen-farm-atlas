@@ -29,7 +29,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=4';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=123';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=124';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -43,7 +43,7 @@ import {
   restoreFarmerSimSnapshot,
 } from './render/farmers.js?v=73';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=48';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=4';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';

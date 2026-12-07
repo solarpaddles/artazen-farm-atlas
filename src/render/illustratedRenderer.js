@@ -94,7 +94,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
 } from './lowPolyWorld.js?v=36';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=4';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=5';
 
 /**
  * Clean Illustrated View orchestrator.

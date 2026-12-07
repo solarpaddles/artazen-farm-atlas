@@ -2298,8 +2298,32 @@ function runChecks() {
   assert.equal(farmerPicnicHits, 0, `Farmers must NEVER walk through an active picnic (got ${farmerPicnicHits} hits)`);
   assert.equal(visitorPicnicHits, 0, `Other visitors must NEVER walk through an active picnic (got ${visitorPicnicHits} hits)`);
 
+  // 5) Verify ZERO visitor zooming/teleporting even with live moving dogs & changing stand stock!
+  let maxVisitorStep = 0;
+  const prevVisByKey = new Map();
+  for (let t = 0; t <= 160; t += 0.1) {
+    const livePets = evaluateParcelPets(actParcel, t, { ignoreStorage: true });
+    const vs = evaluateParcelVillagers(actParcel, t, {
+      weather: 'clear',
+      hasStock: Math.floor(t / 7) % 2 === 0, // Flip stock repeatedly mid-visit!
+      petStates: livePets,
+    });
+    for (const v of vs) {
+      const prev = prevVisByKey.get(v.visitKey);
+      if (prev && t - prev.t <= 0.15) {
+        const step = Math.hypot(v.pos[0] - prev.pos[0], v.pos[1] - prev.pos[1]);
+        if (step > maxVisitorStep) maxVisitorStep = step;
+        assert.ok(
+          step < 0.35,
+          `Visitor ${v.villager.name} (${v.activity}/${v.phase}) zoomed/teleported ${step.toFixed(2)}m in 0.1s at t=${t.toFixed(1)}`
+        );
+      }
+      prevVisByKey.set(v.visitKey, { t, pos: v.pos });
+    }
+  }
+
   console.log(
-    `✓ Check 32: Rare Pet Pooping (0 in 140s), Deposit-Only Stand & Visitor Activities (${[...seenActs].join('/')}, ${picnicFarms}/11 off-path picnics min ${minPicnicPathDist.toFixed(2)}m from paths, 0 farmer & 0 visitor picnic walk-throughs)`
+    `✓ Check 32: Rare Pet Pooping (0 in 140s), Deposit-Only Stand & Visitor Activities (${[...seenActs].join('/')}, ${picnicFarms}/11 off-path picnics min ${minPicnicPathDist.toFixed(2)}m from paths, 0 farmer & 0 visitor picnic walk-throughs, max visitor step ${maxVisitorStep.toFixed(3)}m/0.1s)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

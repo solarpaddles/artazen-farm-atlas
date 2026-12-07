@@ -645,6 +645,219 @@ export function evaluateHalloweenWitchVisit(parcel, timeSec = 0) {
  * They wander along real parcel paths, bridges, and farm spots doing silly spooky antics (~72%)
  * and occasionally lending a hand on the farm (~28%, noticeably less likely than wandering!).
  */
+const HALLOWEEN_ROAMER_CACHE = new WeakMap();
+
+const ROAMER_BUILDING_EXTENTS = {
+  cottage_timber: [4.85, 4.45],
+  barn_timber: [5.0, 4.55],
+  watermill_stone: [4.4, 4.1],
+  greenhouse_large: [4.75, 3.85],
+  greenhouse_glass: [3.65, 3.2],
+  farmstand_timber: [2.05, 1.75],
+};
+
+function getRoamerObstacles(parcel) {
+  const boxes = [];
+  const trees = [];
+  for (const obj of parcel?.objects || []) {
+    if (!obj?.position) continue;
+    const ext = ROAMER_BUILDING_EXTENTS[obj.assetId];
+    if (ext) {
+      const h = obj.heading || 0;
+      const sc = obj.scale ?? 1;
+      boxes.push({
+        cx: obj.position[0],
+        cy: obj.position[1],
+        cosH: Math.cos(-h),
+        sinH: Math.sin(-h),
+        cosP: Math.cos(h),
+        sinP: Math.sin(h),
+        hw: ext[0] * sc,
+        hd: ext[1] * sc,
+      });
+    } else if (obj.assetId?.startsWith('tree_')) {
+      const baseR = obj.assetId === 'tree_apple' ? 0.85 : 1.05;
+      trees.push({
+        x: obj.position[0],
+        y: obj.position[1],
+        r: baseR * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)),
+      });
+    }
+  }
+  return { boxes, trees };
+}
+
+function pointHitsRoamerObstacle(pt, obs, pad = 0) {
+  const x = pt[0];
+  const y = pt[1];
+  for (const b of obs.boxes) {
+    const dx = x - b.cx;
+    const dy = y - b.cy;
+    const u = dx * b.cosH - dy * b.sinH;
+    const v = dx * b.sinH + dy * b.cosH;
+    if (Math.abs(u) < b.hw + pad && Math.abs(v) < b.hd + pad) return true;
+  }
+  for (const tr of obs.trees) {
+    if (Math.hypot(x - tr.x, y - tr.y) < tr.r + pad) return true;
+  }
+  return false;
+}
+
+function segmentHitsRoamerObstacle(a, b, obs, parcel) {
+  if (a[3] || b[3]) return false; // Bridge deck crossing is always clear
+  const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const steps = Math.max(2, Math.ceil(dist / 0.7));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const px = a[0] + (b[0] - a[0]) * f;
+    const py = a[1] + (b[1] - a[1]) * f;
+    if (pointHitsRoamerObstacle([px, py], obs, 0.05)) return true;
+    if (isPointInWater(parcel.creek, [px, py], 0.45) || isPointInPond(parcel, px, py, 0.45)) return true;
+  }
+  return false;
+}
+
+function pushPointOutOfRoamerObstacles(pt, obs) {
+  let x = pt[0];
+  let y = pt[1];
+  for (let iter = 0; iter < 3; iter++) {
+    let moved = false;
+    for (const b of obs.boxes) {
+      const dx = x - b.cx;
+      const dy = y - b.cy;
+      const u = dx * b.cosH - dy * b.sinH;
+      const v = dx * b.sinH + dy * b.cosH;
+      if (Math.abs(u) < b.hw && Math.abs(v) < b.hd) {
+        const penU = b.hw + 0.12 - Math.abs(u);
+        const penV = b.hd + 0.12 - Math.abs(v);
+        const nu = penU < penV ? (u >= 0 ? b.hw + 0.12 : -(b.hw + 0.12)) : u;
+        const nv = penU < penV ? v : (v >= 0 ? b.hd + 0.12 : -(b.hd + 0.12));
+        x = b.cx + nu * b.cosP - nv * b.sinP;
+        y = b.cy + nu * b.sinP + nv * b.cosP;
+        moved = true;
+      }
+    }
+    for (const tr of obs.trees) {
+      const dx = x - tr.x;
+      const dy = y - tr.y;
+      const d = Math.hypot(dx, dy);
+      if (d < tr.r) {
+        const nx = d > 0.001 ? dx / d : 1;
+        const ny = d > 0.001 ? dy / d : 0;
+        x = tr.x + nx * (tr.r + 0.08);
+        y = tr.y + ny * (tr.r + 0.08);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return [x, y, pt[2] || 0, pt[3] || 0];
+}
+
+function sanitizeRoamerRoute(rawPts, obs, parcel) {
+  if (!rawPts || rawPts.length < 2) return null;
+  const b = parcel.bounds || { minX: -32, maxX: 32, minY: -21, maxY: 21 };
+  // Keep only in-bounds outdoor points outside all buildings/porches & trees
+  const kept = [];
+  for (const p of rawPts) {
+    if (!p) continue;
+    if (p[0] < b.minX + 1.5 || p[0] > b.maxX - 1.5 || p[1] < b.minY + 1.5 || p[1] > b.maxY - 1.5) continue;
+    const isBridge = Boolean(p[3] || (p[2] || 0) > 0.14);
+    if (!isBridge && pointHitsRoamerObstacle(p, obs, 0.08)) continue;
+    if (kept.length > 0) {
+      const prev = kept[kept.length - 1];
+      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) < 0.35) continue;
+    }
+    kept.push([p[0], p[1], p[2] || 0, p[3] || 0]);
+  }
+  if (kept.length < 2) return null;
+
+  // Build obstacle-free polyline: detour cleanly around any clipped building or tree, or split and pick longest clean chain!
+  const chains = [];
+  let cur = [kept[0]];
+  for (let i = 1; i < kept.length; i++) {
+    const prev = cur[cur.length - 1];
+    const next = kept[i];
+    if (!segmentHitsRoamerObstacle(prev, next, obs, parcel)) {
+      cur.push(next);
+      continue;
+    }
+    // Try smooth perpendicular bow detour around the obstacle
+    const dx = next[0] - prev[0];
+    const dy = next[1] - prev[1];
+    const d = Math.hypot(dx, dy) || 1;
+    const px = -dy / d;
+    const py = dx / d;
+    let bridged = false;
+    for (const off of [3.2, -3.2, 5.2, -5.2]) {
+      const mid = [(prev[0] + next[0]) * 0.5 + px * off, (prev[1] + next[1]) * 0.5 + py * off, 0, 0];
+      if (
+        mid[0] > b.minX + 2 &&
+        mid[0] < b.maxX - 2 &&
+        mid[1] > b.minY + 2 &&
+        mid[1] < b.maxY - 2 &&
+        !pointHitsRoamerObstacle(mid, obs, 0.15) &&
+        !isPointInWater(parcel.creek, mid, 0.55) &&
+        !isPointInPond(parcel, mid[0], mid[1], 0.55) &&
+        !segmentHitsRoamerObstacle(prev, mid, obs, parcel) &&
+        !segmentHitsRoamerObstacle(mid, next, obs, parcel)
+      ) {
+        cur.push(mid, next);
+        bridged = true;
+        break;
+      }
+    }
+    if (!bridged) {
+      if (cur.length >= 2) chains.push(cur);
+      cur = [next];
+    }
+  }
+  if (cur.length >= 2) chains.push(cur);
+  if (!chains.length) return null;
+  // Pick the longest obstacle-free chain
+  let best = chains[0];
+  let bestLen = 0;
+  for (const ch of chains) {
+    let l = 0;
+    for (let i = 0; i < ch.length - 1; i++) {
+      l += Math.hypot(ch[i + 1][0] - ch[i][0], ch[i + 1][1] - ch[i][1]);
+    }
+    if (l > bestLen) {
+      bestLen = l;
+      best = ch;
+    }
+  }
+  return bestLen >= 3.0 ? best : null;
+}
+
+function getHalloweenRoamerPlan(parcel) {
+  if (HALLOWEEN_ROAMER_CACHE.has(parcel)) return HALLOWEEN_ROAMER_CACHE.get(parcel);
+  const obs = getRoamerObstacles(parcel);
+  const safeRoutes = [];
+
+  // 1. Clean outdoor farmer routes (excluding cottage/hero building doorways & porch interiors!)
+  for (const f of parcel.farmers || []) {
+    const raw = f.waypoints || [];
+    const cleaned = sanitizeRoamerRoute(raw.length > 2 ? raw.slice(0, raw.length - 1) : raw, obs, parcel);
+    if (cleaned) safeRoutes.push(cleaned);
+  }
+  // 2. Clean gravel lane paths (great outdoor wandering routes across the farm!)
+  for (const p of parcel.paths || []) {
+    if (p.id === 'cottage_spur' || p.id === 'hero_door_spur') continue;
+    const raw = (p.samples || []).map((pt) => [pt[0], pt[1], 0, 0]);
+    const cleaned = sanitizeRoamerRoute(raw, obs, parcel);
+    if (cleaned) safeRoutes.push(cleaned);
+  }
+
+  const fallback = safeRoutes[0] || [
+    pushPointOutOfRoamerObstacles([0, 0, 0, 0], obs),
+    pushPointOutOfRoamerObstacles([3, 0, 0, 0], obs),
+  ];
+  const plan = { obs, safeRoutes: safeRoutes.length ? safeRoutes : [fallback] };
+  HALLOWEEN_ROAMER_CACHE.set(parcel, plan);
+  return plan;
+}
+
 export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
   if (!parcel) return [];
   const rng = createRng(`${parcel.seed}:halloween-troupe`);
@@ -656,12 +869,9 @@ export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
     roster.push(pool[rng.int(0, pool.length - 1)]);
   }
 
-  // Gather safe dry-land routes from real farmers + farm beds/orchard waypoints!
-  const farmerRoutes = (parcel.farmers || [])
-    .map((f) => f.waypoints || [])
-    .filter((w) => w.length >= 2)
-    .map((w) => (w.length > 2 ? w.slice(0, w.length - 1) : w));
-  const fallbackRoute = farmerRoutes[0] || [[0, 0, 0], [3, 0, 0]];
+  // Gather building-, porch-, water-, and tree-safe outdoor routes!
+  const { obs, safeRoutes } = getHalloweenRoamerPlan(parcel);
+  const fallbackRoute = safeRoutes[0];
 
   // Collect safe farm-help anchor points near beds/patches/hives/trees for occasional helping!
   const helpTargets = (parcel.objects || [])
@@ -678,7 +888,7 @@ export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
     .filter((pt) => !isPointInWater(parcel.creek, pt, 0.8) && !isPointInPond(parcel, pt[0], pt[1], 0.8));
 
   return roster.map((kind, rIdx) => {
-    const basePts = farmerRoutes[rIdx % Math.max(1, farmerRoutes.length)] || fallbackRoute;
+    const basePts = safeRoutes[rIdx % Math.max(1, safeRoutes.length)] || fallbackRoute;
     const pts = rIdx % 2 === 1 ? [...basePts].reverse() : [...basePts];
 
     const segLens = [];
@@ -744,9 +954,15 @@ export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
     const f = Math.max(0, Math.min(1, rem / len));
     const a = pts[idx];
     const b = pts[idx + 1];
-    const x = lerp(a[0], b[0], f);
-    const y = lerp(a[1], b[1], f);
+    let x = lerp(a[0], b[0], f);
+    let y = lerp(a[1], b[1], f);
     const z = lerp(a[2] || 0, b[2] || 0, f);
+    const isBridge = !!(a[3] || b[3] || z > 0.14);
+    if (!isBridge && pointHitsRoamerObstacle([x, y], obs, 0)) {
+      const safe = pushPointOutOfRoamerObstacles([x, y, z, 0], obs);
+      x = safe[0];
+      y = safe[1];
+    }
     const dx = forward ? b[0] - a[0] : a[0] - b[0];
     const dy = forward ? b[1] - a[1] : a[1] - b[1];
     const dir = worldDirToScreen(dx, dy);
@@ -757,7 +973,7 @@ export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
       pos: [x, y, z],
       facing: dir.facing,
       screenHeading: dir.screenHeading,
-      isBridge: !!(a[3] || b[3] || z > 0.14),
+      isBridge,
       walking,
       action,
       phase,

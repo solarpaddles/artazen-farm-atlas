@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=45';
+} from './events.js?v=46';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -94,7 +94,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
 } from './lowPolyWorld.js?v=36';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=6';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=7';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -1441,30 +1441,38 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     ctx.save();
     const visiblePops = economyPopups.filter((p) => {
       const a = renderTimeSec - p.bornAt;
-      return a >= -0.05 && a <= 4.2;
+      return a >= -0.05 && a <= 3.1;
     });
     visiblePops.forEach((pop, popIdx) => {
       const age = Math.max(0, renderTimeSec - pop.bornAt);
-      const p = age / 4.2;
-      const alpha = p < 0.10 ? p / 0.10 : Math.max(0, 1 - (p - 0.68) / 0.32);
+      const p = age / 3.1;
+      const alpha = p < 0.12 ? p / 0.12 : Math.max(0, 1 - (p - 0.62) / 0.38);
       const [px, py] = vp.project(pop.worldPos || [0, 0, 3.2]);
-      const rise = p * 42 + (visiblePops.length - 1 - popIdx) * 26;
-      const fontSize = Math.max(11, Math.min(14, vp.scale * 0.42));
-      ctx.globalAlpha = alpha;
-      ctx.font = `800 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+      const rise = p * 34 + (visiblePops.length - 1 - popIdx) * 22;
+      const fontSize = Math.max(10.5, Math.min(13, vp.scale * 0.36));
+      ctx.globalAlpha = alpha * 0.92;
+      ctx.font = `700 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
       const tw = ctx.measureText(pop.text).width;
-      const padX = 8;
+      const padX = 6.5;
       const bw = tw + padX * 2;
-      const bh = fontSize + 9;
+      const bh = fontSize + 7;
       const bx = px - bw * 0.5;
       const by = py - rise - bh;
 
-      ctx.shadowColor = 'rgba(20, 34, 24, 0.22)';
-      ctx.shadowBlur = 6;
-      ctx.shadowOffsetY = 2;
-      ctx.fillStyle = pop.bg || 'rgba(255, 250, 232, 0.96)';
-      ctx.strokeStyle = pop.kind === 'sale' ? '#c98816' : '#3a7a4a';
-      ctx.lineWidth = 1.6;
+      // Subtle translucent floating pill so world popups never shout over the landscape
+      const rawBg = pop.bg || 'rgba(255, 252, 244, 0.54)';
+      const softBg = rawBg.replace(/rgba\(([^)]+),\s*0\.[789]\d*\)/, 'rgba($1, 0.54)');
+      ctx.shadowColor = 'rgba(20, 34, 24, 0.10)';
+      ctx.shadowBlur = 3;
+      ctx.shadowOffsetY = 1;
+      ctx.fillStyle = softBg;
+      ctx.strokeStyle =
+        pop.kind === 'sale'
+          ? 'rgba(186, 128, 22, 0.36)'
+          : pop.kind === 'happiness'
+            ? 'rgba(34, 138, 68, 0.38)'
+            : 'rgba(60, 102, 74, 0.28)';
+      ctx.lineWidth = 1.0;
       ctx.beginPath();
       ctx.roundRect(bx, by, bw, bh, bh * 0.5);
       ctx.fill();

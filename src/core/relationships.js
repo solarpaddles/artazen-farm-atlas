@@ -1,5 +1,5 @@
 import { createRng } from './prng.js';
-import { getFarmerPersonality, getFarmerTraits } from './economy.js?v=16';
+import { getFarmerPersonality, getFarmerTraits } from './economy.js?v=17';
 
 const REL_STORAGE_PREFIX = 'artazen_farm_rel_v1:';
 

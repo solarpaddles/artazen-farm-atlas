@@ -265,6 +265,13 @@
             <button type="button" id="btn-alm-play" class="alm-act-btn" aria-pressed="false" title="Timelapse through all 365 days of this farm's year">▶ Play Year</button>
           </div>
 
+          <div class="test-time-bar">
+            <span class="alm-atmo-label">Day</span>
+            <input id="test-day-slider" class="alm-hour-slider" type="range" min="1" max="365" step="1" value="145" aria-label="Jump to day of year (Test Mode)" style="flex:1" />
+            <span id="test-day-label" class="alm-atmo-label" style="min-width:86px;text-align:right">Day 145</span>
+            <button type="button" id="btn-test-day-jump" class="alm-act-btn" aria-pressed="false" title="Allow clicking days in the Almanac grid to jump the farm to that date (Test Mode only)">📅 Grid Jump: Off</button>
+          </div>
+
           <div class="test-actions-grid">
             <button type="button" class="test-card-btn" id="btn-test-skate" aria-pressed="false">
               <span>⛸ Winter Ice Skating</span>
@@ -437,6 +444,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=152"></script>
+  <script type="module" src="src/app.js?v=153"></script>
 </body>
 </html>

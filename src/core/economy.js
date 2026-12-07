@@ -9,7 +9,7 @@ import {
   getFarmNowMoment,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
-} from './almanac.js?v=31';
+} from './almanac.js?v=32';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 
@@ -1002,9 +1002,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       this.stockedCount += qty;
       this.deliveredCount += qty;
       this.popups.push({
-        text: `📦 +${qty}× ${g.icon} ${g.shortName}`,
-        color: '#255a34',
-        bg: 'rgba(238, 252, 238, 0.96)',
+        text: `+${qty} ${g.icon}`,
+        color: '#20522e',
+        bg: 'rgba(240, 252, 242, 0.56)',
         kind: 'stock',
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0], standPos[1], 3.35] : [0, 0, 3.35],
@@ -1031,9 +1031,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       );
       this.pendingFishByFarmer.set(farmerId, { fish, fishingMult });
       this.popups.push({
-        text: `${fish.icon} ${fish.shortName} → Stand`,
+        text: `${fish.icon}`,
         color: '#1b5575',
-        bg: 'rgba(236, 250, 255, 0.96)',
+        bg: 'rgba(238, 250, 255, 0.54)',
         kind: 'stock',
         bornAt: timeSec,
         worldPos: fishPos ? [fishPos[0], fishPos[1], 2.55] : [0, 0, 2.55],
@@ -1073,9 +1073,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       this.deliveredCount += 1;
       this.fishCount += 1;
       this.popups.push({
-        text: `📦 ${fish.icon} ${fish.shortName} stocked`,
+        text: `+1 ${fish.icon}`,
         color: '#174f6e',
-        bg: 'rgba(232, 249, 255, 0.96)',
+        bg: 'rgba(236, 250, 255, 0.54)',
         kind: 'stock',
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0], standPos[1], 3.35] : [0, 0, 3.35],
@@ -1115,9 +1115,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       this.soldCount += qty;
       this.lastSaleSec = timeSec;
       this.popups.push({
-        text: `+$${revenue} ${picked.icon}`,
-        color: '#8c5308',
-        bg: 'rgba(255, 245, 204, 0.96)',
+        text: `${picked.icon} +$${revenue}`,
+        color: '#804c06',
+        bg: 'rgba(255, 248, 220, 0.58)',
         kind: 'sale',
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0] + 0.35, standPos[1] - 0.1, 3.45] : [0, 0, 3.45],
@@ -1163,9 +1163,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       this.villagerSalesCount += 1;
       this.lastSaleSec = timeSec;
       this.popups.push({
-        text: `🛍️ ${villagerName} +$${revenue} ${picked.icon}`,
-        color: '#8c5308',
-        bg: 'rgba(255, 245, 204, 0.96)',
+        text: `${picked.icon} +$${revenue}`,
+        color: '#804c06',
+        bg: 'rgba(255, 248, 220, 0.58)',
         kind: 'sale',
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0] + 0.25, standPos[1] - 0.1, 3.65] : [0, 0, 3.65],

@@ -15,7 +15,7 @@ import {
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
-} from './core/almanac.js?v=31';
+} from './core/almanac.js?v=32';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -26,11 +26,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=16';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=5';
+} from './core/economy.js?v=17';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=44';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=125';
+import { generateParcel } from './generator/parcel.js?v=45';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=126';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -44,21 +44,21 @@ import {
   restoreFarmerSimSnapshot,
 } from './render/farmers.js?v=74';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=48';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=6';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=7';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
-import { extractParcelTraits } from './studio/traits.js?v=37';
+import { extractParcelTraits } from './studio/traits.js?v=38';
 import {
   buildSolarBarGradient,
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=27';
+} from './studio/almanacUi.js?v=28';
 import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=12';
+} from './studio/gallery.js?v=13';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -187,6 +187,9 @@ const elBtnTestPayday = document.getElementById('btn-test-payday');
 const elBtnTestCoupleBench = document.getElementById('btn-test-couple-bench');
 const elBtnTestKiss = document.getElementById('btn-test-kiss');
 const elBtnTestHeartbreak = document.getElementById('btn-test-heartbreak');
+const elTestDaySlider = document.getElementById('test-day-slider');
+const elTestDayLabel = document.getElementById('test-day-label');
+const elBtnTestDayJump = document.getElementById('btn-test-day-jump');
 const elWalletModPill = document.getElementById('wallet-mod-pill');
 const elBtnWalletFocusStand = document.getElementById('btn-wallet-focus-stand');
 const elBtnAlmToday = document.getElementById('btn-alm-today');
@@ -305,6 +308,8 @@ const almanacState = {
     ? Math.round(parsedHashHour * 4) / 4
     : Math.round(initialToday.hour * 4) / 4,
   hoverDay: null,
+  inspectDay: null,
+  testDayJumpEnabled: false,
   eventFilter: 'all',
   playing: false,
   lastPlayMs: 0,
@@ -1044,8 +1049,15 @@ function getHeroFarmerTarget(timeSec) {
 const almanacGrid = canvasAlmanac
   ? createAlmanacGridController(canvasAlmanac, {
       onSelectDay(day) {
-        almanacState.playing = false;
-        setAlmanacMoment(day, almanacState.hour);
+        if (almanacState.testDayJumpEnabled) {
+          almanacState.playing = false;
+          almanacState.inspectDay = null;
+          setAlmanacMoment(day, almanacState.hour);
+        } else {
+          // View-only in normal live mode: inspect that day's forecast/holiday without time-traveling!
+          almanacState.inspectDay = day === almanacState.dayOfYear ? null : day;
+          updateAlmanacReadout();
+        }
       },
       onHoverDay(day) {
         almanacState.hoverDay = day;
@@ -1056,11 +1068,14 @@ const almanacGrid = canvasAlmanac
 
 function updateAlmanacReadout() {
   if (!currentAlmanac || !elAlmDateTitle) return;
-  const shownDay = almanacState.hoverDay || almanacState.dayOfYear;
+  const shownDay = almanacState.hoverDay || almanacState.inspectDay || almanacState.dayOfYear;
   const dayInfo = currentAlmanac.days[Math.max(0, Math.min(364, shownDay - 1))];
   const desc = describeAlmanacMoment(dayInfo, almanacState.hour);
-  elAlmDateTitle.textContent = almanacState.hoverDay ? `Preview: ${desc.title}` : desc.title;
+  const isPreview = Boolean(almanacState.hoverDay || almanacState.inspectDay);
+  elAlmDateTitle.textContent = isPreview ? `Preview: ${desc.title}` : desc.title;
   elAlmDateSub.textContent = desc.sub;
+  if (elTestDaySlider) elTestDaySlider.value = String(almanacState.dayOfYear);
+  if (elTestDayLabel) elTestDayLabel.textContent = `${formatDayOfYear(almanacState.dayOfYear)} (D${almanacState.dayOfYear})`;
 
   // Prominent Day Weather Forecast Banner directly above the Almanac grid!
   const hrWx = evaluateWeatherAtHour(dayInfo, almanacState.hour);
@@ -1381,7 +1396,7 @@ function renderAlmanacRolloverAndWallet() {
       ? getFarmNowMoment(currentAlmanac, new Date(), currentFarmBirth)
       : null;
     elWalletProjSub.textContent = liveBirthMoment
-      ? `${liveBirthMoment.birthLabel} · ${liveBirthMoment.ageLabel}`
+      ? `Founded ${liveBirthMoment.foundedRealLabel} · ${liveBirthMoment.ageLabel}`
       : `Est. ${fmtMoney(ytd.annualProjection)} / ${almanacState.year}`;
   }
   if (elWalletModPill) {
@@ -1982,8 +1997,14 @@ function renderAlmanacEventsBar() {
     const prefix = isCrop ? `${ev.icon || '⚡'} ` : isUnique ? '★ ' : '';
     btn.innerHTML = `<i class="alm-ev-dot"></i><span>${prefix}${ev.shortName}</span><span class="alm-ev-date">${ev.dateLabel}</span>`;
     btn.addEventListener('click', () => {
-      almanacState.playing = false;
-      setAlmanacMoment(ev.dayOfYear, ev.recommendedHour, { openDrawer: true, syncUrl: true });
+      if (almanacState.testDayJumpEnabled) {
+        almanacState.playing = false;
+        almanacState.inspectDay = null;
+        setAlmanacMoment(ev.dayOfYear, ev.recommendedHour, { openDrawer: true, syncUrl: true });
+      } else {
+        almanacState.inspectDay = ev.dayOfYear;
+        updateAlmanacReadout();
+      }
     });
     elAlmEventsBar.appendChild(btn);
   }
@@ -2477,14 +2498,13 @@ function stepFarmEconomy(timeSec) {
       if (prevCuddle !== st.petCuddleCycle) {
         lastPetCuddleSeen.set(f.id, st.petCuddleCycle);
         farmerPetBoostUntil.set(f.id, timeSec + 90);
-        const petEmoji = st.pettingKind === 'cat_farm' ? '🐱' : '🐶';
         economyRuntime.popups.push({
-          text: `${petEmoji} ♥ Happier!`,
+          text: '+22',
           bornAt: timeSec,
           worldPos: [st.pos[0], st.pos[1], 3.1],
-          bg: 'rgba(255, 240, 246, 0.96)',
-          color: '#a82e59',
-          kind: 'cozy',
+          bg: 'rgba(232, 252, 238, 0.52)',
+          color: '#1b7f3c',
+          kind: 'happiness',
         });
         economyRuntime.version += 1;
       }
@@ -2497,12 +2517,12 @@ function stepFarmEconomy(timeSec) {
         lastBenchRelaxSeen.set(f.id, st.benchRelaxCycle);
         farmerBenchBoostUntil.set(f.id, timeSec + 75);
         economyRuntime.popups.push({
-          text: '🪑 Rested & Happy',
+          text: '+12',
           bornAt: timeSec,
           worldPos: [st.pos[0], st.pos[1], 3.2],
-          bg: 'rgba(238, 249, 255, 0.96)',
-          color: '#225d7a',
-          kind: 'cozy',
+          bg: 'rgba(232, 252, 238, 0.52)',
+          color: '#1b7f3c',
+          kind: 'happiness',
         });
         economyRuntime.version += 1;
       }
@@ -2515,10 +2535,10 @@ function stepFarmEconomy(timeSec) {
         lastPoopStepSeen.set(f.id, st.steppedPoopId);
         farmerPoopPenaltyUntil.set(f.id, timeSec + 180);
         economyRuntime.popups.push({
-          text: '💩 Stepped in poop (-14)',
+          text: '💩 -14',
           bornAt: timeSec,
           worldPos: [st.pos[0], st.pos[1], 3.4],
-          bg: 'rgba(255, 240, 238, 0.96)',
+          bg: 'rgba(255, 240, 238, 0.54)',
           color: '#a31c2a',
           kind: 'cozy',
         });
@@ -3613,9 +3633,31 @@ if (elBtnAlmClose) {
 if (elBtnAlmToday) {
   elBtnAlmToday.addEventListener('click', () => {
     almanacState.playing = false;
+    almanacState.inspectDay = null;
     const farmNow = currentAlmanac ? getFarmNowMoment(currentAlmanac, new Date(), currentFarmBirth) : getTodayDayAndHour();
     setAlmanacMoment(farmNow.dayOfYear, farmNow.hour, { openDrawer: true, syncUrl: true, isLiveNow: true });
     showToast(`Jumped to live Today on ${currentParcel.title} (${currentAlmanac?.timezoneLabel || 'local'})`);
+  });
+}
+if (elTestDaySlider) {
+  elTestDaySlider.addEventListener('input', () => {
+    almanacState.playing = false;
+    almanacState.inspectDay = null;
+    const day = Math.max(1, Math.min(365, Math.round(Number(elTestDaySlider.value) || 1)));
+    setAlmanacMoment(day, almanacState.hour, { openDrawer: true, syncUrl: true, isLiveNow: false });
+  });
+}
+if (elBtnTestDayJump) {
+  elBtnTestDayJump.addEventListener('click', () => {
+    almanacState.testDayJumpEnabled = !almanacState.testDayJumpEnabled;
+    elBtnTestDayJump.setAttribute('aria-pressed', String(almanacState.testDayJumpEnabled));
+    elBtnTestDayJump.classList.toggle('is-active', almanacState.testDayJumpEnabled);
+    elBtnTestDayJump.textContent = almanacState.testDayJumpEnabled ? '📅 Grid Jump: On' : '📅 Grid Jump: Off';
+    showToast(
+      almanacState.testDayJumpEnabled
+        ? '🧪 Test Mode: Clicking any Almanac day will jump the farm to that date'
+        : '📅 Almanac grid locked to view-only preview mode'
+    );
   });
 }
 if (elBtnAlmPlay) {

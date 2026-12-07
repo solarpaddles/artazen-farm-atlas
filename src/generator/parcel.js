@@ -1217,6 +1217,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   };
 
   let primaryHub = null;
+  let throughEastHub = null;
   if (archetype === 'center-creek' || archetype === 'oxbow-bend' || archetype === 'pond-meadow') {
     const westJunction = [gateOutside[0] + pathRng.range(-0.6, 0.8), lerp(gateOutside[1], bridgeStart[1], 0.58)];
     primaryHub = westJunction;
@@ -1239,6 +1240,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     addPath('farm_spur', [westJunction, gateOutside, gateObj.position, gateInside], 1.55);
 
     const eastHub = [bridgeEnd[0] + 4.4, bridgeEnd[1] - 0.6];
+    throughEastHub = eastHub;
     addPath(
       'east_lane',
       [
@@ -1265,6 +1267,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       lerp(gateOutside[1], bridgeStart[1], 0.52),
     ];
     primaryHub = courtyardHub;
+    throughEastHub = apiaryAccess;
     addPath(
       'west_entry',
       [
@@ -1306,6 +1309,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     addPath('farm_spur', [gateOutside, gateObj.position, gateInside], 1.55);
 
     const eastHub = [bridgeEnd[0] + 4.5, bridgeEnd[1] + 0.8];
+    throughEastHub = eastHub;
     addPath('east_lane', [bridgeEnd, eastHub, cottageApproach, cottageDoor], 2.0);
     addPath(
       'apiary_spur',
@@ -1321,6 +1325,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     // branches to cottage & apiary, and crosses bridge north to the primary farm!
     const southHub = [lerp(cottageApproach[0], bridgeEnd[0], 0.55), bridgeEnd[1] + 2.4];
     primaryHub = southHub;
+    throughEastHub = southHub;
     addPath(
       'south_entry',
       [
@@ -1354,6 +1359,75 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       ],
       1.85
     );
+  }
+
+  // Country through-road continuation out the far (east) edge of the parcel so the lane runs
+  // all the way through the farm and villagers can travel in & out from BOTH sides!
+  if (throughEastHub) {
+    const cotGuard = objectFootprint(cottageObj, 1.9);
+    const farmGuard = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 1.6);
+    const apiGuard = obbCorners(apiaryCenter, 0, apiW, apiD, 1.35);
+    const isClearPt = (pt) =>
+      !isPointInWater(creek, pt, 1.4) &&
+      !pointInConvexPoly(pt, cotGuard) &&
+      !pointInConvexPoly(pt, farmGuard) &&
+      !pointInConvexPoly(pt, apiGuard);
+
+    const prefExitY =
+      archetype === 'winding-brook'
+        ? Math.min(bounds.maxY - 3.5, Math.max(throughEastHub[1] + 1.5, 8.5))
+        : cottagePos[1] <= throughEastHub[1]
+          ? Math.min(bounds.maxY - 4.0, Math.max(throughEastHub[1] + 4.5, 6.5))
+          : Math.max(bounds.minY + 4.0, Math.min(throughEastHub[1] - 4.5, -6.5));
+
+    const exitYs = [
+      prefExitY,
+      throughEastHub[1],
+      Math.min(bounds.maxY - 3.6, throughEastHub[1] + 8.0),
+      Math.max(bounds.minY + 3.6, throughEastHub[1] - 8.0),
+      bounds.maxY - 4.2,
+      bounds.minY + 4.2,
+    ];
+
+    let bestThrough = null;
+    for (const ey of exitYs) {
+      const edgeIn = [bounds.maxX - 3.2, ey];
+      const midA = [lerp(throughEastHub[0], edgeIn[0], 0.48), lerp(throughEastHub[1], ey, 0.56) + pathRng.range(-1.4, 1.4)];
+      const ctrl = [
+        throughEastHub,
+        midA,
+        edgeIn,
+        [bounds.maxX + 6, ey],
+        [bounds.maxX + 24, ey],
+      ];
+      let ok = true;
+      for (let i = 0; i < 3; i++) {
+        const a = ctrl[i];
+        const b = ctrl[i + 1];
+        for (const f of [0.25, 0.5, 0.75, 1.0]) {
+          const p = [lerp(a[0], b[0], f), lerp(a[1], b[1], f)];
+          if (p[0] <= bounds.maxX - 0.5 && !isClearPt(p)) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) break;
+      }
+      if (ok) {
+        bestThrough = ctrl;
+        break;
+      }
+    }
+    if (!bestThrough) {
+      const ey = Math.max(bounds.minY + 4, Math.min(bounds.maxY - 4, throughEastHub[1]));
+      bestThrough = [
+        throughEastHub,
+        [lerp(throughEastHub[0], bounds.maxX, 0.52), ey],
+        [bounds.maxX + 6, ey],
+        [bounds.maxX + 24, ey],
+      ];
+    }
+    addPath('east_exit', bestThrough, 2.05);
   }
 
   // Protected footprint list (primary structures + placed landmarks) with generous storybook breathing room

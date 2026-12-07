@@ -17,6 +17,7 @@ import {
   evaluateHalloweenWitchVisit,
 } from '../src/render/events.js';
 import {
+  buildVillagerStandRoute,
   evaluateParcelVillagers,
   findOpenPicnicSpot,
   getActiveVillagerPicnics,
@@ -71,6 +72,7 @@ import {
   getOrCreateFarmBirth,
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
+  SHOWCASE_FOUNDED_REAL_MS,
 } from '../src/core/almanac.js';
 import {
   computeCrewPayroll,
@@ -2383,13 +2385,14 @@ function runChecks() {
   assert.equal(farmerTreeHits, 0, `Farmers must NEVER walk through solid tree trunks (got ${farmerTreeHits} hits)`);
   assert.equal(visitorTreeHits, 0, `Visitors must NEVER walk through solid tree trunks (got ${visitorTreeHits} hits)`);
 
-  // 3) Verify Farm Birth, Always-Alive Clock (6m = +1h, 2.4h = +1d), Varied Starting Money ($65–$220) & Offline Catch-Up
-  const birthMs = Date.UTC(2026, 5, 1, 14, 0, 0);
+  // 3) Verify Farm Birth (shared birthdate/time for all 11 showcase farms vs generation-time for new farms), Always-Alive Clock & Varied Starting Money ($65–$220)
+  const birthMs = SHOWCASE_FOUNDED_REAL_MS;
   const startFundsSet = new Set();
   const birthSeasons = new Set();
   for (const fp of fixtures) {
     const alm = generateFarmAlmanac(fp);
-    const b = getOrCreateFarmBirth(fp, alm, birthMs, { ignoreStorage: true });
+    const b = getOrCreateFarmBirth(fp, alm, birthMs + 999999, { ignoreStorage: true });
+    assert.equal(b.bornAtRealMs, SHOWCASE_FOUNDED_REAL_MS, `${fp.seed} showcase farm must share canonical founding timestamp`);
     assert.ok(
       b.startingFunds >= 65 && b.startingFunds <= 220,
       `${fp.seed} startingFunds must be in [$65..$220] (got $${b.startingFunds})`
@@ -2404,6 +2407,12 @@ function runChecks() {
     const d0 = alm.days[Math.max(0, Math.min(364, m0.dayOfYear - 1))];
     if (d0?.season) birthSeasons.add(d0.season);
   }
+  // Newly generated custom farm gets its exact generation timestamp!
+  const customCreatedMs = SHOWCASE_FOUNDED_REAL_MS + 3 * 3600000 + 12345;
+  const customParcel = generateParcel('SUNFLOWER-777');
+  const customBirth = getOrCreateFarmBirth(customParcel, generateFarmAlmanac(customParcel), customCreatedMs, { ignoreStorage: true });
+  assert.equal(customBirth.bornAtRealMs, customCreatedMs, 'Newly generated farm must record its exact creation timestamp');
+  assert.equal(customBirth.isShowcase, false, 'Newly generated farm must not be flagged as showcase');
   assert.ok(startFundsSet.size >= 5, `Showcase farms must have varied starting funds (got ${startFundsSet.size} distinct amounts)`);
   assert.equal(birthSeasons.size, 4, `Showcase farms must be born spread across all 4 seasons (got ${[...birthSeasons].join(',')})`);
 
@@ -2447,6 +2456,99 @@ function runChecks() {
 
   console.log(
     `✓ Check 33: Full-Parcel Woven Layouts (${wideSpreadCount}/11 wide, ${interiorTreeCount} interior trees, 0 farmer & 0 visitor tree walk-throughs), Farm Birth & Always-Alive Catch-Up (${startFundsSet.size} starting bankrolls [$${Math.min(...startFundsSet)}–$${Math.max(...startFundsSet)}], 12h away: +${catch12h.stockedWhileAway} stocked / ${catch12h.soldWhileAway} bought +$${catch12h.revenueWhileAway}, 15d away: ${catch15d.paydaysProcessed} payday paid $${catch15d.payrollWhileAway})`
+  );
+
+  // 34. Building-Safe Halloween Roamers, Through-Road Two-Way Villagers & Minimal World Popups
+  // 1) Verify Zombies & Skeletons NEVER walk across the cottage, porch, barn, or solid trees!
+  let roamerHouseHits = 0;
+  let roamerTreeHits = 0;
+  for (const fp of fixtures) {
+    const bldgs = (fp.objects || []).filter(
+      (o) =>
+        o.assetId === 'cottage_timber' ||
+        o.assetId === 'barn_timber' ||
+        o.assetId === 'watermill_stone' ||
+        o.assetId === 'greenhouse_large' ||
+        o.assetId === 'greenhouse_glass'
+    );
+    const trees = (fp.objects || []).filter((o) => (o.assetId || '').startsWith('tree_'));
+    for (let t = 0; t <= 100; t += 0.5) {
+      const roamers = evaluateHalloweenRoamers(fp, t);
+      for (const r of roamers) {
+        if (r.isBridge) continue;
+        for (const b of bldgs) {
+          const h = b.heading || 0;
+          const dx = r.pos[0] - b.position[0];
+          const dy = r.pos[1] - b.position[1];
+          const u = dx * Math.cos(-h) - dy * Math.sin(-h);
+          const v = dx * Math.sin(-h) + dy * Math.cos(-h);
+          const hw = b.assetId === 'greenhouse_glass' ? 3.1 : 4.2;
+          const hd = b.assetId === 'greenhouse_glass' ? 2.7 : 3.8;
+          if (Math.abs(u) < hw && Math.abs(v) < hd) roamerHouseHits++;
+        }
+        for (const tr of trees) {
+          const trunkR = tr.assetId === 'tree_apple' ? 0.55 : 0.65;
+          if (Math.hypot(r.pos[0] - tr.position[0], r.pos[1] - tr.position[1]) < trunkR) roamerTreeHits++;
+        }
+      }
+    }
+  }
+  assert.equal(roamerHouseHits, 0, `Halloween zombies/skeletons must NEVER walk across houses or porches (got ${roamerHouseHits} hits)`);
+  assert.equal(roamerTreeHits, 0, `Halloween zombies/skeletons must NEVER walk through solid trees (got ${roamerTreeHits} hits)`);
+
+  // 2) Verify country through-road (`east_exit`) & two-way villagers entering from BOTH sides and walking back OR through!
+  let twoWayFarms = 0;
+  const seenEntries = new Set();
+  let sawReturnSameSide = false;
+  let sawWalkThroughOtherSide = false;
+  for (const fp of fixtures) {
+    assert.ok(fp.paths.some((p) => p.id === 'east_exit'), `${fp.seed} must have an east_exit through-road`);
+    const vRoute = buildVillagerStandRoute(fp);
+    assert.ok(vRoute && vRoute.entranceRoutes && vRoute.entranceRoutes.length >= 2, `${fp.seed} must support >=2 road entrances`);
+    twoWayFarms++;
+  }
+  const twParcel = fixtures[0];
+  for (let t = 0; t <= 1200; t += 4.0) {
+    const vs = evaluateParcelVillagers(twParcel, t, { weather: 'clear', hasStock: true });
+    for (const v of vs) {
+      if (v.entrySide) seenEntries.add(v.entrySide);
+      if (v.entrySide && v.exitSide) {
+        if (v.entrySide === v.exitSide) sawReturnSameSide = true;
+        else sawWalkThroughOtherSide = true;
+      }
+    }
+  }
+  assert.ok(seenEntries.size >= 2, `Villagers must enter from BOTH sides of the farm (saw: ${[...seenEntries].join(',')})`);
+  assert.ok(sawReturnSameSide && sawWalkThroughOtherSide, 'Villagers must sometimes turn back same way AND sometimes walk all the way through');
+
+  // 3) Verify minimal world popups (fish emoji only; sale emoji + dollar amount only!)
+  const popEcon = createFarmEconomyRuntime(twParcel, 2026, { ignoreStorage: true });
+  popEcon.recordFishCatch({
+    farmerId: 'f1',
+    farmerName: 'Bea',
+    timeSec: 10,
+    hour: 13,
+    fishPos: [0, 0],
+    catchKey: 'pop-check-1',
+  });
+  const fishPop = popEcon.popups[popEcon.popups.length - 1];
+  assert.ok(fishPop && !fishPop.text.includes('Stand') && fishPop.text.length <= 4, `Fish catch popup must be emoji only (got "${fishPop?.text}")`);
+  popEcon.recordDelivery({ farmerName: 'Bea', good: popEcon.goods[0], qty: 2, timeSec: 12, hour: 13, standPos: [0, 0] });
+  const saleRes = popEcon.recordVillagerPurchase({
+    visitKey: 'pop-sale-1',
+    villagerName: 'Maya',
+    timeSec: 15,
+    hour: 13,
+    standPos: [0, 0],
+  });
+  const salePop = popEcon.popups[popEcon.popups.length - 1];
+  assert.ok(
+    saleRes && salePop && salePop.text === `${saleRes.good.icon} +$${saleRes.revenue}`,
+    `Purchase popup must be emoji + dollar amount only (got "${salePop?.text}")`
+  );
+
+  console.log(
+    `✓ Check 34: Building-Safe Halloween Roamers (0 house/porch hits, 0 tree hits across 11 farms), Two-Way Through-Road Villagers (${twoWayFarms}/11 farms, entries [${[...seenEntries].join('/')}], turn-back + full walk-through verified) & Minimal World Popups ("${fishPop.text}" / "${salePop.text}")`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

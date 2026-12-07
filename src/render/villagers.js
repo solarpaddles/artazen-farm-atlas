@@ -483,39 +483,22 @@ export function buildVillagerStandRoute(parcel) {
   const b = parcel?.bounds || { minX: -32, maxX: 32, minY: -21, maxY: 21 };
   const isOut = (pt) => pt[0] < b.minX - 2 || pt[0] > b.maxX + 2 || pt[1] < b.minY - 2 || pt[1] > b.maxY + 2;
 
-  // 1. Find off-screen entrance path oriented outer -> inner
-  let entryPts = null;
+  // 1. Discover ALL distinct off-screen road entrances (e.g. both west & east ends of the country through-road!)
+  const rawEntrances = [];
   for (const p of parcel?.paths || []) {
     const s = p.samples || [];
     if (s.length < 2) continue;
-    if (isOut(s[0])) {
-      entryPts = s;
-      break;
+    let oriented = null;
+    if (isOut(s[0])) oriented = s;
+    else if (isOut(s[s.length - 1])) oriented = [...s].reverse();
+    if (!oriented) continue;
+    const outerPt = oriented[0];
+    if (rawEntrances.some((ex) => Math.hypot(ex[0][0] - outerPt[0], ex[0][1] - outerPt[1]) < 18)) {
+      continue;
     }
-    if (isOut(s[s.length - 1])) {
-      entryPts = [...s].reverse();
-      break;
-    }
+    rawEntrances.push(oriented);
   }
-  if (!entryPts || entryPts.length < 2) return null;
-
-  // Start cleanly just outside the viewport edge (~10m past bounds)
-  const trimmed = [];
-  for (let i = 0; i < entryPts.length; i++) {
-    const pt = entryPts[i];
-    const farOut = pt[0] < b.minX - 11 || pt[0] > b.maxX + 11 || pt[1] < b.minY - 11 || pt[1] > b.maxY + 11;
-    if (!farOut || trimmed.length > 0 || i === entryPts.length - 1) {
-      trimmed.push([pt[0], pt[1], 0, 0]);
-    }
-  }
-  if (trimmed.length >= 2 && !isOut(trimmed[0])) {
-    const p0 = entryPts[0];
-    const p1 = trimmed[0];
-    const dx = p0[0] - p1[0];
-    const dy = p0[1] - p1[1];
-    const len = Math.hypot(dx, dy) || 1;
-    trimmed.unshift([p1[0] + (dx / len) * 9, p1[1] + (dy / len) * 9, 0, 0]);
-  }
+  if (rawEntrances.length === 0) return null;
 
   // 2. Pick a dry browsing spot directly in front of the Farm Stand counter!
   const sh = stand.heading ?? 0;
@@ -534,45 +517,73 @@ export function buildVillagerStandRoute(parcel) {
     }
   }
 
-  // 3. Decide whether stand is on the SAME side of the creek as the entrance road, or ACROSS the bridge!
   const creek = parcel.creek;
   const bridge = parcel.bridge;
   const isEW = creek?.orientation === 'ew';
   const bPos = bridge?.position || [0, 0];
   const sideOf = (pt) => (isEW ? pt[1] - bPos[1] : pt[0] - bPos[0]);
-
-  const entrySide = sideOf(trimmed[0]);
   const standSide = sideOf(browsePt);
 
-  const pts = [];
-  if (entrySide * standSide >= -0.25 || !bridge?.landingWest || !bridge?.landingEast) {
-    let bestI = trimmed.length - 1;
-    let bestD = Infinity;
-    for (let i = 0; i < trimmed.length; i++) {
-      const d = Math.hypot(trimmed[i][0] - browsePt[0], trimmed[i][1] - browsePt[1]);
-      if (d < bestD) {
-        bestD = d;
-        bestI = i;
+  const buildRouteForEntrance = (entryPts) => {
+    const trimmed = [];
+    for (let i = 0; i < entryPts.length; i++) {
+      const pt = entryPts[i];
+      const farOut = pt[0] < b.minX - 11 || pt[0] > b.maxX + 11 || pt[1] < b.minY - 11 || pt[1] > b.maxY + 11;
+      if (!farOut || trimmed.length > 0 || i === entryPts.length - 1) {
+        trimmed.push([pt[0], pt[1], 0, 0]);
       }
     }
-    for (let i = 0; i <= bestI; i++) pushSafePoint(pts, trimmed[i], parcel);
-    pushSafePoint(pts, [browsePt[0], browsePt[1], 0, 0], parcel);
-  } else {
-    const wL = bridge.landingWest;
-    const eL = bridge.landingEast;
-    const entryEnd = trimmed[trimmed.length - 1];
-    const dW = Math.hypot(entryEnd[0] - wL[0], entryEnd[1] - wL[1]);
-    const dE = Math.hypot(entryEnd[0] - eL[0], entryEnd[1] - eL[1]);
-    const firstL = dW <= dE ? wL : eL;
-    const secondL = dW <= dE ? eL : wL;
-    for (const p of trimmed) pushSafePoint(pts, p, parcel);
-    pushSafePoint(pts, [firstL[0], firstL[1], 0, 0], parcel);
-    pushSafePoint(pts, [(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1], parcel);
-    pushSafePoint(pts, [secondL[0], secondL[1], 0, 0], parcel);
-    pushSafePoint(pts, [browsePt[0], browsePt[1], 0, 0], parcel);
-  }
+    if (trimmed.length >= 2 && !isOut(trimmed[0])) {
+      const p0 = entryPts[0];
+      const p1 = trimmed[0];
+      const dx = p0[0] - p1[0];
+      const dy = p0[1] - p1[1];
+      const len = Math.hypot(dx, dy) || 1;
+      trimmed.unshift([p1[0] + (dx / len) * 9, p1[1] + (dy / len) * 9, 0, 0]);
+    }
+    if (trimmed.length < 2) return null;
 
-  const metrics = buildPolylineMetrics(pts);
+    const entrySide = sideOf(trimmed[0]);
+    const pts = [];
+    if (entrySide * standSide >= -0.25 || !bridge?.landingWest || !bridge?.landingEast) {
+      let bestI = trimmed.length - 1;
+      let bestD = Infinity;
+      for (let i = 0; i < trimmed.length; i++) {
+        const d = Math.hypot(trimmed[i][0] - browsePt[0], trimmed[i][1] - browsePt[1]);
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+        }
+      }
+      for (let i = 0; i <= bestI; i++) pushSafePoint(pts, trimmed[i], parcel);
+      pushDrySegment(pts, [browsePt[0], browsePt[1], 0, 0], parcel);
+    } else {
+      const wL = bridge.landingWest;
+      const eL = bridge.landingEast;
+      const entryEnd = trimmed[trimmed.length - 1];
+      const dW = Math.hypot(entryEnd[0] - wL[0], entryEnd[1] - wL[1]);
+      const dE = Math.hypot(entryEnd[0] - eL[0], entryEnd[1] - eL[1]);
+      const firstL = dW <= dE ? wL : eL;
+      const secondL = dW <= dE ? eL : wL;
+      for (const p of trimmed) pushSafePoint(pts, p, parcel);
+      pushDrySegment(pts, [firstL[0], firstL[1], 0, 0], parcel);
+      pushSafePoint(pts, [(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1], parcel);
+      pushSafePoint(pts, [secondL[0], secondL[1], 0, 0], parcel);
+      pushDrySegment(pts, [browsePt[0], browsePt[1], 0, 0], parcel);
+    }
+    if (!isPolylineDry(parcel, pts)) return null;
+    const m = buildPolylineMetrics(pts);
+    const ox = trimmed[0][0];
+    const oy = trimmed[0][1];
+    const sideTag =
+      ox < b.minX ? 'west' : ox > b.maxX ? 'east' : oy < b.minY ? 'north' : 'south';
+    return { ...m, sideTag, entryPt: trimmed[0] };
+  };
+
+  const entranceRoutes = rawEntrances.map(buildRouteForEntrance).filter(Boolean);
+  if (entranceRoutes.length === 0) return null;
+
+  const metrics = entranceRoutes[0];
   const faceDx = stand.position[0] - browsePt[0];
   const faceDy = stand.position[1] - browsePt[1];
   const browseDir = worldDirToScreen(faceDx, faceDy);
@@ -596,6 +607,7 @@ export function buildVillagerStandRoute(parcel) {
 
   const built = {
     ...metrics,
+    entranceRoutes,
     browsePt,
     browseDir,
     standPos: stand.position,
@@ -710,6 +722,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const rainOrSnow = weather === 'rain' || weather === 'snow';
   const hasAnyPets = (parcel?.fauna?.pets?.length || 0) > 0;
 
+  const entranceRoutes = route.entranceRoutes && route.entranceRoutes.length > 0 ? route.entranceRoutes : [route];
+  const maxLegDist = Math.max(...entranceRoutes.map((r) => r.totalDist || 12));
+
   // Compute the worst-case excursion length ONCE so `cycleSec` is 100% invariant across frames!
   const maxSubDist = Math.max(
     route.benchRoute?.totalDist || 0,
@@ -721,12 +736,12 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
     const castBias = Math.floor(rng() * 8);
-    const legSec = Math.max(10.0, route.totalDist / speed);
+    const maxLegSec = Math.max(10.0, maxLegDist / speed);
     const browseDur = 5.4;
 
-    // Strictly CONSTANT cycle length regardless of stock, weather, or chosen activity!
+    // Strictly CONSTANT cycle length regardless of stock, weather, or chosen activity/direction!
     const maxExcursionDur = (maxSubDist / (speed * 0.94)) * 2 + 18.0;
-    const cycleSec = legSec * 2 + browseDur + maxExcursionDur + 26.0;
+    const cycleSec = maxLegSec * 2 + browseDur + maxExcursionDur + 26.0;
     const phaseOff = slot === 0 ? 0.04 * cycleSec : 0.52 * cycleSec;
 
     const absT = Math.max(0, timeSec + phaseOff);
@@ -737,8 +752,15 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const castIdx = Math.abs((visitCycle * 3 + slot * 5 + castBias) % VILLAGER_CAST.length);
     const villager = VILLAGER_CAST[castIdx];
 
-    // Pick activity deterministically for this entire visitCycle (never flips mid-visit!)
+    // Pick entry side (west or east), exit side (same way back OR continue through the far side!),
+    // and leisure activity deterministically for this entire visitCycle!
     const actRng = createRng(`${parcel.seed}:v-act:${slot}:${visitCycle}`);
+    const entryIdx = entranceRoutes.length > 1 ? (visitCycle + slot + (actRng() < 0.5 ? 0 : 1)) % entranceRoutes.length : 0;
+    const exitIdx = entranceRoutes.length > 1 ? (actRng() < 0.5 ? entryIdx : (entryIdx + 1) % entranceRoutes.length) : 0;
+    const inRoute = entranceRoutes[entryIdx];
+    const outRoute = entranceRoutes[exitIdx];
+    const legInSec = Math.max(10.0, inRoute.totalDist / speed);
+    const legOutSec = Math.max(10.0, outRoute.totalDist / speed);
     const avail = ['shop'];
     if (!rainOrSnow) {
       if (route.benchRoute && route.benchSpot) avail.push('bench');
@@ -804,7 +826,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
 
     const subLegSec = subRoute ? Math.max(3.2, subRoute.totalDist / (speed * 0.94)) : 0;
     const excursionDur = subRoute ? subLegSec + actDwell + subLegSec : 0;
-    const activeDur = legSec + browseDur + excursionDur + legSec;
+    const activeDur = legInSec + browseDur + excursionDur + legOutSec;
 
     if (t >= activeDur) continue; // Currently peacefully away off-screen
 
@@ -819,21 +841,21 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     let carryingBag = false;
     let purchaseReady = false;
 
-    const tBrowseEnd = legSec + browseDur;
+    const tBrowseEnd = legInSec + browseDur;
     const tSubGoEnd = tBrowseEnd + subLegSec;
     const tActEnd = tSubGoEnd + actDwell;
     const tSubBackEnd = tActEnd + subLegSec;
 
-    if (t < legSec) {
+    if (t < legInSec) {
       phase = 'walking_in';
-      sampled = sampleRoute(route, (t / legSec) * route.totalDist, true);
+      sampled = sampleRoute(inRoute, (t / legInSec) * inRoute.totalDist, true);
       dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
     } else if (t < tBrowseEnd) {
       phase = 'browsing';
-      sampled = sampleRoute(route, route.totalDist, true);
+      sampled = sampleRoute(inRoute, inRoute.totalDist, true);
       dir = route.browseDir;
       walking = false;
-      const browseProg = (t - legSec) / browseDur;
+      const browseProg = (t - legInSec) / browseDur;
       purchaseReady = browseProg >= 0.72;
       carryingBag = browseProg >= 0.72;
     } else if (subRoute && t < tSubGoEnd) {
@@ -870,7 +892,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       purchaseReady = true;
     } else {
       phase = 'walking_out';
-      sampled = sampleRoute(route, (1 - (t - tSubBackEnd) / legSec) * route.totalDist, false);
+      sampled = sampleRoute(outRoute, (1 - (t - tSubBackEnd) / legOutSec) * outRoute.totalDist, false);
       dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
       carryingBag = true;
       purchaseReady = true;
@@ -925,6 +947,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       steppedInPoop,
       hasUmbrella: weather === 'rain',
       standPos: route.standPos,
+      entrySide: inRoute.sideTag,
+      exitSide: outRoute.sideTag,
       ...(picnicking ? { picnicPos: extraMeta.picnicPos, picnicRadius: extraMeta.picnicRadius } : {}),
       ...(fishing ? { bobberPos: extraMeta.bobberPos } : {}),
       ...(pettingDog ? { petPos: extraMeta.petPos } : {}),

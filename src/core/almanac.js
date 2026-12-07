@@ -725,8 +725,39 @@ export function formatDurationHM(hours) {
 export const FARM_MINUTES_PER_HOUR = 6; // 6 real-world minutes = 1 farm hour
 export const FARM_TIME_SCALE = 60 / FARM_MINUTES_PER_HOUR; // 10× real-time (1 farm day = 2.4 real hours, 1 year = 36.5 real days)
 const FARM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
-const FARM_BIRTH_STORAGE_KEY = 'artazen_farm_births_v2';
+export const SHOWCASE_FOUNDED_REAL_MS = Date.UTC(2026, 11, 7, 15, 0, 0); // Shared canonical founding timestamp for all 11 curated showcase farms (Dec 7, 2026)
+const FARM_BIRTH_STORAGE_KEY = 'artazen_farm_births_v3';
 const memoryBirthStore = new Map();
+
+const SHOWCASE_FARM_SEED_SET = new Set([
+  'WILLOW-07',
+  'CLOVER-19',
+  'POPPY-08',
+  'VERDANT-64',
+  'MAPLE-31',
+  'LILY-44',
+  'CEDAR-14',
+  'ROWAN-22',
+  'MOREL-52',
+  'DAISY-88',
+  'HARVEST-95',
+]);
+
+export function isShowcaseFarmSeed(seed) {
+  return Boolean(seed && SHOWCASE_FARM_SEED_SET.has(seed));
+}
+
+export function formatRealBirthTimestamp(ms) {
+  if (!Number.isFinite(ms)) return 'Dec 7, 2026';
+  try {
+    const d = new Date(ms);
+    const datePart = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const timePart = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return `${datePart} · ${timePart}`;
+  } catch {
+    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
 
 function safeBirthStorage() {
   try {
@@ -834,19 +865,35 @@ export function formatFarmAgeLabel(ageFarmHours = 0) {
  */
 export function getOrCreateFarmBirth(parcel, almanac = null, nowMs = Date.now(), options = {}) {
   const seed = parcel?.seed || almanac?.seed || 'ATLAS-01';
-  const { forceNew = false, ignoreStorage = false } = options;
+  const { forceNew = false, ignoreStorage = false, useProvidedNow = false } = options;
   if (!forceNew && !ignoreStorage) {
     const existing = getStoredFarmBirth(seed);
-    if (existing) return existing;
+    if (existing) {
+      if (!existing.foundedRealLabel) {
+        existing.foundedRealLabel = formatRealBirthTimestamp(existing.bornAtRealMs);
+      }
+      return existing;
+    }
   }
 
+  const isShowcase = isShowcaseFarmSeed(seed);
+  // All 11 curated showcase farms share one canonical founding birthdate/time;
+  // every newly generated farm records the exact real-world moment it was created!
+  const effectiveBornMs = Number.isFinite(options.bornAtRealMs)
+    ? Math.round(options.bornAtRealMs)
+    : isShowcase && !useProvidedNow
+    ? SHOWCASE_FOUNDED_REAL_MS
+    : Math.round(nowMs);
+
   const alm = almanac || (parcel ? generateFarmAlmanac(parcel) : null);
-  // Seed the birth date/time from the farm's world-spread almanac moment at birth
-  const birthAnchor = getFarmNowMoment(alm, new Date(nowMs), null);
+  // Seed the world-spread starting date/time from the farm's founding moment
+  const birthAnchor = getFarmNowMoment(alm, new Date(effectiveBornMs), null);
   const record = {
     seed,
-    bornAtRealMs: Math.round(nowMs),
-    startYear: new Date(nowMs).getUTCFullYear() || 2026,
+    isShowcase,
+    bornAtRealMs: effectiveBornMs,
+    foundedRealLabel: formatRealBirthTimestamp(effectiveBornMs),
+    startYear: new Date(effectiveBornMs).getUTCFullYear() || 2026,
     startDayOfYear: birthAnchor.dayOfYear,
     startHour: birthAnchor.hour,
     utcOffsetHours: birthAnchor.utcOffsetHours,
@@ -916,6 +963,8 @@ export function getFarmNowMoment(almanac, now = new Date(), birth = null) {
       ageFarmDays,
       ageLabel: formatFarmAgeLabel(ageFarmHours),
       birthLabel: `Born ${formatDayOfYear(birth.startDayOfYear)}, ${startYear} · ${formatHour12(startHour)}`,
+      foundedRealLabel: birth.foundedRealLabel || formatRealBirthTimestamp(birth.bornAtRealMs),
+      isShowcase: Boolean(birth.isShowcase),
     };
   }
 

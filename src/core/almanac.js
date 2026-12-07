@@ -725,6 +725,138 @@ export function formatDurationHM(hours) {
 export const FARM_MINUTES_PER_HOUR = 6; // 6 real-world minutes = 1 farm hour
 export const FARM_TIME_SCALE = 60 / FARM_MINUTES_PER_HOUR; // 10× real-time (1 farm day = 2.4 real hours, 1 year = 36.5 real days)
 const FARM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
+const FARM_BIRTH_STORAGE_KEY = 'artazen_farm_births_v2';
+const memoryBirthStore = new Map();
+
+function safeBirthStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+  } catch {
+    // ignore restricted storage environments
+  }
+  return null;
+}
+
+/**
+ * Computes a farm's deterministic founding bankroll ($65–$220) at birth.
+ * Varies organically by seed, crew size, and homestead hero building so smaller cottages
+ * begin leaner (~$70–$125) while larger barn/watermill/greenhouse estates begin fuller (~$130–$220).
+ */
+export function computeFarmStartingFunds(parcel) {
+  const seed = parcel?.seed || 'ATLAS-01';
+  const rng = createRng(`${seed}:founding-funds:v2`);
+  const crewCount = Math.max(1, (parcel?.farmers || []).length || 1);
+  const hero = parcel?.style?.heroBuilding || 'cottage_timber';
+  const heroBonus =
+    hero === 'barn_timber'
+      ? 24
+      : hero === 'watermill_stone'
+      ? 20
+      : hero === 'greenhouse_large'
+      ? 18
+      : hero === 'greenhouse_glass'
+      ? 12
+      : 0;
+  const crewBonus = Math.min(3, crewCount - 1) * 14;
+  const raw = 65 + rng() * 98 + crewBonus + heroBonus;
+  const clamped = Math.max(65, Math.min(220, raw));
+  return Math.round(clamped / 5) * 5;
+}
+
+export function getStoredFarmBirth(seed) {
+  if (!seed) return null;
+  const ls = safeBirthStorage();
+  if (ls) {
+    try {
+      const raw = JSON.parse(ls.getItem(FARM_BIRTH_STORAGE_KEY) || '{}');
+      const rec = raw[seed];
+      if (rec && Number.isFinite(rec.bornAtRealMs) && Number.isFinite(rec.startDayOfYear)) {
+        return rec;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return memoryBirthStore.get(seed) || null;
+}
+
+export function saveFarmBirth(record) {
+  if (!record || !record.seed) return record;
+  memoryBirthStore.set(record.seed, { ...record });
+  const ls = safeBirthStorage();
+  if (ls) {
+    try {
+      const raw = JSON.parse(ls.getItem(FARM_BIRTH_STORAGE_KEY) || '{}');
+      raw[record.seed] = record;
+      ls.setItem(FARM_BIRTH_STORAGE_KEY, JSON.stringify(raw));
+    } catch {
+      // ignore quota errors
+    }
+  }
+  return record;
+}
+
+export function resetFarmBirth(seed) {
+  if (!seed) return;
+  memoryBirthStore.delete(seed);
+  const ls = safeBirthStorage();
+  if (ls) {
+    try {
+      const raw = JSON.parse(ls.getItem(FARM_BIRTH_STORAGE_KEY) || '{}');
+      delete raw[seed];
+      ls.setItem(FARM_BIRTH_STORAGE_KEY, JSON.stringify(raw));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function formatFarmAgeLabel(ageFarmHours = 0) {
+  const h = Math.max(0, Number(ageFarmHours) || 0);
+  const days = Math.floor(h / 24);
+  const remH = Math.floor(h % 24);
+  if (days <= 0) {
+    return remH <= 0 ? 'Day 1 · Newly Founded' : `Day 1 · ${remH}h old`;
+  }
+  if (days >= 365) {
+    const yrs = Math.floor(days / 365);
+    const remD = days % 365;
+    return `Year ${yrs + 1} · Day ${remD + 1}`;
+  }
+  return remH > 0 ? `Day ${days + 1} (${days}d ${remH}h)` : `Day ${days + 1}`;
+}
+
+/**
+ * Loads or creates a farm's permanent birth record.
+ * When a farm is first founded, it gets a world-spread starting date, local time of day,
+ * and varied starting bankroll ($65–$220). From `bornAtRealMs` onward, the farm lives
+ * continuously forward at `FARM_TIME_SCALE` (6 real min = 1 farm hr) even while off-screen.
+ */
+export function getOrCreateFarmBirth(parcel, almanac = null, nowMs = Date.now(), options = {}) {
+  const seed = parcel?.seed || almanac?.seed || 'ATLAS-01';
+  const { forceNew = false, ignoreStorage = false } = options;
+  if (!forceNew && !ignoreStorage) {
+    const existing = getStoredFarmBirth(seed);
+    if (existing) return existing;
+  }
+
+  const alm = almanac || (parcel ? generateFarmAlmanac(parcel) : null);
+  // Seed the birth date/time from the farm's world-spread almanac moment at birth
+  const birthAnchor = getFarmNowMoment(alm, new Date(nowMs), null);
+  const record = {
+    seed,
+    bornAtRealMs: Math.round(nowMs),
+    startYear: new Date(nowMs).getUTCFullYear() || 2026,
+    startDayOfYear: birthAnchor.dayOfYear,
+    startHour: birthAnchor.hour,
+    utcOffsetHours: birthAnchor.utcOffsetHours,
+    dayOffset: birthAnchor.dayOffset,
+    startingFunds: computeFarmStartingFunds(parcel || { seed }),
+    layoutVersion: 2,
+  };
+  if (!ignoreStorage) saveFarmBirth(record);
+  return record;
+}
 
 export function getTodayDayAndHour(now = new Date()) {
   const m = getFarmNowMoment(null, now);
@@ -740,12 +872,53 @@ export function formatUtcOffset(offsetHours = 0) {
 /**
  * Resolves the live farm-world date & local solar hour for a specific farm.
  * Farm time flows at 6 real-world minutes per farm hour (10× speed: 1 farm day = 2.4h,
- * 1 biweekly payday = ~33.6h, 1 full 365-day year = 36.5 real days), anchored to a fixed UTC epoch
- * plus each farm's deterministic time zone (`utcOffsetHours`) and calendar `dayOffset`.
+ * 1 biweekly payday = ~33.6h, 1 full 365-day year = 36.5 real days).
+ *
+ * When a persisted `birth` record is supplied, time advances continuously from the farm's
+ * founding moment (`bornAtRealMs`) even when off-screen or after closing the browser.
  */
-export function getFarmNowMoment(almanac, now = new Date()) {
-  const offset = almanac && Number.isFinite(almanac.utcOffsetHours) ? almanac.utcOffsetHours : 0;
-  const dayOffset = almanac && Number.isFinite(almanac.dayOffset) ? almanac.dayOffset : 0;
+export function getFarmNowMoment(almanac, now = new Date(), birth = null) {
+  const offset = almanac && Number.isFinite(almanac.utcOffsetHours) ? almanac.utcOffsetHours : (birth?.utcOffsetHours ?? 0);
+  const dayOffset = almanac && Number.isFinite(almanac.dayOffset) ? almanac.dayOffset : (birth?.dayOffset ?? 0);
+
+  if (birth && Number.isFinite(birth.bornAtRealMs) && Number.isFinite(birth.startDayOfYear)) {
+    const elapsedRealMs = Math.max(0, now.getTime() - birth.bornAtRealMs);
+    const elapsedFarmMs = elapsedRealMs * FARM_TIME_SCALE;
+    const startYear = Number.isFinite(birth.startYear) ? birth.startYear : 2026;
+    const startDayIdx = Math.max(0, Math.min(364, Math.round(birth.startDayOfYear) - 1));
+    const startHour = Number.isFinite(birth.startHour) ? birth.startHour : 9.0;
+    const baseFarmMs = ((startYear - 2026) * 365 + startDayIdx) * 86400000 + startHour * 3600000;
+    const farmMs = baseFarmMs + elapsedFarmMs;
+    const totalFarmDays = Math.floor(farmMs / 86400000);
+    const year = 2026 + Math.floor(totalFarmDays / 365);
+    const dayOfYear = ((((totalFarmDays % 365) + 365) % 365) + 1);
+    const msInDay = ((farmMs % 86400000) + 86400000) % 86400000;
+    const rawHour = msInDay / 3600000;
+    const hour = Math.max(0, Math.min(23 + 55 / 60, Math.floor(rawHour * 12) / 12));
+    const ageFarmHours = elapsedFarmMs / 3600000;
+    const ageFarmDays = ageFarmHours / 24;
+    return {
+      year,
+      dayOfYear,
+      dayOffset,
+      hour,
+      exactHour: rawHour,
+      utcOffsetHours: offset,
+      timezoneLabel: formatUtcOffset(offset),
+      timeScale: FARM_TIME_SCALE,
+      realMinutesPerFarmHour: FARM_MINUTES_PER_HOUR,
+      bornAtRealMs: birth.bornAtRealMs,
+      startYear,
+      startDayOfYear: birth.startDayOfYear,
+      startHour,
+      startingFunds: birth.startingFunds ?? 100,
+      ageFarmHours,
+      ageFarmDays,
+      ageLabel: formatFarmAgeLabel(ageFarmHours),
+      birthLabel: `Born ${formatDayOfYear(birth.startDayOfYear)}, ${startYear} · ${formatHour12(startHour)}`,
+    };
+  }
+
   const elapsedRealMs = now.getTime() - FARM_EPOCH_MS;
   const farmMs = elapsedRealMs * FARM_TIME_SCALE + offset * 3600000 + dayOffset * 86400000;
   const totalFarmDays = Math.floor(farmMs / 86400000);

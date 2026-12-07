@@ -2,11 +2,16 @@ import { createRng } from './prng.js';
 import {
   ODD_CROP_EVENTS,
   ODD_CROP_EVENT_IDS,
+  FARM_TIME_SCALE,
   isNewYearsRolloverHour,
   formatHour12,
-} from './almanac.js?v=29';
+  computeFarmStartingFunds,
+  getFarmNowMoment,
+  evaluateTemperatureAtHour,
+  evaluateWeatherAtHour,
+} from './almanac.js?v=31';
 
-export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour };
+export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 
 /**
  * Living Farm Economy, Roadside Farm Stand Inventory, Odd Crop Events &
@@ -778,7 +783,7 @@ function safeStorage() {
 }
 
 const ROLL_STORAGE_KEY = 'artazen_almanac_rolls_v1';
-const WALLET_STORAGE_KEY = 'artazen_farm_wallet_v3';
+const WALLET_STORAGE_KEY = 'artazen_farm_wallet_v4';
 
 export function getSavedYearRollNonce(seed, year) {
   const ls = safeStorage();
@@ -809,6 +814,8 @@ export function incrementYearRollNonce(seed, year) {
 export function loadLiveWalletBonus(seed, year) {
   const ls = safeStorage();
   const empty = {
+    initialized: false,
+    startingFunds: 0,
     liveEarned: 0,
     totalEarned: 0,
     totalPayroll: 0,
@@ -819,6 +826,8 @@ export function loadLiveWalletBonus(seed, year) {
     stockedCount: 0,
     deliveredCount: 0,
     fishCount: 0,
+    lastSimulatedRealMs: 0,
+    awayHoursSimulated: 0,
     stock: null,
     log: [],
   };
@@ -827,10 +836,13 @@ export function loadLiveWalletBonus(seed, year) {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
     const rec = raw[`${seed}:${year}`];
     if (!rec) return empty;
+    const startingFunds = Math.max(0, Number(rec.startingFunds || 0));
     const liveEarned = Math.max(0, Number(rec.liveEarned || 0));
     const totalPayroll = Math.max(0, Number(rec.totalPayroll || 0));
-    const totalEarned = Math.max(liveEarned + totalPayroll, Number(rec.totalEarned || liveEarned));
+    const totalEarned = Math.max(0, Number(rec.totalEarned || 0));
     return {
+      initialized: true,
+      startingFunds,
       liveEarned,
       totalEarned,
       totalPayroll,
@@ -841,6 +853,8 @@ export function loadLiveWalletBonus(seed, year) {
       stockedCount: Number(rec.stockedCount || 0),
       deliveredCount: Number(rec.deliveredCount || 0),
       fishCount: Number(rec.fishCount || 0),
+      lastSimulatedRealMs: Number(rec.lastSimulatedRealMs || 0),
+      awayHoursSimulated: Number(rec.awayHoursSimulated || 0),
       stock: rec.stock && typeof rec.stock === 'object' ? rec.stock : null,
       log: Array.isArray(rec.log) ? rec.log.slice(0, 12) : [],
     };
@@ -855,6 +869,7 @@ export function saveLiveWalletBonus(seed, year, data) {
   try {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
     raw[`${seed}:${year}`] = {
+      startingFunds: Math.max(0, Math.round(data.startingFunds || 0)),
       liveEarned: Math.max(0, Math.round(data.liveEarned || 0)),
       totalEarned: Math.max(0, Math.round(data.totalEarned || 0)),
       totalPayroll: Math.max(0, Math.round(data.totalPayroll || 0)),
@@ -865,6 +880,8 @@ export function saveLiveWalletBonus(seed, year, data) {
       stockedCount: Math.round(data.stockedCount || 0),
       deliveredCount: Math.round(data.deliveredCount || 0),
       fishCount: Math.round(data.fishCount || 0),
+      lastSimulatedRealMs: Math.round(data.lastSimulatedRealMs || 0),
+      awayHoursSimulated: Number((data.awayHoursSimulated || 0).toFixed(2)),
       stock: data.stock ? { ...data.stock } : {},
       log: (data.log || []).slice(0, 12),
     };
@@ -877,14 +894,61 @@ export function saveLiveWalletBonus(seed, year, data) {
 /**
  * Live Farm Stand & Wallet Runtime Controller (one per loaded farm + year).
  * Tracks real-time farmer stocking deliveries, stand inventory counts, customer sales,
- * world-space floating coin/goods popups, and recent ledger entries!
+ * world-space floating coin/goods popups, offline away-time catch-up, and recent ledger entries!
  *
- * The Roadside Farm Stand starts EMPTY (0 stock) and ONLY sells & earns money
- * from goods that farmers actually carry over and drop off!
+ * Each farm begins at birth with a varied starting bankroll ($65–$220) and EMPTY Stand shelves (0 stock).
+ * Farmers strictly deposit goods onto the Stand ($0 earned on deposit); the farm ONLY earns new money
+ * when visiting townsfolk purchase stocked goods from the Farm Stand!
  */
-export function createFarmEconomyRuntime(parcel, year) {
+export function createFarmEconomyRuntime(parcel, year, options = {}) {
   const goods = getFarmGoodsCatalog(parcel);
-  const saved = loadLiveWalletBonus(parcel.seed, year);
+  const saved = options.ignoreStorage
+    ? {
+        initialized: false,
+        startingFunds: 0,
+        liveEarned: 0,
+        totalEarned: 0,
+        totalPayroll: 0,
+        paydayCount: 0,
+        paidPeriods: [],
+        paydayState: null,
+        soldCount: 0,
+        stockedCount: 0,
+        deliveredCount: 0,
+        fishCount: 0,
+        lastSimulatedRealMs: 0,
+        awayHoursSimulated: 0,
+        stock: null,
+        log: [],
+      }
+    : loadLiveWalletBonus(parcel.seed, year);
+
+  const startingFunds = saved.initialized
+    ? saved.startingFunds
+    : Number.isFinite(options.startingFunds)
+    ? Math.max(0, Math.round(options.startingFunds))
+    : computeFarmStartingFunds(parcel);
+
+  const initialBalance = saved.initialized ? saved.liveEarned : startingFunds;
+  const initialLastSimMs = saved.initialized && saved.lastSimulatedRealMs > 0
+    ? saved.lastSimulatedRealMs
+    : Number.isFinite(options.bornAtRealMs)
+    ? Math.round(options.bornAtRealMs)
+    : Date.now();
+
+  const initialLog = saved.initialized
+    ? [...saved.log]
+    : startingFunds > 0
+    ? [
+        {
+          time: options.birthTimeLabel || 'Day 1',
+          kind: 'founding',
+          icon: '🌱',
+          text: `Farm founded · starting funds`,
+          amount: startingFunds,
+        },
+      ]
+    : [];
 
   // Start shelves strictly at 0 unless restored from real prior farmer deliveries!
   const stock = {};
@@ -892,13 +956,14 @@ export function createFarmEconomyRuntime(parcel, year) {
     stock[g.id] = saved.stock && saved.deliveredCount > 0 ? Math.max(0, Number(saved.stock[g.id] || 0)) : 0;
   }
 
-  return {
+  const runtime = {
     seed: parcel.seed,
     year,
     goods,
     stock,
-    liveEarned: saved.liveEarned,
-    totalEarned: saved.totalEarned,
+    startingFunds,
+    liveEarned: initialBalance,
+    totalEarned: saved.initialized ? saved.totalEarned : 0,
     totalPayroll: saved.totalPayroll,
     paydayCount: saved.paydayCount,
     paidPeriods: [...saved.paidPeriods],
@@ -907,7 +972,9 @@ export function createFarmEconomyRuntime(parcel, year) {
     stockedCount: saved.stockedCount,
     deliveredCount: saved.deliveredCount,
     fishCount: saved.fishCount,
-    log: [...saved.log],
+    lastSimulatedRealMs: initialLastSimMs,
+    awayHoursSimulated: saved.awayHoursSimulated || 0,
+    log: initialLog,
     popups: [], // { text, color, kind: 'stock'|'sale'|'payroll', bornAt, worldPos, offsetY }
     lastSaleSec: -10,
     lastFarmerCycleSeen: new Map(), // farmerId -> last cycle index delivered
@@ -1127,6 +1194,7 @@ export function createFarmEconomyRuntime(parcel, year) {
       farmerPositions = [],
       standPos = null,
       force = false,
+      silentPopups = false,
     } = {}) {
       const cycleNum = Math.max(1, Math.floor(dayOfYear / PAYDAY_INTERVAL_DAYS));
       const cycleKey = `${this.year}:p${cycleNum}`;
@@ -1158,39 +1226,41 @@ export function createFarmEconomyRuntime(parcel, year) {
         sticky: Boolean(force),
       };
 
-      const fallbackPos = standPos || targetParcel?.farmstand?.position || [0, 0];
-      if (status === 'paid') {
-        payroll.items.forEach((item, idx) => {
-          const pos = farmerPositions[idx] || [fallbackPos[0] + (idx - 1) * 1.1, fallbackPos[1]];
-          this.popups.push({
-            text: `🪙 Payday! $${item.wage}`,
-            color: '#235e36',
-            bg: 'rgba(233, 250, 236, 0.96)',
-            kind: 'payroll',
-            bornAt: timeSec + idx * 0.14,
-            worldPos: [pos[0], pos[1], 2.95],
+      if (!silentPopups) {
+        const fallbackPos = standPos || targetParcel?.farmstand?.position || [0, 0];
+        if (status === 'paid') {
+          payroll.items.forEach((item, idx) => {
+            const pos = farmerPositions[idx] || [fallbackPos[0] + (idx - 1) * 1.1, fallbackPos[1]];
+            this.popups.push({
+              text: `🪙 Payday! $${item.wage}`,
+              color: '#235e36',
+              bg: 'rgba(233, 250, 236, 0.96)',
+              kind: 'payroll',
+              bornAt: timeSec + idx * 0.14,
+              worldPos: [pos[0], pos[1], 2.95],
+            });
           });
-        });
-      } else if (status === 'short') {
-        const pos = farmerPositions[0] || fallbackPos;
-        this.popups.push({
-          text: `🪙 Partial Pay $${paid}/$${payroll.totalWage}`,
-          color: '#8a520a',
-          bg: 'rgba(255, 246, 224, 0.96)',
-          kind: 'payroll',
-          bornAt: timeSec,
-          worldPos: [pos[0], pos[1], 3.1],
-        });
-      } else {
-        const pos = farmerPositions[0] || fallbackPos;
-        this.popups.push({
-          text: `📝 Payday IOU ($${payroll.totalWage})`,
-          color: '#7f382e',
-          bg: 'rgba(255, 238, 236, 0.96)',
-          kind: 'payroll',
-          bornAt: timeSec,
-          worldPos: [pos[0], pos[1], 3.1],
-        });
+        } else if (status === 'short') {
+          const pos = farmerPositions[0] || fallbackPos;
+          this.popups.push({
+            text: `🪙 Partial Pay $${paid}/$${payroll.totalWage}`,
+            color: '#8a520a',
+            bg: 'rgba(255, 246, 224, 0.96)',
+            kind: 'payroll',
+            bornAt: timeSec,
+            worldPos: [pos[0], pos[1], 3.1],
+          });
+        } else {
+          const pos = farmerPositions[0] || fallbackPos;
+          this.popups.push({
+            text: `📝 Payday IOU ($${payroll.totalWage})`,
+            color: '#7f382e',
+            bg: 'rgba(255, 238, 236, 0.96)',
+            kind: 'payroll',
+            bornAt: timeSec,
+            worldPos: [pos[0], pos[1], 3.1],
+          });
+        }
       }
 
       const n = payroll.items.length;
@@ -1224,9 +1294,204 @@ export function createFarmEconomyRuntime(parcel, year) {
       return { status, paid, owed: payroll.totalWage, balanceAfter: this.liveEarned, items: payroll.items };
     },
 
+    /**
+     * Stamps the current wall-clock time while the player is actively viewing the farm
+     * so live play and offline catch-up never double-count elapsed time.
+     */
+    touchActive(nowMs = Date.now(), persist = false) {
+      if (Number.isFinite(nowMs) && nowMs > (this.lastSimulatedRealMs || 0)) {
+        this.lastSimulatedRealMs = Math.round(nowMs);
+        if (persist && !options.ignoreStorage) {
+          saveLiveWalletBonus(this.seed, this.year, this);
+        }
+      }
+    },
+
+    /**
+     * Deterministic Offline Away-Time Catch-Up Simulation.
+     * Advances a living farm across elapsed real-world time while off-screen or closed:
+     *   1. Daytime farmers (6 AM – 7 PM) harvest & deposit goods onto the Stand ($0 earned on deposit).
+     *   2. Daytime visitors (8 AM – 7 PM) buy STRICTLY from available Stand stock (never phantom goods!)
+     *      and pay coins directly into the Farm Wallet.
+     *   3. Any crossed biweekly payday (every 14 farm days) pays the crew automatically.
+     */
+    simulateElapsedAway({
+      parcel: targetParcel = parcel,
+      almanac = null,
+      nowMs = Date.now(),
+      birth = null,
+      force = false,
+    } = {}) {
+      const prevMs = this.lastSimulatedRealMs || birth?.bornAtRealMs || nowMs;
+      const elapsedRealMs = Math.max(0, nowMs - prevMs);
+      if (!force && elapsedRealMs < 45_000) {
+        if (nowMs > prevMs) this.lastSimulatedRealMs = Math.round(nowMs);
+        return null;
+      }
+
+      const rawFarmHours = (elapsedRealMs / 3600000) * FARM_TIME_SCALE;
+      const elapsedFarmHours = Math.min(30 * 24, rawFarmHours); // cap at 30 farm days per catch-up pass
+      if (elapsedFarmHours < 0.08 && !force) {
+        this.lastSimulatedRealMs = Math.round(nowMs);
+        return null;
+      }
+
+      const startMoment = getFarmNowMoment(almanac, new Date(prevMs), birth);
+      const startTotalHours =
+        ((startMoment.year - 2026) * 365 + (startMoment.dayOfYear - 1)) * 24 +
+        (startMoment.exactHour ?? startMoment.hour);
+
+      const standWorkers = (targetParcel?.farmers || []).filter((f) => f.worksStand);
+      const workerCount = Math.max(1, standWorkers.length || (targetParcel?.farmers || []).length || 1);
+      const nonFishGoods = this.goods.filter((g) => g.role !== 'fish');
+      const stockPool = nonFishGoods.length > 0 ? nonFishGoods : this.goods;
+      const rng = createRng(`${this.seed}:away:${Math.floor(prevMs / 60000)}:${Math.round(elapsedFarmHours * 10)}`);
+
+      const wholeHours = Math.floor(elapsedFarmHours);
+      const fracTail = elapsedFarmHours - wholeHours;
+      const steps = [];
+      for (let s = 0; s < wholeHours; s++) steps.push({ offsetH: s + 0.5, weight: 1.0 });
+      if (fracTail >= 0.15) steps.push({ offsetH: wholeHours + fracTail * 0.5, weight: fracTail });
+
+      let stockedWhileAway = 0;
+      let soldWhileAway = 0;
+      let revenueWhileAway = 0;
+      let payrollWhileAway = 0;
+      let paydaysProcessed = 0;
+      const seenPaydays = new Set();
+
+      for (const step of steps) {
+        const curTotalH = startTotalHours + step.offsetH;
+        const totalDays = Math.floor(curTotalH / 24);
+        const simDayOfYear = ((((totalDays % 365) + 365) % 365) + 1);
+        const simHour = ((curTotalH % 24) + 24) % 24;
+        const dayInfo = almanac?.days?.[Math.max(0, Math.min(364, simDayOfYear - 1))] || null;
+        const season = dayInfo?.season || 'summer';
+        const weather = dayInfo ? evaluateWeatherAtHour(dayInfo, simHour) : 'clear';
+        const tempInfo = dayInfo ? evaluateTemperatureAtHour(dayInfo, simHour) : { tempC: 18 };
+        const activeEv = dayInfo?.cropEvent || dayInfo?.event || null;
+        const mods = evaluateEconomicModifiers(targetParcel, {
+          season,
+          weather,
+          tempC: tempInfo.tempC,
+          activeEvent: activeEv,
+        });
+
+        // 1. Daytime farmer stocking (6:00 AM – 7:59 PM) — strictly deposit only ($0 earned!)
+        if (simHour >= 6 && simHour < 20) {
+          const expectedDeposits = workerCount * 0.58 * mods.yieldMult * step.weight;
+          const baseUnits = Math.floor(expectedDeposits);
+          const extraUnit = rng() < expectedDeposits - baseUnits ? 1 : 0;
+          const depositUnits = baseUnits + extraUnit;
+          for (let d = 0; d < depositUnits; d++) {
+            const g = stockPool[Math.floor(rng() * stockPool.length)] || this.goods[0];
+            if ((this.stock[g.id] || 0) >= 28) continue;
+            const qty = rng() < 0.35 ? 2 : 1;
+            this.stock[g.id] = Math.min(30, (this.stock[g.id] || 0) + qty);
+            this.stockedCount += qty;
+            this.deliveredCount += qty;
+            stockedWhileAway += qty;
+          }
+        }
+
+        // 2. Daytime visiting townsfolk purchases (8:00 AM – 7:59 PM) — strictly from available Stand stock!
+        if (simHour >= 8 && simHour < 20 && this.deliveredCount > 0) {
+          const expectedVisitors = 0.85 * mods.demandMult * step.weight;
+          const baseVisitors = Math.floor(expectedVisitors);
+          const extraVisitor = rng() < expectedVisitors - baseVisitors ? 1 : 0;
+          const visitors = baseVisitors + extraVisitor;
+          for (let v = 0; v < visitors; v++) {
+            const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
+            if (stocked.length === 0) break;
+            stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
+            const picked = stocked[0];
+            const avail = this.stock[picked.id] || 0;
+            if (avail <= 0) break;
+            const qty = Math.min(avail, avail >= 3 && rng() < 0.5 ? 2 : 1);
+            this.stock[picked.id] = Math.max(0, avail - qty);
+
+            const honeyBonus = picked.role === 'honey' ? (mods.honeyMult ?? 1) : 1;
+            const unitPrice = Math.max(2, Math.round(picked.basePrice * mods.priceMult * honeyBonus));
+            const revenue = unitPrice * qty + 2; // matches live recordVillagerPurchase tip
+
+            this.liveEarned += revenue;
+            this.totalEarned += revenue;
+            this.soldCount += qty;
+            this.villagerSalesCount += 1;
+            soldWhileAway += qty;
+            revenueWhileAway += revenue;
+          }
+        }
+
+        // 3. Crossed biweekly payday (processed once per payday day around noon)
+        if (isPaydayDay(simDayOfYear) && simHour >= 11 && !seenPaydays.has(simDayOfYear)) {
+          seenPaydays.add(simDayOfYear);
+          const payRes = this.processBiweeklyPayday({
+            parcel: targetParcel,
+            dayOfYear: simDayOfYear,
+            hour: 12,
+            timeSec: 0,
+            silentPopups: true,
+          });
+          if (payRes) {
+            paydaysProcessed += 1;
+            payrollWhileAway += payRes.paid || 0;
+          }
+        }
+      }
+
+      this.lastSimulatedRealMs = Math.round(nowMs);
+      this.awayHoursSimulated = Number(((this.awayHoursSimulated || 0) + elapsedFarmHours).toFixed(2));
+
+      const awayDays = Math.floor(elapsedFarmHours / 24);
+      const awayRemH = Math.round(elapsedFarmHours % 24);
+      const durLabel =
+        awayDays > 0
+          ? awayRemH > 0
+            ? `${awayDays}d ${awayRemH}h`
+            : `${awayDays}d`
+          : elapsedFarmHours >= 1
+          ? `${Math.round(elapsedFarmHours)}h`
+          : `${Math.max(1, Math.round(elapsedFarmHours * 60))}m`;
+
+      const endMoment = getFarmNowMoment(almanac, new Date(nowMs), birth);
+      if (stockedWhileAway > 0 || soldWhileAway > 0) {
+        const parts = [];
+        if (stockedWhileAway > 0) parts.push(`stocked ${stockedWhileAway}`);
+        if (soldWhileAway > 0) parts.push(`visitors bought ${soldWhileAway}`);
+        this.addLog({
+          time: formatHour12(endMoment.hour),
+          kind: revenueWhileAway > 0 ? 'sale' : 'stock',
+          icon: '🕰️',
+          text: `While away (${durLabel}): ${parts.join(' · ')}`,
+          amount: revenueWhileAway,
+        });
+      } else {
+        this.version++;
+        if (!options.ignoreStorage) saveLiveWalletBonus(this.seed, this.year, this);
+      }
+
+      return {
+        elapsedRealMs,
+        elapsedFarmHours,
+        durLabel,
+        stockedWhileAway,
+        soldWhileAway,
+        revenueWhileAway,
+        payrollWhileAway,
+        paydaysProcessed,
+        netDelta: revenueWhileAway - payrollWhileAway,
+      };
+    },
+
     prunePopups(timeSec) {
       if (!this.popups.length) return;
       this.popups = this.popups.filter((p) => timeSec - p.bornAt >= -1.0 && timeSec - p.bornAt < 4.3);
     },
   };
+
+  if (!saved.initialized && !options.ignoreStorage) {
+    saveLiveWalletBonus(parcel.seed, year, runtime);
+  }
+  return runtime;
 }

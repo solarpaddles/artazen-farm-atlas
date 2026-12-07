@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findRiversideBench } from './farmers.js?v=73';
+import { findFishingSpot, findRiversideBench } from './farmers.js?v=74';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -171,6 +171,46 @@ export const VILLAGER_CAST = [
 const villagerRouteCache = new WeakMap();
 const picnicSpotCache = new WeakMap();
 const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute, petPos, standPt }>
+const treeObsCache = new WeakMap();
+
+const TREE_ASSET_RADII = {
+  tree_oak: 1.05,
+  tree_pine: 1.02,
+  tree_willow: 1.12,
+  tree_apple: 0.88,
+};
+
+function getParcelTrees(parcel) {
+  let cached = treeObsCache.get(parcel);
+  if (cached) return cached;
+  cached = [];
+  for (const obj of parcel?.objects || []) {
+    const baseR = TREE_ASSET_RADII[obj.assetId];
+    if (!baseR || !obj.position) continue;
+    cached.push({
+      x: obj.position[0],
+      y: obj.position[1],
+      r: baseR * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)),
+    });
+  }
+  treeObsCache.set(parcel, cached);
+  return cached;
+}
+
+function pointHitsAnyTree(parcel, pt, extraPad = 0.05) {
+  for (const tr of getParcelTrees(parcel)) {
+    if (Math.hypot(pt[0] - tr.x, pt[1] - tr.y) < tr.r + extraPad) return tr;
+  }
+  return null;
+}
+
+function segmentHitsAnyTree(parcel, a, b, extraPad = 0.08) {
+  const trees = getParcelTrees(parcel);
+  for (const tr of trees) {
+    if (distToSegment2D(tr.x, tr.y, a[0], a[1], b[0], b[1]) < tr.r + extraPad) return tr;
+  }
+  return null;
+}
 
 /**
  * Finds an open-grass meadow clearing suitable for a visitor picnic:
@@ -358,26 +398,32 @@ function pushDrySegment(pts, toPt, parcel) {
     pushSafePoint(pts, toPt, parcel);
     return;
   }
-  if (!segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55)) {
+  const hitWater = segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55);
+  const hitTree = !hitWater ? segmentHitsAnyTree(parcel, fromPt, toPt, 0.14) : null;
+  if (!hitWater && !hitTree) {
     pushSafePoint(pts, toPt, parcel);
     return;
   }
-  // Curve smoothly around a convex creek meander by testing perpendicular dry detour offsets!
+  // Curve smoothly around a convex creek meander or solid tree trunk using dry, tree-clear detours!
   const dx = toPt[0] - fromPt[0];
   const dy = toPt[1] - fromPt[1];
   const len = Math.hypot(dx, dy) || 1;
   const nx = -dy / len;
   const ny = dx / len;
-  const mx = (fromPt[0] + toPt[0]) * 0.5;
-  const my = (fromPt[1] + toPt[1]) * 0.5;
-  for (const mag of [3.0, 5.5, 8.5, 12.0]) {
+  const mx = hitTree ? hitTree.x : (fromPt[0] + toPt[0]) * 0.5;
+  const my = hitTree ? hitTree.y : (fromPt[1] + toPt[1]) * 0.5;
+  const mags = hitTree ? [hitTree.r + 0.9, hitTree.r + 1.8, 3.2, 5.2] : [3.0, 5.5, 8.5, 12.0];
+  for (const mag of mags) {
     for (const sgn of [1, -1]) {
       const mid = [mx + nx * mag * sgn, my + ny * mag * sgn, 0, 0];
       if (
         !isPointInWater(parcel.creek, mid, 0.75) &&
         !isPointInPond(parcel, mid[0], mid[1], 0.85) &&
+        !pointHitsAnyTree(parcel, mid, 0.15) &&
         !segmentHitsCreek(parcel.creek, fromPt, mid, 0.5) &&
-        !segmentHitsCreek(parcel.creek, mid, toPt, 0.5)
+        !segmentHitsCreek(parcel.creek, mid, toPt, 0.5) &&
+        !segmentHitsAnyTree(parcel, fromPt, mid, 0.08) &&
+        !segmentHitsAnyTree(parcel, mid, toPt, 0.08)
       ) {
         pushSafePoint(pts, mid, parcel);
         pushSafePoint(pts, toPt, parcel);
@@ -900,6 +946,28 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
           const candA = [pic.picnicPos[0] + Math.cos(ang) * (minClear + 0.12), pic.picnicPos[1] + Math.sin(ang) * (minClear + 0.12)];
           const candB = [pic.picnicPos[0] - Math.cos(ang) * (minClear + 0.12), pic.picnicPos[1] - Math.sin(ang) * (minClear + 0.12)];
           const dryA = !isPointInWater(parcel.creek, candA, 0.7) && !isPointInPond(parcel, candA[0], candA[1], 0.7);
+          const pick = dryA ? candA : candB;
+          v.pos = [pick[0], pick[1], v.pos[2]];
+        }
+      }
+    }
+  }
+
+  // Ensure NO visitor can ever clip through a solid tree trunk!
+  const trees = getParcelTrees(parcel);
+  if (trees.length > 0) {
+    for (const v of out) {
+      if (v.isBridge) continue;
+      for (const tr of trees) {
+        const minClear = tr.r + 0.08;
+        const dx = v.pos[0] - tr.x;
+        const dy = v.pos[1] - tr.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < minClear) {
+          const ang = dist > 0.01 ? Math.atan2(dy, dx) : 0.7;
+          const candA = [tr.x + Math.cos(ang) * (minClear + 0.06), tr.y + Math.sin(ang) * (minClear + 0.06)];
+          const candB = [tr.x - Math.cos(ang) * (minClear + 0.06), tr.y - Math.sin(ang) * (minClear + 0.06)];
+          const dryA = !isPointInWater(parcel.creek, candA, 0.55) && !isPointInPond(parcel, candA[0], candA[1], 0.55);
           const pick = dryA ? candA : candB;
           v.pos = [pick[0], pick[1], v.pos[2]];
         }

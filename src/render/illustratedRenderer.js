@@ -75,7 +75,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=73';
+} from './farmers.js?v=74';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -94,7 +94,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
 } from './lowPolyWorld.js?v=36';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=5';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=6';
 
 /**
  * Clean Illustrated View orchestrator.

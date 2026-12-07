@@ -62,11 +62,13 @@ import {
 } from '../src/render/projection3d.js';
 import { createIllustratedViewport } from '../src/core/camera.js';
 import {
+  computeFarmStartingFunds,
   evaluateLightingAtHour,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   generateFarmAlmanac,
   getFarmNowMoment,
+  getOrCreateFarmBirth,
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
 } from '../src/core/almanac.js';
@@ -679,8 +681,11 @@ function runChecks() {
   });
   assert.ok(boomMods.combinedMult > mishapMods.combinedMult * 1.6, 'Golden Honey Boom on clear day must significantly out-earn Crow Raid in rain');
   const startEarned = runtime.liveEarned;
-  // Stand starts strictly EMPTY and MUST NOT earn money before a farmer brings goods to it!
-  assert.equal(startEarned, 0, 'Wallet balance must start at $0 before any farmer deliveries');
+  // Farm starts with varied founding funds ($65–$220), shelves strictly EMPTY, and deposits earn $0!
+  assert.ok(
+    startEarned >= 65 && startEarned <= 220 && startEarned === runtime.startingFunds,
+    `Fresh farm must start with varied founding funds in [$65..$220] (got $${startEarned})`
+  );
   const delivery = runtime.recordDelivery({
     farmerName: 'Bea',
     good: runtime.goods[1],
@@ -691,7 +696,7 @@ function runChecks() {
     modifiers: boomMods,
   });
   assert.ok(
-    delivery && delivery.revenue === 0 && runtime.liveEarned === 0 && runtime.stock[runtime.goods[1].id] >= 2,
+    delivery && delivery.revenue === 0 && runtime.liveEarned === startEarned && runtime.stock[runtime.goods[1].id] >= 2,
     'Farmers must strictly deposit goods onto the Farm Stand ($0 earned until visitors buy!)'
   );
   const standPurchase = runtime.recordVillagerPurchase({
@@ -703,7 +708,7 @@ function runChecks() {
     modifiers: boomMods,
   });
   assert.ok(
-    standPurchase && standPurchase.revenue > 0 && runtime.liveEarned === standPurchase.revenue,
+    standPurchase && standPurchase.revenue > 0 && runtime.liveEarned === startEarned + standPurchase.revenue,
     'Farm Wallet must earn real coins when a visiting villager buys stocked goods from the Stand'
   );
   assert.ok(runtime.log.length >= 2, 'Farm Stand stocking and visitor sales must log to the Wallet ledger');
@@ -807,6 +812,7 @@ function runChecks() {
 
   // Catching a fish at the pond must NOT earn cash yet — ONLY dropping off at the Farm Stand & selling earns money!
   const fishRuntime = createFarmEconomyRuntime(pondParcel, 2026);
+  const fishStartBal = fishRuntime.liveEarned;
   const caught = fishRuntime.recordFishCatch({
     farmerId: testFarmer.id,
     farmerName: testFarmer.shortName,
@@ -817,7 +823,7 @@ function runChecks() {
     fishPos: findFishingSpot(pondParcel).bobberPt,
     catchKey: 'verify-fish-1',
   });
-  assert.equal(fishRuntime.liveEarned, 0, 'Catching a fish at the pond must NOT earn money before reaching the Farm Stand');
+  assert.equal(fishRuntime.liveEarned, fishStartBal, 'Catching a fish at the pond must NOT earn money before reaching the Farm Stand');
   const fishDrop = fishRuntime.recordFishDelivery({
     farmerId: testFarmer.id,
     farmerName: testFarmer.shortName,
@@ -830,7 +836,7 @@ function runChecks() {
     catchKey: 'verify-fish-1',
   });
   assert.ok(
-    fishDrop && fishDrop.revenue === 0 && fishRuntime.liveEarned === 0 && fishRuntime.fishCount === 1,
+    fishDrop && fishDrop.revenue === 0 && fishRuntime.liveEarned === fishStartBal && fishRuntime.fishCount === 1,
     'Bringing caught fish to the Farm Stand must deposit it onto the shelf ($0 until a visitor buys it!)'
   );
   const fishSale = fishRuntime.recordVillagerPurchase({
@@ -842,7 +848,7 @@ function runChecks() {
     modifiers: boomMods,
   });
   assert.ok(
-    fishSale && fishSale.revenue > 0 && fishRuntime.liveEarned === fishSale.revenue,
+    fishSale && fishSale.revenue > 0 && fishRuntime.liveEarned === fishStartBal + fishSale.revenue,
     'Visitor buying stocked fish from the Farm Stand must earn real coins into the Farm Wallet'
   );
 
@@ -910,7 +916,7 @@ function runChecks() {
   assert.equal(payroll.items.length, pondParcel.farmers.length, 'Payroll must include every farmer on the parcel');
   assert.ok(payroll.totalWage > 0, 'Total biweekly crew wage must be positive');
 
-  const payRuntime = createFarmEconomyRuntime(pondParcel, 2028);
+  const payRuntime = createFarmEconomyRuntime(pondParcel, 2028, { startingFunds: 0, ignoreStorage: true });
   // IOU payday when wallet is $0 must never go negative!
   const iouRes = payRuntime.processBiweeklyPayday({ parcel: pondParcel, dayOfYear: 14, hour: 12, timeSec: 5 });
   assert.equal(iouRes.status, 'unpaid', 'Payday with $0 wallet must record IOU status');
@@ -1055,7 +1061,7 @@ function runChecks() {
     let sawBarn = false;
     let sawFeed = false;
     let sawCarry = false;
-    for (let t = 0; t <= 160; t += 0.1) {
+    for (let t = 0; t <= 240; t += 0.1) {
       const states = evaluateParcelFarmers(parcel, t, {
         skatingActive: false,
         fishingActive: false,
@@ -1137,7 +1143,7 @@ function runChecks() {
       if (bfIdx >= 0) {
         let sawInsideBarn = false;
         let prevF = null;
-        for (let t = 0; t <= 120; t += 0.1) {
+        for (let t = 0; t <= 240; t += 0.1) {
           const states = evaluateParcelFarmers(parcel, t, {
             skatingActive: false,
             fishingActive: false,
@@ -1727,7 +1733,8 @@ function runChecks() {
   // 26a. Deposit-only economy: never earn money until farmer deposits at the Stand, and never sell phantom goods when shelves empty!
   const depParcel = generateParcel('CLOVER-19');
   const depEcon = createFarmEconomyRuntime(depParcel, 2026);
-  assert.equal(depEcon.liveEarned, 0, 'Fresh farm must start with $0 before any Farm Stand deposit');
+  const depStart = depEcon.liveEarned;
+  assert.ok(depStart >= 65 && depStart <= 220, `Fresh farm must start with founding funds in [$65..$220] (got $${depStart})`);
   assert.equal(depEcon.recordSale({ timeSec: 5, standPos: depParcel.farmstand.position }), null, 'Cannot sell before farmer deposit');
   assert.equal(
     depEcon.recordVillagerPurchase({ visitKey: 'pre-deposit', villagerName: 'Maya', timeSec: 5, standPos: depParcel.farmstand.position }),
@@ -2324,6 +2331,122 @@ function runChecks() {
 
   console.log(
     `✓ Check 32: Rare Pet Pooping (0 in 140s), Deposit-Only Stand & Visitor Activities (${[...seenActs].join('/')}, ${picnicFarms}/11 off-path picnics min ${minPicnicPathDist.toFixed(2)}m from paths, 0 farmer & 0 visitor picnic walk-throughs, max visitor step ${maxVisitorStep.toFixed(3)}m/0.1s)`
+  );
+
+  // 33. Full-Parcel Woven Layouts, Solid Unwalkable Trees, Farm Birth & Always-Alive Offline Catch-Up
+  // 1) Verify wide full-parcel layout spread & woven interior path-side trees across all 11 showcase farms
+  let interiorTreeCount = 0;
+  let wideSpreadCount = 0;
+  for (const fp of fixtures) {
+    const trees = (fp.objects || []).filter((o) => (o.assetId || '').startsWith('tree_'));
+    const interiorTrees = trees.filter(
+      (o) => (o.id || '').startsWith('path_grove_tree') || (o.id || '').startsWith('meadow_grove_tree')
+    );
+    interiorTreeCount += interiorTrees.length;
+    assert.ok(interiorTrees.length >= 2, `${fp.seed} must weave interior trees into the grounds (got ${interiorTrees.length})`);
+    const xs = (fp.objects || []).map((o) => o.position[0]);
+    const ys = (fp.objects || []).map((o) => o.position[1]);
+    const spanX = Math.max(...xs) - Math.min(...xs);
+    const spanY = Math.max(...ys) - Math.min(...ys);
+    if (spanX >= 36 && spanY >= 24) wideSpreadCount++;
+  }
+  assert.equal(wideSpreadCount, fixtures.length, `All 11 regenerated showcase farms must utilize wide parcel space (got ${wideSpreadCount}/11)`);
+
+  // 2) Verify ZERO farmer & ZERO visitor walk-throughs of solid tree trunks!
+  let farmerTreeHits = 0;
+  let visitorTreeHits = 0;
+  const treeCheckSeeds = ['WILLOW-07', 'CLOVER-19', 'ROWAN-22', 'MEADOW-31'];
+  for (const seed of treeCheckSeeds) {
+    const tp = fixtures.find((p) => p.seed === seed) || generateParcel(seed);
+    const trees = (tp.objects || []).filter((o) => (o.assetId || '').startsWith('tree_'));
+    for (let t = 0; t <= 80; t += 0.2) {
+      const fSts = evaluateParcelFarmers(tp, t, { weather: 'clear' });
+      for (const f of fSts) {
+        if (!f.visible || (f.opacity ?? 1) < 0.35 || f.isBridge || f.state === 'indoors' || f.state === 'inside_barn' || f.state === 'sleeping') continue;
+        for (const tr of trees) {
+          const trunkR = tr.assetId === 'tree_apple' ? 0.52 : 0.62;
+          const d = Math.hypot(f.pos[0] - tr.position[0], f.pos[1] - tr.position[1]);
+          if (d < trunkR) farmerTreeHits++;
+        }
+      }
+      const vSts = evaluateParcelVillagers(tp, t, { weather: 'clear', hasStock: true });
+      for (const v of vSts) {
+        if (!v.visible || (v.opacity ?? 1) < 0.35) continue;
+        for (const tr of trees) {
+          const trunkR = tr.assetId === 'tree_apple' ? 0.52 : 0.62;
+          const d = Math.hypot(v.pos[0] - tr.position[0], v.pos[1] - tr.position[1]);
+          if (d < trunkR) visitorTreeHits++;
+        }
+      }
+    }
+  }
+  assert.equal(farmerTreeHits, 0, `Farmers must NEVER walk through solid tree trunks (got ${farmerTreeHits} hits)`);
+  assert.equal(visitorTreeHits, 0, `Visitors must NEVER walk through solid tree trunks (got ${visitorTreeHits} hits)`);
+
+  // 3) Verify Farm Birth, Always-Alive Clock (6m = +1h, 2.4h = +1d), Varied Starting Money ($65–$220) & Offline Catch-Up
+  const birthMs = Date.UTC(2026, 5, 1, 14, 0, 0);
+  const startFundsSet = new Set();
+  const birthSeasons = new Set();
+  for (const fp of fixtures) {
+    const alm = generateFarmAlmanac(fp);
+    const b = getOrCreateFarmBirth(fp, alm, birthMs, { ignoreStorage: true });
+    assert.ok(
+      b.startingFunds >= 65 && b.startingFunds <= 220,
+      `${fp.seed} startingFunds must be in [$65..$220] (got $${b.startingFunds})`
+    );
+    assert.equal(b.startingFunds, computeFarmStartingFunds(fp), `${fp.seed} startingFunds must be deterministic`);
+    startFundsSet.add(b.startingFunds);
+    const m0 = getFarmNowMoment(alm, new Date(birthMs), b);
+    const m6m = getFarmNowMoment(alm, new Date(birthMs + 6 * 60000), b);
+    const m24h = getFarmNowMoment(alm, new Date(birthMs + 144 * 60000), b);
+    assert.ok(Math.abs(m6m.ageFarmHours - 1.0) < 0.01, `6 real min must advance +1.0 farm hr (got ${m6m.ageFarmHours})`);
+    assert.ok(Math.abs(m24h.ageFarmDays - 1.0) < 0.01, `2.4 real hrs must advance +1.0 farm day (got ${m24h.ageFarmDays})`);
+    const d0 = alm.days[Math.max(0, Math.min(364, m0.dayOfYear - 1))];
+    if (d0?.season) birthSeasons.add(d0.season);
+  }
+  assert.ok(startFundsSet.size >= 5, `Showcase farms must have varied starting funds (got ${startFundsSet.size} distinct amounts)`);
+  assert.equal(birthSeasons.size, 4, `Showcase farms must be born spread across all 4 seasons (got ${[...birthSeasons].join(',')})`);
+
+  // 4) Verify Offline Away-Time Catch-Up: farmers stock shelves ($0), visitors buy ONLY stocked goods (+$), crossed payday pays crew!
+  const awayParcel = fixtures[0];
+  const awayAlm = generateFarmAlmanac(awayParcel, { year: 2026 });
+  const awayBirth = getOrCreateFarmBirth(awayParcel, awayAlm, birthMs, { ignoreStorage: true });
+  const awayEcon = createFarmEconomyRuntime(awayParcel, 2026, {
+    startingFunds: awayBirth.startingFunds,
+    bornAtRealMs: birthMs,
+    ignoreStorage: true,
+  });
+  // Advance 72 real minutes = 12 farm hours away
+  const catch12h = awayEcon.simulateElapsedAway({
+    parcel: awayParcel,
+    almanac: awayAlm,
+    nowMs: birthMs + 72 * 60000,
+    birth: awayBirth,
+  });
+  assert.ok(catch12h && catch12h.stockedWhileAway > 0, 'Away farmers must harvest & stock Farm Stand shelves while off-screen');
+  assert.ok(
+    catch12h.soldWhileAway > 0 && catch12h.soldWhileAway <= catch12h.stockedWhileAway,
+    `Away visitors must buy strictly from stocked goods (sold ${catch12h.soldWhileAway} vs stocked ${catch12h.stockedWhileAway})`
+  );
+  assert.ok(
+    catch12h.revenueWhileAway > 0 && awayEcon.liveEarned === awayBirth.startingFunds + catch12h.revenueWhileAway - catch12h.payrollWhileAway,
+    'Away visitor sales must add real coins directly onto the farm founding funds'
+  );
+
+  // Advance another 36 real hours = 15 farm days away -> guaranteed to cross at least 1 biweekly payday!
+  const catch15d = awayEcon.simulateElapsedAway({
+    parcel: awayParcel,
+    almanac: awayAlm,
+    nowMs: birthMs + 72 * 60000 + 36 * 3600000,
+    birth: awayBirth,
+  });
+  assert.ok(
+    catch15d && catch15d.paydaysProcessed >= 1 && awayEcon.totalPayroll > 0,
+    `15 farm days away must automatically cross & process at least 1 biweekly payday (got ${catch15d?.paydaysProcessed})`
+  );
+
+  console.log(
+    `✓ Check 33: Full-Parcel Woven Layouts (${wideSpreadCount}/11 wide, ${interiorTreeCount} interior trees, 0 farmer & 0 visitor tree walk-throughs), Farm Birth & Always-Alive Catch-Up (${startFundsSet.size} starting bankrolls [$${Math.min(...startFundsSet)}–$${Math.max(...startFundsSet)}], 12h away: +${catch12h.stockedWhileAway} stocked / ${catch12h.soldWhileAway} bought +$${catch12h.revenueWhileAway}, 15d away: ${catch15d.paydaysProcessed} payday paid $${catch15d.payrollWhileAway})`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

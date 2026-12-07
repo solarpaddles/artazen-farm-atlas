@@ -657,7 +657,8 @@ function keepInGroveMotif(pt, bounds, motif, rng) {
 }
 
 function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
-  const rootRng = createRng(attempt === 0 ? seed : `${seed}#retry${attempt}`);
+  // Layout v2: full-parcel woven homestead glades, organic curved paths & interior woodland groves!
+  const rootRng = createRng(attempt === 0 ? `${seed}::v2` : `${seed}::v2#retry${attempt}`);
   const terrainRng = rootRng.fork('terrain');
   const zoneRng = rootRng.fork('zones');
   const pathRng = rootRng.fork('paths');
@@ -682,181 +683,179 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const farmHeading = attempt > 2 ? 0 : style.farmAngle || 0;
 
   if (archetype === 'center-creek') {
-    const bridgeY = zoneRng.range(4.8, 8.2);
+    const bridgeY = zoneRng.range(3.5, 7.6);
     const rowB = creekAtY(creek, bridgeY);
     bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.35];
     bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.35];
 
     const ow = zoneRng.range(15.6, 17.4);
     const od = zoneRng.range(11.6, 13.0);
-    const ocY = zoneRng.range(-4.8, -1.8);
+    // Spread primary farm deeper into the upper-west quadrant to utilize the full parcel!
+    const ocY = zoneRng.range(-10.2, -5.6);
     let minLeft = Infinity;
     for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
       minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
     }
-    const maxCenterX = minLeft - ow * 0.5 - 3.2;
-    const minCenterX = bounds.minX + ow * 0.5 + 3.6;
-    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.45, 0.78));
+    const maxCenterX = minLeft - ow * 0.5 - 3.6;
+    const minCenterX = bounds.minX + ow * 0.5 + 2.8;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.22, 0.62));
     farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
     gateSide = 'south';
 
-    const cotY = zoneRng.range(-7.8, -4.4);
+    const cotY = zoneRng.range(-12.2, -7.8);
     let maxRightCot = -Infinity;
     for (let y = cotY - 4; y <= cotY + 4; y += 1) {
       maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
     }
-    const cotX = Math.min(bounds.maxX - 7.5, maxRightCot + zoneRng.range(9.2, 11.8));
+    const cotX = Math.min(bounds.maxX - 6.2, maxRightCot + zoneRng.range(11.0, 15.2));
     cottagePos = [cotX, cotY];
     cottageTarget = [bridgeEnd[0] + 2.5, bridgeEnd[1] - 0.5];
 
-    const apiY = zoneRng.range(8.2, 11.4);
+    const apiY = zoneRng.range(10.0, 13.8);
     let maxRightApi = -Infinity;
     for (let y = apiY - 4; y <= apiY + 4; y += 1) {
       maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
     }
-    const apiX = Math.min(bounds.maxX - 7.5, maxRightApi + zoneRng.range(9.0, 12.2));
+    const apiX = Math.min(bounds.maxX - 5.8, maxRightApi + zoneRng.range(11.2, 15.8));
     apiaryCenter = [apiX, apiY];
     apiaryAccess = [apiX - 4.4, apiY - 1.2];
   } else if (archetype === 'edge-creek') {
-    const bridgeY = zoneRng.range(-2.2, 2.2);
+    const bridgeY = zoneRng.range(-2.6, 2.4);
     const rowB = creekAtY(creek, bridgeY);
     bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.25];
     bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.25];
 
     const ow = zoneRng.range(15.2, 16.8);
     const od = zoneRng.range(11.6, 12.8);
-    const ocX = zoneRng.range(-19.2, -16.8);
-    const ocY = zoneRng.range(-8.2, -5.6);
+    const ocX = zoneRng.range(-21.2, -18.0);
+    const ocY = zoneRng.range(-11.4, -7.6);
     farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
     gateSide = 'east';
 
-    const cotX = zoneRng.range(-4.5, 0.5);
-    const cotY = zoneRng.range(6.8, 9.6);
+    const cotX = zoneRng.range(-5.5, 1.5);
+    const cotY = zoneRng.range(9.2, 13.0);
     cottagePos = [cotX, cotY];
     cottageTarget = [cotX - 3.5, cotY - 7.5];
 
-    const apiY = bridgeY + zoneRng.range(-1.4, 2.2);
+    const apiY = bridgeY + zoneRng.range(-2.2, 3.2);
     let maxRightApi = -Infinity;
     for (let y = apiY - 4; y <= apiY + 4; y += 1) {
       maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
     }
-    const apiX = Math.min(bounds.maxX - 5.6, Math.max(maxRightApi + 5.8, bridgeEnd[0] + 4.8));
+    const apiX = Math.min(bounds.maxX - 5.2, Math.max(maxRightApi + 5.8, bridgeEnd[0] + 4.8));
     apiaryCenter = [apiX, apiY];
     apiaryAccess = [bridgeEnd[0] + 1.4, bridgeEnd[1]];
   } else if (archetype === 'upstream-crossing') {
-    const bridgeY = zoneRng.range(-12.5, -9.5);
+    const bridgeY = zoneRng.range(-13.2, -9.8);
     const rowB = creekAtY(creek, bridgeY);
     bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.3];
     bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.3];
 
     const ow = zoneRng.range(15.2, 16.8);
     const od = zoneRng.range(11.4, 12.6);
-    const ocY = zoneRng.range(5.4, 8.0);
+    const ocY = zoneRng.range(7.8, 11.4);
     let minLeft = Infinity;
     for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
       minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
     }
-    const maxCenterX = minLeft - ow * 0.5 - 3.2;
-    const minCenterX = bounds.minX + ow * 0.5 + 3.4;
-    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.35, 0.70));
+    const maxCenterX = minLeft - ow * 0.5 - 3.4;
+    const minCenterX = bounds.minX + ow * 0.5 + 2.8;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.22, 0.58));
     farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
     gateSide = 'north';
 
-    const cotY = zoneRng.range(-8.5, -5.2);
+    const cotY = zoneRng.range(-12.0, -7.2);
     let maxRightCot = -Infinity;
     for (let y = cotY - 4; y <= cotY + 4; y += 1) {
       maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
     }
-    const cotX = Math.min(bounds.maxX - 7.5, maxRightCot + zoneRng.range(9.2, 12.0));
+    const cotX = Math.min(bounds.maxX - 6.2, maxRightCot + zoneRng.range(11.2, 15.2));
     cottagePos = [cotX, cotY];
     cottageTarget = [bridgeEnd[0] + 2.0, bridgeEnd[1] + 2.2];
 
-    const apiY = zoneRng.range(6.4, 10.2);
+    const apiY = zoneRng.range(8.8, 13.2);
     let maxRightApi = -Infinity;
     for (let y = apiY - 4; y <= apiY + 4; y += 1) {
       maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
     }
-    const apiX = Math.min(bounds.maxX - 6.6, maxRightApi + zoneRng.range(8.5, 11.4));
+    const apiX = Math.min(bounds.maxX - 5.8, maxRightApi + zoneRng.range(10.8, 14.8));
     apiaryCenter = [apiX, apiY];
     apiaryAccess = [apiX - 4.2, apiY - 1.5];
   } else if (archetype === 'oxbow-bend') {
-    // Sweeping east-curving oxbow bend: farm nestled comfortably in west peninsula,
-    // bridge crosses south of the bend, cottage perched on upper-east bluff, apiary in lower-east cove.
-    const bridgeY = zoneRng.range(9.0, 12.2);
+    const bridgeY = zoneRng.range(9.2, 12.6);
     const rowB = creekAtY(creek, bridgeY);
     bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.25];
     bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.25];
 
     const ow = zoneRng.range(15.2, 16.8);
     const od = zoneRng.range(11.4, 12.6);
-    const ocY = zoneRng.range(-4.5, -1.2);
+    const ocY = zoneRng.range(-9.5, -4.6);
     let minLeft = Infinity;
     for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
       minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
     }
-    const maxCenterX = minLeft - ow * 0.5 - 3.0;
-    const minCenterX = bounds.minX + ow * 0.5 + 3.6;
-    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.50, 0.82));
+    const maxCenterX = minLeft - ow * 0.5 - 3.2;
+    const minCenterX = bounds.minX + ow * 0.5 + 2.8;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.28, 0.68));
     farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
     gateSide = 'south';
 
-    const cotY = zoneRng.range(-12.2, -9.2);
+    const cotY = zoneRng.range(-13.4, -9.8);
     let maxRightCot = -Infinity;
     for (let y = cotY - 4; y <= cotY + 4; y += 1) {
       maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
     }
-    const cotX = Math.min(bounds.maxX - 7.0, Math.max(maxRightCot + 5.8, 15.5));
+    const cotX = Math.min(bounds.maxX - 6.0, Math.max(maxRightCot + 6.8, 17.8));
     cottagePos = [cotX, cotY];
     cottageTarget = [cotX - 1.5, cotY + 7.5];
 
-    const apiY = zoneRng.range(6.8, 10.6);
+    const apiY = zoneRng.range(9.4, 13.4);
     let maxRightApi = -Infinity;
     for (let y = apiY - 4; y <= apiY + 4; y += 1) {
       maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
     }
-    const apiX = Math.min(bounds.maxX - 6.8, Math.max(maxRightApi + 6.4, bridgeEnd[0] + 6.0));
+    const apiX = Math.min(bounds.maxX - 5.8, Math.max(maxRightApi + 7.4, bridgeEnd[0] + 6.8));
     apiaryCenter = [apiX, apiY];
     apiaryAccess = [apiX - 4.4, apiY - 0.8];
   } else if (archetype === 'pond-meadow') {
-    // Wide lily pond near center; bridge spans narrower reach south of the pool!
-    const bridgeY = zoneRng.range(9.2, 12.0);
+    const bridgeY = zoneRng.range(9.4, 12.6);
     const rowB = creekAtY(creek, bridgeY);
     bridgeStart = [rowB.leftX - 1.45, bridgeY + 0.3];
     bridgeEnd = [rowB.rightX + 1.45, bridgeY - 0.3];
 
     const ow = zoneRng.range(15.0, 16.6);
     const od = zoneRng.range(11.4, 12.6);
-    const ocY = zoneRng.range(-6.0, -2.5);
+    const ocY = zoneRng.range(-10.6, -5.8);
     let minLeft = Infinity;
     for (let y = ocY - od * 0.5 - 2; y <= ocY + od * 0.5 + 2; y += 1) {
       minLeft = Math.min(minLeft, creekAtY(creek, y).leftX);
     }
-    const maxCenterX = minLeft - ow * 0.5 - 3.0;
-    const minCenterX = bounds.minX + ow * 0.5 + 3.4;
-    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.35, 0.72));
+    const maxCenterX = minLeft - ow * 0.5 - 3.2;
+    const minCenterX = bounds.minX + ow * 0.5 + 2.8;
+    const ocX = lerp(minCenterX, Math.max(minCenterX, maxCenterX), zoneRng.range(0.24, 0.62));
     farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading };
     gateSide = 'south';
 
-    const cotY = zoneRng.range(-10.5, -6.8);
+    const cotY = zoneRng.range(-12.6, -8.4);
     let maxRightCot = -Infinity;
     for (let y = cotY - 4; y <= cotY + 4; y += 1) {
       maxRightCot = Math.max(maxRightCot, creekAtY(creek, y).rightX);
     }
-    const cotX = Math.min(bounds.maxX - 7.2, maxRightCot + zoneRng.range(7.2, 9.6));
+    const cotX = Math.min(bounds.maxX - 6.0, maxRightCot + zoneRng.range(9.6, 13.4));
     cottagePos = [cotX, cotY];
     cottageTarget = [bridgeEnd[0] + 2.0, bridgeEnd[1] - 2.0];
 
-    const apiY = zoneRng.range(7.4, 11.2);
+    const apiY = zoneRng.range(9.2, 13.4);
     let maxRightApi = -Infinity;
     for (let y = apiY - 4; y <= apiY + 4; y += 1) {
       maxRightApi = Math.max(maxRightApi, creekAtY(creek, y).rightX);
     }
-    const apiX = Math.min(bounds.maxX - 7.0, maxRightApi + zoneRng.range(8.2, 11.0));
+    const apiX = Math.min(bounds.maxX - 5.8, maxRightApi + zoneRng.range(10.2, 14.0));
     apiaryCenter = [apiX, apiY];
     apiaryAccess = [apiX - 4.4, apiY - 1.0];
   } else {
     // winding-brook: horizontal East-West brook! Bridge crosses North-to-South!
-    const bridgeX = zoneRng.range(4.0, 9.5);
+    const bridgeX = zoneRng.range(3.5, 9.8);
     const rowB = creekAtX(creek, bridgeX);
     bridgeStart = [bridgeX - 0.3, rowB.topY - 1.45];
     bridgeEnd = [bridgeX + 0.3, rowB.bottomY + 1.45];
@@ -864,34 +863,34 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     // Primary farm in sunny north-west meadow above the brook
     const ow = zoneRng.range(15.2, 16.8);
     const od = zoneRng.range(10.8, 12.0);
-    const ocX = zoneRng.range(-17.5, -13.0);
+    const ocX = zoneRng.range(-20.2, -14.8);
     let minTop = Infinity;
     for (let x = ocX - ow * 0.5 - 2; x <= ocX + ow * 0.5 + 2; x += 1) {
       minTop = Math.min(minTop, creekAtX(creek, x).topY);
     }
     const maxCenterY = minTop - od * 0.5 - 2.6;
-    const minCenterY = bounds.minY + od * 0.5 + 2.6;
-    const ocY = lerp(minCenterY, Math.max(minCenterY, maxCenterY), zoneRng.range(0.38, 0.72));
+    const minCenterY = bounds.minY + od * 0.5 + 2.2;
+    const ocY = lerp(minCenterY, Math.max(minCenterY, maxCenterY), zoneRng.range(0.24, 0.58));
     farmBox = { center: [ocX, ocY], w: ow, d: od, heading: farmHeading * 0.7 };
     gateSide = 'east';
 
     // Cottage in cozy south-west meadow below the brook
-    const cotX = zoneRng.range(-13.0, -7.5);
+    const cotX = zoneRng.range(-15.5, -9.2);
     let maxBotCot = -Infinity;
     for (let x = cotX - 4.5; x <= cotX + 4.5; x += 1) {
       maxBotCot = Math.max(maxBotCot, creekAtX(creek, x).bottomY);
     }
-    const cotY = Math.min(bounds.maxY - 6.8, maxBotCot + zoneRng.range(6.4, 8.4));
+    const cotY = Math.min(bounds.maxY - 5.8, maxBotCot + zoneRng.range(7.8, 10.6));
     cottagePos = [cotX, cotY];
     cottageTarget = [bridgeEnd[0] - 2.0, bridgeEnd[1] + 1.0];
 
     // Honey apiary in south-east sunlit clearing across from cottage
-    const apiX = zoneRng.range(14.5, 20.5);
+    const apiX = zoneRng.range(16.8, 22.8);
     let maxBotApi = -Infinity;
     for (let x = apiX - 4.5; x <= apiX + 4.5; x += 1) {
       maxBotApi = Math.max(maxBotApi, creekAtX(creek, x).bottomY);
     }
-    const apiY = Math.min(bounds.maxY - 6.2, maxBotApi + zoneRng.range(6.2, 8.2));
+    const apiY = Math.min(bounds.maxY - 5.6, maxBotApi + zoneRng.range(7.4, 10.4));
     apiaryCenter = [apiX, apiY];
     apiaryAccess = [apiX - 4.5, apiY - 1.2];
   }
@@ -1197,34 +1196,55 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     });
   };
 
+  // Helper for natural dry curved midpoints so trails weave organically through groves & meadows!
+  const dryCurvedMid = (a, b, bendMag = 2.4, t = 0.52) => {
+    const mx = lerp(a[0], b[0], t);
+    const my = lerp(a[1], b[1], t);
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    if (len < 5.5) return [mx, my];
+    const nx = -dy / len;
+    const ny = dx / len;
+    const sign = pathRng.chance(0.5) ? 1 : -1;
+    for (const s of [sign, -sign]) {
+      const cand = [mx + nx * bendMag * s, my + ny * bendMag * s];
+      if (!isPointInWater(creek, cand, 1.8) && pointInBounds(cand, bounds, 2.2)) {
+        return cand;
+      }
+    }
+    return [mx, my];
+  };
+
   let primaryHub = null;
   if (archetype === 'center-creek' || archetype === 'oxbow-bend' || archetype === 'pond-meadow') {
-    const westJunction = [gateOutside[0], lerp(gateOutside[1], bridgeStart[1], 0.62)];
+    const westJunction = [gateOutside[0] + pathRng.range(-0.6, 0.8), lerp(gateOutside[1], bridgeStart[1], 0.58)];
     primaryHub = westJunction;
+    const westApproach = [
+      lerp(bounds.minX, westJunction[0], 0.52),
+      lerp(bounds.maxY - 4.5, westJunction[1], 0.52) + pathRng.range(-2.2, 2.2),
+    ];
     addPath(
       'west_lane',
       [
         [bounds.minX - 24, bounds.maxY - 1.5],
         [bounds.minX - 6, bounds.maxY - 3.5],
-        [
-          lerp(bounds.minX, westJunction[0], 0.55),
-          lerp(bounds.maxY - 4.5, westJunction[1], 0.55) + pathRng.range(-1.1, 1.1),
-        ],
+        westApproach,
         westJunction,
-        [lerp(westJunction[0], bridgeStart[0], 0.55), bridgeStart[1] + 0.5],
+        dryCurvedMid(westJunction, bridgeStart, 1.8, 0.55),
         bridgeStart,
       ],
       2.25
     );
     addPath('farm_spur', [westJunction, gateOutside, gateObj.position, gateInside], 1.55);
 
-    const eastHub = [bridgeEnd[0] + 4.2, bridgeEnd[1] - 0.6];
+    const eastHub = [bridgeEnd[0] + 4.4, bridgeEnd[1] - 0.6];
     addPath(
       'east_lane',
       [
         bridgeEnd,
         eastHub,
-        [lerp(eastHub[0], cottageApproach[0], 0.52), lerp(eastHub[1], cottageApproach[1], 0.52)],
+        dryCurvedMid(eastHub, cottageApproach, 2.3, 0.50),
         cottageApproach,
         cottageDoor,
       ],
@@ -1234,7 +1254,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       'apiary_spur',
       [
         eastHub,
-        [lerp(eastHub[0], apiaryAccess[0], 0.55), lerp(eastHub[1], apiaryAccess[1], 0.55) + 0.7],
+        dryCurvedMid(eastHub, apiaryAccess, 2.2, 0.52),
         apiaryAccess,
       ],
       1.5
@@ -1342,11 +1362,12 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 2.35),
     obbCorners(apiaryCenter, 0, apiW, apiD, 1.85),
   ];
-  // Extra-generous canopy clearance zones so woodland trees never crowd roofs, fences, or landmarks
+  // Balanced canopy clearance zones so woodland trees weave naturally into the grounds
+  // around buildings & glades without ever crowding roofs or doorways
   const treeProtectedPolys = [
-    objectFootprint(cottageObj, 4.1),
-    obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 4.0),
-    obbCorners(apiaryCenter, 0, apiW, apiD, 3.4),
+    objectFootprint(cottageObj, 3.25),
+    obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 3.1),
+    obbCorners(apiaryCenter, 0, apiW, apiD, 2.7),
   ];
   const allPathLines = paths.map((p) => p.samples);
   const nearAnyPath = (pt, clearance) =>
@@ -1579,7 +1600,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     const doorPt = heroObj ? resolveConnection2D(heroObj, 'doorway') : null;
     if (doorPt && !isPointInWater(creek, doorPt, 0.45)) {
       let bestPt = null;
-      let bestD = 8.5;
+      let bestD = 13.5;
       for (const line of allPathLines) {
         for (const p of line) {
           const d = dist2(doorPt, p);
@@ -1592,9 +1613,10 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       if (bestPt && bestD > 1.5) {
         const farmPolyStrict = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 0.45);
         const heroStrict = objectFootprint(heroObj, 0.05);
+        const midPt = dryCurvedMid(doorPt, bestPt, Math.min(1.6, bestD * 0.16), 0.52);
         let clear = true;
         for (const t of [0.22, 0.45, 0.68, 0.85]) {
-          const mid = [lerp(doorPt[0], bestPt[0], t), lerp(doorPt[1], bestPt[1], t)];
+          const mid = t < 0.5 ? [lerp(doorPt[0], midPt[0], t * 2), lerp(doorPt[1], midPt[1], t * 2)] : [lerp(midPt[0], bestPt[0], (t - 0.5) * 2), lerp(midPt[1], bestPt[1], (t - 0.5) * 2)];
           if (
             isPointInWater(creek, mid, 0.5) ||
             pointInConvexPoly(mid, farmPolyStrict) ||
@@ -1605,8 +1627,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           }
         }
         if (clear) {
-          const midPt = [lerp(doorPt[0], bestPt[0], 0.52), lerp(doorPt[1], bestPt[1], 0.52)];
-          addPath('hero_door_spur', [doorPt, midPt, bestPt], 1.3);
+          addPath('hero_door_spur', [doorPt, midPt, bestPt], 1.35);
           allPathLines.push(paths[paths.length - 1].samples);
         }
       }
@@ -2065,25 +2086,79 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     }
   }
 
-  // 4. Sculpted interior meadow accent tree cluster (1-2 airy standalone trees in wide open lawn)
-  for (let i = 0; i < 6; i++) {
-    const pt = [propRng.range(-23, 23), propRng.range(-14, 14)];
-    if (isPointInWater(creek, pt, 3.6)) continue;
+  // 4. Woven Interior Woodland Groves & Pathside Shade Trees!
+  // Weaves oaks & pines organically across the full grounds (including right alongside curving path bends
+  // and clustered mini-groves) while preserving open picnic meadows and keeping trunks strictly off paths!
+  let interiorTreesPlaced = 0;
+  const maxInteriorTrees = 14;
+  // Keep interior trees clear of pond fishing banks, riverside benches & all building doorways!
+  const benchObjs = objects.filter((o) => o.assetId === 'dock_creek');
+  const doorPoints = [
+    cottageDoor,
+    cottageApproach,
+    gateOutside,
+    farmstand?.frontPoint,
+    ...objects
+      .filter((o) => o.id === 'hero_barn' || o.id === 'hero_greenhouse' || o.id === 'hero_watermill')
+      .map((o) => resolveConnection2D(o, 'doorway')),
+  ].filter(Boolean);
+  const nearSpecialSpot = (pt) =>
+    benchObjs.some((b) => dist2(pt, b.position) < 4.8) ||
+    doorPoints.some((dp) => dist2(pt, dp) < 4.4);
+  // 4a. Pathside framing shade trees — placed 2.65..4.1m off curving path samples so paths weave through trees!
+  for (let attempt = 0; attempt < 36 && interiorTreesPlaced < 7; attempt++) {
+    const line = allPathLines[Math.floor(propRng() * allPathLines.length)];
+    if (!line || line.length < 4) continue;
+    const sIdx = Math.floor(propRng.range(1, line.length - 2));
+    const a = line[sIdx];
+    const b = line[Math.min(line.length - 1, sIdx + 1)];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const side = propRng.chance(0.5) ? 1 : -1;
+    const off = propRng.range(2.75, 4.15);
+    const pt = [a[0] + (-dy / len) * off * side, a[1] + (dx / len) * off * side];
+    if (!pointInBounds(pt, bounds, 2.2)) continue;
+    if (isPointInWater(creek, pt, 2.6)) continue;
+    if (pond && isPointInPond({ pond }, pt[0], pt[1], 3.8)) continue;
+    if (nearSpecialSpot(pt)) continue;
     if (inTreeProtected(pt)) continue;
-    if (nearAnyPath(pt, 4.5)) continue;
-    if (crowdsSightline(pt, 6.2)) continue;
-    if (tooCloseToTree(pt, 7.2)) continue;
-    if (dist2(pt, bridgeStart) < 6.4 || dist2(pt, bridgeEnd) < 6.4) continue;
+    if (nearAnyPath(pt, 2.55)) continue;
+    if (crowdsSightline(pt, 3.8)) continue;
+    if (tooCloseToTree(pt, 4.6)) continue;
+    if (dist2(pt, bridgeStart) < 4.8 || dist2(pt, bridgeEnd) < 4.8) continue;
     placedTrees.push(pt);
+    const isPine = propRng.chance(pineRate + 0.08);
     objects.push({
-      id: `meadow_accent_tree_${i}`,
-      assetId: propRng.chance(0.45) ? 'tree_pine' : 'tree_oak',
+      id: `path_grove_tree_${interiorTreesPlaced++}`,
+      assetId: isPine ? 'tree_pine' : 'tree_oak',
       position: pt,
       heading: 0,
-      scale: propRng.range(0.92, 1.15),
-      variant: i % 3,
+      scale: propRng.range(0.88, 1.14),
+      variant: interiorTreesPlaced % 3,
     });
-    if (i >= 2) break;
+  }
+  // 4b. Interior meadow mini-groves weaving into outer corners & open margins of the parcel!
+  for (let attempt = 0; attempt < 48 && interiorTreesPlaced < maxInteriorTrees; attempt++) {
+    const pt = [propRng.range(-29.5, 29.5), propRng.range(-18.5, 18.5)];
+    if (isPointInWater(creek, pt, 2.8)) continue;
+    if (pond && isPointInPond({ pond }, pt[0], pt[1], 3.8)) continue;
+    if (nearSpecialSpot(pt)) continue;
+    if (inTreeProtected(pt)) continue;
+    if (nearAnyPath(pt, 2.75)) continue;
+    if (crowdsSightline(pt, 4.2)) continue;
+    if (tooCloseToTree(pt, 4.5)) continue;
+    if (dist2(pt, bridgeStart) < 5.2 || dist2(pt, bridgeEnd) < 5.2) continue;
+    placedTrees.push(pt);
+    const isPine = propRng.chance(pineRate + 0.12);
+    objects.push({
+      id: `meadow_grove_tree_${interiorTreesPlaced++}`,
+      assetId: isPine ? 'tree_pine' : 'tree_oak',
+      position: pt,
+      heading: 0,
+      scale: propRng.range(0.90, 1.18),
+      variant: interiorTreesPlaced % 3,
+    });
   }
 
   // Sparse accent shrubs near woodland margins & cottage edges

@@ -27,6 +27,11 @@ const SOLID_PROP_RADII = {
   hay_bale: 1.40,
   well_stone: 1.38,
   cart_wooden: 1.42,
+  // Solid tree trunks so farmers curve smoothly around every oak, pine, willow & apple tree!
+  tree_oak: 1.05,
+  tree_pine: 1.02,
+  tree_willow: 1.12,
+  tree_apple: 0.88,
 };
 const RAISED_BED_ASSET_IDS = new Set([
   'bed_vegetable',
@@ -2200,12 +2205,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   // ==================== 1. RIVERSIDE BENCH RELAXATION & COUPLE BENCH DATE (ZERO-TELEPORT) ====================
   const relGraph = options.relationshipGraph || null;
   let completedBenchDate = null;
-  const isOnBenchDetour = (idx) =>
-    Boolean(
-      sim.benchDetour &&
-        (sim.benchDetour.farmerIdx === idx ||
-          (sim.benchDetour.partner && sim.benchDetour.partner.farmerIdx === idx))
-    );
+  const isOnBenchDetour = (idx) => {
+    const bd = sim.benchDetour;
+    if (!bd) return false;
+    if (bd.farmerIdx === idx) return !(bd.phase === 'from_bench' && bd.dist <= 0);
+    if (bd.partner && bd.partner.farmerIdx === idx) {
+      return !(bd.partner.phase === 'from_bench' && bd.partner.dist <= 0);
+    }
+    return false;
+  };
 
   if (sim.benchDetour) {
     const bd = sim.benchDetour;
@@ -2270,17 +2278,24 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             idxB: bp.farmerIdx,
           };
         }
-        // Stagger partner's departure by ~1.7s after primary stands up so they NEVER walk on top of each other!
+        // Stagger partner's departure by ~3.0s after primary stands up so they NEVER walk on top of each other even through narrow gates!
         if (bd.phase === 'from_bench') {
           bp.leaveWait = (bp.leaveWait || 0) + dt;
         }
-        const staggeredLeave = bd.phase === 'from_bench' && (bp.leaveWait || 0) >= 1.75;
-        if (!benchAllowed || staggeredLeave || (!forceSit && bp.sitTimer >= bd.sitDur + 1.75)) {
+        const staggeredLeave = bd.phase === 'from_bench' && (bp.leaveWait || 0) >= 3.0;
+        if (!benchAllowed || staggeredLeave || (!forceSit && bp.sitTimer >= bd.sitDur + 3.0)) {
           bp.phase = 'from_bench';
         }
       } else if (bp.phase === 'from_bench') {
         if (bpLag <= 0.65) {
-          bp.dist = Math.max(0, bp.dist - benchSpeed * dt);
+          const nextDist = Math.max(0, bp.dist - benchSpeed * 0.90 * dt);
+          let tooClose = false;
+          if (bd.phase === 'from_bench' && bd.dist > 0) {
+            const pA = sampleFishingWaypoints(bd.pts, bd.dist, false).pos;
+            const pB = sampleFishingWaypoints(bp.pts, nextDist, false).pos;
+            if (Math.hypot(pA[0] - pB[0], pA[1] - pB[1]) < 1.35) tooClose = true;
+          }
+          if (!tooClose) bp.dist = nextDist;
         }
       }
     }
@@ -3202,13 +3217,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
     const pr = SOLID_PROP_RADII[obj.assetId];
     if (!pr) continue;
+    const isTree = obj.assetId?.startsWith('tree_');
+    const effR = isTree ? pr * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)) : pr;
     activeObstacles.push({
       id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
       x: obj.position[0],
       y: obj.position[1],
-      r: pr,
-      steerR: pr + 0.85,
+      r: effR,
+      steerR: effR + (isTree ? 0.92 : 0.85),
       isCow: false,
+      isTree,
     });
   }
   // Active visitor picnics on open grass: farmers steer cleanly around them (never walk through!)
@@ -3294,7 +3312,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) {
         sim.actualPos[i] = null;
         sim.cowLag[i] = 0;
-      } else if (st.pos) {
+        return st;
+      }
+      if (st.pos && sim.actualPos[i] && (st.state === 'fishing' || st.state === 'bench_relaxing' || st.state === 'bench_date')) {
+        const dx = st.pos[0] - sim.actualPos[i][0];
+        const dy = st.pos[1] - sim.actualPos[i][1];
+        const dist = Math.hypot(dx, dy);
+        const maxStep = Math.max(0.28, dt * 2.2);
+        if (dist > maxStep && dist < 4.5) {
+          const nx = sim.actualPos[i][0] + (dx / dist) * maxStep;
+          const ny = sim.actualPos[i][1] + (dy / dist) * maxStep;
+          sim.actualPos[i] = [nx, ny];
+          sim.cowLag[i] = 0;
+          return { ...st, pos: [nx, ny, st.pos[2] || 0] };
+        }
+      }
+      if (st.pos) {
         sim.actualPos[i] = [st.pos[0], st.pos[1]];
         sim.cowLag[i] = 0;
       }

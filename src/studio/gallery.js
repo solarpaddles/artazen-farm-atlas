@@ -7,11 +7,12 @@ import {
   formatHour12,
   generateFarmAlmanac,
   getFarmNowMoment,
-} from '../core/almanac.js?v=29';
-import { getSavedYearRollNonce } from '../core/economy.js?v=15';
+  getOrCreateFarmBirth,
+} from '../core/almanac.js?v=31';
+import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=16';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=43';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=124';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=44';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=125';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 
@@ -98,12 +99,19 @@ function lightingGlyph(lighting) {
 export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
   const parcel = getCachedParcel(seed);
   const baseAlmanac = generateFarmAlmanac(parcel);
-  const moment = getFarmNowMoment(baseAlmanac, now);
+  const birth = getOrCreateFarmBirth(parcel, baseAlmanac, now.getTime());
+  const moment = getFarmNowMoment(baseAlmanac, now, birth);
   const year = moment.year || new Date().getUTCFullYear();
   const almanac = generateFarmAlmanac(parcel, {
     year,
     rerollNonce: getSavedYearRollNonce(parcel.seed, year),
   });
+  const econ = createFarmEconomyRuntime(parcel, year, {
+    startingFunds: birth.startingFunds,
+    bornAtRealMs: birth.bornAtRealMs,
+    birthTimeLabel: formatHour12(birth.startHour),
+  });
+  econ.simulateElapsedAway({ parcel, almanac, nowMs: now.getTime(), birth });
   const dayInfo = almanac.days[Math.max(0, Math.min(364, moment.dayOfYear - 1))];
   const { lighting, timeLabel } = evaluateLightingAtHour(dayInfo, moment.hour);
   const weather = evaluateWeatherAtHour(dayInfo, moment.hour);
@@ -115,7 +123,10 @@ export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
     isShowcase: Boolean(SHOWCASE_SEEDS[parcel.seed]),
     parcel,
     almanac,
+    birth,
     moment,
+    walletBalance: econ.liveEarned,
+    startingFunds: econ.startingFunds,
     hour: moment.hour,
     dayInfo,
     season: dayInfo.season,
@@ -290,7 +301,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
       <div class="gal-cond-row">
         <span class="gal-cond-chip">${snap.dayInfo.phaseLabel}</span>
         <span class="gal-cond-chip">${wWord} · ${snap.timeLabel}</span>
-        <span class="gal-cond-chip">${snap.temp.tempF}°F (${Math.round(snap.temp.tempC)}°C)</span>
+        <span class="gal-cond-chip">${snap.temp.tempF}°F · 🪙 $${Math.round(snap.walletBalance || 0).toLocaleString()}</span>
       </div>
     `;
 

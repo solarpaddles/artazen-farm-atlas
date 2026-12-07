@@ -8,7 +8,11 @@ import {
   evaluateHalloweenRoamers,
 } from '../src/render/events.js';
 import { evaluateParcelVillagers } from '../src/render/villagers.js';
-import { createFarmRelationshipGraph } from '../src/core/relationships.js';
+import {
+  computeSpectrumScore,
+  createFarmRelationshipGraph,
+  spectrumToPct,
+} from '../src/core/relationships.js';
 import {
   evaluateFarmerState,
   evaluateParcelFarmers,
@@ -1789,6 +1793,108 @@ function runChecks() {
   assert.ok(standStockingChecked > 0, 'Expected physical at-Stand stocking frames across showcase farms');
   console.log(
     `✓ Check 26: Deposit-Only Stand Economy, 0 Raised-Bed Walk-Throughs (${raisedBedFarmsChecked} bed farms), Swinging Blue Gate (${maxGateLeafDisp.toFixed(2)}m swing) & Multi-Station Routes (${rotatingFarmersTotal} rotating farmers, ${stationKindsSeen.size} station types, max seam ${maxItinerarySeam.toFixed(3)}m)`
+  );
+
+  // 27. Organized Personalities/Traits, Asymmetric Two-Way Relationships, Enemies->Friends->Lovers Spectrum & Year-Long Pacing
+  // 27a. Spectrum monotonicity: Enemies < Rivals < Acquaintances < Friends < Lovers
+  const sEnemy = spectrumToPct(computeSpectrumScore(-75, 0));
+  const sRival = spectrumToPct(computeSpectrumScore(-35, 0));
+  const sAcq = spectrumToPct(computeSpectrumScore(8, 0));
+  const sFriend = spectrumToPct(computeSpectrumScore(40, 0));
+  const sLover = spectrumToPct(computeSpectrumScore(80, 88));
+  assert.ok(
+    sEnemy < sRival && sRival < sAcq && sAcq < sFriend && sFriend < sLover,
+    `Spectrum must increase monotonically from Enemies to Lovers (${sEnemy} < ${sRival} < ${sAcq} < ${sFriend} < ${sLover})`
+  );
+
+  // 27b. Asymmetric feelings (one-sided crush!) & happiness driver impact
+  const asymParcel = generateParcel('CLOVER-19');
+  const [poppy, wren] = asymParcel.farmers;
+  const asymRg = createFarmRelationshipGraph(asymParcel, { ignoreStorage: true });
+  const pw = asymRg.getPair(poppy.id, wren.id);
+  assert.ok(pw && pw.paceLabel && pw.estTime, 'Pair must have deterministic multi-season pace metadata');
+  // Simulate Poppy developing a strong crush on Wren while Wren still feels friendly/platonic
+  const poppyIsA = pw.aId === poppy.id;
+  if (poppyIsA) {
+    pw.aToB = 58;
+    pw.aRomance = 52;
+    pw.bToA = 28;
+    pw.bRomance = 6;
+  } else {
+    pw.bToA = 58;
+    pw.bRomance = 52;
+    pw.aToB = 28;
+    pw.aRomance = 6;
+  }
+  // Trigger sync via a light live-paced chat on Day 10
+  asymRg.recordSocialMoment({ farmerA: poppy, farmerB: wren, kind: 'chat', year: 2026, dayOfYear: 10 });
+  const poppyBonds = asymRg.getSummariesForFarmer(poppy.id);
+  const wrenBonds = asymRg.getSummariesForFarmer(wren.id);
+  assert.equal(poppyBonds[0].stage, 'one_sided_crush', `Expected one_sided_crush when only Poppy has romantic feelings (got ${poppyBonds[0].stage})`);
+  assert.equal(poppyBonds[0].myCrushUnrequited, true, 'Poppy must register myCrushUnrequited = true');
+  assert.equal(wrenBonds[0].theirCrushUnrequited, true, 'Wren must see Poppy has a one-sided crush on them');
+  assert.ok(
+    poppyBonds[0].mySpectrumPct > poppyBonds[0].theirSpectrumPct + 8,
+    `Spectrum markers must clearly separate asymmetric feelings (${poppyBonds[0].mySpectrumPct}% vs ${poppyBonds[0].theirSpectrumPct}%)`
+  );
+  // Verify traits & happiness drivers (including unrequited crush driver!)
+  const poppyMood = evaluateFarmerDailyMood(asymParcel, poppy, {
+    year: 2026,
+    dayOfYear: 145,
+    weather: 'clear',
+    relationshipGraph: asymRg,
+  });
+  assert.equal(poppyMood.traits.length, 2, 'Every farmer must have 2 organized personality traits');
+  assert.ok(poppyMood.happiness >= 0 && poppyMood.happiness <= 100, 'Happiness must be in 0..100');
+  assert.ok(
+    poppyMood.happinessDrivers.some((d) => d.label.includes('Pining for')),
+    'Unrequited crush must surface clearly in happinessDrivers'
+  );
+
+  // 27c. Slow-burn multi-season / year-long pacing (Fast Spark vs Guarded!)
+  const paceParcel = generateParcel('DAISY-88');
+  const paceRg = createFarmRelationshipGraph(paceParcel, { ignoreStorage: true });
+  const [pf0, pf1, pf2] = paceParcel.farmers;
+  const fastPair = paceRg.getPair(pf0.id, pf1.id);
+  const slowPair = paceRg.getPair(pf0.id, pf2.id);
+  // Normalize starting point to compare pure pace speed cleanly over 1 day vs 90 days!
+  for (const pr of [fastPair, slowPair]) {
+    pr.aToB = 10;
+    pr.bToA = 10;
+    pr.aRomance = 0;
+    pr.bRomance = 0;
+  }
+  fastPair.paceMult = 1.42;
+  fastPair.paceAtoB = 1.3;
+  fastPair.paceBtoA = 1.25;
+  slowPair.paceMult = 0.56;
+  slowPair.paceAtoB = 0.72;
+  slowPair.paceBtoA = 0.68;
+
+  // Even 5 chats on the SAME day must NOT leap straight to Lovers (daily slow-burn cap!)
+  for (let n = 0; n < 5; n++) {
+    paceRg.recordSocialMoment({ farmerA: pf0, farmerB: pf1, kind: 'flirt', year: 2026, dayOfYear: 1 });
+  }
+  assert.ok(
+    fastPair.stage !== 'partners' && fastPair.stage !== 'dating',
+    `Single-day chatting must not jump straight to Dating/Lovers (got ${fastPair.stage}, rom=${fastPair.romance})`
+  );
+
+  // Over 45 separate shared farm days, Fast Spark climbs substantially faster than Guarded!
+  for (let d = 2; d <= 46; d++) {
+    paceRg.recordSocialMoment({ farmerA: pf0, farmerB: pf1, kind: 'chat', year: 2026, dayOfYear: d });
+    paceRg.recordSocialMoment({ farmerA: pf0, farmerB: pf2, kind: 'chat', year: 2026, dayOfYear: d });
+  }
+  assert.ok(
+    fastPair.affinity > slowPair.affinity + 20,
+    `Fast Spark pair must progress noticeably faster than Guarded pair (${fastPair.affinity} vs ${slowPair.affinity})`
+  );
+  assert.ok(
+    slowPair.affinity < 80,
+    `Guarded pair should still take seasons/year to max out (got aff=${slowPair.affinity} after 45 days)`
+  );
+  console.log(
+    `✓ Check 27: Organized Personalities/Traits, Asymmetric Feelings (${poppy.shortName} ${poppyBonds[0].mySpectrumPct}% vs ${wren.shortName} ${poppyBonds[0].theirSpectrumPct}%, 1-sided crush), Happiness Drivers & Slow-Burn Year-Long Pacing (45d: Fast ${fastPair.affinity} vs Guarded ${slowPair.affinity})`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

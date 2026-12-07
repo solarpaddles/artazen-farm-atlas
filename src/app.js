@@ -25,8 +25,8 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=12';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=2';
+} from './core/economy.js?v=13';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=3';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
 import { renderIllustratedView } from './render/illustratedRenderer.js?v=113';
@@ -57,7 +57,7 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=10';
+} from './studio/gallery.js?v=11';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -988,6 +988,7 @@ function getCurrentCrewProfile() {
     benchRelaxBoostIds,
     loveBoostIds,
     heartbreakPenaltyIds,
+    relationshipGraph,
   });
 }
 
@@ -1207,6 +1208,78 @@ function buildFarmerAvatarSvg(assetId) {
     <rect x="13.4" y="15.2" width="1.2" height="1.2" fill="rgba(90,48,26,0.35)"/>
     ${hatSvg}
   </svg>`;
+}
+
+function renderHappinessDriversHtml(member, maxItems = 3) {
+  const drivers = (member?.happinessDrivers || []).slice(0, maxItems);
+  const hap = Number.isFinite(member?.happiness) ? member.happiness : 50;
+  const hapClass = hap >= 72 ? 'is-high' : hap <= 35 ? 'is-low' : '';
+  return `
+    <div class="wcrew-hap-block">
+      <div class="wcrew-g-head">
+        <span>Happiness</span>
+        <span class="wcrew-g-val ${hapClass}">${member.mood.emoji} ${hap}/100</span>
+      </div>
+      <div class="wcrew-g-track"><div class="wcrew-g-fill is-happiness ${hapClass}" style="width:${Math.max(8, hap)}%"></div></div>
+      ${
+        drivers.length
+          ? `<div class="wcrew-drivers">${drivers
+              .map(
+                (d) =>
+                  `<span class="wcrew-driver ${d.delta >= 0 ? 'is-pos' : 'is-neg'}" title="${d.label} (${d.delta >= 0 ? '+' : ''}${d.delta})">${d.icon} ${d.label} ${d.delta >= 0 ? '+' : ''}${d.delta}</span>`
+              )
+              .join('')}</div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderRelationshipSpectrumHtml(rels, { compact = false } = {}) {
+  if (!rels || !rels.length) return '';
+  const shown = compact ? rels.slice(0, 2) : rels.slice(0, 3);
+  return `
+    <div class="rel-bonds-box ${compact ? 'is-compact' : ''}">
+      ${shown
+        .map((r) => {
+          const fmtNum = (n) => (n > 0 ? `+${n}` : `${n}`);
+          const gap = Math.abs(r.mySpectrum - r.theirSpectrum);
+          const asymHint =
+            gap >= 14
+              ? r.mySpectrum > r.theirSpectrum
+                ? `${r.myName} feels warmer`
+                : `${r.otherName} feels warmer`
+              : 'Balanced';
+          return `
+            <div class="rel-bond-row" title="${r.myName} → ${r.otherName}: ${r.myTag.label} (${fmtNum(r.myFeeling)}, romance ${r.myRomance}) | ${r.otherName} → ${r.myName}: ${r.theirTag.label} (${fmtNum(r.theirFeeling)}, romance ${r.theirRomance}) · Pace: ${r.paceLabel} (${r.estTime})">
+              <div class="rel-bond-head">
+                <span class="rel-bond-who">${r.otherName}</span>
+                <span class="rel-bond-stage" style="border-color:${r.badge.color}44;color:${r.badge.color}">${r.badge.emoji} ${r.dynamicLabel}</span>
+                <span class="rel-bond-pace">${r.paceLabel}</span>
+              </div>
+              <div class="rel-spec-wrap">
+                <div class="rel-spec-track">
+                  <span class="rel-spec-mid"></span>
+                  <span class="rel-marker is-me" style="left:${r.mySpectrumPct}%;background:${r.myTag.color}" title="${r.myName} → ${r.otherName}: ${r.myTag.label} (${fmtNum(r.mySpectrum)})"></span>
+                  <span class="rel-marker is-them" style="left:${r.theirSpectrumPct}%;border-color:${r.theirTag.color}" title="${r.otherName} → ${r.myName}: ${r.theirTag.label} (${fmtNum(r.theirSpectrum)})"></span>
+                </div>
+                <div class="rel-spec-legend">
+                  <span>Enemies</span>
+                  <span>Friends</span>
+                  <span>Lovers</span>
+                </div>
+                <div class="rel-spec-scores">
+                  <span class="rel-dir-pill is-me"><i class="rel-dot-me" style="background:${r.myTag.color}"></i>${r.myName}→ ${r.myTag.emoji} ${r.myTag.label}</span>
+                  <span class="rel-dir-pill is-them"><i class="rel-dot-them" style="border-color:${r.theirTag.color}"></i>${r.otherName}→ ${r.theirTag.emoji} ${r.theirTag.label}</span>
+                  ${!compact ? `<span class="rel-asym-tag">${asymHint}</span>` : ''}
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
 }
 
 function renderAlmanacRolloverAndWallet() {
@@ -1432,7 +1505,11 @@ function renderAlmanacRolloverAndWallet() {
         const breakVal = Number.isFinite(member.breakShare) ? member.breakShare : (member.personality?.breakTendency ?? 0.5);
         const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
         const isFollowingMe = camState.followFarmer && camState.followIdx === idx;
-        const titleTip = `${member.personality.summary || ''} · Today: ${member.mood.label} (${member.mood.harvestMult.toFixed(2)}×)`;
+        const titleTip = `${member.personality.summary || ''} · Today: ${member.mood.label} (${member.happiness}/100, ${member.effectiveHarvestMult.toFixed(2)}×)`;
+        const traitsHtml = (member.traits || [])
+          .map((tr) => `<span class="wcrew-trait">${tr.icon} ${tr.label}</span>`)
+          .join('');
+        const rels = relationshipGraph && fObj ? relationshipGraph.getSummariesForFarmer(fObj.id) : [];
         return `
           <div class="wcrew-card" title="${titleTip}">
             <div class="wcrew-top">
@@ -1449,18 +1526,10 @@ function renderAlmanacRolloverAndWallet() {
                   ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
                   ${member.paydayBadge ? `<span class="wcrew-pay-badge ${member.paydayBadge.includes('IOU') ? 'is-iou' : ''}">${member.paydayBadge}</span>` : ''}
                 </div>
-                ${(() => {
-                  const rels = relationshipGraph && fObj ? relationshipGraph.getSummariesForFarmer(fObj.id).slice(0, 2) : [];
-                  if (!rels.length) return '';
-                  return `<div class="wcrew-sub-row" style="margin-top:3px;gap:5px;flex-wrap:wrap">${rels
-                    .map(
-                      (r) =>
-                        `<span class="wcrew-pay-badge" style="border-color:${r.badge.color}44;color:${r.badge.color}" title="${r.badge.label} with ${r.otherName} (Affinity ${r.affinity}, Romance ${r.romance})">${r.badge.emoji} ${r.badge.label} · ${r.otherName}</span>`
-                    )
-                    .join('')}</div>`;
-                })()}
+                ${traitsHtml ? `<div class="wcrew-traits-row">${traitsHtml}</div>` : ''}
               </div>
             </div>
+            ${renderHappinessDriversHtml(member, 3)}
             <div class="wcrew-gauges">
               <div class="wcrew-gauge">
                 <div class="wcrew-g-head">
@@ -1477,6 +1546,7 @@ function renderAlmanacRolloverAndWallet() {
                 <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
               </div>
             </div>
+            ${renderRelationshipSpectrumHtml(rels, { compact: false })}
             <div class="wcrew-foot-row">
               <span class="wcrew-bio">${member.personality.summary || ''}</span>
               <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-follow-idx="${idx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
@@ -1495,9 +1565,10 @@ function renderAlmanacRolloverAndWallet() {
       } else {
         const sum = relationshipGraph.getRelationshipSummary();
         const pills = [];
-        if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💕 ${sum.couples} Couple${sum.couples > 1 ? 's' : ''}</span>`);
-        if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">✨ ${sum.crushes} Crush${sum.crushes > 1 ? 'es' : ''}</span>`);
+        if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💞 ${sum.couples} Couple${sum.couples > 1 ? 's' : ''}</span>`);
+        if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">💘 ${sum.crushes} Crush${sum.crushes > 1 ? 'es' : ''}</span>`);
         if (sum.friends > 0) pills.push(`<span class="gossip-pill">🤝 ${sum.friends} Friend${sum.friends > 1 ? 's' : ''}</span>`);
+        if (sum.rivals > 0) pills.push(`<span class="gossip-pill is-drama">⚡ ${sum.rivals} Rival${sum.rivals > 1 ? 's' : ''}</span>`);
         if (sum.heartbroken > 0) pills.push(`<span class="gossip-pill is-drama">💔 ${sum.heartbroken} Heartbroken</span>`);
         if (!pills.length) pills.push('<span class="gossip-pill">👋 Getting to know each other</span>');
         elFarmGossipPills.innerHTML = pills.join('');
@@ -1638,7 +1709,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   const st = liveStates[selectedFarmerIdx];
   const actLabel = getFarmerActivityLabel(st);
   const isFollowingMe = camState.followFarmer && camState.followIdx === selectedFarmerIdx;
-  const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.cozyBadge || ''}:${member.effectiveHarvestMult.toFixed(2)}`;
+  const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.happiness}:${member.cozyBadge || ''}:${member.effectiveHarvestMult.toFixed(2)}:${relationshipGraph?.version ?? 0}`;
 
   if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
     const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
@@ -1655,6 +1726,10 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   const harvestPct = Math.max(12, Math.min(100, Math.round(((member.effectiveHarvestMult - 0.55) / 0.90) * 100)));
   const breakVal = Number.isFinite(member.breakShare) ? member.breakShare : (member.personality?.breakTendency ?? 0.5);
   const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
+  const traitsHtml = (member.traits || [])
+    .map((tr) => `<span class="wcrew-trait">${tr.icon} ${tr.label}</span>`)
+    .join('');
+  const focusRels = relationshipGraph ? relationshipGraph.getSummariesForFarmer(fObj.id) : [];
 
   elFarmerFocusCard.hidden = false;
   elFarmerFocusCard.dataset.renderedKey = renderKey;
@@ -1667,14 +1742,16 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
           <button type="button" class="ffc-close" data-focus-close aria-label="Close farmer card">×</button>
         </div>
         <div class="ffc-meta-row">
-          <span class="wcrew-pers">${member.personality.emoji || ''} ${member.personality.label}</span>
+          <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
           <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
           ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
           <span class="wcrew-wage">$${member.biweeklyWage}/2wk</span>
           <span class="wcrew-act">${actLabel}</span>
         </div>
+        ${traitsHtml ? `<div class="wcrew-traits-row">${traitsHtml}</div>` : ''}
       </div>
     </div>
+    ${renderHappinessDriversHtml(member, 2)}
     <div class="ffc-gauges">
       <div class="wcrew-gauge">
         <div class="wcrew-g-head">
@@ -1691,6 +1768,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
         <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
       </div>
     </div>
+    ${renderRelationshipSpectrumHtml(focusRels, { compact: true })}
     <div class="ffc-foot">
       <span class="ffc-bio">${member.personality.summary || ''}</span>
       <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow="${selectedFarmerIdx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
@@ -2378,6 +2456,9 @@ function stepFarmEconomy(timeSec) {
         kind: sc.kind,
         witnessFarmers,
         timeLabel: formatHour12(almanacState.hour),
+        year: almanacState.year,
+        dayOfYear: almanacState.dayOfYear,
+        holidayBoost: Boolean(effectiveEv?.kind === 'holiday'),
       });
       if (sc.kind === 'kiss') {
         farmerLoveBoostUntil.set(fA.id, timeSec + 110);
@@ -2430,6 +2511,9 @@ function stepFarmEconomy(timeSec) {
           farmerA: fA,
           farmerB: fB,
           timeLabel: formatHour12(almanacState.hour),
+          year: almanacState.year,
+          dayOfYear: almanacState.dayOfYear,
+          holidayBoost: Boolean(effectiveEv?.kind === 'holiday'),
         });
         farmerLoveBoostUntil.set(fA.id, timeSec + 120);
         farmerLoveBoostUntil.set(fB.id, timeSec + 120);

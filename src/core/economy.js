@@ -185,6 +185,8 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.34,
     fishingMult: 0.95,
     moodBias: 0.08,
+    socialStyle: 'steady',
+    relationshipPace: 0.88,
     summary: 'Steady early riser who keeps the Farm Stand brimming (+24% harvest, short breaks).',
   },
   perfectionist: {
@@ -195,7 +197,9 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.42,
     fishingMult: 1.0,
     moodBias: -0.04,
-    summary: 'Meticulous grower producing blue-ribbon yields (+30% harvest, sensitive to mishaps).',
+    socialStyle: 'guarded',
+    relationshipPace: 0.68,
+    summary: 'Meticulous grower producing blue-ribbon yields (+30% harvest, slow to open up).',
   },
   cheerful: {
     id: 'cheerful',
@@ -205,7 +209,9 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.56,
     fishingMult: 1.05,
     moodBias: 0.28,
-    summary: 'Sunny optimist who stays upbeat most days and brings lively spirit to the stand.',
+    socialStyle: 'warm',
+    relationshipPace: 1.32,
+    summary: 'Sunny optimist who makes friends quickly and brings lively spirit to the stand.',
   },
   daydreamer: {
     id: 'daydreamer',
@@ -215,7 +221,9 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.78,
     fishingMult: 1.15,
     moodBias: 0.06,
-    summary: 'Loves wandering off to skate or watch clouds by the water (frequent breaks).',
+    socialStyle: 'romantic',
+    relationshipPace: 1.15,
+    summary: 'Hopeless romantic who loves wandering by the water and falls hard (frequent breaks).',
   },
   laid_back: {
     id: 'laid_back',
@@ -225,6 +233,8 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.84,
     fishingMult: 1.28,
     moodBias: 0.14,
+    socialStyle: 'breezy',
+    relationshipPace: 0.96,
     summary: 'Unhurried soul who takes generous fishing & skating breaks (−14% crops, +28% fishing).',
   },
   angler: {
@@ -235,8 +245,32 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.74,
     fishingMult: 1.5,
     moodBias: 0.1,
-    summary: 'Always keeps a bamboo rod handy—reels in prized brook trout & golden carp (+50% fishing)!',
+    socialStyle: 'patient',
+    relationshipPace: 0.82,
+    summary: 'Patient creekside soul who reels in prized trout & forms deep, lasting bonds (+50% fishing).',
   },
+};
+
+export const FARMER_TRAITS = {
+  early_riser: { id: 'early_riser', icon: '🌅', label: 'Early Riser', paceDelta: 0.0 },
+  hopeless_romantic: { id: 'hopeless_romantic', icon: '💘', label: 'Hopeless Romantic', paceDelta: 0.22 },
+  slow_to_trust: { id: 'slow_to_trust', icon: '🛡️', label: 'Slow to Trust', paceDelta: -0.22 },
+  animal_lover: { id: 'animal_lover', icon: '🐾', label: 'Animal Lover', paceDelta: 0.05 },
+  sunshine_soul: { id: 'sunshine_soul', icon: '🌻', label: 'Sunshine Soul', paceDelta: 0.16 },
+  bench_thinker: { id: 'bench_thinker', icon: '☕', label: 'Bench Thinker', paceDelta: -0.06 },
+  keeps_diary: { id: 'keeps_diary', icon: '📖', label: 'Keeps a Diary', paceDelta: 0.04 },
+  whistles_at_work: { id: 'whistles_at_work', icon: '🎵', label: 'Whistles at Work', paceDelta: 0.10 },
+  fiercely_loyal: { id: 'fiercely_loyal', icon: '💛', label: 'Fiercely Loyal', paceDelta: -0.08 },
+  shy_blusher: { id: 'shy_blusher', icon: '🌸', label: 'Shy Blusher', paceDelta: -0.10 },
+};
+
+const PERSONALITY_TRAIT_POOLS = {
+  diligent: ['early_riser', 'fiercely_loyal', 'whistles_at_work', 'animal_lover'],
+  perfectionist: ['slow_to_trust', 'keeps_diary', 'early_riser', 'fiercely_loyal'],
+  cheerful: ['sunshine_soul', 'whistles_at_work', 'animal_lover', 'hopeless_romantic'],
+  daydreamer: ['hopeless_romantic', 'keeps_diary', 'bench_thinker', 'shy_blusher'],
+  laid_back: ['bench_thinker', 'whistles_at_work', 'animal_lover', 'sunshine_soul'],
+  angler: ['bench_thinker', 'fiercely_loyal', 'slow_to_trust', 'shy_blusher'],
 };
 
 export const PERSONALITY_IDS = Object.keys(FARMER_PERSONALITIES);
@@ -333,6 +367,16 @@ export function getFarmerPersonality(parcel, farmer) {
   return FARMER_PERSONALITIES[id] || FARMER_PERSONALITIES.cheerful;
 }
 
+export function getFarmerTraits(parcel, farmer, personality = null) {
+  const pers = personality || getFarmerPersonality(parcel, farmer);
+  const pool = PERSONALITY_TRAIT_POOLS[pers.id] || PERSONALITY_TRAIT_POOLS.cheerful;
+  const rng = createRng(`${parcel?.seed || 'ATLAS'}:traits:${farmer?.id || farmer?.assetId || 'f'}`);
+  const firstIdx = rng.int(0, pool.length - 1);
+  let secondIdx = rng.int(0, pool.length - 2);
+  if (secondIdx >= firstIdx) secondIdx += 1;
+  return [FARMER_TRAITS[pool[firstIdx]], FARMER_TRAITS[pool[secondIdx]]].filter(Boolean);
+}
+
 export function evaluateFarmerDailyMood(
   parcel,
   farmer,
@@ -347,19 +391,38 @@ export function evaluateFarmerDailyMood(
     benchRelaxBoostIds = null,
     loveBoostIds = null,
     heartbreakPenaltyIds = null,
+    relationshipGraph = null,
   } = {}
 ) {
   const personality = getFarmerPersonality(parcel, farmer);
+  const traits = getFarmerTraits(parcel, farmer, personality);
   const rng = createRng(`${parcel?.seed || 'ATLAS'}:mood:${farmer?.id || 'f'}:${year}:${dayOfYear}:${moodNonce}`);
+  const happinessDrivers = [];
 
-  // Continuous mood roll in [0..1], nudged organically by personality, weather, crop fate & recent biweekly payday!
+  // Continuous mood roll in [0..1], nudged organically by personality, weather, crop fate, relationships & payday!
   let score = rng();
-  score += personality.moodBias || 0;
-  if (weather === 'clear' || weather === 'blossoms') score += 0.08;
-  else if (weather === 'rain') score -= 0.10;
-  else if (weather === 'snow') score -= 0.04;
-  if (activeEvent?.polarity === 'boon' || activeEvent?.kind === 'holiday') score += 0.14;
-  else if (activeEvent?.polarity === 'mishap') score -= 0.16;
+  const persBias = personality.moodBias || 0;
+  score += persBias;
+  if (persBias >= 0.14) {
+    happinessDrivers.push({ icon: personality.badge, label: `${personality.label} spirit`, delta: Math.round(persBias * 100) });
+  }
+  if (weather === 'clear' || weather === 'blossoms') {
+    score += 0.08;
+    happinessDrivers.push({ icon: weather === 'blossoms' ? '🌸' : '☀️', label: weather === 'blossoms' ? 'Blossom breeze' : 'Sunny skies', delta: 8 });
+  } else if (weather === 'rain') {
+    score -= 0.10;
+    happinessDrivers.push({ icon: '🌧️', label: 'Rainy shift', delta: -10 });
+  } else if (weather === 'snow') {
+    score -= 0.04;
+    happinessDrivers.push({ icon: '❄️', label: 'Chilly snow', delta: -4 });
+  }
+  if (activeEvent?.polarity === 'boon' || activeEvent?.kind === 'holiday') {
+    score += 0.14;
+    happinessDrivers.push({ icon: '🎉', label: activeEvent.name || 'Festival cheer', delta: 14 });
+  } else if (activeEvent?.polarity === 'mishap') {
+    score -= 0.16;
+    happinessDrivers.push({ icon: '⚠️', label: activeEvent.name || 'Farm mishap', delta: -16 });
+  }
 
   let paydayBadge = '';
   const paydayActive =
@@ -370,12 +433,38 @@ export function evaluateFarmerDailyMood(
     if (paydayState.status === 'paid') {
       score += 0.26;
       paydayBadge = '🪙 Paid';
+      happinessDrivers.push({ icon: '🪙', label: 'Paid on time', delta: 26 });
     } else if (paydayState.status === 'short') {
       score -= 0.10;
       paydayBadge = '🪙 Partial';
+      happinessDrivers.push({ icon: '🪙', label: 'Partial pay', delta: -10 });
     } else if (paydayState.status === 'unpaid') {
       score -= 0.24;
       paydayBadge = '📝 IOU';
+      happinessDrivers.push({ icon: '📝', label: 'Missed payday', delta: -24 });
+    }
+  }
+
+  // Organic relationship feelings impact daily happiness (close friends, mutual love, unrequited crush, rivalries!)
+  if (relationshipGraph && farmer?.id && typeof relationshipGraph.getSummariesForFarmer === 'function') {
+    const bonds = relationshipGraph.getSummariesForFarmer(farmer.id);
+    const mutualLove = bonds.find((b) => b.stage === 'partners' || b.stage === 'dating');
+    const oneSidedCrush = bonds.find((b) => b.myCrushUnrequited);
+    const enemyOrRival = bonds.find((b) => b.stage === 'enemies' || b.stage === 'rivals' || b.myFeeling <= -30);
+    const bestie = bonds.find((b) => b.stage === 'close_friends' || b.myFeeling >= 45);
+    if (mutualLove) {
+      score += 0.10;
+      happinessDrivers.push({ icon: '💞', label: `Sweet on ${mutualLove.otherName}`, delta: 10 });
+    } else if (oneSidedCrush) {
+      score -= 0.08;
+      happinessDrivers.push({ icon: '💘', label: `Pining for ${oneSidedCrush.otherName}`, delta: -8 });
+    } else if (bestie) {
+      score += 0.06;
+      happinessDrivers.push({ icon: '🤝', label: `Close with ${bestie.otherName}`, delta: 6 });
+    }
+    if (enemyOrRival) {
+      score -= 0.10;
+      happinessDrivers.push({ icon: '⚡', label: `Tension w/ ${enemyOrRival.otherName}`, delta: -10 });
     }
   }
 
@@ -387,22 +476,30 @@ export function evaluateFarmerDailyMood(
   if (hasHeartbreak) {
     score -= 0.28;
     cozyBadge = '💔 Heartbroken';
+    happinessDrivers.push({ icon: '💔', label: 'Heartbroken', delta: -28 });
   } else {
     if (hasLoveBoost) {
       score += 0.22;
       cozyBadge = '💕 In Love';
+      happinessDrivers.push({ icon: '💕', label: 'Romantic moment', delta: 22 });
     }
     if (hasPetBoost) {
       score += 0.22;
       if (!cozyBadge) cozyBadge = '🐾 Pet Boost';
+      happinessDrivers.push({ icon: '🐾', label: 'Pet cuddle', delta: 22 });
     }
     if (hasBenchBoost) {
       score += 0.12;
       if (!cozyBadge) cozyBadge = '🪑 Rested';
+      happinessDrivers.push({ icon: '🪑', label: 'Bench break', delta: 12 });
     }
   }
 
   score = Math.max(0, Math.min(1, score));
+  const happiness = Math.round(score * 100);
+  // Sort drivers so the strongest active emotional influences surface first
+  happinessDrivers.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+
   let mood;
   if (score >= 0.80) mood = DAILY_MOODS.joyful;
   else if (score >= 0.56) mood = DAILY_MOODS.happy;
@@ -417,7 +514,10 @@ export function evaluateFarmerDailyMood(
     farmerId: farmer?.id || 'farmer',
     name: farmer?.shortName || farmer?.name || 'Farmer',
     personality,
+    traits,
     mood,
+    happiness,
+    happinessDrivers: happinessDrivers.slice(0, 4),
     effectiveHarvestMult,
     breakShare: Number(breakShare.toFixed(2)),
     fishingMult: personality.fishingMult,

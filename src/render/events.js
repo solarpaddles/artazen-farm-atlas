@@ -536,7 +536,7 @@ export function evaluateHalloweenWitchVisit(parcel, timeSec = 0) {
     };
   }
 
-  // ---- PHASE 3: BROOM PARKED EMPTY & WITCH WANDERING ON FOOT! ----
+  // ---- PHASE 3: WITCH WALKS ON FOOT CARRYING HER BROOMSTICK! ----
   if (t < tFlyIn + tLand + tWander) {
     const wt = t - (tFlyIn + tLand);
     let dist = 0;
@@ -575,8 +575,8 @@ export function evaluateHalloweenWitchVisit(parcel, timeSec = 0) {
       phase: 'wandering',
       cycleSec,
       visitDur,
-      broomActive: true,
-      broom: { wx: lx, wy: ly, wz: 0, dir: -1, witchSeated: false, parked: true, pitch: 0 },
+      broomActive: false,
+      broom: null,
       witchOnFoot: true,
       witch: {
         kind: 'witch',
@@ -3531,7 +3531,6 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
           drawLowPolyHalloweenVisitor(ctx, sx, sy, vp.scale, pal, 'witch', st, {
             lighting: hLight,
             timeSec,
-            broomParked: true,
           }),
         night
       );

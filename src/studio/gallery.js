@@ -11,7 +11,7 @@ import {
 import { getSavedYearRollNonce } from '../core/economy.js?v=15';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=43';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=120';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=121';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 

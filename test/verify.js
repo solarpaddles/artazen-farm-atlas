@@ -1379,23 +1379,23 @@ function runChecks() {
 
     // Unified ONE-WITCH 6-phase Halloween Visit (fly_in -> landing -> wandering -> boarding -> takeoff -> away)
     const witchPhases = new Set();
-    let sawParkedBroom = false;
+    let sawWalkingWithBroom = false;
     for (let t = 0; t <= 180; t += 0.5) {
       const wv = evaluateHalloweenWitchVisit(parcel, t);
       witchPhases.add(wv.phase);
-      // NEVER two witches at once (either seated on broom OR on foot beside parked broom, never both!)
+      // NEVER two witches at once (and she carries her broom in hand while walking — no stray empty broom!)
       assert.ok(
-        !(wv.witchOnFoot && wv.broom?.witchSeated),
-        `${parcel.seed} Unified Witch must never render both seated on broom and on foot simultaneously!`
+        !(wv.witchOnFoot && wv.broomActive),
+        `${parcel.seed} Unified Witch must keep her broom in hand while wandering (no stray parked broom or duplicate witch)!`
       );
-      if (wv.phase === 'wandering' && wv.broom?.parked && !wv.broom?.witchSeated && wv.witchOnFoot) {
-        sawParkedBroom = true;
+      if (wv.phase === 'wandering' && !wv.broomActive && wv.witchOnFoot) {
+        sawWalkingWithBroom = true;
       }
     }
     for (const req of ['fly_in', 'landing', 'wandering', 'boarding', 'takeoff', 'away']) {
       assert.ok(witchPhases.has(req), `${parcel.seed} Unified Witch visit missing phase "${req}"`);
     }
-    assert.ok(sawParkedBroom, `${parcel.seed} Witch broomstick must sit parked & empty while she wanders on foot`);
+    assert.ok(sawWalkingWithBroom, `${parcel.seed} Witch must carry her broomstick while wandering on foot`);
     hlwKindsSeen.add('witch');
 
     for (let t = 0; t <= 160; t += 1.0) {

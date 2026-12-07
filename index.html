@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=57" />
+  <link rel="stylesheet" href="css/atlas.css?v=58" />
 </head>
 <body>
   <header class="topbar">
@@ -68,11 +68,6 @@
         <div class="alm-head">
           <div class="alm-title-wrap">
             <span id="alm-climate-badge" class="alm-badge">Temperate Valley · 45°N</span>
-            <div class="alm-year-stepper" role="group" aria-label="Almanac calendar year">
-              <button type="button" id="btn-alm-year-prev" class="alm-yr-btn" title="Previous year">‹</button>
-              <span id="alm-year-label" class="alm-yr-label">2026</span>
-              <button type="button" id="btn-alm-year-next" class="alm-yr-btn" title="Next year (rolls fresh annual events!)">›</button>
-            </div>
           </div>
           <div class="alm-actions">
             <div class="segmented alm-mode-seg" role="tablist" aria-label="Farm Hub sections">
@@ -117,18 +112,7 @@
             <div class="alm-season-pills alm-grid-legend" id="alm-season-pills"></div>
           </div>
 
-          <div class="alm-events-section">
-            <div class="alm-ev-tabs" id="alm-ev-tabs" role="tablist" aria-label="Filter almanac events">
-              <button type="button" class="alm-ev-tab is-active" data-ev-filter="all">All</button>
-              <button type="button" class="alm-ev-tab" data-ev-filter="holiday">Holidays</button>
-              <button type="button" class="alm-ev-tab is-unique" data-ev-filter="guest">★ Visitors</button>
-              <button type="button" class="alm-ev-tab is-unique" data-ev-filter="wildlife">★ Wildlife</button>
-              <button type="button" class="alm-ev-tab is-crop" data-ev-filter="crop">⚡ Crop Events</button>
-            </div>
-            <div class="alm-events-bar" id="alm-events-bar" role="group" aria-label="Rare holidays, plot visitors, wildlife, and annual crop events"></div>
-          </div>
-
-          <div class="alm-day-summary">
+          <div id="alm-day-summary" class="alm-day-summary" hidden>
             <div class="alm-readout">
               <strong id="alm-date-title">May 25 · Day 145/365</strong>
               <span id="alm-date-sub">Early Summer · Clear Skies · 74°F</span>
@@ -148,7 +132,10 @@
               <span id="farmers-crew-sub">Personalities, today's mood &amp; live harvest pace</span>
             </div>
           </div>
-          <div id="wallet-crew-list" class="wallet-crew-list is-full"></div>
+          <div id="farmers-split-grid" class="farmers-split-grid">
+            <div id="wallet-crew-list" class="farmers-crew-col"></div>
+            <div id="farm-relationships-col" class="farmers-rel-col"></div>
+          </div>
           <div id="farm-gossip-box" class="farm-gossip-box">
             <div class="farm-gossip-head">
               <span class="farm-gossip-title">💌 Farm Relationships &amp; Gossip</span>
@@ -465,6 +452,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=172"></script>
+  <script type="module" src="src/app.js?v=173"></script>
 </body>
 </html>

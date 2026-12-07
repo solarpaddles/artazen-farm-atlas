@@ -2756,16 +2756,31 @@ body {
   overflow: visible;
 }
 
+#alm-view-calendar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#alm-view-calendar[hidden] {
+  display: none;
+}
+
 .alm-day-summary {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 3px;
-  height: 70px;
-  min-height: 70px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(48, 92, 62, 0.14);
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(255, 253, 248, 0.88);
+  border: 1px solid rgba(48, 92, 62, 0.16);
+  box-shadow: 0 2px 8px rgba(24, 48, 32, 0.06);
   overflow: hidden;
+}
+
+.alm-day-summary[hidden] {
+  display: none;
 }
 
 .alm-day-summary .alm-readout {
@@ -2961,6 +2976,144 @@ body {
   color: var(--muted);
   font-style: italic;
   padding: 2px 2px;
+}
+
+/* Clean 2-Column Farmers & Unique Relationships Summary Layout */
+.farmers-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.96fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.farmers-split-grid.is-solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.farmers-crew-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.farmers-crew-col .wcrew-card {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.farmers-crew-col .wcrew-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+
+.farmers-crew-col .wcrew-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.farmers-rel-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(255, 253, 248, 0.72);
+  border: 1px solid rgba(48, 92, 62, 0.14);
+  min-width: 0;
+}
+
+.farmers-rel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed rgba(48, 92, 62, 0.14);
+}
+
+.farmers-rel-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: #1f3c2a;
+  letter-spacing: 0.01em;
+}
+
+.farmers-rel-count {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #4f6c58;
+  background: rgba(65, 110, 78, 0.09);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.rel-pair-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(48, 92, 62, 0.12);
+}
+
+.rel-pair-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rel-pair-avatars {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.rel-pair-av {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #f5f2e8;
+  border: 1.5px solid #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.rel-pair-av + .rel-pair-av {
+  margin-left: -6px;
+}
+
+.rel-pair-av svg {
+  width: 18px;
+  height: 18px;
+}
+
+.rel-pair-names {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #1f3c2a;
+}
+
+.rel-pair-empty {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-style: italic;
+  padding: 6px 2px;
+}
+
+@media (max-width: 720px) {
+  .farmers-split-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .wallet-crew-list.is-full .wcrew-card {

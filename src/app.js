@@ -161,6 +161,8 @@ const elAlmViewFarm = document.getElementById('alm-view-farm');
 const elAlmViewTest = document.getElementById('alm-view-test');
 const elFarmersCrewTitle = document.getElementById('farmers-crew-title');
 const elFarmersCrewSub = document.getElementById('farmers-crew-sub');
+const elFarmersSplitGrid = document.getElementById('farmers-split-grid');
+const elFarmRelationshipsCol = document.getElementById('farm-relationships-col');
 const elFarmCompassWrap = document.getElementById('farm-compass-wrap');
 const elFarmLocCoords = document.getElementById('farm-loc-coords');
 const elFarmLocMeta = document.getElementById('farm-loc-meta');
@@ -206,6 +208,7 @@ const elAlmEvTabs = document.getElementById('alm-ev-tabs');
 const elAlmEventsBar = document.getElementById('alm-events-bar');
 const elAlmDateTitle = document.getElementById('alm-date-title');
 const elAlmDateSub = document.getElementById('alm-date-sub');
+const elAlmDaySummary = document.getElementById('alm-day-summary');
 const canvasSolarWeather = document.getElementById('canvas-solar-weather');
 const elAlmWxSolarBar = document.getElementById('alm-wx-solar-bar');
 const elAlmWxSolarNeedle = document.getElementById('alm-wx-solar-needle');
@@ -1131,7 +1134,10 @@ function updateAlmanacReadout() {
   const dayInfo = currentAlmanac.days[Math.max(0, Math.min(364, shownDay - 1))];
   const desc = describeAlmanacMoment(dayInfo, almanacState.hour);
   const isPreview = Boolean(almanacState.hoverDay || almanacState.inspectDay);
-  elAlmDateTitle.textContent = isPreview ? `Preview: ${desc.title}` : desc.title;
+  if (elAlmDaySummary) {
+    elAlmDaySummary.hidden = !isPreview;
+  }
+  elAlmDateTitle.textContent = isPreview ? desc.title : desc.title;
   elAlmDateSub.textContent = desc.sub;
   if (elTestDaySlider) elTestDaySlider.value = String(almanacState.dayOfYear);
   if (elTestDayLabel) elTestDayLabel.textContent = `${formatDayOfYear(almanacState.dayOfYear)} (D${almanacState.dayOfYear})`;
@@ -1556,7 +1562,7 @@ function renderAlmanacRolloverAndWallet() {
       elFarmersCrewTitle.textContent = `${n} ${n === 1 ? 'Farmer' : 'Farmers'} on ${currentParcel.title}`;
     }
     if (elFarmersCrewSub) {
-      elFarmersCrewSub.textContent = `Avg ${crewProfile.avgHarvestMult.toFixed(2)}× harvest pace today · Click any farmer to follow`;
+      elFarmersCrewSub.textContent = `Avg ${crewProfile.avgHarvestMult.toFixed(2)}× harvest pace today · Personalities, happiness & unique bonds`;
     }
     elWalletCrewList.innerHTML = crewProfile.crew
       .map((member, idx) => {
@@ -1579,6 +1585,14 @@ function renderAlmanacRolloverAndWallet() {
             ? '🐟 To Stand'
             : st?.state === 'skating'
             ? '⛸ Skating'
+            : st?.state === 'dancing'
+            ? '💃 Square Dance'
+            : st?.state === 'square_romance'
+            ? '💞 Slow-Dancing'
+            : st?.state === 'campfire_smores'
+            ? '🔥 Roasting S\'mores'
+            : st?.state === 'campfire_warm'
+            ? '🔥 By Campfire'
             : st?.state === 'milling'
             ? '⚙️ Milling Flour'
             : st?.state === 'checking_wheel' || st?.state === 'entering_mill' || st?.state === 'exiting_mill'
@@ -1627,7 +1641,6 @@ function renderAlmanacRolloverAndWallet() {
         const traitsHtml = (member.traits || [])
           .map((tr) => `<span class="wcrew-trait">${tr.icon} ${tr.label}</span>`)
           .join('');
-        const rels = relationshipGraph && fObj ? relationshipGraph.getSummariesForFarmer(fObj.id) : [];
         return `
           <div class="wcrew-card" title="${titleTip}">
             <div class="wcrew-top">
@@ -1635,7 +1648,10 @@ function renderAlmanacRolloverAndWallet() {
               <div class="wcrew-meta">
                 <div class="wcrew-title-row">
                   <span class="wcrew-name">${member.name}</span>
-                  <span class="wcrew-act">${actLabel}</span>
+                  <div class="wcrew-head-actions">
+                    <span class="wcrew-act">${actLabel}</span>
+                    <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-follow-idx="${idx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+                  </div>
                 </div>
                 <div class="wcrew-sub-row">
                   <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
@@ -1664,15 +1680,90 @@ function renderAlmanacRolloverAndWallet() {
                 <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
               </div>
             </div>
-            ${renderRelationshipSpectrumHtml(rels, { compact: false })}
-            <div class="wcrew-foot-row">
-              <span class="wcrew-bio">${member.personality.summary || ''}</span>
-              <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-follow-idx="${idx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
-            </div>
           </div>
         `;
       })
       .join('');
+
+    // Render unique pairwise Relationships & Friendships Summary column (zero duplication!)
+    const farmersArr = currentParcel.farmers || [];
+    if (elFarmersSplitGrid) {
+      elFarmersSplitGrid.classList.toggle('is-solo', farmersArr.length < 2);
+    }
+    if (elFarmRelationshipsCol) {
+      if (!relationshipGraph || farmersArr.length < 2) {
+        elFarmRelationshipsCol.hidden = true;
+      } else {
+        elFarmRelationshipsCol.hidden = false;
+        const farmerById = new Map(farmersArr.map((f) => [f.id, f]));
+        const uniquePairs = [];
+        const seenKeys = new Set();
+        for (let i = 0; i < farmersArr.length; i++) {
+          const fA = farmersArr[i];
+          const relsA = relationshipGraph.getSummariesForFarmer(fA.id) || [];
+          for (const r of relsA) {
+            const pairKey = fA.id < r.otherId ? `${fA.id}|${r.otherId}` : `${r.otherId}|${fA.id}`;
+            if (seenKeys.has(pairKey)) continue;
+            seenKeys.add(pairKey);
+            uniquePairs.push({ ...r, myId: fA.id });
+          }
+        }
+        const fmtNum = (n) => (n > 0 ? `+${n}` : `${n}`);
+        elFarmRelationshipsCol.innerHTML = `
+          <div class="farmers-rel-head">
+            <span class="farmers-rel-title">🤝 Relationships &amp; Friendships</span>
+            <span class="farmers-rel-count">${uniquePairs.length} ${uniquePairs.length === 1 ? 'Bond' : 'Bonds'}</span>
+          </div>
+          ${
+            uniquePairs.length
+              ? uniquePairs
+                  .map((r) => {
+                    const fA = farmerById.get(r.myId);
+                    const fB = farmerById.get(r.otherId);
+                    const gap = Math.abs(r.mySpectrum - r.theirSpectrum);
+                    const asymHint =
+                      gap >= 14
+                        ? r.mySpectrum > r.theirSpectrum
+                          ? `${r.myName} feels warmer`
+                          : `${r.otherName} feels warmer`
+                        : 'Balanced';
+                    return `
+                      <div class="rel-pair-card" title="${r.myName} → ${r.otherName}: ${r.myTag.label} (${fmtNum(r.myFeeling)}, romance ${r.myRomance}) | ${r.otherName} → ${r.myName}: ${r.theirTag.label} (${fmtNum(r.theirFeeling)}, romance ${r.theirRomance}) · Pace: ${r.paceLabel} (${r.estTime})">
+                        <div class="rel-pair-head">
+                          <span class="rel-pair-avatars">
+                            <span class="rel-pair-av">${buildFarmerAvatarSvg(fA?.assetId)}</span>
+                            <span class="rel-pair-av">${buildFarmerAvatarSvg(fB?.assetId)}</span>
+                          </span>
+                          <span class="rel-pair-names">${r.myName} ↔ ${r.otherName}</span>
+                          <span class="rel-bond-stage" style="border-color:${r.badge.color}44;color:${r.badge.color}">${r.badge.emoji} ${r.dynamicLabel}</span>
+                          <span class="rel-bond-pace">${r.paceLabel}</span>
+                        </div>
+                        <div class="rel-spec-wrap">
+                          <div class="rel-spec-track">
+                            <span class="rel-spec-mid"></span>
+                            <span class="rel-marker is-me" style="left:${r.mySpectrumPct}%;background:${r.myTag.color}" title="${r.myName} → ${r.otherName}: ${r.myTag.label} (${fmtNum(r.mySpectrum)})"></span>
+                            <span class="rel-marker is-them" style="left:${r.theirSpectrumPct}%;border-color:${r.theirTag.color}" title="${r.otherName} → ${r.myName}: ${r.theirTag.label} (${fmtNum(r.theirSpectrum)})"></span>
+                          </div>
+                          <div class="rel-spec-legend">
+                            <span>Enemies</span>
+                            <span>Friends</span>
+                            <span>Lovers</span>
+                          </div>
+                          <div class="rel-spec-scores">
+                            <span class="rel-dir-pill is-me"><i class="rel-dot-me" style="background:${r.myTag.color}"></i>${r.myName}→ ${r.myTag.emoji} ${r.myTag.label}</span>
+                            <span class="rel-dir-pill is-them"><i class="rel-dot-them" style="border-color:${r.theirTag.color}"></i>${r.otherName}→ ${r.theirTag.emoji} ${r.theirTag.label}</span>
+                            <span class="rel-asym-tag">${asymHint}</span>
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+              : '<div class="rel-pair-empty">Crew members will form friendships &amp; bonds as they work together.</div>'
+          }
+        `;
+      }
+    }
 
     // Render live Farm Relationships & Gossip Feed!
     if (elFarmGossipPills && elFarmGossipList) {

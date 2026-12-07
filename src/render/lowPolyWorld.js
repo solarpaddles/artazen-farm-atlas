@@ -15,7 +15,7 @@
 import { createRng } from '../core/prng.js';
 import { localToWorld } from '../core/geometry.js';
 import { ARTAZEN_FARMERS } from './farmers.js?v=44';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=7';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=9';
 
 const TAU = Math.PI * 2;
 const PITCH_RAD = (28 * Math.PI) / 180;
@@ -3133,6 +3133,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       forceLantern,
       wearsScarf,
       sitting: benchSittingTop,
+      benchBackFacing: Boolean(opts.benchBackFacing),
       pettingPet: pettingPetTop,
     });
   }
@@ -3256,9 +3257,14 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
 
   const faces = [];
   const skateRoll = skating ? (st.skateLean ?? 0) * 1.1 : 0;
-  const pelvisY = benchSitting ? 6.8 : pettingPet ? 8.0 : 9.5;
+  // When bench-sitting, seatPt sits at the front edge of the bench (ly = 0.36) so walking farmers never step
+  // ONTO the wooden bench; shift the seated pelvis back (-5.4 = -0.28m) & to seat height (8.4) so the farmer's
+  // butt rests squarely ON the wooden seat plank while knees bend over the front lip & boots hang in front!
+  const benchBackFacing = Boolean(opts.benchBackFacing);
+  const pelvisY = benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
+  const seatBackX = benchSitting ? -2.0 : 0;
   const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRX(skateRoll)));
-  const pelvis = matMul(root, matMul(matT(0, pelvisY, 0), matRY(hipTwist)));
+  const pelvis = matMul(root, matMul(matT(seatBackX, pelvisY, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
   const torsoLean = benchSitting
@@ -3468,7 +3474,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const side = li ? 1 : -1;
     const ph = t + li * Math.PI;
     const hipSwing = benchSitting
-      ? 1.48
+      ? 1.54
       : pettingPet
       ? 0.30
       : skating
@@ -3477,7 +3483,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ? Math.sin(ph) * 0.44
       : 0;
     const kneeBend = benchSitting
-      ? -1.42 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.09
+      ? -1.48 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.08
       : pettingPet
       ? -0.36
       : skating
@@ -3485,16 +3491,21 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       : walking
       ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06
       : -0.04;
+    const thighLen = benchSitting ? 4.8 : 4.1;
     const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.0), matRZ(hipSwing)));
-    pushBox(faces, matMul(hipM, matT(0, -2.1, 0)), 3.3, 4.3, 3.3, pants);
-    const kneeM = matMul(hipM, matMul(matT(0, -4.1, 0), matRZ(kneeBend)));
-    pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 2.9, 3.9, 2.9, pants);
-    pushBox(faces, matMul(kneeM, matT(0.5, -4.5, 0)), 4.4, 2.2, 2.9, boot);
-    if (skating) {
-      // Crisp silver-steel ice skate runner & stanchions beneath the boot!
-      pushBox(faces, matMul(kneeM, matT(0.8, -6.15, 0)), 5.8, 0.65, 0.72, skateSteel);
-      pushBox(faces, matMul(kneeM, matT(-0.6, -5.65, 0)), 0.7, 0.7, 0.65, skateSteel);
-      pushBox(faces, matMul(kneeM, matT(1.8, -5.65, 0)), 0.7, 0.7, 0.65, skateSteel);
+    pushBox(faces, matMul(hipM, matT(0, -thighLen * 0.52, 0)), 3.3, thighLen + 0.2, 3.3, pants);
+    // On a back-facing bench viewed from behind the backrest, the solid wooden seat plank cleanly hides
+    // the dangling shins & boots hanging off the front edge so boots never paint on top of the seat!
+    if (!(benchSitting && benchBackFacing)) {
+      const kneeM = matMul(hipM, matMul(matT(0, -thighLen, 0), matRZ(kneeBend)));
+      pushBox(faces, matMul(kneeM, matT(0, -1.9, 0)), 2.9, 3.9, 2.9, pants);
+      pushBox(faces, matMul(kneeM, matT(0.5, -4.5, 0)), 4.4, 2.2, 2.9, boot);
+      if (skating) {
+        // Crisp silver-steel ice skate runner & stanchions beneath the boot!
+        pushBox(faces, matMul(kneeM, matT(0.8, -6.15, 0)), 5.8, 0.65, 0.72, skateSteel);
+        pushBox(faces, matMul(kneeM, matT(-0.6, -5.65, 0)), 0.7, 0.7, 0.65, skateSteel);
+        pushBox(faces, matMul(kneeM, matT(1.8, -5.65, 0)), 0.7, 0.7, 0.65, skateSteel);
+      }
     }
   }
 
@@ -4727,27 +4738,33 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   const darkEye = [28, 22, 18];
   const boot = [74, 48, 32];
   const blush = [232, 134, 136];
-  const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.9) : 0;
+  const benchSit = sitting && !st.picnicking;
+  const benchBackFacing = Boolean(opts.benchBackFacing);
+  const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.8) : 0;
+  const seatBackX = benchSit ? -2.0 : 0;
   const leanPitch =
     pettingDog && !st.steppedInPoop
       ? -0.22
-      : sitting && !st.picnicking
+      : benchSit
       ? 0.14
       : dancing
       ? Math.sin(danceT * 0.5) * 0.14
       : 0;
   const danceSpinYaw = dancing ? Math.sin(danceT * 0.5) * 0.45 : 0;
-  const root = matMul(matT(0, bob + sitDrop, 0), matMul(matRY(-(headingRad + danceSpinYaw)), matRZ(leanPitch)));
+  const root = matMul(
+    matT(0, bob + sitDrop, 0),
+    matMul(matRY(-(headingRad + danceSpinYaw)), matMul(matT(seatBackX, 0, 0), matRZ(leanPitch)))
+  );
 
   // Legs (bent forward cleanly when sitting on a bench or picnic blanket!)
   for (const side of [-1, 1]) {
     if (sitting) {
       const hipM = matMul(root, matT(0.6, 8.2, side * 2.3));
-      // Horizontal thighs resting forward + calves angled gently down/crossed
+      // Horizontal thighs resting forward across the seat + calves hanging cleanly off the front lip
       pushBox(faces, matMul(hipM, matT(2.6, 0.2, 0)), 5.4, 2.8, 3.0, v.pants);
       if (st.picnicking) {
         pushBox(faces, matMul(hipM, matT(5.0, -0.4, -side * 0.8)), 3.2, 2.4, 2.9, boot);
-      } else {
+      } else if (!benchBackFacing) {
         pushBox(faces, matMul(hipM, matT(5.1, -2.2, 0)), 2.8, 4.4, 2.9, v.pants);
         pushBox(faces, matMul(hipM, matT(5.5, -4.6, 0)), 3.6, 2.0, 3.1, boot);
       }

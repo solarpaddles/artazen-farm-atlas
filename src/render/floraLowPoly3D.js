@@ -293,11 +293,13 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   const faces = [];
   const rootMat = matMul(matTranslate(0, bodyBob, 0), matRotY(-heading));
 
-  // 1. Pelvis + Hips (at y = 9.5 standing, lowered cleanly to y = 6.8 when seated on a bench!)
-  const pelvisY = sitting ? 6.8 : pettingPet ? 8.1 : 9.5;
+  // 1. Pelvis + Hips (at y = 9.5 standing; shifted back -5.4 onto the seat plank at y = 8.4 when seated!)
+  const benchBackFacing = Boolean(opts.benchBackFacing);
+  const pelvisY = sitting ? 6.4 : pettingPet ? 8.1 : 9.5;
+  const seatBackX = sitting ? -2.0 : 0;
   const pelvisMat = matMul(
     rootMat,
-    matMul(matTranslate(0, pelvisY, 0), matMul(matRotY(hipTwist), matRotZ(bodyTilt * 0.5)))
+    matMul(matTranslate(seatBackX, pelvisY, 0), matMul(matRotY(hipTwist), matRotZ(bodyTilt * 0.5)))
   );
   // Chunky tapered sage-olive overalls shorts/hips block
   pushBox(faces, matMul(pelvisMat, matTranslate(0, 0.8, 0)), 5.8, 3.6, 7.6, C.overall, {
@@ -593,14 +595,14 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     const side = li ? 1 : -1;
     const phase = t + li * Math.PI;
     const hipSwing = sitting
-      ? 1.48
+      ? 1.54
       : pettingPet
       ? 0.30
       : walking
       ? Math.sin(phase) * (bouncy ? 0.62 : 0.46)
       : 0;
     const kneeBend = sitting
-      ? -1.42 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.09
+      ? -1.48 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.08
       : pettingPet
       ? -0.36
       : walking
@@ -612,32 +614,37 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       ? Math.cos(phase + 0.35) * (bouncy ? 0.34 : 0.2)
       : 0;
 
+    const thighLen = sitting ? 4.8 : 4.1;
     const hipMat = matMul(
       pelvisMat,
       matMul(matTranslate(0, -0.3, side * 2.05), matRotZ(hipSwing))
     );
     // Thigh (sage overalls)
-    pushBox(faces, matMul(hipMat, matTranslate(0, -2.1, 0)), 3.4, 4.4, 3.4, C.overall, {
+    pushBox(faces, matMul(hipMat, matTranslate(0, -thighLen * 0.52, 0)), 3.4, thighLen + 0.3, 3.4, C.overall, {
       botScaleX: 0.88,
       botScaleZ: 0.88,
     });
 
-    // Knee -> Shin -> Rolled Cuff
-    const kneeMat = matMul(hipMat, matMul(matTranslate(0, -4.1, 0), matRotZ(kneeBend)));
-    pushBox(faces, matMul(kneeMat, matTranslate(0, -1.9, 0)), 3.0, 4.0, 3.0, C.overall, {
-      botScaleX: 0.92,
-      botScaleZ: 0.92,
-    });
-    // Rolled cuff + cream sock peek
-    pushBox(faces, matMul(kneeMat, matTranslate(0, -3.55, 0)), 3.4, 1.0, 3.4, C.overallDk);
-    pushBox(faces, matMul(kneeMat, matTranslate(0, -4.2, 0)), 2.5, 0.8, 2.5, COLORS.sock);
+    // When seated on a back-facing bench viewed from behind, the solid wooden seat plank hides the
+    // dangling shins & boots hanging off the front lip so boots never paint on top of the seat!
+    if (!(sitting && benchBackFacing)) {
+      // Knee -> Shin -> Rolled Cuff
+      const kneeMat = matMul(hipMat, matMul(matTranslate(0, -thighLen, 0), matRotZ(kneeBend)));
+      pushBox(faces, matMul(kneeMat, matTranslate(0, -1.9, 0)), 3.0, 4.0, 3.0, C.overall, {
+        botScaleX: 0.92,
+        botScaleZ: 0.92,
+      });
+      // Rolled cuff + cream sock peek
+      pushBox(faces, matMul(kneeMat, matTranslate(0, -3.55, 0)), 3.4, 1.0, 3.4, C.overallDk);
+      pushBox(faces, matMul(kneeMat, matTranslate(0, -4.2, 0)), 2.5, 0.8, 2.5, COLORS.sock);
 
-    // Chunky leather boot + dark ribbed sole!
-    const bootMat = matMul(kneeMat, matMul(matTranslate(0.45, -4.7, 0), matRotZ(anklePitch)));
-    pushBox(faces, matMul(bootMat, matTranslate(0.25, -0.45, 0)), 4.6, 1.9, 3.0, COLORS.boot, {
-      topScaleX: 0.78,
-    });
-    pushBox(faces, matMul(bootMat, matTranslate(0.3, -1.55, 0)), 4.9, 0.75, 3.2, COLORS.sole);
+      // Chunky leather boot + dark ribbed sole!
+      const bootMat = matMul(kneeMat, matMul(matTranslate(0.45, -4.7, 0), matRotZ(anklePitch)));
+      pushBox(faces, matMul(bootMat, matTranslate(0.25, -0.45, 0)), 4.6, 1.9, 3.0, COLORS.boot, {
+        topScaleX: 0.78,
+      });
+      pushBox(faces, matMul(bootMat, matTranslate(0.3, -1.55, 0)), 4.9, 0.75, 3.2, COLORS.sole);
+    }
   }
 
   // --- Camera Projection (28° Isometric Pitch) + Flat-Shaded Lighting ---

@@ -1,4 +1,4 @@
-import { cameraDepth, createIllustratedViewport } from '../core/camera.js';
+import { cameraDepth, createIllustratedViewport, TOWARD_CAMERA } from '../core/camera.js';
 import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=23';
@@ -81,11 +81,11 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=84';
+} from './farmers.js?v=86';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=7';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=9';
 import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
@@ -101,13 +101,13 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=46';
+} from './lowPolyWorld.js?v=48';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=11';
+} from './villagers.js?v=12';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -916,30 +916,81 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
   const benchDockObj = (parcel.objects || []).find((o) => o.assetId === 'dock_creek');
   const benchHasFrontBackrest = Boolean(benchDockObj && meshes.has(`${benchDockObj.id}__front`));
-  const resolveBenchPersonDepth = (pos, rawDepth, isSitting, isBenchTransition) => {
-    if (!benchDockObj?.position) return rawDepth;
-    const baseBenchDepth = cameraDepth([benchDockObj.position[0], benchDockObj.position[1], 0]);
+  const benchSortInfo = benchDockObj?.position
+    ? (() => {
+        const bx = benchDockObj.position[0];
+        const by = benchDockObj.position[1];
+        const bh = benchDockObj.heading ?? 0;
+        const cosNeg = Math.cos(-bh);
+        const sinNeg = Math.sin(-bh);
+        const cosP = Math.cos(bh);
+        const sinP = Math.sin(bh);
+        // Project TOWARD_CAMERA onto bench's local +X (2.12m span) and +Y (seat-forward toward river)
+        const camDotX = cosP * TOWARD_CAMERA[0] + sinP * TOWARD_CAMERA[1];
+        const camDotY = -sinP * TOWARD_CAMERA[0] + cosP * TOWARD_CAMERA[1];
+        const baseDepth = cameraDepth([bx, by, 0]);
+        return { bx, by, cosNeg, sinNeg, camDotX, camDotY, baseDepth };
+      })()
+    : null;
+  // Exact 3D separating-plane depth resolver for the 2.12m × 0.66m oriented cedar bench:
+  // - Never lets the bench pop in front of anyone standing/walking/sitting on its camera-facing side (even at the far end!)
+  // - Always lets the bench cleanly hide anyone walking BEHIND it (even behind the camera-closer end!)
+  // - Preserves monotonic relative depth ordering between multiple people near the bench!
+  const resolveBenchPersonDepth = (pos, rawDepth, isSitting = false, isBenchTransition = false) => {
+    if (!benchSortInfo || !pos) return rawDepth;
+    const { bx, by, cosNeg, sinNeg, camDotX, camDotY, baseDepth } = benchSortInfo;
+    const dx = pos[0] - bx;
+    const dy = pos[1] - by;
+    const lx = dx * cosNeg - dy * sinNeg;
+    const ly = dx * sinNeg + dy * cosNeg;
+    const mono = Math.max(-0.08, Math.min(0.08, (rawDepth - baseDepth) * 0.08));
+
     if (isSitting) {
-      const relSeat = Math.max(-0.16, Math.min(0.16, (cameraDepth([pos[0], pos[1], 0]) - baseBenchDepth) * 0.15));
-      return baseBenchDepth + 0.25 + relSeat;
+      if (benchHasFrontBackrest) {
+        // Back-facing bench: seated strictly IN FRONT of seat/legs (`baseDepth`) and BEHIND backrest (`baseDepth + 0.55`)
+        const seatMono = Math.max(-0.14, Math.min(0.14, (rawDepth - baseDepth) * 0.14));
+        return baseDepth + 0.28 + seatMono;
+      }
+      // Front-facing bench: seated strictly IN FRONT of the entire bench
+      return Math.max(rawDepth, baseDepth + 0.14 + mono);
     }
-    if (isBenchTransition) {
-      const dx = pos[0] - benchDockObj.position[0];
-      const dy = pos[1] - benchDockObj.position[1];
-      const bh = benchDockObj.heading ?? 0;
-      const c = Math.cos(-bh);
-      const s = Math.sin(-bh);
-      const lx = dx * c - dy * s;
-      const ly = dx * s + dy * c;
-      if (Math.abs(lx) <= 1.42 && ly >= -0.22 && ly <= 1.28) {
-        if (benchHasFrontBackrest) {
-          return Math.max(baseBenchDepth + 0.18, Math.min(baseBenchDepth + 0.44, rawDepth));
-        }
-        return Math.max(rawDepth, baseBenchDepth + 0.24);
+
+    // Only adjust depth within the bench's screen-overlap neighborhood
+    if (Math.abs(lx) > 2.45 || Math.abs(ly) > 2.25) return rawDepth;
+
+    // Closest point along the bench's 2.12m centerline segment (`[-1.06, +1.06]`)
+    const cx = Math.max(-1.06, Math.min(1.06, lx));
+    const relDepth = (lx - cx) * camDotX + ly * camDotY;
+
+    if (!benchHasFrontBackrest) {
+      // Front-facing bench (`camDotY >= -0.07`, seat faces camera, backrest in back):
+      // Anyone on the camera-facing side (in front of seat or stepping onto seat) is strictly IN FRONT of the bench;
+      // anyone behind the backrest or past the far end (`relDepth < -0.02`) is strictly BEHIND so the bench hides them!
+      const steppingInFront = isBenchTransition && Math.abs(lx) <= 1.25 && ly >= 0.0 && ly <= 1.25;
+      if (steppingInFront || relDepth >= -0.02) {
+        return Math.max(rawDepth, baseDepth + 0.14 + mono);
+      }
+      return Math.min(rawDepth, baseDepth - 0.12 + mono);
+    }
+
+    // Back-facing bench (`benchHasFrontBackrest === true`, `camDotY < -0.07`):
+    // `base` (legs + seat) is at `baseDepth`, `benchFront` (backrest) is at `baseDepth + 0.55`.
+    // Walking on the camera side of the backrest (`ly < -0.24` & `relDepth > 0.02`, or `relDepth > 0.08`):
+    // strictly IN FRONT of the entire bench including the backrest!
+    if ((ly < -0.24 && relDepth > 0.01) || relDepth > 0.08) {
+      return Math.max(rawDepth, baseDepth + 0.65 + mono);
+    }
+    // Walking on the far / river side (`ly >= 0.0`, including walking up to sit down at `ly = 0.78 -> 0.36`):
+    // strictly BEHIND the entire bench so nobody ever looks like they're walking ON TOP of the seat!
+    return Math.min(rawDepth, baseDepth - 0.12 + mono);
+  };
+  if (benchSortInfo) {
+    for (const d of drawables) {
+      if ((d.kind === 'pet' || d.kind === 'fauna') && d.state?.pos && !d.state.isBridge) {
+        d.depth = resolveBenchPersonDepth(d.state.pos, d.depth, false, false);
       }
     }
-    return rawDepth;
-  };
+  }
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
     if (!st) return;
@@ -960,9 +1011,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     let fDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
-    if (st.benchDockPos) {
+    if (benchSortInfo && !st.isBridge) {
       const isSit = st.state === 'bench_relaxing' || st.state === 'bench_date';
-      const isTrans = st.benchPhase === 'walk_to_bench' || st.benchPhase === 'walk_from_bench';
+      const isTrans = Boolean(st.benchDockPos) && (st.benchPhase === 'walk_to_bench' || st.benchPhase === 'walk_from_bench');
       fDepth = resolveBenchPersonDepth(st.pos, fDepth, isSit, isTrans);
     }
     drawables.push({
@@ -992,9 +1043,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     let vDepth = vst.isBridge
       ? bridgeDeckSlotDepth(vst.pos)
       : cameraDepth([vst.pos[0], vst.pos[1], vst.pos[2]]);
-    if (vst.activity === 'bench' && benchDockObj?.position) {
-      const isSit = vst.phase === 'sitting_bench';
-      const isTrans = vst.phase === 'walking_to_activity' || vst.phase === 'walking_from_activity';
+    if (benchSortInfo && !vst.isBridge) {
+      const isSit = vst.activity === 'bench' && vst.phase === 'sitting_bench';
+      const isTrans =
+        vst.activity === 'bench' &&
+        (vst.phase === 'walking_to_activity' || vst.phase === 'walking_from_activity');
       vDepth = resolveBenchPersonDepth(vst.pos, vDepth, isSit, isTrans);
     }
     if (vst.picnicking && vst.picnicPos) {
@@ -1085,6 +1138,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       drawLowPolyVillager(ctx, vx, vy, vp.scale, pal, vst, {
         lighting,
         timeSec: renderTimeSec,
+        benchBackFacing: benchHasFrontBackrest,
       });
       if (vst.fishing && vst.bobberPos) {
         const bobberScreenPos = vp.project(vst.bobberPos);
@@ -1148,6 +1202,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           season,
           weather,
           timeSec: renderTimeSec,
+          benchBackFacing: benchHasFrontBackrest,
         });
         if (isAnyFishing) {
           drawFishingRodAndBobber(ctx, sx, sy, vp.scale, pal, {

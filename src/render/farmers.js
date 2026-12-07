@@ -1506,21 +1506,22 @@ export function findRiversideBench(parcel) {
   const origin = dock.position;
   const h = dock.heading ?? 0;
   // Standalone 2-seater cedar park bench sitting directly on the ground (local +Y faces creek; -Y is behind backrest!)
-  // Farmers ALWAYS walk cleanly behind & wide around the side/front of the bench — zero corner clipping!
+  // Farmers & villagers ALWAYS walk cleanly behind & wide around the side/front of the bench, stopping right IN FRONT
+  // of the seat edge (ly = 0.36 vs seat front lip 0.32) so nobody ever walks ONTO the wooden bench before sitting!
   const approachPt = localToWorld(origin, h, [0, -1.55, 0]);
   const approachLeftPt = localToWorld(origin, h, [-1.18, -1.58, 0]);
   const approachRightPt = localToWorld(origin, h, [1.18, -1.58, 0]);
-  const sideStepPt = localToWorld(origin, h, [1.72, -0.78, 0]);
-  const frontCornerPt = localToWorld(origin, h, [1.70, 0.90, 0]);
-  const frontSeatPt = localToWorld(origin, h, [0.0, 0.90, 0]);
-  const seatPt = localToWorld(origin, h, [0.0, 0.02, 0.02]);
+  const sideStepPt = localToWorld(origin, h, [1.62, -0.78, 0]);
+  const frontCornerPt = localToWorld(origin, h, [1.62, 0.78, 0]);
+  const frontSeatPt = localToWorld(origin, h, [0.0, 0.74, 0]);
+  const seatPt = localToWorld(origin, h, [0.0, 0.12, 0.02]);
   // Roomy side-by-side couple bench seats on the 2.12m cedar bench (left enters via -X, right enters via +X!)
-  const sideStepLeftPt = localToWorld(origin, h, [-1.72, -0.78, 0]);
-  const frontCornerLeftPt = localToWorld(origin, h, [-1.70, 0.90, 0]);
-  const frontSeatLeftPt = localToWorld(origin, h, [-0.45, 0.90, 0]);
-  const seatLeftPt = localToWorld(origin, h, [-0.45, 0.02, 0.02]);
-  const frontSeatRightPt = localToWorld(origin, h, [0.45, 0.90, 0]);
-  const seatRightPt = localToWorld(origin, h, [0.45, 0.02, 0.02]);
+  const sideStepLeftPt = localToWorld(origin, h, [-1.62, -0.78, 0]);
+  const frontCornerLeftPt = localToWorld(origin, h, [-1.62, 0.78, 0]);
+  const frontSeatLeftPt = localToWorld(origin, h, [-0.45, 0.74, 0]);
+  const seatLeftPt = localToWorld(origin, h, [-0.45, 0.12, 0.02]);
+  const frontSeatRightPt = localToWorld(origin, h, [0.45, 0.74, 0]);
+  const seatRightPt = localToWorld(origin, h, [0.45, 0.12, 0.02]);
   const fwdX = -Math.sin(h);
   const fwdY = Math.cos(h);
   const screenDx = 0.866 * fwdX - 0.5 * fwdY;
@@ -1532,6 +1533,9 @@ export function findRiversideBench(parcel) {
     approachPt: [approachPt[0], approachPt[1], 0, 0],
     approachLeftPt: [approachLeftPt[0], approachLeftPt[1], 0, 0],
     approachRightPt: [approachRightPt[0], approachRightPt[1], 0, 0],
+    sideStepPt: [sideStepPt[0], sideStepPt[1], 0, 0],
+    frontCornerPt: [frontCornerPt[0], frontCornerPt[1], 0, 0],
+    frontSeatPt: [frontSeatPt[0], frontSeatPt[1], 0, 0],
     deckEntryPts: [
       [sideStepPt[0], sideStepPt[1], 0, 0],
       [frontCornerPt[0], frontCornerPt[1], 0, 0],
@@ -4547,6 +4551,23 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       });
       continue;
     }
+    if (obj.assetId === 'dock_creek') {
+      // Solid 2.12m × 0.66m riverside cedar bench OBB so passing farmers smoothly walk around it (never through!)
+      const h = obj.heading || 0;
+      raisedBeds.push({
+        id: obj.id || 'dock_creek_bench',
+        cx: obj.position[0],
+        cy: obj.position[1],
+        cosH: Math.cos(-h),
+        sinH: Math.sin(-h),
+        cosP: Math.cos(h),
+        sinP: Math.sin(h),
+        hw: 1.06 + 0.34,
+        hd: 0.34 + 0.28,
+        isBench: true,
+      });
+      continue;
+    }
     const pr = SOLID_PROP_RADII[obj.assetId];
     if (!pr) continue;
     const isTree = obj.assetId?.startsWith('tree_');
@@ -4616,8 +4637,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     });
   }
 
-  const inAnyRaisedBed = (px, py, extraPad = 0) => {
+  const inAnyRaisedBed = (px, py, extraPad = 0, skipBench = false) => {
     for (const b of raisedBeds) {
+      if (skipBench && b.isBench) continue;
       const dx = px - b.cx;
       const dy = py - b.cy;
       const u = dx * b.cosH - dy * b.sinH;
@@ -4711,6 +4733,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     const nomX = st.pos[0];
     const nomY = st.pos[1];
+    const skipBenchOBB = Boolean(st.benchDockPos);
     const nomAreaFlags = fencedAreas.map((fa) => ({
       fa,
       nomIn: inAreaLocal(fa, nomX, nomY, 0),
@@ -4723,7 +4746,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [px, py], 0.38)) {
         return false;
       }
-      if (raisedBeds.length > 0 && inAnyRaisedBed(px, py, -0.02)) {
+      if (raisedBeds.length > 0 && inAnyRaisedBed(px, py, -0.02, skipBenchOBB)) {
         return false;
       }
       if (solidWalls.length > 0 && inAnySolidWall(px, py, -0.04)) {
@@ -4803,6 +4826,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let iter = 0; iter < 4; iter++) {
         let hit = false;
         for (const b of raisedBeds) {
+          if (skipBenchOBB && b.isBench) continue;
           const dx = x - b.cx;
           const dy = y - b.cy;
           const u = dx * b.cosH - dy * b.sinH;
@@ -4860,7 +4884,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             for (const [cu, cv] of cands) {
               const wx = b.cx + cu * b.cosP - cv * b.sinP;
               const wy = b.cy + cu * b.sinP + cv * b.cosP;
-              if (isSafePt(wx, wy) && !inAnyRaisedBed(wx, wy, -0.01)) {
+              if (isSafePt(wx, wy) && !inAnyRaisedBed(wx, wy, -0.01, skipBenchOBB)) {
                 chosen = [wx, wy];
                 break;
               }
@@ -4982,8 +5006,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
     if (raisedBeds.length > 0) {
-      if (inAnyRaisedBed(nomX, nomY, 0.08)) nomBlockedByAny = true;
-      if (inAnyRaisedBed(prevX, prevY, -0.02)) prevClearOfAll = false;
+      if (inAnyRaisedBed(nomX, nomY, 0.08, skipBenchOBB)) nomBlockedByAny = true;
+      if (inAnyRaisedBed(prevX, prevY, -0.02, skipBenchOBB)) prevClearOfAll = false;
     }
     if (meadowPond) {
       if (isPointInPond(meadowPond, [nomX, nomY], 0.38)) nomBlockedByAny = true;
@@ -5271,12 +5295,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       candX = prevX + (moveDx / moveDist) * maxWorldStep;
       candY = prevY + (moveDy / moveDist) * maxWorldStep;
       // Never let step-clamping pull a farmer back inside a raised bed or solid wall/fence!
-      if (raisedBeds.length > 0 && inAnyRaisedBed(candX, candY, -0.02)) {
+      if (raisedBeds.length > 0 && inAnyRaisedBed(candX, candY, -0.02, skipBenchOBB)) {
         const rb2 = pushOutOfRaisedBeds(candX, candY, true);
         if (rb2.moved && Math.hypot(rb2.x - prevX, rb2.y - prevY) <= maxWorldStep + 0.08) {
           candX = rb2.x;
           candY = rb2.y;
-        } else if (!inAnyRaisedBed(prevX, prevY, -0.02)) {
+        } else if (!inAnyRaisedBed(prevX, prevY, -0.02, skipBenchOBB)) {
           candX = prevX;
           candY = prevY;
         }

@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=84';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=86';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -616,11 +616,30 @@ export function buildVillagerStandRoute(parcel) {
     ? (() => {
         const approach = buildDrySubRoute(parcel, browsePt, benchSpot.approachPt);
         if (!approach) return null;
-        const pts = [...approach.pts];
-        for (const wp of [benchSpot.sideStepPt, benchSpot.frontCornerPt, benchSpot.frontSeatPt, benchSpot.seatPt]) {
-          if (wp) pushSafePoint(pts, [wp[0], wp[1], wp[2] || 0, 0], parcel);
+        // Walk cleanly around either end of the cedar bench to the front edge (never through the backrest!)
+        const rightSeq = benchSpot.deckEntryPts || [
+          benchSpot.sideStepPt,
+          benchSpot.frontCornerPt,
+          benchSpot.frontSeatPt,
+          benchSpot.seatPt,
+        ];
+        const leftSeq = benchSpot.deckEntryLeftPts
+          ? [
+              benchSpot.deckEntryLeftPts[0],
+              benchSpot.deckEntryLeftPts[1],
+              benchSpot.frontSeatPt || benchSpot.deckEntryLeftPts[2],
+              benchSpot.seatPt,
+            ]
+          : null;
+        for (const seq of [rightSeq, leftSeq]) {
+          if (!seq) continue;
+          const pts = [...approach.pts];
+          for (const wp of seq) {
+            if (wp) pushSafePoint(pts, [wp[0], wp[1], wp[2] || 0, 0], parcel);
+          }
+          if (isPolylineDry(parcel, pts)) return buildPolylineMetrics(pts);
         }
-        return isPolylineDry(parcel, pts) ? buildPolylineMetrics(pts) : null;
+        return null;
       })()
     : null;
 

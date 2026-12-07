@@ -609,6 +609,16 @@ function mirrorParcelAcrossX(parcel) {
       if (f.harvestSpots) {
         f.harvestSpots = f.harvestSpots.map((p) => [-p[0], p[1]]);
       }
+      if (Array.isArray(f.itinerary)) {
+        f.itinerary = f.itinerary.map((leg) => ({
+          ...leg,
+          waypoints: leg.waypoints ? leg.waypoints.map((w) => [-w[0], w[1], w[2] || 0, w[3] || 0]) : leg.waypoints,
+          returnWaypoints: leg.returnWaypoints
+            ? leg.returnWaypoints.map((w) => [-w[0], w[1], w[2] || 0, w[3] || 0])
+            : leg.returnWaypoints,
+          harvestSpots: leg.harvestSpots ? leg.harvestSpots.map((p) => [-p[0], p[1]]) : leg.harvestSpots,
+        }));
+      }
       f.facing = -(f.facing || 1);
     }
   }
@@ -3092,6 +3102,285 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       home: route[0] || cottageThreshold,
       waypoints: route,
     });
+  }
+
+  // ==================== MULTI-STATION VARIED WORK ITINERARIES (ZERO-TELEPORT, ZERO RNG) ====================
+  // Farmers rotate naturally across each homestead's real stations (Main Farm inside the blue gate,
+  // Apiary Beehives, and Hero Building: Greenhouse / Timber Barn / Stone Watermill) so their paths
+  // stay varied, lively, and purposeful while keeping exact 0.000m seams between every leg!
+  const makeStandTemplate = (stationKind, pts, extra) => {
+    if (!pts || pts.length < 2 || !standFrontPt) return null;
+    if (dist2(pts[pts.length - 1], standFrontPt) > 0.45) return null;
+    return {
+      stationKind,
+      waypoints: pts,
+      worksStand: true,
+      harvestAt: 'home',
+      harvestSpots: null,
+      barnChore: false,
+      feedsChickens: false,
+      barnAnimalKind: null,
+      millChore: false,
+      dwellDest: 3.8,
+      ...extra,
+    };
+  };
+
+  const buildCottageLegRoute = (destPt) => {
+    if (!destPt || isPointInWater(creek, destPt, 0.35)) return null;
+    const base = buildPathGraphRoute(cottageDoor, destPt);
+    if (!base || base.length < 1) return null;
+    const r = [...base];
+    if (dist2(r[0], cottageThreshold) > 0.35) {
+      r.unshift(cottageThreshold);
+    } else {
+      r[0] = cottageThreshold;
+    }
+    if (r.length < 2 || dist2(r[0], r[r.length - 1]) < 3.5) return null;
+    return r;
+  };
+
+  const standPool = [];
+  if (standFrontPt) {
+    // 1. Main Farm -> Farm Stand (walks straight out through the swinging blue gate!)
+    const cropBase = buildStandDeliveryRoute(gateOutside);
+    if (cropBase && cropBase.length >= 2) {
+      const cropPts = [interiorAnchorPt, insideEntryPt, gatePortalPt, ...cropBase];
+      const tpl = makeStandTemplate('main_farm', cropPts, {
+        standGoodRole: 'primary',
+        crateKind: primaryRecipe.crateVariant || 'apples',
+        harvestSpots: [interiorHarvestSpots[0], interiorHarvestSpots[1], interiorHarvestSpots[2]],
+        dwellHome: 10.5,
+      });
+      if (tpl) standPool.push(tpl);
+    }
+    // 2. Beehives / Apiary -> Farm Stand
+    const beeBase = buildStandDeliveryRoute(apiaryAccess);
+    if (beeBase && beeBase.length >= 2) {
+      const tpl = makeStandTemplate('apiary', beeBase, {
+        standGoodRole: 'honey',
+        crateKind: 'honey',
+        dwellHome: 7.5,
+      });
+      if (tpl) standPool.push(tpl);
+    }
+    // 3. Hero Building (Greenhouse / Timber Barn / Stone Watermill) -> Farm Stand
+    if (hasGreenhouse || hasBarn || hasWatermill) {
+      const heroBase = buildStandDeliveryRoute(heroDoorPt);
+      if (heroBase && heroBase.length >= 2) {
+        if (hasBarn) {
+          const barnAnchor =
+            dist2(heroDoorPt, heroBase[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, heroBase[0])
+              ? heroDoorPt
+              : [heroBase[0][0], heroBase[0][1]];
+          const barnPts = dist2(barnAnchor, heroBase[0]) > 0.25 ? [barnAnchor, ...heroBase] : heroBase;
+          const barnSpots =
+            barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
+              ? [barnAnchor, barnChoreSpots[1]]
+              : [barnAnchor];
+          const tpl = makeStandTemplate('barn', barnPts, {
+            standGoodRole: 'bonus',
+            crateKind: barnCrateKind,
+            barnChore: true,
+            feedsChickens: barnFeedsChickens,
+            barnAnimalKind: barnAnimalKind,
+            harvestSpots: barnSpots,
+            dwellHome: 11.5,
+          });
+          if (tpl) standPool.push(tpl);
+        } else if (hasWatermill) {
+          const millAnchor =
+            dist2(heroDoorPt, heroBase[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, heroBase[0])
+              ? heroDoorPt
+              : [heroBase[0][0], heroBase[0][1]];
+          const millPts = dist2(millAnchor, heroBase[0]) > 0.25 ? [millAnchor, ...heroBase] : heroBase;
+          const tpl = makeStandTemplate('watermill', millPts, {
+            standGoodRole: 'bonus',
+            crateKind: 'flour',
+            millChore: true,
+            dwellHome: 11.5,
+          });
+          if (tpl) standPool.push(tpl);
+        } else if (hasGreenhouse) {
+          const tpl = makeStandTemplate('greenhouse', heroBase, {
+            standGoodRole: 'bonus',
+            crateKind: 'flowers',
+            dwellHome: 8.5,
+          });
+          if (tpl) standPool.push(tpl);
+        }
+      }
+    }
+  }
+
+  for (let idx = 0; idx < farmers.length; idx++) {
+    const f = farmers[idx];
+    if (f.entersHouse && f.waypoints && f.waypoints.length >= 2) {
+      // Cottage Steward anchored at cottageThreshold (0.000m seam on every errand!)
+      const stewardLegs = [
+        {
+          stationKind: 'main_farm',
+          waypoints: f.waypoints,
+          worksStand: false, // Only earns coins when physically depositing at the Farm Stand!
+          standGoodRole: 'primary',
+          crateKind: primaryRecipe.crateVariant || 'apples',
+          harvestAt: 'dest',
+          harvestSpots: f.harvestSpots,
+          barnChore: false,
+          feedsChickens: false,
+          barnAnimalKind: null,
+          millChore: false,
+          dwellHome: f.dwellHome,
+          dwellDest: f.dwellDest,
+        },
+      ];
+      // Solo 1-farmer homestead: lead with a physical Farm Stand delivery leg so the solo steward
+      // deposits harvest right at the Roadside Farm Stand before rotating to Main Farm & Hero/Bees!
+      if (farmers.length === 1 && standFrontPt) {
+        const soloStandBase = buildStandDeliveryRoute(cottageDoor);
+        if (soloStandBase && soloStandBase.length >= 2) {
+          const soloPts = [...soloStandBase];
+          if (dist2(soloPts[0], cottageThreshold) > 0.35) soloPts.unshift(cottageThreshold);
+          else soloPts[0] = cottageThreshold;
+          if (dist2(soloPts[soloPts.length - 1], standFrontPt) <= 0.45) {
+            stewardLegs.unshift({
+              stationKind: 'farmstand',
+              waypoints: soloPts,
+              worksStand: true,
+              standGoodRole: hasGreenhouse ? 'bonus' : 'primary',
+              crateKind: hasGreenhouse ? 'flowers' : primaryRecipe.crateVariant || 'apples',
+              harvestAt: null,
+              harvestSpots: null,
+              barnChore: false,
+              feedsChickens: false,
+              barnAnimalKind: null,
+              millChore: false,
+              dwellHome: f.dwellHome,
+              dwellDest: 3.8,
+            });
+          }
+        }
+      }
+      // Hero Building visit (Greenhouse / Barn / Watermill)
+      if ((hasGreenhouse || hasBarn || hasWatermill) && dist2(cottageThreshold, heroDoorPt) > 4.5) {
+        const heroPts = buildCottageLegRoute(heroDoorPt);
+        if (heroPts) {
+          stewardLegs.push({
+            stationKind: hasGreenhouse ? 'greenhouse' : hasBarn ? 'barn' : 'watermill',
+            waypoints: heroPts,
+            worksStand: false,
+            standGoodRole: 'bonus',
+            crateKind: hasGreenhouse ? 'flowers' : hasBarn ? barnCrateKind : 'flour',
+            harvestAt: 'dest',
+            harvestSpots: null,
+            barnChore: false,
+            feedsChickens: false,
+            barnAnimalKind: null,
+            millChore: false,
+            dwellHome: f.dwellHome,
+            dwellDest: 10.5,
+          });
+        }
+      }
+      // Beehives / Apiary visit
+      if (stewardLegs.length < 3 && dist2(cottageThreshold, apiaryAccess) > 4.5) {
+        const beePts = buildCottageLegRoute(apiaryAccess);
+        if (beePts) {
+          stewardLegs.push({
+            stationKind: 'apiary',
+            waypoints: beePts,
+            worksStand: false,
+            standGoodRole: 'honey',
+            crateKind: 'honey',
+            harvestAt: 'dest',
+            harvestSpots: null,
+            barnChore: false,
+            feedsChickens: false,
+            barnAnimalKind: null,
+            millChore: false,
+            dwellHome: f.dwellHome,
+            dwellDest: 9.5,
+          });
+        }
+      }
+      if (stewardLegs.length >= 2) {
+        f.itinerary = stewardLegs;
+      }
+    } else if (
+      f.worksStand &&
+      standFrontPt &&
+      standPool.length >= 2 &&
+      f.waypoints &&
+      f.waypoints.length >= 2 &&
+      dist2(f.waypoints[f.waypoints.length - 1], standFrontPt) <= 0.45
+    ) {
+      // Stand Runner anchored at standFrontPt (rotates cleanly through Main Farm, Bees & Hero Building!)
+      const leg0Kind = f.barnChore
+        ? 'barn'
+        : f.millChore
+        ? 'watermill'
+        : f.standGoodRole === 'bonus'
+        ? 'greenhouse'
+        : f.standGoodRole === 'honey'
+        ? 'apiary'
+        : 'main_farm';
+      const leg0 = {
+        stationKind: leg0Kind,
+        waypoints: f.waypoints,
+        worksStand: true,
+        standGoodRole: f.standGoodRole,
+        crateKind: f.crateKind,
+        harvestAt: f.harvestAt,
+        harvestSpots: f.harvestSpots,
+        barnChore: f.barnChore,
+        feedsChickens: f.feedsChickens,
+        barnAnimalKind: f.barnAnimalKind,
+        millChore: f.millChore,
+        dwellHome: f.dwellHome,
+        dwellDest: f.dwellDest,
+      };
+      const others = standPool.filter((tpl) => tpl.stationKind !== leg0Kind);
+      const estPolySec = (pts) => {
+        let d = 0;
+        for (let k = 0; k < pts.length - 1; k++) d += dist2(pts[k], pts[k + 1]);
+        return Math.max(2.0, d / (f.walkSpeed || 1.05));
+      };
+      const estLegSec = (l) => (l.dwellHome ?? f.dwellHome ?? 11) + (l.dwellDest ?? f.dwellDest ?? 3.8) + 2 * estPolySec(l.waypoints);
+      const leg0Sec = estLegSec(leg0);
+      // Offset rotation order by crew slot so multi-farmer crews fan out across different stations,
+      // and when a farmer's primary station is already a long cross-bridge hike (>75s), pair it
+      // with the closest secondary station first so every station rotates briskly!
+      const rot = idx % Math.max(1, others.length);
+      const orderedOthers =
+        leg0Sec > 75
+          ? [...others].sort((a, b) => estLegSec(a) - estLegSec(b))
+          : [...others.slice(rot), ...others.slice(0, rot)];
+      const pickedOthers = [];
+      let totalEst = leg0Sec;
+      for (const cand of orderedOthers) {
+        const cSec = estLegSec(cand);
+        if (pickedOthers.length === 0 || totalEst + cSec <= 135) {
+          pickedOthers.push(cand);
+          totalEst += cSec;
+        }
+      }
+      const runnerLegs = [leg0, ...pickedOthers].map((l) => ({ ...l }));
+      if (runnerLegs.length >= 2) {
+        for (let k = 0; k < runnerLegs.length; k++) {
+          const curLeg = runnerLegs[k];
+          const nextLeg = runnerLegs[(k + 1) % runnerLegs.length];
+          const ret = [...nextLeg.waypoints].reverse();
+          const curEnd = curLeg.waypoints[curLeg.waypoints.length - 1];
+          if (dist2(curEnd, ret[0]) > 0.04) {
+            ret.unshift(curEnd);
+          } else {
+            ret[0] = curEnd;
+          }
+          curLeg.returnWaypoints = ret;
+        }
+        f.itinerary = runnerLegs;
+      }
+    }
   }
 
   // ==================== WANDERING FARM DOGS & CATS (Obstacle-Safe Ground Navigation!) ====================

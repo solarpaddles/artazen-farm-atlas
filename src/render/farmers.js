@@ -27,6 +27,14 @@ const SOLID_PROP_RADII = {
   well_stone: 1.38,
   cart_wooden: 1.42,
 };
+const RAISED_BED_ASSET_IDS = new Set([
+  'bed_vegetable',
+  'bed_mushroom',
+  'patch_pumpkin',
+  'bed_flowers',
+  'trellis_vine',
+]);
+const RAISED_BED_PAD = 0.34; // Keep boots cleanly on the grass aisle outside every wooden bed frame!
 const COW_CLEAR_R = 1.84; // Generous clearance around dairy cows & extended grazing head in 3/4 view
 const COW_STEER_R = 3.15; // Early smooth anticipation radius so farmers gracefully arc around grazing cows
 
@@ -41,13 +49,108 @@ export function isNightSleepHour(hour = null, lighting = 'day') {
   return lighting === 'moonlit';
 }
 
+function measurePolyline(pts) {
+  const segLens = [];
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(d);
+    totalDist += d;
+  }
+  return { segLens, totalDist };
+}
+
+function resolveFarmerLegTiming(farmer, timeSec = 0, options = {}) {
+  const walkSpeed = farmer.walkSpeed || 1.12; // leisurely storybook stroll (m/s)
+  const houseBreakMult = farmer.entersHouse ? (options.houseBreakMult ?? 1.0) : 1.0;
+
+  if (Array.isArray(farmer.itinerary) && farmer.itinerary.length >= 2) {
+    const legs = farmer.itinerary;
+    const metas = legs.map((leg) => {
+      const fwdPts = leg.waypoints || [];
+      const retPts = Array.isArray(leg.returnWaypoints) && leg.returnWaypoints.length >= 2
+        ? leg.returnWaypoints
+        : null;
+      const fwdM = measurePolyline(fwdPts);
+      const retM = retPts ? measurePolyline(retPts) : fwdM;
+      const dh = Math.max(1.8, (leg.dwellHome ?? farmer.dwellHome ?? 3.4) * houseBreakMult);
+      const dd = leg.dwellDest ?? farmer.dwellDest ?? 3.8;
+      const fwdSec = Math.max(2.0, fwdM.totalDist / walkSpeed);
+      const retSec = Math.max(2.0, retM.totalDist / walkSpeed);
+      return {
+        leg,
+        fwdPts,
+        retPts,
+        fwdM,
+        retM,
+        dwellHome: dh,
+        dwellDest: dd,
+        fwdSec,
+        retSec,
+        legCycleSec: dh + fwdSec + dd + retSec,
+      };
+    });
+    const superCycleSec = metas.reduce((acc, m) => acc + m.legCycleSec, 0);
+    // Hero-building specialists (Barn / Watermill) spread across the full multi-station loop so they
+    // arrive promptly at their signature Barn/Mill station without waiting a full extra loop!
+    const phaseBase =
+      !farmer.entersHouse && (metas[0].leg.millChore || metas[0].leg.barnChore)
+        ? superCycleSec
+        : metas[0].legCycleSec;
+    const phaseSec = ((farmer.phase || 0) * phaseBase) % superCycleSec;
+    const totalT = timeSec + phaseSec;
+    const superIdx = Math.floor(totalT / superCycleSec);
+    let rem = ((totalT % superCycleSec) + superCycleSec) % superCycleSec;
+    let legIdx = 0;
+    while (legIdx < metas.length - 1 && rem >= metas[legIdx].legCycleSec) {
+      rem -= metas[legIdx].legCycleSec;
+      legIdx++;
+    }
+    const m = metas[legIdx];
+    return {
+      ...m,
+      walkSpeed,
+      legIdx,
+      cycleIdx: superIdx * metas.length + legIdx,
+      t: rem,
+    };
+  }
+
+  const fwdPts = farmer.waypoints || [];
+  const fwdM = measurePolyline(fwdPts);
+  const dh = Math.max(1.8, (farmer.dwellHome ?? 3.4) * houseBreakMult);
+  const dd = farmer.dwellDest ?? 3.8;
+  const fwdSec = Math.max(2.0, fwdM.totalDist / walkSpeed);
+  const legCycleSec = dh + fwdSec + dd + fwdSec;
+  const phaseSec = ((farmer.phase || 0) * legCycleSec) % legCycleSec;
+  const totalT = timeSec + phaseSec;
+  const cycleIdx = Math.floor(totalT / legCycleSec);
+  const t = ((totalT % legCycleSec) + legCycleSec) % legCycleSec;
+  return {
+    leg: farmer,
+    fwdPts,
+    retPts: null,
+    fwdM,
+    retM: fwdM,
+    dwellHome: dh,
+    dwellDest: dd,
+    fwdSec,
+    retSec: fwdSec,
+    legCycleSec,
+    walkSpeed,
+    legIdx: 0,
+    cycleIdx,
+    t,
+  };
+}
+
 /**
  * Evaluates a farmer's live world position, facing direction, walking stride,
- * and cozy tending state along their deterministic route.
+ * and cozy tending state along their deterministic route (including multi-station itineraries!).
  */
 export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
-  const pts = farmer.waypoints || [];
-  if (pts.length === 0) {
+  const basePts = farmer.waypoints || [];
+  if (basePts.length === 0) {
     const p = farmer.home || [0, 0, 0];
     return {
       pos: [p[0], p[1], p[2] || 0],
@@ -60,10 +163,12 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       opacity: 1,
       isBridge: false,
       dwellProgress: 0.5,
+      standGoodRole: farmer.standGoodRole || 'primary',
+      crateKind: farmer.crateKind || 'apples',
     };
   }
-  if (pts.length === 1) {
-    const p = pts[0];
+  if (basePts.length === 1) {
+    const p = basePts[0];
     return {
       pos: [p[0], p[1], p[2] || 0],
       facing: farmer.facing || 1,
@@ -75,43 +180,46 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       opacity: 1,
       isBridge: false,
       dwellProgress: (Math.sin(timeSec * 1.1 + (farmer.phase || 0)) + 1) * 0.5,
+      standGoodRole: farmer.standGoodRole || 'primary',
+      crateKind: farmer.crateKind || 'apples',
     };
   }
 
-  // Build ping-pong timeline (forward leg -> dwell at destination -> return leg -> dwell at home)
-  const walkSpeed = farmer.walkSpeed || 1.12; // leisurely storybook stroll (m/s)
-  const baseDwellHome = farmer.dwellHome ?? 3.4;
-  const houseBreakMult = farmer.entersHouse ? (options.houseBreakMult ?? 1.0) : 1.0;
-  const dwellHome = Math.max(1.8, baseDwellHome * houseBreakMult);
-  const dwellDest = farmer.dwellDest ?? 3.8;
+  const timing = resolveFarmerLegTiming(farmer, timeSec, options);
+  const {
+    leg,
+    fwdPts: pts,
+    retPts,
+    fwdM,
+    retM,
+    dwellHome,
+    dwellDest,
+    fwdSec,
+    retSec,
+    walkSpeed,
+    legIdx,
+    cycleIdx,
+    t,
+  } = timing;
+  const segLens = fwdM.segLens;
+  const totalDist = fwdM.totalDist;
+  const worksStand = !!leg.worksStand;
+  const standGoodRole = leg.standGoodRole || farmer.standGoodRole || 'primary';
+  const activeCrateKind = leg.crateKind || farmer.crateKind || 'apples';
+  const stationKind = leg.stationKind || null;
+  const legMeta = { standGoodRole, crateKind: activeCrateKind, stationKind, legIdx };
 
-  const segLens = [];
-  let totalDist = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    segLens.push(d);
-    totalDist += d;
-  }
-  const legSec = Math.max(2.0, totalDist / walkSpeed);
-  const cycleSec = dwellHome + legSec + dwellDest + legSec;
-  const phaseSec = ((farmer.phase || 0) * cycleSec) % cycleSec;
-  const totalT = timeSec + phaseSec;
-  const cycleIdx = Math.floor(totalT / cycleSec);
-  const t = ((totalT % cycleSec) + cycleSec) % cycleSec;
-  const worksStand = !!farmer.worksStand;
-  const standGoodRole = farmer.standGoodRole || 'primary';
-
-  const sampleAlong = (distTarget, forward) => {
-    let rem = Math.max(0, Math.min(totalDist, distTarget));
+  const samplePoly = (poly, lens, polyTotal, distTarget, forward) => {
+    let rem = Math.max(0, Math.min(polyTotal, distTarget));
     let idx = 0;
-    while (idx < segLens.length - 1 && rem > segLens[idx]) {
-      rem -= segLens[idx];
+    while (idx < lens.length - 1 && rem > lens[idx]) {
+      rem -= lens[idx];
       idx++;
     }
-    const len = segLens[idx] || 1;
+    const len = lens[idx] || 1;
     const f = Math.max(0, Math.min(1, rem / len));
-    const a = pts[idx];
-    const b = pts[idx + 1];
+    const a = poly[idx];
+    const b = poly[idx + 1];
     const x = lerp(a[0], b[0], f);
     const y = lerp(a[1], b[1], f);
     const z = lerp(a[2] || 0, b[2] || 0, f);
@@ -129,8 +237,9 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55));
     const screenHeading = Math.atan2(screenToward, screenDx);
     const isBridge = !!(a[3] || b[3] || z > 0.14);
-    return { pos: [x, y, z], facing, backView, profileAmt, screenHeading, isBridge };
+    return { pos: [x, y, z], facing, backView, profileAmt, screenHeading, isBridge, ...legMeta };
   };
+  const sampleAlong = (distTarget, forward) => samplePoly(pts, segLens, totalDist, distTarget, forward);
 
   const evalInteriorHarvestDwell = (spots, anchorSample, dwellT, dwellDur, workPhase, harvestKind) => {
     const p = Math.max(0, Math.min(1, dwellT / Math.max(0.01, dwellDur)));
@@ -185,6 +294,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
         cycleIdx,
         workPhase,
         carryingGood: null,
+        ...legMeta,
       };
     };
     const makeWork = (pt, faceDir) => ({
@@ -206,6 +316,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       cycleIdx,
       workPhase,
       carryingGood: null,
+      ...legMeta,
     });
 
     // Compute leisurely physical walk durations (~1.0 m/s) between interior crop spots so
@@ -414,6 +525,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
         cycleIdx,
         workPhase,
         carryingGood: null,
+        ...legMeta,
       };
     };
 
@@ -436,6 +548,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       cycleIdx,
       workPhase,
       carryingGood: null,
+      ...legMeta,
     });
 
     if (dwellT < t1) return makeBarnWork(s0, anchorSample.facing, 'barn_chores', 'hay', dwellT / Math.max(0.01, t1));
@@ -574,7 +687,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       };
     }
     const s = sampleAlong(0, true);
-    if (farmer.millChore) {
+    if (leg.millChore) {
       return evalWatermillDwell(
         s,
         t,
@@ -582,21 +695,21 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
         worksStand ? 'gathering' : 'harvesting'
       );
     }
-    if (farmer.barnChore) {
+    if (leg.barnChore) {
       return evalBarnChoreDwell(
-        farmer.harvestSpots,
+        leg.harvestSpots,
         s,
         t,
         dwellHome,
         worksStand ? 'gathering' : 'harvesting',
-        Boolean(farmer.feedsChickens),
-        farmer.barnAnimalKind || 'hay',
+        Boolean(leg.feedsChickens),
+        leg.barnAnimalKind || 'hay',
         Boolean(options.tendInsideBarn)
       );
     }
-    if (farmer.harvestAt === 'home' || worksStand) {
+    if (leg.harvestAt === 'home' || worksStand) {
       return evalInteriorHarvestDwell(
-        farmer.harvestSpots,
+        leg.harvestSpots,
         s,
         t,
         dwellHome,
@@ -618,8 +731,8 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       carryingGood: null,
     };
   }
-  if (t < dwellHome + legSec) {
-    const p = (t - dwellHome) / legSec;
+  if (t < dwellHome + fwdSec) {
+    const p = (t - dwellHome) / fwdSec;
     // Gentle ease-in/out near endpoints so starts & stops feel natural
     const eased = p < 0.08 ? (p / 0.08) * (p / 0.08) * 0.08 : p > 0.92 ? 1 - ((1 - p) / 0.08) ** 2 * 0.08 : p;
     const ramp = p < 0.09 ? p / 0.09 : p > 0.91 ? (1 - p) / 0.09 : 1;
@@ -640,12 +753,12 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       carryingGood: worksStand ? standGoodRole : null,
     };
   }
-  if (t < dwellHome + legSec + dwellDest) {
+  if (t < dwellHome + fwdSec + dwellDest) {
     const s = sampleAlong(totalDist, false);
-    const dwellT = t - dwellHome - legSec;
-    if (farmer.harvestAt === 'dest') {
+    const dwellT = t - dwellHome - fwdSec;
+    if (leg.harvestAt === 'dest') {
       return evalInteriorHarvestDwell(
-        farmer.harvestSpots,
+        leg.harvestSpots,
         s,
         dwellT,
         dwellDest,
@@ -667,12 +780,13 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       carryingGood: null,
     };
   }
-  const p = (t - dwellHome - legSec - dwellDest) / legSec;
+  const p = (t - dwellHome - fwdSec - dwellDest) / retSec;
   const eased = p < 0.08 ? (p / 0.08) * (p / 0.08) * 0.08 : p > 0.92 ? 1 - ((1 - p) / 0.08) ** 2 * 0.08 : p;
   const ramp = p < 0.09 ? p / 0.09 : p > 0.91 ? (1 - p) / 0.09 : 1;
   const strideAmp = Math.sin(Math.max(0, Math.min(1, ramp)) * Math.PI * 0.5);
-  const dist = (1 - eased) * totalDist;
-  const s = sampleAlong(dist, false);
+  const s = retPts
+    ? samplePoly(retPts, retM.segLens, retM.totalDist, eased * retM.totalDist, true)
+    : sampleAlong((1 - eased) * totalDist, false);
   return {
     ...s,
     walkCycle: timeSec * 7.2 + (farmer.phase || 0) * 11,
@@ -1609,27 +1723,20 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   const barnContext = options.barnContext || null;
   const getTendInsideBarn = (f, i, sampleT) => {
-    if (!f.barnChore || !barnContext) return false;
-    const pts = f.waypoints || [];
-    let totalDist = 0;
-    for (let k = 0; k < pts.length - 1; k++) {
-      totalDist += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
-    }
-    const ws = f.walkSpeed || 1.12;
-    const dh = Math.max(1.8, f.dwellHome ?? 3.4);
-    const dd = f.dwellDest ?? 3.8;
-    const leg = Math.max(2.0, totalDist / ws);
-    const cyc = dh + leg + dd + leg;
-    const tot = sampleT + (((f.phase || 0) * cyc) % cyc);
-    const cIdx = Math.floor(tot / cyc);
-    const tInCyc = ((tot % cyc) + cyc) % cyc;
+    if (!barnContext) return false;
+    const timing = resolveFarmerLegTiming(f, sampleT, { houseBreakMult: getHouseBreakMult(i) });
+    const activeLeg = timing.leg;
+    if (!activeLeg || !activeLeg.barnChore) return false;
+    const cIdx = timing.cycleIdx;
+    const tInCyc = timing.t;
+    const dh = timing.dwellHome;
     // Latch inside-barn vs outdoor mode ONLY on a fresh cycle OR while walking outside the home dwell
     // so mid-dwell weather or animal transitions can NEVER cause a farmer teleport!
     if (sim.barnModeCycle[i] !== cIdx || tInCyc >= dh) {
       const wantsInside = Boolean(
         barnContext.barnShelter ||
           (barnContext.shelteredCount > 0 &&
-            (f.feedsChickens
+            (activeLeg.feedsChickens
               ? barnContext.outdoorHens === 0
               : barnContext.outdoorHens === 0 && barnContext.outdoorBarnLivestock === 0))
       );
@@ -2461,9 +2568,29 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
   // Solid farmyard props (slatted harvest crate beside the gate, water trough, hay bales, well, cart)
+  // and raised wooden crop beds / vineyard trellises so farmers walk neatly along the grass aisles!
+  const raisedBeds = [];
   for (const obj of parcel.objects || []) {
+    if (!obj.position) continue;
+    if (RAISED_BED_ASSET_IDS.has(obj.assetId)) {
+      const h = obj.heading || 0;
+      const bw = obj.width ?? (obj.assetId === 'trellis_vine' ? 4.8 : 3.5);
+      const bd = obj.depth ?? (obj.assetId === 'trellis_vine' ? 0.95 : 2.2);
+      raisedBeds.push({
+        id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
+        cx: obj.position[0],
+        cy: obj.position[1],
+        cosH: Math.cos(-h),
+        sinH: Math.sin(-h),
+        cosP: Math.cos(h),
+        sinP: Math.sin(h),
+        hw: bw * 0.5 + RAISED_BED_PAD,
+        hd: bd * 0.5 + RAISED_BED_PAD,
+      });
+      continue;
+    }
     const pr = SOLID_PROP_RADII[obj.assetId];
-    if (!pr || !obj.position) continue;
+    if (!pr) continue;
     activeObstacles.push({
       id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
       x: obj.position[0],
@@ -2474,8 +2601,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     });
   }
 
+  const inAnyRaisedBed = (px, py, extraPad = 0) => {
+    for (const b of raisedBeds) {
+      const dx = px - b.cx;
+      const dy = py - b.cy;
+      const u = dx * b.cosH - dy * b.sinH;
+      const v = dx * b.sinH + dy * b.cosH;
+      if (Math.abs(u) < b.hw + extraPad && Math.abs(v) < b.hd + extraPad) return true;
+    }
+    return false;
+  };
+
   const anyCowLag = sim.cowLag.some((l) => l > 0.002);
-  if (activeObstacles.length === 0 && !anyCowLag) {
+  if (activeObstacles.length === 0 && raisedBeds.length === 0 && !anyCowLag) {
     for (let i = 0; i < rawStates.length; i++) {
       const s = rawStates[i];
       sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
@@ -2537,6 +2675,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (Math.abs(px) > halfW || Math.abs(py) > halfH) return false;
       if (parcel.creek && isPointInWater(parcel.creek, [px, py], 0.34)) return false;
       if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [px, py], 0.38)) {
+        return false;
+      }
+      if (raisedBeds.length > 0 && inAnyRaisedBed(px, py, -0.02)) {
         return false;
       }
       for (const bld of solidBuildings) {
@@ -2601,12 +2742,106 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       return side;
     };
 
-    // Helper: project a point strictly outside every active cow & solid prop onto safe dry ground
+    // Helper: push a point cleanly out of any raised farm bed onto the grass aisle right beside its wooden frame,
+    // with smooth tangential aisle-sliding when walking so farmers gracefully round bed corners instead of stalling!
+    const pushOutOfRaisedBeds = (px, py, allowBedUnsafe = false, slideGoal = null) => {
+      let x = px;
+      let y = py;
+      let moved = false;
+      for (let iter = 0; iter < 4; iter++) {
+        let hit = false;
+        for (const b of raisedBeds) {
+          const dx = x - b.cx;
+          const dy = y - b.cy;
+          const u = dx * b.cosH - dy * b.sinH;
+          const v = dx * b.sinH + dy * b.cosH;
+          if (Math.abs(u) < b.hw && Math.abs(v) < b.hd) {
+            hit = true;
+            moved = true;
+            const penU = b.hw + 0.02 - Math.abs(u);
+            const penV = b.hd + 0.02 - Math.abs(v);
+            const signU = u >= 0 ? 1 : -1;
+            const signV = v >= 0 ? 1 : -1;
+            // When walking into a bed face, slide smoothly along the grass aisle toward the closer end!
+            let slideU = u;
+            let slideV = v;
+            if (slideGoal) {
+              const gdx = slideGoal.x - b.cx;
+              const gdy = slideGoal.y - b.cy;
+              const gu = gdx * b.cosH - gdy * b.sinH;
+              const gv = gdx * b.sinH + gdy * b.cosH;
+              const sStep = slideGoal.step;
+              if (penV <= penU) {
+                // Hit long edge: slide along ±u toward the nearer open aisle end (biased toward goal)
+                const distPosEnd = (b.hw - u) + Math.abs(gu - b.hw);
+                const distNegEnd = (b.hw + u) + Math.abs(gu + b.hw);
+                const uDir = distPosEnd <= distNegEnd ? 1 : -1;
+                slideU = u + uDir * sStep;
+              } else {
+                // Hit short end: slide along ±v toward the nearer open side aisle
+                const distPosSide = (b.hd - v) + Math.abs(gv - b.hd);
+                const distNegSide = (b.hd + v) + Math.abs(gv + b.hd);
+                const vDir = distPosSide <= distNegSide ? 1 : -1;
+                slideV = v + vDir * sStep;
+              }
+            }
+            // Candidate exits on all 4 aisle edges sorted by shortest push distance
+            const cands =
+              penU <= penV
+                ? [
+                    [signU * (b.hw + 0.02), slideV],
+                    [signU * (b.hw + 0.02), v],
+                    [slideU, signV * (b.hd + 0.02)],
+                    [u, signV * (b.hd + 0.02)],
+                    [-signU * (b.hw + 0.02), v],
+                    [u, -signV * (b.hd + 0.02)],
+                  ]
+                : [
+                    [slideU, signV * (b.hd + 0.02)],
+                    [u, signV * (b.hd + 0.02)],
+                    [signU * (b.hw + 0.02), slideV],
+                    [signU * (b.hw + 0.02), v],
+                    [u, -signV * (b.hd + 0.02)],
+                    [-signU * (b.hw + 0.02), v],
+                  ];
+            let chosen = null;
+            for (const [cu, cv] of cands) {
+              const wx = b.cx + cu * b.cosP - cv * b.sinP;
+              const wy = b.cy + cu * b.sinP + cv * b.cosP;
+              if (isSafePt(wx, wy) && !inAnyRaisedBed(wx, wy, -0.01)) {
+                chosen = [wx, wy];
+                break;
+              }
+            }
+            if (!chosen && allowBedUnsafe) {
+              const [cu, cv] = cands[0];
+              chosen = [b.cx + cu * b.cosP - cv * b.sinP, b.cy + cu * b.sinP + cv * b.cosP];
+            }
+            if (chosen) {
+              x = chosen[0];
+              y = chosen[1];
+            }
+          }
+        }
+        if (!hit) break;
+      }
+      return { x, y, moved };
+    };
+
+    // Helper: project a point strictly outside every active cow, solid prop & raised bed onto safe dry ground
     const projectPointClear = (px, py) => {
       let x = px;
       let y = py;
       for (let iter = 0; iter < 5; iter++) {
         let hit = false;
+        if (raisedBeds.length > 0) {
+          const rb = pushOutOfRaisedBeds(x, y, true);
+          if (rb.moved) {
+            x = rb.x;
+            y = rb.y;
+            hit = true;
+          }
+        }
         for (const c of activeObstacles) {
           const dx = x - c.x;
           const dy = y - c.y;
@@ -2685,6 +2920,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (Math.hypot(prevX - c.x, prevY - c.y) < c.r) {
         prevClearOfAll = false;
       }
+    }
+    if (raisedBeds.length > 0) {
+      if (inAnyRaisedBed(nomX, nomY, 0.08)) nomBlockedByAny = true;
+      if (inAnyRaisedBed(prevX, prevY, -0.02)) prevClearOfAll = false;
     }
     if (isStationaryWork && nomBlockedByAny && prevClearOfAll && Math.hypot(prevX - nomX, prevY - nomY) < 3.4) {
       sim.cowLag[i] = 0; // Don't freeze the harvest dwell timer — let them calmly finish harvesting!
@@ -2892,6 +3131,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
+    // Step 3b: Raised Farm Bed OBB Slide — keeps farmers strictly on the grass aisles around every raised crop bed!
+    let bedPushed = false;
+    if (raisedBeds.length > 0) {
+      const slideGoal = !isStationaryWork
+        ? { x: goalX, y: goalY, step: Math.min(stepBudget * 1.15, 0.28) }
+        : null;
+      const rb = pushOutOfRaisedBeds(candX, candY, true, slideGoal);
+      if (rb.moved) {
+        candX = rb.x;
+        candY = rb.y;
+        obsPushed = true;
+        bedPushed = true;
+      }
+    }
+
     // Step 4: Water/fence safety & zero-teleport guard
     if (obsPushed && !isSafePt(candX, candY) && isSafePt(prevX, prevY)) {
       candX = prevX;
@@ -2904,11 +3158,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (moveDist > maxWorldStep && moveDist > 1e-5) {
       candX = prevX + (moveDx / moveDist) * maxWorldStep;
       candY = prevY + (moveDy / moveDist) * maxWorldStep;
+      // Never let step-clamping pull a farmer back inside a raised bed!
+      if (raisedBeds.length > 0 && inAnyRaisedBed(candX, candY, -0.02)) {
+        const rb2 = pushOutOfRaisedBeds(candX, candY, true);
+        if (rb2.moved && Math.hypot(rb2.x - prevX, rb2.y - prevY) <= maxWorldStep + 0.08) {
+          candX = rb2.x;
+          candY = rb2.y;
+        } else if (!inAnyRaisedBed(prevX, prevY, -0.02)) {
+          candX = prevX;
+          candY = prevY;
+        }
+      }
     }
 
-    // Track remaining lag behind nominal route (never freeze the route clock while nominal is still inside an obstacle!)
+    // Track remaining lag behind nominal route (never freeze the route clock while rounding a static raised bed!)
     const lagDist = Math.hypot(candX - nomX, candY - nomY);
-    sim.cowLag[i] = nomBlockedByAny ? 0 : lagDist;
+    sim.cowLag[i] = nomBlockedByAny || bedPushed ? 0 : lagDist;
 
     // Natural visual facing & stepping animation only on meaningful movement (zero facing flicker!)
     let facing = st.facing;

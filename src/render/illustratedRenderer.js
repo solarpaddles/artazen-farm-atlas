@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=38';
+} from './projection3d.js?v=39';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=67';
+} from './farmers.js?v=68';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -157,6 +157,7 @@ function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D) {
 }
 
 let lightFadeCanvas = null;
+const gateOpenCache = new WeakMap();
 
 function getFarmOffscreen(existing, w, h) {
   const c = existing || document.createElement('canvas');
@@ -640,6 +641,62 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petStates,
     relationshipGraph: options.relationshipGraph || null,
   });
+
+  // Cute Swinging Blue Gate Animation: smoothly swings both gate leaves inward whenever a farmer or pet passes through!
+  const gateObj = (parcel.objects || []).find(
+    (o) => o.assetId === 'gate_timber' || o.assetId === 'gate_orchard'
+  );
+  if (gateObj && meshes.has(gateObj.id)) {
+    const gx = gateObj.position[0];
+    const gy = gateObj.position[1];
+    let minGateDist = Infinity;
+    for (const st of farmerStates) {
+      if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) continue;
+      const d = Math.hypot(st.pos[0] - gx, st.pos[1] - gy);
+      if (d < minGateDist) minGateDist = d;
+    }
+    for (const pst of petStates) {
+      if (!pst || !pst.pos) continue;
+      const d = Math.hypot(pst.pos[0] - gx, pst.pos[1] - gy);
+      if (d < minGateDist) minGateDist = d;
+    }
+    const rawTarget =
+      minGateDist <= 1.65
+        ? 1
+        : minGateDist >= 2.75
+        ? 0
+        : (() => {
+            const u = (2.75 - minGateDist) / (2.75 - 1.65);
+            return u * u * (3 - 2 * u);
+          })();
+    let gState = gateOpenCache.get(parcel);
+    if (!gState || Math.abs(renderTimeSec - gState.lastTime) > 1.5) {
+      gState = { openAmt: rawTarget, lastTime: renderTimeSec };
+      gateOpenCache.set(parcel, gState);
+    } else {
+      const gDt = Math.max(0, Math.min(0.12, renderTimeSec - gState.lastTime));
+      gState.lastTime = renderTimeSec;
+      const rate = rawTarget > gState.openAmt ? 4.2 : 2.4;
+      gState.openAmt += (rawTarget - gState.openAmt) * Math.min(1, rate * gDt);
+      if (Math.abs(gState.openAmt - rawTarget) < 0.005) gState.openAmt = rawTarget;
+    }
+    if (gState.openAmt > 0.005) {
+      const primaryArea = (parcel.farmAreas || []).find((fa) => fa.role === 'primary');
+      let swingSign = -1;
+      if (primaryArea?.center) {
+        const dx = primaryArea.center[0] - gx;
+        const dy = primaryArea.center[1] - gy;
+        const gh = gateObj.heading || 0;
+        const localY = -dx * Math.sin(gh) + dy * Math.cos(gh);
+        swingSign = localY >= 0 ? 1 : -1;
+      }
+      const rawGate =
+        gateObj.assetId === 'gate_timber'
+          ? buildTimberGateMesh(gateObj, gState.openAmt, swingSign)
+          : buildGateMesh(gateObj, gState.openAmt, swingSign);
+      meshes.set(gateObj.id, finalizeMesh(rawGate, vp));
+    }
+  }
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
     if (!st) return;
@@ -794,7 +851,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             state: st.state,
             harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,
             harvestKind: st.harvestKind || f.standGoodRole || 'primary',
-            crateKind: f.crateKind,
+            crateKind: st.crateKind || f.crateKind,
             lowPoly3D: true,
           });
         }
@@ -879,7 +936,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         fishPhase: st.fishPhase,
         variant: f.variant,
         tool: f.tool,
-        crateKind: f.crateKind,
+        crateKind: st.crateKind || f.crateKind,
         walkCycle: st.walkCycle,
         state: st.state,
         harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,

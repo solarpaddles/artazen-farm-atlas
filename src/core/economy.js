@@ -804,6 +804,7 @@ export function createFarmEconomyRuntime(parcel, year) {
     popups: [], // { text, color, kind: 'stock'|'sale'|'payroll', bornAt, worldPos, offsetY }
     lastSaleSec: -10,
     lastFarmerCycleSeen: new Map(), // farmerId -> last cycle index delivered
+    lastCarryingCycleSeen: new Map(), // farmerId -> last cycle index seen physically carrying goods to Stand
     lastFishCatchSeen: new Map(), // farmerId -> last catch cycle caught at pond
     lastFishDropSeen: new Map(), // farmerId -> last trip index dropped at stand
     pendingFishByFarmer: new Map(), // farmerId -> { fish, catchPrice } carried in basket to Farm Stand!
@@ -973,24 +974,19 @@ export function createFarmEconomyRuntime(parcel, year) {
       if (visitKey && this.villagerVisitsSeen.has(visitKey)) return null;
       if (this.deliveredCount <= 0) return null;
 
+      // Strictly require real farmer-deposited stock on the Farm Stand shelves (never sell phantom goods!)
       const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
-      let picked;
-      let qty = 1;
-      if (stocked.length > 0) {
-        stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
-        picked = stocked[0];
-        const avail = this.stock[picked.id] || 1;
-        qty = Math.min(avail, avail >= 3 ? 2 : 1);
-        this.stock[picked.id] = Math.max(0, avail - qty);
-      } else {
-        picked = this.goods[this.villagerSalesCount % this.goods.length] || this.goods[0];
-        qty = 1;
-      }
+      if (stocked.length === 0) return null;
+      stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
+      const picked = stocked[0];
+      const avail = this.stock[picked.id] || 1;
+      const qty = Math.min(avail, avail >= 3 ? 2 : 1);
+      this.stock[picked.id] = Math.max(0, avail - qty);
 
       const priceMult = modifiers?.priceMult ?? 1;
       const honeyBonus = picked.role === 'honey' ? (modifiers?.honeyMult ?? 1) : 1;
       const unitPrice = Math.max(2, Math.round(picked.basePrice * priceMult * honeyBonus));
-      const tip = stocked.length > 0 ? 2 : 1;
+      const tip = 2;
       const revenue = unitPrice * qty + tip;
 
       if (visitKey) this.villagerVisitsSeen.add(visitKey);

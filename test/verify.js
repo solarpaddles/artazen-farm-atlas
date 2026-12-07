@@ -34,9 +34,11 @@ import {
   buildBridgeMesh,
   buildCottageMesh,
   buildDockMesh,
+  buildGateMesh,
   buildGreenhouseMesh,
   buildHiveMesh,
   buildTimberBridgeMesh,
+  buildTimberGateMesh,
   buildWatermillMesh,
   buildWellMesh,
 } from '../src/render/projection3d.js';
@@ -1642,6 +1644,151 @@ function runChecks() {
   assert.ok(maxCowSteerStep < 0.6, `Cow/crate avoidance step must stay teleport-free (<0.6m/0.1s, got ${maxCowSteerStep.toFixed(3)}m)`);
   console.log(
     `✓ Check 25: Live Dairy Cow & Crate Avoidance (${cowFarmsChecked} cow farms, 0 cow/crate overlaps, min cow ${minFarmerCowDist.toFixed(2)}m, min crate ${minFarmerCrateDist.toFixed(2)}m, max step ${maxCowSteerStep.toFixed(3)}m/0.1s)`
+  );
+
+  // 26. Deposit-Only Farm Stand Economy, Raised Farm Bed Avoidance, Swinging Blue Gate & Multi-Station Itineraries
+  // 26a. Deposit-only economy: never earn money until farmer deposits at the Stand, and never sell phantom goods when shelves empty!
+  const depParcel = generateParcel('CLOVER-19');
+  const depEcon = createFarmEconomyRuntime(depParcel, 2026);
+  assert.equal(depEcon.liveEarned, 0, 'Fresh farm must start with $0 before any Farm Stand deposit');
+  assert.equal(depEcon.recordSale({ timeSec: 5, standPos: depParcel.farmstand.position }), null, 'Cannot sell before farmer deposit');
+  assert.equal(
+    depEcon.recordVillagerPurchase({ visitKey: 'pre-deposit', villagerName: 'Maya', timeSec: 5, standPos: depParcel.farmstand.position }),
+    null,
+    'Villager cannot purchase before farmer deposit'
+  );
+  depEcon.recordDelivery({
+    farmerName: 'Wren',
+    good: depEcon.goods[0],
+    qty: 1,
+    timeSec: 10,
+    standPos: depParcel.farmstand.position,
+  });
+  const sold1 = depEcon.recordVillagerPurchase({
+    visitKey: 'real-buy-1',
+    villagerName: 'Maya',
+    timeSec: 15,
+    standPos: depParcel.farmstand.position,
+  });
+  assert.ok(sold1 && sold1.revenue > 0, 'Villager should purchase real deposited shelf stock');
+  const phantomBuy = depEcon.recordVillagerPurchase({
+    visitKey: 'empty-shelf-2',
+    villagerName: 'Leo',
+    timeSec: 20,
+    standPos: depParcel.farmstand.position,
+  });
+  assert.equal(phantomBuy, null, 'Villager must NOT buy phantom goods once Farm Stand shelves are empty');
+
+  // 26b. Swinging Blue Gate animation geometry (both timber & orchard blue gates pivot cleanly!)
+  const sampleGate = depParcel.objects.find((o) => o.assetId === 'gate_timber' || o.assetId === 'gate_orchard');
+  assert.ok(sampleGate, 'CLOVER-19 must have a blue farm gate');
+  const closedGateMesh =
+    sampleGate.assetId === 'gate_timber' ? buildTimberGateMesh(sampleGate, 0, 1) : buildGateMesh(sampleGate, 0, 1);
+  const openGateMesh =
+    sampleGate.assetId === 'gate_timber' ? buildTimberGateMesh(sampleGate, 1, 1) : buildGateMesh(sampleGate, 1, 1);
+  assert.equal(closedGateMesh.faces.length, openGateMesh.faces.length, 'Open & closed blue gate meshes must keep consistent face count');
+  let maxGateLeafDisp = 0;
+  for (let fi = 0; fi < closedGateMesh.faces.length; fi++) {
+    const cVerts = closedGateMesh.faces[fi].world;
+    const oVerts = openGateMesh.faces[fi].world;
+    for (let vi = 0; vi < cVerts.length; vi++) {
+      const disp = Math.hypot(oVerts[vi][0] - cVerts[vi][0], oVerts[vi][1] - cVerts[vi][1]);
+      if (disp > maxGateLeafDisp) maxGateLeafDisp = disp;
+    }
+  }
+  assert.ok(maxGateLeafDisp > 0.75, `Swinging blue gate leaves must swing visibly open (max disp ${maxGateLeafDisp.toFixed(2)}m)`);
+  const orchardGateClosed = buildGateMesh({ ...sampleGate, assetId: 'gate_orchard' }, 0, -1);
+  const orchardGateOpen = buildGateMesh({ ...sampleGate, assetId: 'gate_orchard' }, 1, -1);
+  let maxOrchardGateDisp = 0;
+  for (let fi = 0; fi < orchardGateClosed.faces.length; fi++) {
+    for (let vi = 0; vi < orchardGateClosed.faces[fi].world.length; vi++) {
+      const a = orchardGateClosed.faces[fi].world[vi];
+      const b = orchardGateOpen.faces[fi].world[vi];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (d > maxOrchardGateDisp) maxOrchardGateDisp = d;
+    }
+  }
+  assert.ok(maxOrchardGateDisp > 0.75, `Orchard blue gate leaves must swing visibly open (max disp ${maxOrchardGateDisp.toFixed(2)}m)`);
+
+  // 26c & 26d. Zero Raised-Bed Walk-Throughs, Physical Stand-Only Stocking & Multi-Station Varied Itineraries
+  const RAISED_BED_IDS = new Set(['bed_vegetable', 'bed_mushroom', 'patch_pumpkin', 'bed_flowers', 'trellis_vine']);
+  let raisedBedHits = 0;
+  let raisedBedFarmsChecked = 0;
+  let rotatingFarmersTotal = 0;
+  let maxItinerarySeam = 0;
+  let maxBedAvoidStep = 0;
+  let standStockingChecked = 0;
+  const stationKindsSeen = new Set();
+
+  for (const parcel of fixtures) {
+    const beds = (parcel.objects || []).filter((o) => RAISED_BED_IDS.has(o.assetId));
+    if (beds.length > 0) raisedBedFarmsChecked++;
+    for (const f of parcel.farmers) {
+      if (Array.isArray(f.itinerary) && f.itinerary.length >= 2) {
+        rotatingFarmersTotal++;
+        const kinds = new Set(f.itinerary.map((l) => l.stationKind));
+        assert.ok(kinds.size >= 2, `${parcel.seed} ${f.id} itinerary must vary across >=2 distinct stations`);
+        for (const k of kinds) stationKindsSeen.add(k);
+        // Verify exact 0.000m seam between consecutive legs!
+        for (let k = 0; k < f.itinerary.length; k++) {
+          const curLeg = f.itinerary[k];
+          const nextLeg = f.itinerary[(k + 1) % f.itinerary.length];
+          const endPt = curLeg.returnWaypoints
+            ? curLeg.returnWaypoints[curLeg.returnWaypoints.length - 1]
+            : curLeg.waypoints[0];
+          const seam = Math.hypot(endPt[0] - nextLeg.waypoints[0][0], endPt[1] - nextLeg.waypoints[0][1]);
+          if (seam > maxItinerarySeam) maxItinerarySeam = seam;
+          if (curLeg.returnWaypoints) {
+            const turnSeam = Math.hypot(
+              curLeg.waypoints[curLeg.waypoints.length - 1][0] - curLeg.returnWaypoints[0][0],
+              curLeg.waypoints[curLeg.waypoints.length - 1][1] - curLeg.returnWaypoints[0][1]
+            );
+            if (turnSeam > maxItinerarySeam) maxItinerarySeam = turnSeam;
+          }
+        }
+      }
+    }
+    const standPos = parcel.farmstand.position;
+    let prevSts = null;
+    for (let t = 0; t <= 140; t += 0.1) {
+      const sts = evaluateParcelFarmers(parcel, t, {});
+      for (let fi = 0; fi < sts.length; fi++) {
+        const st = sts[fi];
+        if (!st || !st.visible || st.isBridge) continue;
+        if (st.workPhase === 'stocking') {
+          standStockingChecked++;
+          const dStand = Math.hypot(st.pos[0] - standPos[0], st.pos[1] - standPos[1]);
+          assert.ok(
+            dStand <= 4.0,
+            `${parcel.seed} farmer ${parcel.farmers[fi].id} stocked away from Farm Stand (${dStand.toFixed(2)}m)`
+          );
+        }
+        if (prevSts && prevSts[fi]?.visible && !prevSts[fi].isBridge) {
+          const stp = Math.hypot(st.pos[0] - prevSts[fi].pos[0], st.pos[1] - prevSts[fi].pos[1]);
+          if (stp > maxBedAvoidStep) maxBedAvoidStep = stp;
+        }
+        for (const b of beds) {
+          const dx = st.pos[0] - b.position[0];
+          const dy = st.pos[1] - b.position[1];
+          const ch = Math.cos(-(b.heading || 0));
+          const sh = Math.sin(-(b.heading || 0));
+          const u = dx * ch - dy * sh;
+          const v = dx * sh + dy * ch;
+          const hw = (b.width ?? 3.5) * 0.5 + 0.20;
+          const hd = (b.depth ?? 2.2) * 0.5 + 0.20;
+          if (Math.abs(u) < hw && Math.abs(v) < hd) raisedBedHits++;
+        }
+      }
+      prevSts = sts;
+    }
+  }
+  assert.equal(raisedBedHits, 0, `Farmers stepped onto raised crop beds on ${raisedBedHits} frames`);
+  assert.ok(rotatingFarmersTotal >= 20, `Expected >=20 multi-station rotating farmers across 11 showcases (got ${rotatingFarmersTotal})`);
+  assert.ok(maxItinerarySeam < 0.05, `Itinerary seams must be zero-teleport (<0.05m, got ${maxItinerarySeam.toFixed(4)}m)`);
+  assert.ok(maxBedAvoidStep < 0.6, `Raised-bed avoidance max step must be <0.6m/0.1s (got ${maxBedAvoidStep.toFixed(3)}m)`);
+  assert.ok(standStockingChecked > 0, 'Expected physical at-Stand stocking frames across showcase farms');
+  console.log(
+    `✓ Check 26: Deposit-Only Stand Economy, 0 Raised-Bed Walk-Throughs (${raisedBedFarmsChecked} bed farms), Swinging Blue Gate (${maxGateLeafDisp.toFixed(2)}m swing) & Multi-Station Routes (${rotatingFarmersTotal} rotating farmers, ${stationKindsSeen.size} station types, max seam ${maxItinerarySeam.toFixed(3)}m)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

@@ -25,11 +25,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=11';
+} from './core/economy.js?v=12';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=2';
 import { getAsset } from './catalog/assets.js?v=33';
-import { generateParcel } from './generator/parcel.js?v=42';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=110';
+import { generateParcel } from './generator/parcel.js?v=43';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=111';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -41,7 +41,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=67';
+} from './render/farmers.js?v=68';
 import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=44';
 import { evaluateParcelVillagers } from './render/villagers.js?v=2';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
@@ -57,20 +57,20 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=7';
+} from './studio/gallery.js?v=8';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=72';
+} from './studio/workbench.js?v=73';
 import {
   exportClean4K,
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=47';
+} from './studio/exporter.js?v=48';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
@@ -2242,19 +2242,33 @@ function stepFarmEconomy(timeSec) {
     crewHarvestMult: crewProfile.avgHarvestMult,
   });
 
-  // 1. Detect whenever any stand-working farmer finishes a delivery leg and stocks the Farm Stand!
+  // 1. Detect ONLY when a farmer physically carries goods to the Roadside Farm Stand and deposits them!
   (currentParcel.farmers || []).forEach((f, idx) => {
     const st = states[idx];
     const member = crewProfile.crew[idx];
-    if (f.worksStand && st && st.workPhase === 'stocking' && st.cycleIdx != null) {
+    const distToStand =
+      st && st.pos && standPos ? Math.hypot(st.pos[0] - standPos[0], st.pos[1] - standPos[1]) : Infinity;
+
+    if (st && st.workPhase === 'carrying' && st.cycleIdx != null) {
+      economyRuntime.lastCarryingCycleSeen.set(f.id, st.cycleIdx);
+    }
+
+    if (
+      st &&
+      st.workPhase === 'stocking' &&
+      st.cycleIdx != null &&
+      distToStand <= 4.0 &&
+      economyRuntime.lastCarryingCycleSeen.get(f.id) === st.cycleIdx
+    ) {
       const prevCycle = economyRuntime.lastFarmerCycleSeen.get(f.id);
       if (prevCycle !== st.cycleIdx) {
         economyRuntime.lastFarmerCycleSeen.set(f.id, st.cycleIdx);
+        const goodRole = st.standGoodRole || f.standGoodRole || 'primary';
         const good =
-          economyRuntime.goods.find((g) => g.role === f.standGoodRole) || economyRuntime.goods[0];
-        const baseQty = f.standGoodRole === 'honey' ? 2 : 2;
+          economyRuntime.goods.find((g) => g.role === goodRole) || economyRuntime.goods[0];
+        const baseQty = 2;
         const mult =
-          (f.standGoodRole === 'honey' ? mods.honeyMult : mods.yieldMult) *
+          (goodRole === 'honey' ? mods.honeyMult : mods.yieldMult) *
           (member ? member.effectiveHarvestMult : 1);
         const qty = Math.max(1, Math.round(baseQty * mult));
         economyRuntime.recordDelivery({
@@ -2288,8 +2302,14 @@ function stepFarmEconomy(timeSec) {
       }
     }
 
-    // 1c. Step 2 of fishing: farmer walks back to the Roadside Farm Stand & brings in their catch -> earns coins!
-    if (st && st.workPhase === 'stocking_fish' && st.fishDeliveryCycle != null) {
+    // 1c. Step 2 of fishing: farmer walks back to the Roadside Farm Stand & deposits their caught fish -> earns coins!
+    if (
+      st &&
+      st.workPhase === 'stocking_fish' &&
+      st.fishDeliveryCycle != null &&
+      distToStand <= 4.0 &&
+      economyRuntime.pendingFishByFarmer.has(f.id)
+    ) {
       const prevDropCycle = economyRuntime.lastFishDropSeen.get(f.id);
       if (prevDropCycle !== st.fishDeliveryCycle) {
         economyRuntime.lastFishDropSeen.set(f.id, st.fishDeliveryCycle);

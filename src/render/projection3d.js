@@ -1074,21 +1074,64 @@ export function buildTimberFenceMesh(obj) {
   return mesh;
 }
 
-export function buildTimberGateMesh(obj) {
+function addSwungBox(mesh, pivotX, pivotY, angle, x, y, z, w, d, h, material, details = {}) {
+  if (Math.abs(angle) < 1e-4) {
+    addBox(mesh, x, y, z, w, d, h, material, details);
+    return;
+  }
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  const rot = (px, py, pz) => {
+    const dx = px - pivotX;
+    const dy = py - pivotY;
+    return [pivotX + dx * ca - dy * sa, pivotY + dx * sa + dy * ca, pz];
+  };
+  const a = rot(x, y, z);
+  const b = rot(x + w, y, z);
+  const c = rot(x + w, y + d, z);
+  const d0 = rot(x, y + d, z);
+  const A = rot(x, y, z + h);
+  const B = rot(x + w, y, z + h);
+  const C = rot(x + w, y + d, z + h);
+  const D = rot(x, y + d, z + h);
+
+  addFace(mesh, [a, b, B, A], material, false, details.back || null);
+  addFace(mesh, [b, c, C, B], material, false, details.right || null);
+  addFace(mesh, [d0, c, C, D], material, true, details.front || null);
+  addFace(mesh, [a, d0, D, A], material, true, details.left || null);
+  if (details.top !== false) {
+    addFace(mesh, [A, B, C, D], details.top || material, false, details.topDetail || null);
+  }
+}
+
+export function buildTimberGateMesh(obj, openAmt = 0, swingSign = -1) {
   const mesh = createMesh(obj.position, obj.heading, obj.id);
   const span = obj.width ?? 2.8;
   const half = span * 0.5;
-  // Sturdy cedar gateposts
+  // Sturdy cedar gateposts (stationary!)
   addBox(mesh, -half - 0.20, -0.22, 0, 0.40, 0.44, 1.28, 'fence');
   addBox(mesh, half - 0.20, -0.22, 0, 0.40, 0.44, 1.28, 'fence');
-  // Double swing gate rails & center stile
+  // Double-swing blue wooden gate leaves pivoting cleanly on their cedar hinge posts!
   const inner = span - 0.55;
-  addBox(mesh, -inner * 0.5, -0.08, 0.26, inner, 0.16, 0.14, 'gate');
-  addBox(mesh, -inner * 0.5, -0.08, 0.72, inner, 0.16, 0.14, 'gate');
-  addBox(mesh, -0.10, -0.09, 0.18, 0.20, 0.18, 0.80, 'gate');
-  // Vertical pickets
-  for (const fx of [-0.36, -0.18, 0.18, 0.36]) {
-    addBox(mesh, inner * fx - 0.07, -0.07, 0.20, 0.14, 0.14, 0.76, 'gate');
+  const leafW = inner * 0.5 - 0.02;
+  const hingeL = -inner * 0.5;
+  const hingeR = inner * 0.5;
+  const swing = Math.max(0, Math.min(1, openAmt)) * 1.26 * (swingSign >= 0 ? 1 : -1);
+
+  // Left swing leaf (hinged at hingeL, rotates by +swing)
+  addSwungBox(mesh, hingeL, 0, swing, hingeL, -0.08, 0.26, leafW, 0.16, 0.14, 'gate');
+  addSwungBox(mesh, hingeL, 0, swing, hingeL, -0.08, 0.72, leafW, 0.16, 0.14, 'gate');
+  addSwungBox(mesh, hingeL, 0, swing, -0.11, -0.09, 0.18, 0.10, 0.18, 0.80, 'gate');
+  for (const fx of [-0.36, -0.18]) {
+    addSwungBox(mesh, hingeL, 0, swing, inner * fx - 0.07, -0.07, 0.20, 0.14, 0.14, 0.76, 'gate');
+  }
+
+  // Right swing leaf (hinged at hingeR, rotates by -swing)
+  addSwungBox(mesh, hingeR, 0, -swing, 0.02, -0.08, 0.26, leafW, 0.16, 0.14, 'gate');
+  addSwungBox(mesh, hingeR, 0, -swing, 0.02, -0.08, 0.72, leafW, 0.16, 0.14, 'gate');
+  addSwungBox(mesh, hingeR, 0, -swing, 0.01, -0.09, 0.18, 0.10, 0.18, 0.80, 'gate');
+  for (const fx of [0.18, 0.36]) {
+    addSwungBox(mesh, hingeR, 0, -swing, inner * fx - 0.07, -0.07, 0.20, 0.14, 0.14, 0.76, 'gate');
   }
   return mesh;
 }
@@ -1111,24 +1154,42 @@ export function buildRaisedBedMesh(obj) {
   return mesh;
 }
 
-export function buildGateMesh(obj) {
+export function buildGateMesh(obj, openAmt = 0, swingSign = -1) {
   const mesh = createMesh(obj.position, obj.heading, obj.id);
   const span = obj.width ?? 2.8;
   const half = span * 0.5;
-  // Two sturdy stone gateposts
+  // Two sturdy stone gateposts (stationary!)
   addBox(mesh, -half - 0.35, -0.42, 0, 0.7, 0.84, 1.32, 'stone');
   addBox(mesh, half - 0.35, -0.42, 0, 0.7, 0.84, 1.32, 'stone');
-  // Slate-blue wooden pickets
+
+  // Double-swing arched slate-blue wooden picket leaves pivoting cleanly on left & right hinges!
   const count = 7;
   const inner = span - 0.8;
+  const hingeL = -inner * 0.5 - 0.08;
+  const hingeR = inner * 0.5 + 0.08;
+  const swing = Math.max(0, Math.min(1, openAmt)) * 1.26 * (swingSign >= 0 ? 1 : -1);
+  const railHalf = inner * 0.5 + 0.06;
+
+  // Left & Right cross rails
+  addSwungBox(mesh, hingeL, 0, swing, hingeL, -0.11, 0.28, railHalf, 0.22, 0.12, 'gate');
+  addSwungBox(mesh, hingeL, 0, swing, hingeL, -0.11, 0.74, railHalf, 0.22, 0.12, 'gate');
+  addSwungBox(mesh, hingeR, 0, -swing, 0.02, -0.11, 0.28, railHalf, 0.22, 0.12, 'gate');
+  addSwungBox(mesh, hingeR, 0, -swing, 0.02, -0.11, 0.74, railHalf, 0.22, 0.12, 'gate');
+
+  // Arched pickets split cleanly across left & right swinging doors
   for (let i = 0; i < count; i++) {
     const px = -inner * 0.5 + (inner * i) / (count - 1) - 0.09;
     const archH = 0.86 + 0.24 * Math.sin(((i + 0.5) / count) * Math.PI);
-    addBox(mesh, px, -0.08, 0.08, 0.18, 0.16, archH, 'gate');
+    if (i < 3) {
+      addSwungBox(mesh, hingeL, 0, swing, px, -0.08, 0.08, 0.18, 0.16, archH, 'gate');
+    } else if (i > 3) {
+      addSwungBox(mesh, hingeR, 0, -swing, px, -0.08, 0.08, 0.18, 0.16, archH, 'gate');
+    } else {
+      // Split center picket neatly into left & right meeting stiles so both leaves swing apart cleanly!
+      addSwungBox(mesh, hingeL, 0, swing, -0.10, -0.08, 0.08, 0.09, 0.16, archH, 'gate');
+      addSwungBox(mesh, hingeR, 0, -swing, 0.01, -0.08, 0.08, 0.09, 0.16, archH, 'gate');
+    }
   }
-  // Cross rails
-  addBox(mesh, -inner * 0.5 - 0.08, -0.11, 0.28, inner + 0.16, 0.22, 0.12, 'gate');
-  addBox(mesh, -inner * 0.5 - 0.08, -0.11, 0.74, inner + 0.16, 0.22, 0.12, 'gate');
   return mesh;
 }
 

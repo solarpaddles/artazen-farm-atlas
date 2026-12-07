@@ -4150,7 +4150,9 @@ export function evaluateParcelBarnAnimals(parcel, timeSec = 0, options = {}) {
   const barnShelter = Boolean(
     options.barnShelter ||
       options.weather === 'rain' ||
+      options.weather === 'storm' ||
       options.weather === 'snow' ||
+      options.weather === 'blizzard' ||
       options.lighting === 'moonlit' ||
       (typeof options.tempC === 'number' && options.tempC <= 1)
   );

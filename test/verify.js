@@ -75,8 +75,10 @@ import {
   getOrCreateFarmBirth,
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
+  sanitizeWeatherForSeason,
   SHOWCASE_FOUNDED_REAL_MS,
 } from '../src/core/almanac.js';
+import { getOuterHorizonTrees } from '../src/render/lowPolyWorld.js';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -2871,6 +2873,59 @@ function runChecks() {
 
   console.log(
     `✓ Check 37: Winter Pond Ice Fishing (drill=${drillFrames}f, fish=${iceFishFrames}f, max step ${maxIceStep.toFixed(3)}m), 30m Ice Hole Refreeze (open @+15m/+29.4m blocking skating, closed @+30.6m) & Skating Resumption (${resumedSkaters} skaters)`
+  );
+
+  // 38. Outer Horizon Border Trees + Rare Massive Rain Storms ('storm') & Snow Storms ('blizzard')
+  let totalOuterTrees = 0;
+  let totalStormDays = 0;
+  let totalRainDays = 0;
+  let totalBlizzardDays = 0;
+  let totalSnowDays = 0;
+  for (const seed of Object.keys(SHOWCASE_SEEDS)) {
+    const p = generateParcel(seed);
+    const halfW = (p.width || 64) * 0.5;
+    const halfH = (p.height || 42) * 0.5;
+    const outerTrees = getOuterHorizonTrees(p);
+    assert.ok(outerTrees.length >= 25, `${seed}: expected >=25 outer horizon trees (got ${outerTrees.length})`);
+    for (const t of outerTrees) {
+      const outside = Math.abs(t.position[0]) >= halfW + 2.5 || Math.abs(t.position[1]) >= halfH + 2.5;
+      assert.ok(outside, `${seed}: outer horizon tree at (${t.position[0].toFixed(1)},${t.position[1].toFixed(1)}) intruded inside parcel`);
+    }
+    totalOuterTrees += outerTrees.length;
+
+    const alm = generateFarmAlmanac(p, { year: 2026 });
+    for (const d of alm.days) {
+      if (d.weather === 'storm') {
+        assert.notStrictEqual(d.season, 'winter', `${seed}: storm must never occur in winter`);
+        totalStormDays++;
+      } else if (d.weather === 'rain') {
+        totalRainDays++;
+      } else if (d.weather === 'blizzard') {
+        assert.strictEqual(d.season, 'winter', `${seed}: blizzard must only occur in winter`);
+        totalBlizzardDays++;
+      } else if (d.weather === 'snow') {
+        totalSnowDays++;
+      }
+    }
+  }
+  assert.ok(totalStormDays >= 10 && totalStormDays < totalRainDays * 0.25, `Massive rain storms must be rare (${totalStormDays} storm vs ${totalRainDays} rain days)`);
+  assert.ok(totalBlizzardDays >= 5 && totalBlizzardDays < totalSnowDays * 0.25, `Massive snow storms must be rare (${totalBlizzardDays} blizzard vs ${totalSnowDays} snow days)`);
+  assert.strictEqual(sanitizeWeatherForSeason('winter', 'storm'), 'blizzard', 'Winter storm maps to blizzard');
+  assert.strictEqual(sanitizeWeatherForSeason('summer', 'blizzard'), 'storm', 'Non-winter blizzard maps to storm');
+  assert.strictEqual(isWeatherAllowedInSeason('summer', 'storm'), true);
+  assert.strictEqual(isWeatherAllowedInSeason('winter', 'storm'), false);
+  assert.strictEqual(isWeatherAllowedInSeason('winter', 'blizzard'), true);
+  assert.strictEqual(isWeatherAllowedInSeason('summer', 'blizzard'), false);
+  // Animals shelter indoors & fishing/skating pause during massive storms!
+  const stormBarn = evaluateParcelBarnAnimals(iceParcel, 10, { weather: 'storm', lighting: 'day', tempC: 18 });
+  const blizBarn = evaluateParcelBarnAnimals(iceParcel, 10, { weather: 'blizzard', lighting: 'day', tempC: -4 });
+  assert.strictEqual(stormBarn.barnShelter, true, 'Barn animals must shelter during thunderstorms');
+  assert.strictEqual(blizBarn.barnShelter, true, 'Barn animals must shelter during blizzards');
+  assert.strictEqual(isFishingBreakActive(iceParcel, 'summer', 'storm', null, false), false, 'Fishing pauses in thunderstorms');
+  assert.strictEqual(isIceSkatingActive(iceParcel, 'winter', skatePheno, false, { weather: 'blizzard' }), false, 'Ice skating pauses in blizzards');
+
+  console.log(
+    `✓ Check 38: Outer Horizon Forest (${totalOuterTrees} trees across 11 farms, 0 parcel intrusions) & Rare Severe Storms (${totalStormDays} storm vs ${totalRainDays} rain days; ${totalBlizzardDays} blizzard vs ${totalSnowDays} snow days; shelter/pause verified)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

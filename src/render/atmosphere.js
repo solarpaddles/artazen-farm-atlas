@@ -20,7 +20,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
     pixelArt = false,
   } = options;
   const { canvasW: cssW, canvasH: cssH } = vp;
-  const harshWeather = weather === 'rain' || weather === 'snow';
+  const harshWeather = weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard';
 
   // 1. Sculpted soft drifting cumulus cloud shadows gliding gently across the meadow!
   if (!pixelArt && !harshWeather) {
@@ -404,58 +404,154 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
     ctx.restore();
   }
 
-  // 4. Dynamic Weather Layer (Rain, Swirling Blossoms / Autumn Leaves, Falling Snow)
-  if (weather === 'rain') {
+  // 4. Dynamic Weather Layer (Rain, Rare Massive Thunderstorm, Swirling Blossoms/Leaves, Falling Snow, Rare Blizzard!)
+  if (weather === 'rain' || weather === 'storm') {
+    const isStorm = weather === 'storm';
     ctx.save();
-    // Subtle cool overcast rain veil (gentle in Pixel Art so palette stays crisp!)
-    ctx.fillStyle =
-      lighting === 'moonlit'
-        ? pixelArt
-          ? 'rgba(18, 30, 56, 0.08)'
-          : 'rgba(18, 30, 56, 0.16)'
-        : pixelArt
-        ? 'rgba(42, 66, 98, 0.08)'
-        : 'rgba(42, 66, 98, 0.14)';
-    ctx.fillRect(0, 0, cssW, cssH);
+    // Overcast rain veil — dramatically darker brooding thundercloud sky & lighting during massive rain storms!
+    if (isStorm) {
+      ctx.fillStyle =
+        lighting === 'moonlit'
+          ? pixelArt ? 'rgba(6, 12, 28, 0.34)' : 'rgba(6, 12, 28, 0.44)'
+          : pixelArt ? 'rgba(14, 24, 46, 0.28)' : 'rgba(14, 24, 46, 0.38)';
+      ctx.fillRect(0, 0, cssW, cssH);
+      const stormSky = ctx.createLinearGradient(0, 0, 0, cssH * 0.62);
+      stormSky.addColorStop(0, lighting === 'moonlit' ? 'rgba(4, 10, 24, 0.52)' : 'rgba(10, 18, 36, 0.46)');
+      stormSky.addColorStop(1, 'rgba(12, 22, 42, 0)');
+      ctx.fillStyle = stormSky;
+      ctx.fillRect(0, 0, cssW, cssH * 0.62);
+    } else {
+      ctx.fillStyle =
+        lighting === 'moonlit'
+          ? pixelArt
+            ? 'rgba(18, 30, 56, 0.08)'
+            : 'rgba(18, 30, 56, 0.16)'
+          : pixelArt
+          ? 'rgba(42, 66, 98, 0.08)'
+          : 'rgba(42, 66, 98, 0.14)';
+      ctx.fillRect(0, 0, cssW, cssH);
+    }
 
-    // Expanding ground & creek raindrop splash rings
-    const splashCount = 24;
-    ctx.lineWidth = pixelArt ? 1.6 : 1.15;
+    // Periodic dramatic lightning strikes + full-farm flash during massive rain storms!
+    let flashIntensity = 0;
+    let boltSlot = 0;
+    let boltAlpha = 0;
+    if (isStorm) {
+      const period = 6.2;
+      boltSlot = Math.floor(timeSec / period);
+      const ph = ((timeSec % period) + period) % period / period;
+      // Realistic double-flicker strike (bright main flash + rapid secondary after-flicker!)
+      if (ph >= 0.10 && ph <= 0.145) {
+        const u = (ph - 0.10) / 0.045;
+        flashIntensity = Math.sin(u * Math.PI);
+        boltAlpha = flashIntensity;
+      } else if (ph >= 0.16 && ph <= 0.195) {
+        const u = (ph - 0.16) / 0.035;
+        flashIntensity = Math.sin(u * Math.PI) * 0.62;
+        boltAlpha = flashIntensity * 0.85;
+      }
+      if (flashIntensity > 0.02) {
+        ctx.fillStyle = `rgba(220, 238, 255, ${(flashIntensity * (pixelArt ? 0.32 : 0.44)).toFixed(3)})`;
+        ctx.fillRect(0, 0, cssW, cssH);
+      }
+    }
+
+    // Expanding ground & creek raindrop splash rings (2.3× denser during storm!)
+    const splashCount = isStorm ? 56 : 24;
+    ctx.lineWidth = pixelArt ? 1.6 : isStorm ? 1.3 : 1.15;
     for (let i = 0; i < splashCount; i++) {
-      const rate = 1.35 + (i % 5) * 0.22;
+      const rate = (isStorm ? 2.15 : 1.35) + (i % 5) * 0.24;
       const life = (timeSec * rate + i * 0.413) % 1;
       const seedX = ((Math.sin(i * 127.1 + Math.floor(timeSec * rate + i * 0.413) * 311.7) * 43758.5453) % 1 + 1) % 1;
       const seedY = ((Math.sin(i * 269.5 + Math.floor(timeSec * rate + i * 0.413) * 183.3) * 43758.5453) % 1 + 1) % 1;
-      const rx = 2.2 + life * (pixelArt ? 7.5 : 8.5);
-      const alpha = (1 - life) * (lighting === 'moonlit' ? 0.58 : 0.66);
-      ctx.strokeStyle = lighting === 'moonlit' ? `rgba(176, 212, 242, ${alpha})` : `rgba(218, 242, 255, ${alpha})`;
+      const rx = 2.2 + life * (pixelArt ? 7.5 : isStorm ? 10.5 : 8.5);
+      const alpha = (1 - life) * (isStorm ? 0.78 : lighting === 'moonlit' ? 0.58 : 0.66);
+      ctx.strokeStyle =
+        lighting === 'moonlit' || isStorm
+          ? `rgba(196, 226, 252, ${alpha})`
+          : `rgba(218, 242, 255, ${alpha})`;
       ctx.beginPath();
       ctx.ellipse(seedX * cssW, seedY * cssH, rx, rx * 0.46, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Wind-slanted rain streaks drifting swiftly across the parcel
-    const dropCount = 84;
+    // Wind-slanted rain streaks drifting swiftly across the parcel (torrential 2.7× sheet rain in storm!)
+    const dropCount = isStorm ? 230 : 84;
+    const windSlant = isStorm ? 0.42 : 0.26;
     ctx.lineCap = 'round';
     for (let i = 0; i < dropCount; i++) {
       const layer = i % 3;
-      const speed = (320 + layer * 105) * (0.88 + ((i * 37) % 19) * 0.014);
-      const spanX = cssW + 140;
-      const spanY = cssH + 120;
+      const speed = ((isStorm ? 520 : 320) + layer * (isStorm ? 155 : 105)) * (0.88 + ((i * 37) % 19) * 0.014);
+      const spanX = cssW + 200;
+      const spanY = cssH + 140;
       const baseX = ((i * 97.3) % spanX);
       const baseY = ((i * 61.7) % spanY);
-      const x = ((baseX - timeSec * speed * 0.26) % spanX + spanX) % spanX - 40;
-      const y = ((baseY + timeSec * speed) % spanY + spanY) % spanY - 60;
-      const len = (14 + layer * 6) * (pixelArt ? 1.05 : 1);
-      ctx.strokeStyle =
-        lighting === 'moonlit'
-          ? `rgba(176, 214, 248, ${0.42 + layer * 0.14})`
-          : `rgba(214, 240, 255, ${0.48 + layer * 0.16})`;
-      ctx.lineWidth = pixelArt ? (layer === 2 ? 2.1 : 1.5) : (layer === 2 ? 1.6 : 1.05);
+      const x = ((baseX - timeSec * speed * windSlant) % spanX + spanX) % spanX - 50;
+      const y = ((baseY + timeSec * speed) % spanY + spanY) % spanY - 70;
+      const len = ((isStorm ? 22 : 14) + layer * (isStorm ? 9 : 6)) * (pixelArt ? 1.05 : 1);
+      ctx.strokeStyle = isStorm
+        ? `rgba(202, 232, 255, ${Math.min(0.95, 0.52 + layer * 0.16 + flashIntensity * 0.24)})`
+        : lighting === 'moonlit'
+        ? `rgba(176, 214, 248, ${0.42 + layer * 0.14})`
+        : `rgba(214, 240, 255, ${0.48 + layer * 0.16})`;
+      ctx.lineWidth = pixelArt
+        ? layer === 2 ? 2.2 : 1.5
+        : isStorm
+        ? layer === 2 ? 2.1 : 1.35
+        : layer === 2 ? 1.6 : 1.05;
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.lineTo(x - len * 0.26, y + len);
+      ctx.lineTo(x - len * windSlant, y + len);
       ctx.stroke();
+    }
+
+    // Crisp forked lightning bolt cracking down from the storm clouds!
+    if (isStorm && boltAlpha > 0.08) {
+      const hash = (n) => (((Math.sin(n * 127.1 + 311.7) * 43758.5453) % 1) + 1) % 1;
+      const startX = cssW * (0.14 + hash(boltSlot * 7 + 1) * 0.72);
+      const boltH = cssH * (0.44 + hash(boltSlot * 13 + 3) * 0.26);
+      const segs = 9;
+      const pts = [[startX, 0]];
+      let bx = startX;
+      let by = 0;
+      for (let s = 1; s <= segs; s++) {
+        bx += (hash(boltSlot * 31 + s * 17) - 0.5) * 64;
+        by = (s / segs) * boltH;
+        pts.push([bx, by]);
+      }
+      // Upper thundercloud flash glow around bolt origin
+      const glow = ctx.createRadialGradient(startX, 10, 6, startX, 10, cssW * 0.34);
+      glow.addColorStop(0, `rgba(228, 244, 255, ${(boltAlpha * 0.62).toFixed(3)})`);
+      glow.addColorStop(0.5, `rgba(148, 198, 255, ${(boltAlpha * 0.22).toFixed(3)})`);
+      glow.addColorStop(1, 'rgba(148, 198, 255, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, cssW, cssH * 0.55);
+
+      const strokeBoltPath = (pathPts, w, col) => {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = w;
+        ctx.lineJoin = 'miter';
+        ctx.beginPath();
+        pathPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+        ctx.stroke();
+      };
+      // Outer electric-blue halo + blinding white-blue bolt core
+      strokeBoltPath(pts, pixelArt ? 6.5 : 8.5, `rgba(130, 198, 255, ${(boltAlpha * 0.45).toFixed(3)})`);
+      strokeBoltPath(pts, pixelArt ? 3.2 : 3.6, `rgba(232, 246, 255, ${(boltAlpha * 0.96).toFixed(3)})`);
+      strokeBoltPath(pts, pixelArt ? 1.5 : 1.7, `rgba(255, 255, 255, ${boltAlpha.toFixed(3)})`);
+
+      // Secondary forked branch splitting off mid-bolt
+      const branchIdx = 3 + Math.floor(hash(boltSlot * 19 + 5) * 3);
+      const bOrigin = pts[Math.min(pts.length - 2, branchIdx)];
+      const bDir = hash(boltSlot * 23 + 9) < 0.5 ? -1 : 1;
+      const bPts = [
+        bOrigin,
+        [bOrigin[0] + bDir * 34, bOrigin[1] + 46],
+        [bOrigin[0] + bDir * 58, bOrigin[1] + 92],
+        [bOrigin[0] + bDir * 84, bOrigin[1] + 132],
+      ];
+      strokeBoltPath(bPts, 4.5, `rgba(130, 198, 255, ${(boltAlpha * 0.34).toFixed(3)})`);
+      strokeBoltPath(bPts, 1.8, `rgba(240, 250, 255, ${(boltAlpha * 0.88).toFixed(3)})`);
     }
     ctx.restore();
   } else if (weather === 'blossoms') {
@@ -510,20 +606,57 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       ctx.restore();
     }
     ctx.restore();
-  } else if (weather === 'snow') {
-    // Layered drifting winter snowfall swaying softly across the homestead
+  } else if (weather === 'snow' || weather === 'blizzard') {
+    const isBlizzard = weather === 'blizzard';
     ctx.save();
-    const flakeCount = 96;
+    if (isBlizzard) {
+      // Darker brooding winter storm sky + icy blowing gale haze!
+      ctx.fillStyle =
+        lighting === 'moonlit'
+          ? pixelArt ? 'rgba(8, 16, 36, 0.34)' : 'rgba(8, 16, 36, 0.42)'
+          : pixelArt ? 'rgba(20, 36, 58, 0.26)' : 'rgba(20, 36, 58, 0.33)';
+      ctx.fillRect(0, 0, cssW, cssH);
+      const stormTop = ctx.createLinearGradient(0, 0, 0, cssH * 0.58);
+      stormTop.addColorStop(0, lighting === 'moonlit' ? 'rgba(8, 16, 34, 0.44)' : 'rgba(18, 34, 58, 0.38)');
+      stormTop.addColorStop(1, 'rgba(210, 232, 248, 0)');
+      ctx.fillStyle = stormTop;
+      ctx.fillRect(0, 0, cssW, cssH * 0.58);
+
+      // Sweeping diagonal whiteout snow-squall gust bands whipping across the farm!
+      for (let g = 0; g < 6; g++) {
+        const gustSpan = cssW + 520;
+        const gx = (((g * 310 + timeSec * (210 + g * 28)) % gustSpan) + gustSpan) % gustSpan - 260;
+        const gy = cssH * (0.12 + g * 0.16) + Math.sin(timeSec * 1.4 + g * 2.1) * 28;
+        const gGrad = ctx.createLinearGradient(gx - 190, gy - 32, gx + 190, gy + 32);
+        gGrad.addColorStop(0, 'rgba(226, 240, 255, 0)');
+        gGrad.addColorStop(0.5, lighting === 'moonlit' ? 'rgba(196, 222, 248, 0.14)' : 'rgba(240, 248, 255, 0.20)');
+        gGrad.addColorStop(1, 'rgba(226, 240, 255, 0)');
+        ctx.strokeStyle = gGrad;
+        ctx.lineWidth = 24 + (g % 3) * 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(gx - 190, gy - 44);
+        ctx.lineTo(gx + 190, gy + 44);
+        ctx.stroke();
+      }
+    }
+
+    // Layered drifting snowfall (or howling diagonal 2.8× blizzard snow!)
+    const flakeCount = isBlizzard ? 265 : 96;
     for (let i = 0; i < flakeCount; i++) {
       const layer = i % 3;
-      const fallSpeed = 34 + layer * 20 + (i % 5) * 3;
-      const driftSpeed = 14 + layer * 8;
-      const spanX = cssW + 100;
-      const spanY = cssH + 100;
-      const swayX = Math.sin(timeSec * (1.1 + layer * 0.35) + i * 2.3) * (12 + layer * 7);
-      const x = (((i * 79.1 + timeSec * driftSpeed + swayX) % spanX) + spanX) % spanX - 50;
-      const y = (((i * 53.7 + timeSec * fallSpeed) % spanY) + spanY) % spanY - 50;
-      const r = (layer === 0 ? 1.5 : layer === 1 ? 2.4 : 3.4) * (pixelArt ? 1.08 : 1);
+      const fallSpeed = isBlizzard
+        ? 115 + layer * 68 + (i % 5) * 12
+        : 34 + layer * 20 + (i % 5) * 3;
+      const driftSpeed = isBlizzard
+        ? 155 + layer * 92 + (i % 7) * 14
+        : 14 + layer * 8;
+      const spanX = cssW + 140;
+      const spanY = cssH + 120;
+      const swayX = Math.sin(timeSec * (isBlizzard ? 3.2 : 1.1 + layer * 0.35) + i * 2.3) * (isBlizzard ? 18 + layer * 10 : 12 + layer * 7);
+      const x = (((i * 79.1 + timeSec * driftSpeed + swayX) % spanX) + spanX) % spanX - 70;
+      const y = (((i * 53.7 + timeSec * fallSpeed) % spanY) + spanY) % spanY - 60;
+      const r = (layer === 0 ? 1.6 : layer === 1 ? 2.6 : isBlizzard ? 4.1 : 3.4) * (pixelArt ? 1.08 : 1);
 
       ctx.fillStyle =
         lighting === 'moonlit'
@@ -533,9 +666,20 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
           : layer === 2
           ? '#ffffff'
           : '#e8f4fc';
-      ctx.globalAlpha = layer === 0 ? 0.65 : layer === 1 ? 0.84 : 0.96;
+      ctx.globalAlpha = isBlizzard
+        ? layer === 0 ? 0.68 : layer === 1 ? 0.88 : 0.98
+        : layer === 0 ? 0.65 : layer === 1 ? 0.84 : 0.96;
 
-      if (pixelArt) {
+      if (isBlizzard && !pixelArt && i % 3 === 0) {
+        // Fast wind-whipped snow streaks mixing with swirling heavy flakes!
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = Math.max(1.2, r * 0.72);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 9 + layer * 6, y + 6 + layer * 4);
+        ctx.stroke();
+      } else if (pixelArt) {
         // Crisp 16-bit square & plus-shaped pixel snowflakes!
         const s = Math.max(2, Math.round(r * 1.4));
         ctx.fillRect(Math.round(x), Math.round(y), s, s);

@@ -9,7 +9,7 @@ import {
   getFarmNowMoment,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
-} from './almanac.js?v=32';
+} from './almanac.js?v=33';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 
@@ -415,9 +415,15 @@ export function evaluateFarmerDailyMood(
   if (weather === 'clear' || weather === 'blossoms') {
     score += 0.08;
     happinessDrivers.push({ icon: weather === 'blossoms' ? '🌸' : '☀️', label: weather === 'blossoms' ? 'Blossom breeze' : 'Sunny skies', delta: 8 });
+  } else if (weather === 'storm') {
+    score -= 0.16;
+    happinessDrivers.push({ icon: '⛈️', label: 'Heavy thunderstorm', delta: -16 });
   } else if (weather === 'rain') {
     score -= 0.10;
     happinessDrivers.push({ icon: '🌧️', label: 'Rainy shift', delta: -10 });
+  } else if (weather === 'blizzard') {
+    score -= 0.12;
+    happinessDrivers.push({ icon: '🌨️', label: 'Howling snowstorm', delta: -12 });
   } else if (weather === 'snow') {
     score -= 0.04;
     happinessDrivers.push({ icon: '❄️', label: 'Chilly snow', delta: -4 });
@@ -636,6 +642,10 @@ export function evaluateEconomicModifiers(parcel, { season, weather, tempC = 16,
     demandMult *= 1.22;
     priceMult *= 1.06;
     notes.push(season === 'autumn' ? 'Crisp Foliage Market (+22%)' : 'Blossom Visitors (+22%)');
+  } else if (weather === 'storm') {
+    demandMult *= 0.56;
+    priceMult *= 1.08;
+    notes.push('Thunderstorm (−44% traffic)');
   } else if (weather === 'rain') {
     demandMult *= 0.74;
     if (parcel?.primaryFarmId === 'mushroom') {
@@ -644,6 +654,10 @@ export function evaluateEconomicModifiers(parcel, { season, weather, tempC = 16,
     } else {
       notes.push('Rainy Stand (−26% traffic)');
     }
+  } else if (weather === 'blizzard') {
+    demandMult *= 0.48;
+    priceMult *= 1.18;
+    notes.push('Blizzard (−52% traffic)');
   } else if (weather === 'snow') {
     demandMult *= 0.65;
     priceMult *= 1.1;

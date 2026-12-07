@@ -15,7 +15,7 @@
 import { createRng } from '../core/prng.js';
 import { localToWorld } from '../core/geometry.js';
 import { ARTAZEN_FARMERS } from './farmers.js?v=44';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=5';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=6';
 
 const TAU = Math.PI * 2;
 const PITCH_RAD = (28 * Math.PI) / 180;
@@ -299,12 +299,12 @@ const terrainGridCache = new WeakMap();
 function getTerrainTriGrid(parcel) {
   let cached = terrainGridCache.get(parcel);
   if (cached) return cached;
-  const rng = createRng(`${parcel.seed}:lp-terrain2`);
-  // Cover full isometric viewport + generous pan/scroll overscan margin (centered around [0, 0])
-  const minX = -60, maxX = 60;
-  const minY = -44, maxY = 44;
-  const stepX = 4.6;
-  const stepY = 4.4;
+  const rng = createRng(`${parcel.seed}:lp-terrain3`);
+  // Cover full isometric viewport even when zoomed all the way out or panned to far corners!
+  const minX = -145, maxX = 145;
+  const minY = -115, maxY = 115;
+  const stepX = 5.4;
+  const stepY = 5.2;
   const cols = Math.ceil((maxX - minX) / stepX);
   const rows = Math.ceil((maxY - minY) / stepY);
   const pts = [];
@@ -374,9 +374,9 @@ function getTerrainTriGrid(parcel) {
     }
     return false;
   };
-  for (let i = 0; i < 310; i++) {
-    const wx = rng.range(-44, 44);
-    const wy = rng.range(-32, 32);
+  for (let i = 0; i < 560; i++) {
+    const wx = rng.range(-92, 92);
+    const wy = rng.range(-70, 70);
     if (nearPath(wx, wy) || nearCreek(wx, wy)) continue;
     tufts.push({
       pos: [wx, wy],
@@ -390,6 +390,129 @@ function getTerrainTriGrid(parcel) {
   cached = { tris, tufts };
   terrainGridCache.set(parcel, cached);
   return cached;
+}
+
+const outerHorizonTreesCache = new WeakMap();
+
+/**
+ * Generates a deterministic, cached wilderness ring of Low-Poly border trees in the outer meadow
+ * BEYOND the playable parcel bounds so zoomed-out & panned outer corners are framed with lush forest
+ * without ever touching gameplay paths, crops, bridges, or parcel placement validation!
+ */
+export function getOuterHorizonTrees(parcel) {
+  if (!parcel) return [];
+  let cached = outerHorizonTreesCache.get(parcel);
+  if (cached) return cached;
+  const rng = createRng(`${parcel.seed}:lp-outer-trees1`);
+  const halfW = (parcel.width || 64) * 0.5;
+  const halfH = (parcel.height || 42) * 0.5;
+  const creek = parcel.creek;
+  const cl = creek?.centerline || [];
+  const creekClear = (creek?.width || 5.2) * 0.85 + 3.4;
+
+  // Extrapolate creek endpoints linearly so distant outer trees never sit inside the river extensions!
+  const firstC = cl.length ? [cl[0].x ?? cl[0][0], cl[0].y ?? cl[0][1]] : null;
+  const nextC = cl.length > 1 ? [cl[1].x ?? cl[1][0], cl[1].y ?? cl[1][1]] : null;
+  const lastC = cl.length ? [cl[cl.length - 1].x ?? cl[cl.length - 1][0], cl[cl.length - 1].y ?? cl[cl.length - 1][1]] : null;
+  const prevC = cl.length > 1 ? [cl[cl.length - 2].x ?? cl[cl.length - 2][0], cl[cl.length - 2].y ?? cl[cl.length - 2][1]] : null;
+
+  const distPointToRay = (px, py, ox, oy, dx, dy) => {
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const proj = Math.max(0, (px - ox) * ux + (py - oy) * uy);
+    return Math.hypot(px - (ox + ux * proj), py - (oy + uy * proj));
+  };
+
+  const nearExtendedCreek = (wx, wy) => {
+    const r2 = creekClear * creekClear;
+    for (let i = 0; i < cl.length; i += 2) {
+      const cx = cl[i].x ?? cl[i][0];
+      const cy = cl[i].y ?? cl[i][1];
+      const dx = wx - cx;
+      const dy = wy - cy;
+      if (dx * dx + dy * dy < r2) return true;
+    }
+    if (firstC && nextC) {
+      if (distPointToRay(wx, wy, firstC[0], firstC[1], firstC[0] - nextC[0], firstC[1] - nextC[1]) < creekClear) {
+        return true;
+      }
+    }
+    if (lastC && prevC) {
+      if (distPointToRay(wx, wy, lastC[0], lastC[1], lastC[0] - prevC[0], lastC[1] - prevC[1]) < creekClear) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Keep extended east/west road entry corridors visually open
+  const roadYs = [];
+  for (const p of parcel.paths || []) {
+    if (!p.samples?.length) continue;
+    const s0 = p.samples[0];
+    const s1 = p.samples[p.samples.length - 1];
+    if (Math.abs(s0[0]) > halfW - 3) roadYs.push({ side: Math.sign(s0[0]), y: s0[1] });
+    if (Math.abs(s1[0]) > halfW - 3) roadYs.push({ side: Math.sign(s1[0]), y: s1[1] });
+  }
+  const nearExtendedRoad = (wx, wy) => {
+    for (const r of roadYs) {
+      if (Math.sign(wx) === r.side && Math.abs(wy - r.y) < 4.6) return true;
+    }
+    return false;
+  };
+
+  const existingTrees = (parcel.objects || []).filter(
+    (o) => o.assetId === 'tree_oak' || o.assetId === 'tree_pine' || o.assetId === 'tree_willow' || o.assetId === 'tree_apple'
+  );
+  const trees = [];
+  const treeKinds = ['tree_pine', 'tree_oak', 'tree_pine', 'tree_oak', 'tree_oak'];
+
+  for (let attempt = 0; attempt < 420 && trees.length < 78; attempt++) {
+    const wx = rng.range(-86, 86);
+    const wy = rng.range(-66, 66);
+    // Strictly outside the playable farm parcel margin!
+    if (Math.abs(wx) < halfW + 2.6 && Math.abs(wy) < halfH + 2.6) continue;
+    if (nearExtendedCreek(wx, wy) || nearExtendedRoad(wx, wy)) continue;
+
+    // Gentle organic clustering so distant woods feel natural (not a rigid grid!)
+    const cluster =
+      Math.sin(wx * 0.11 + 0.7) * Math.cos(wy * 0.13 - 0.5) +
+      Math.sin((wx + wy) * 0.07) * 0.5;
+    if (cluster < -0.58 && rng() < 0.72) continue;
+
+    let tooClose = false;
+    for (let i = 0; i < trees.length; i++) {
+      const dx = wx - trees[i].position[0];
+      const dy = wy - trees[i].position[1];
+      if (dx * dx + dy * dy < 4.4 * 4.4) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    for (let i = 0; i < existingTrees.length; i++) {
+      const dx = wx - existingTrees[i].position[0];
+      const dy = wy - existingTrees[i].position[1];
+      if (dx * dx + dy * dy < 4.0 * 4.0) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    const assetId = treeKinds[Math.floor(rng() * treeKinds.length)];
+    trees.push({
+      id: `outer_tree_${trees.length}`,
+      assetId,
+      position: [wx, wy, 0],
+      scale: rng.range(0.86, 1.24),
+      variant: Math.floor(rng() * 3),
+      isOuterHorizon: true,
+    });
+  }
+
+  outerHorizonTreesCache.set(parcel, trees);
+  return trees;
 }
 
 /**
@@ -408,11 +531,22 @@ export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec
     ? 'rgba(16, 38, 46, 0.14)'
     : 'rgba(54, 82, 34, 0.085)';
 
+  const cw = vp.canvasW || 1600;
+  const ch = vp.canvasH || 900;
   for (let i = 0; i < tris.length; i++) {
     const { tri, shade } = tris[i];
     const p0 = vp.projectGround(tri[0]);
     const p1 = vp.projectGround(tri[1]);
     const p2 = vp.projectGround(tri[2]);
+    // Fast viewport cull so huge horizon mesh renders blazingly fast!
+    if (
+      Math.max(p0[0], p1[0], p2[0]) < -32 ||
+      Math.min(p0[0], p1[0], p2[0]) > cw + 32 ||
+      Math.max(p0[1], p1[1], p2[1]) < -32 ||
+      Math.min(p0[1], p1[1], p2[1]) > ch + 32
+    ) {
+      continue;
+    }
     ctx.beginPath();
     ctx.moveTo(p0[0], p0[1]);
     ctx.lineTo(p1[0], p1[1]);
@@ -2878,43 +3012,32 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const skating = st.state === 'skating';
-  const wearsScarf = skating || season === 'winter';
-  const wearsRainGear = weather === 'rain';
+  const wearsScarf = skating || season === 'winter' || weather === 'blizzard';
+  const wearsRainGear = weather === 'rain' || weather === 'storm';
 
   // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!) when dry
   if (farmerObj.assetId === 'farmer_flora_green' && !wearsRainGear) {
     const uFlora = (scale * 1.56) / 30.0;
-    if (wearsScarf) {
-      // Glinting steel skate blades (when skating) + fluttering winter scarf in winter!
+    if (skating) {
+      // Glinting steel skate blades + icy spray sparkles when ice skating!
       ctx.save();
-      const fl = Math.sin(timeSec * 6.2 + (farmerObj.phase || 0) * 5) * uFlora * 1.8;
       const facing = st.facing ?? 1;
-      if (skating) {
-        for (let k = 0; k < 3; k++) {
-          const p = ((timeSec * 2.1 + k * 0.33) % 1);
-          ctx.fillStyle = `rgba(240, 250, 255, ${(1 - p) * 0.85})`;
-          ctx.fillRect(
-            sx - facing * (uFlora * (5 + p * 10)),
-            sy - uFlora * (1 + Math.sin(p * Math.PI) * 3.5),
-            uFlora * 1.5,
-            uFlora * 1.5
-          );
-        }
-        ctx.strokeStyle = '#e8f5ff';
-        ctx.lineWidth = Math.max(1.2, uFlora * 1.1);
-        ctx.beginPath();
-        ctx.moveTo(sx - uFlora * 4.2, sy + uFlora * 0.4);
-        ctx.lineTo(sx + uFlora * 4.2, sy + uFlora * 0.4);
-        ctx.stroke();
+      for (let k = 0; k < 3; k++) {
+        const p = ((timeSec * 2.1 + k * 0.33) % 1);
+        ctx.fillStyle = `rgba(240, 250, 255, ${(1 - p) * 0.85})`;
+        ctx.fillRect(
+          sx - facing * (uFlora * (5 + p * 10)),
+          sy - uFlora * (1 + Math.sin(p * Math.PI) * 3.5),
+          uFlora * 1.5,
+          uFlora * 1.5
+        );
       }
-      ctx.fillStyle = '#cc433b';
+      ctx.strokeStyle = '#e8f5ff';
+      ctx.lineWidth = Math.max(1.2, uFlora * 1.1);
       ctx.beginPath();
-      ctx.moveTo(sx - facing * uFlora * 2.0, sy - uFlora * 15.5);
-      ctx.lineTo(sx - facing * uFlora * 10.5, sy - uFlora * 13.0 + fl);
-      ctx.lineTo(sx - facing * uFlora * 8.8, sy - uFlora * 10.8 + fl);
-      ctx.lineTo(sx - facing * uFlora * 1.6, sy - uFlora * 13.5);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(sx - uFlora * 4.2, sy + uFlora * 0.4);
+      ctx.lineTo(sx + uFlora * 4.2, sy + uFlora * 0.4);
+      ctx.stroke();
       ctx.restore();
     }
     return drawFloraLowPoly3D(ctx, sx, sy - (skating ? uFlora * 1.1 : 0), scale, pal, {
@@ -2929,6 +3052,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       heightFactor: 1.56,
       variant,
       forceLantern,
+      wearsScarf,
     });
   }
 
@@ -3089,10 +3213,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     }
   } else {
     pushBox(faces, matMul(torso, matT(0, 2.6, 0)), 5.4, 5.4, 7.2, shirt, { topZ: 1.06 });
-    pushBox(faces, matMul(torso, matT(2.92, 2.1, 0)), 0.55, 4.3, 4.6, main, { depthBias: 0.8 });
-    pushBox(faces, matMul(torso, matT(-2.92, 1.9, 0)), 0.55, 3.8, 4.4, main);
+    const frontBibBias = torso[8] > -0.15 ? 1.15 : 0;
+    const backBibBias = -torso[8] > -0.15 ? 1.2 : 0;
+    pushBox(faces, matMul(torso, matT(2.94, 2.1, 0)), 0.6, 4.3, 4.6, main, { depthBias: frontBibBias });
+    pushBox(faces, matMul(torso, matT(-2.96, 2.0, 0)), 0.62, 4.15, 4.6, main, { depthBias: backBibBias });
     for (const side of [-1, 1]) {
-      pushBox(faces, matMul(torso, matT(0, 5.1, side * 1.9)), 5.5, 0.65, 1.0, main);
+      pushBox(faces, matMul(torso, matT(0, 5.15, side * 1.9)), 5.75, 0.7, 1.05, main, { depthBias: 1.05 });
     }
   }
   // Cozy fluttering 3D winter scarf in winter or when ice skating!

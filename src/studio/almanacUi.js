@@ -6,7 +6,7 @@ import {
   evaluateWeatherAtHour,
   formatDurationHM,
   formatHour12,
-} from '../core/almanac.js?v=32';
+} from '../core/almanac.js?v=33';
 
 /**
  * Botanical HiDPI Canvas Renderer & Pointer Scrubber for the 365-Day Farmer's Almanac.
@@ -22,6 +22,7 @@ const ROWS = 7;
 
 function tileFillForDay(d) {
   if (d.season === 'winter') {
+    if (d.weather === 'blizzard') return '#8db6d8';
     if (d.weather === 'snow') return '#b6d5ec';
     return d.phaseLabel === 'Deep Winter' ? '#c8dff0' : '#dcebf7';
   }
@@ -236,11 +237,28 @@ export function createAlmanacGridController(canvas, callbacks = {}) {
       ctx.fill();
 
       // Subtle crisp weather micro-pip inside the tile
-      if (d.weather === 'rain') {
+      if (d.weather === 'storm') {
+        ctx.fillStyle = '#1b3570';
+        ctx.beginPath();
+        ctx.arc(x + cellW * 0.5, y + cellH * 0.52, Math.max(1.5, Math.min(cellW, cellH) * 0.24), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffe56e';
+        ctx.beginPath();
+        ctx.arc(x + cellW * 0.5, y + cellH * 0.52, Math.max(0.8, Math.min(cellW, cellH) * 0.10), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.weather === 'rain') {
         ctx.fillStyle = '#256fb8';
         ctx.beginPath();
         ctx.arc(x + cellW * 0.5, y + cellH * 0.52, Math.max(1.2, Math.min(cellW, cellH) * 0.19), 0, Math.PI * 2);
         ctx.fill();
+      } else if (d.weather === 'blizzard') {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(x + cellW * 0.5, y + cellH * 0.5, Math.max(1.7, Math.min(cellW, cellH) * 0.27), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#3b6d9e';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
       } else if (d.weather === 'snow') {
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();

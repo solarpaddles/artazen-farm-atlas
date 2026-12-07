@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=49';
+import { evaluateLivestockState } from './fauna.js?v=50';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -882,6 +882,7 @@ export function getActiveIceFishingHole(parcel, timeSec = null, options = {}) {
 export function isIceSkatingActive(parcel, season, phenology = null, forceSkating = false, options = {}) {
   if (!parcel || !parcel.pond || season !== 'winter') return false;
   if (forceSkating) return true;
+  if (options.weather === 'blizzard') return false;
   if (getActiveIceFishingHole(parcel, options.timeSec ?? null, { season, worldHours: options.worldHours })) {
     return false;
   }
@@ -1087,7 +1088,7 @@ function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
 export function isFishingBreakActive(parcel, season, weather = 'clear', phenology = null, forceFishing = false) {
   if (!parcel || season === 'winter') return false;
   if (forceFishing) return true;
-  if (weather === 'rain' || weather === 'snow') return false;
+  if (weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard') return false;
   const day = phenology?.dayOfYear ?? 180;
   const key = `${parcel.seed}:${day}:pond-fish`;
   let h = 2166136261;
@@ -4078,7 +4079,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const activeObstacles = [];
   if (livestockList.length > 0) {
     const cowBarnShelter = Boolean(
-      barnContext ? barnContext.barnShelter : weather === 'rain' || weather === 'snow' || nightSleep
+      barnContext
+        ? barnContext.barnShelter
+        : weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard' || nightSleep
     );
     for (let li = 0; li < livestockList.length; li++) {
       const aObj = livestockList[li];
@@ -10192,7 +10195,7 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
     } else if (opts.carryingGood) {
       drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
     }
-    if (opts.weather === 'rain') {
+    if (opts.weather === 'rain' || opts.weather === 'storm') {
       drawFarmerUmbrella(ctx, sx, sy, scale, palette, opts);
     }
     return;

@@ -1,5 +1,5 @@
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateFarmAlmanac } from '../core/almanac.js?v=32';
+import { generateFarmAlmanac } from '../core/almanac.js?v=33';
 
 const ARCHETYPE_LABELS = {
   'center-creek': 'Center Creek',

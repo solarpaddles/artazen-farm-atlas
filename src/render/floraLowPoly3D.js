@@ -209,6 +209,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     heightFactor = 1.56,
     variant = 0,
     forceLantern = false,
+    wearsScarf = false,
   } = opts;
 
   // Variant 2 shifts Flora's outfit to her warm Harvest Festival palette (cranberry-plum bandana, honey blouse, pine-teal overalls)!
@@ -287,9 +288,10 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     botScaleX: 1.02,
     botScaleZ: 1.04,
   });
-  // Back pockets + hip belt trim
-  pushBox(faces, matMul(pelvisMat, matTranslate(-2.95, 0.7, -1.7)), 0.5, 1.9, 2.2, C.overallDk);
-  pushBox(faces, matMul(pelvisMat, matTranslate(-2.95, 0.7,  1.7)), 0.5, 1.9, 2.2, C.overallDk);
+  // Back pockets + hip belt trim (camera-facing bias prevents shirt/pelvis z-flip from behind!)
+  const pelvisBackBias = -pelvisMat[8] > -0.15 ? 1.4 : 0;
+  pushBox(faces, matMul(pelvisMat, matTranslate(-3.02, 0.7, -1.7)), 0.55, 1.9, 2.2, C.overallDk, { depthBias: pelvisBackBias });
+  pushBox(faces, matMul(pelvisMat, matTranslate(-3.02, 0.7,  1.7)), 0.55, 1.9, 2.2, C.overallDk, { depthBias: pelvisBackBias });
   // Tucked suede work glove hanging off right hip (+Z)!
   const gloveSwing = walking ? Math.sin(t - 0.7) * 0.18 : 0.03;
   const gloveMat = matMul(pelvisMat, matMul(matTranslate(0.7, 1.1, 3.95), matRotX(gloveSwing)));
@@ -312,22 +314,48 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     botScaleX: 0.98,
     botScaleZ: 0.96,
   });
-  // Overalls front bib + back bib + twin shoulder straps
-  pushBox(faces, matMul(torsoMat, matTranslate(2.65, 2.2, 0)), 0.8, 4.4, 4.6, C.overall, {
+  // Overalls front bib + back bib + twin shoulder straps (cleanly outside shirt + camera-facing depthBias so green overalls NEVER vanish from behind!)
+  const torsoFrontBias = torsoMat[8] > -0.15 ? 1.5 : 0;
+  const torsoBackBias = -torsoMat[8] > -0.15 ? 1.55 : 0;
+  pushBox(faces, matMul(torsoMat, matTranslate(2.78, 2.2, 0)), 0.75, 4.4, 4.7, C.overall, {
     topScaleZ: 0.9,
+    depthBias: torsoFrontBias,
   });
-  pushBox(faces, matMul(torsoMat, matTranslate(-2.65, 1.9, 0)), 0.7, 3.8, 4.4, C.overall);
-  // Shoulder straps wrapping over top
+  pushBox(faces, matMul(torsoMat, matTranslate(-2.94, 2.05, 0)), 0.68, 4.25, 4.8, C.overall, {
+    topScaleZ: 0.94,
+    depthBias: torsoBackBias,
+  });
+  // Shoulder straps wrapping cleanly over top of shirt
   for (const side of [-1, 1]) {
-    pushBox(faces, matMul(torsoMat, matTranslate(0, 5.15, side * 1.95)), 5.6, 0.7, 1.05, C.overall);
+    pushBox(faces, matMul(torsoMat, matTranslate(0, 5.18, side * 1.95)), 5.85, 0.72, 1.1, C.overall, { depthBias: 1.4 });
     // Brass buckle cubes on front bib corners
-    pushBox(faces, matMul(torsoMat, matTranslate(3.05, 4.1, side * 1.85)), 0.55, 0.85, 0.85, COLORS.brass);
+    pushBox(faces, matMul(torsoMat, matTranslate(3.15, 4.1, side * 1.85)), 0.55, 0.85, 0.85, COLORS.brass, {
+      depthBias: torsoFrontBias > 0 ? 1.9 : 0,
+    });
   }
   // Signature 3D white & gold bib daisy on left chest (-Z)!
-  const daisyMat = matMul(torsoMat, matTranslate(3.15, 2.55, -1.05));
-  pushBox(faces, daisyMat, 0.45, 1.55, 1.55, COLORS.daisy);
-  pushBox(faces, matMul(daisyMat, matRotX(Math.PI * 0.25)), 0.45, 1.55, 1.55, COLORS.daisy);
-  pushBox(faces, matMul(daisyMat, matTranslate(0.22, 0, 0)), 0.45, 0.75, 0.75, COLORS.daisyGold);
+  const daisyBias = torsoFrontBias > 0 ? 2.0 : 0;
+  const daisyMat = matMul(torsoMat, matTranslate(3.22, 2.55, -1.05));
+  pushBox(faces, daisyMat, 0.45, 1.55, 1.55, COLORS.daisy, { depthBias: daisyBias });
+  pushBox(faces, matMul(daisyMat, matRotX(Math.PI * 0.25)), 0.45, 1.55, 1.55, COLORS.daisy, { depthBias: daisyBias });
+  pushBox(faces, matMul(daisyMat, matTranslate(0.22, 0, 0)), 0.45, 0.75, 0.75, COLORS.daisyGold, {
+    depthBias: daisyBias > 0 ? 2.3 : 0,
+  });
+
+  // Cozy sculpted 3D winter scarf wrap & fluttering tail (replaces flat 2D red strip!)
+  if (wearsScarf) {
+    const scarfRed = [206, 66, 58];
+    const scarfCream = [248, 238, 218];
+    const fl = Math.sin(timeSec * 6.0 + 1.2) * 0.22;
+    pushBox(faces, matMul(torsoMat, matTranslate(0.1, 5.65, 0)), 5.5, 1.45, 6.6, scarfRed, { depthBias: 1.45 });
+    const tailM = matMul(torsoMat, matMul(matTranslate(-3.3, 5.05, -0.7), matRotZ(0.30 + fl)));
+    pushBox(faces, matMul(tailM, matTranslate(-2.1, -0.2, 0)), 4.6, 1.0, 1.85, scarfRed, {
+      depthBias: torsoBackBias > 0 ? 1.65 : 0,
+    });
+    pushBox(faces, matMul(tailM, matTranslate(-4.2, -0.2, 0)), 1.15, 1.04, 1.9, scarfCream, {
+      depthBias: torsoBackBias > 0 ? 1.7 : 0,
+    });
+  }
 
   // Neck cube
   pushBox(faces, matMul(torsoMat, matTranslate(0, 5.8, 0)), 2.8, 1.6, 2.8, COLORS.skin);
@@ -423,27 +451,38 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     });
   }
 
-  // *The Aviator* Staggered Animated Chestnut Curl Cubes cleanly outside skull (zero skin-flash z-fighting!)
+  // *The Aviator* Staggered Animated Chestnut Curl Cubes cleanly outside skull (zero skin-flash z-fighting at ANY angle!)
   const curlDefs = [
-    // [x, y, z, w, h, d, color, phaseIdx]
-    [-4.9, 5.2, -3.5, 2.6, 4.2, 3.4, COLORS.hairMid,   0],
-    [-5.1, 5.4,  0.0, 2.6, 4.4, 4.0, COLORS.hairDark,  1],
-    [-4.9, 5.2,  3.5, 2.6, 4.2, 3.4, COLORS.hairMid,   2],
-    [-4.7, 2.0, -3.9, 2.8, 4.0, 3.6, COLORS.hairLight, 3],
-    [-5.2, 2.1, -1.2, 2.8, 4.2, 3.4, COLORS.hairMid,   4],
-    [-5.2, 2.1,  1.4, 2.8, 4.2, 3.4, COLORS.hairDark,  5],
-    [-4.7, 2.0,  3.9, 2.8, 4.0, 3.6, COLORS.hairLight, 6],
-    [-1.8, 2.2, -5.2, 3.2, 3.8, 1.9, COLORS.hairMid,   7],
-    [-1.8, 2.2,  5.2, 3.2, 3.8, 1.9, COLORS.hairMid,   8],
-    [-2.7, 5.5, -5.1, 2.8, 3.4, 1.8, COLORS.hairLight, 9],
-    [-2.7, 5.5,  5.1, 2.8, 3.4, 1.8, COLORS.hairLight, 10],
+    // [x, y, z, w, h, d, color, phaseIdx, region]
+    [-5.0, 5.2, -3.5, 2.6, 4.2, 3.4, COLORS.hairMid,   0, 'back'],
+    [-5.2, 5.4,  0.0, 2.6, 4.4, 4.0, COLORS.hairDark,  1, 'back'],
+    [-5.0, 5.2,  3.5, 2.6, 4.2, 3.4, COLORS.hairMid,   2, 'back'],
+    [-4.8, 2.0, -3.9, 2.8, 4.0, 3.6, COLORS.hairLight, 3, 'back'],
+    [-5.3, 2.1, -1.2, 2.8, 4.2, 3.4, COLORS.hairMid,   4, 'back'],
+    [-5.3, 2.1,  1.4, 2.8, 4.2, 3.4, COLORS.hairDark,  5, 'back'],
+    [-4.8, 2.0,  3.9, 2.8, 4.0, 3.6, COLORS.hairLight, 6, 'back'],
+    [-1.7, 2.25, -5.45, 3.2, 3.85, 1.52, COLORS.hairMid,   7, 'side'],
+    [-1.7, 2.25,  5.45, 3.2, 3.85, 1.52, COLORS.hairMid,   8, 'side'],
+    [-2.6, 5.55, -5.38, 2.8, 3.45, 1.50, COLORS.hairLight, 9, 'side'],
+    [-2.6, 5.55,  5.38, 2.8, 3.45, 1.50, COLORS.hairLight, 10, 'side'],
   ];
-  for (const [cx, cy, cz, cw, ch, cd, ccol, idx] of curlDefs) {
+  const headBackCamZ = -headMat[8];
+  for (const [cx, cy, cz, cw, ch, cd, ccol, idx, region] of curlDefs) {
     // Staggered bounce straight from *The Aviator*'s `Pilot.updateHairs`!
     const bounce = walking
       ? Math.cos(t * 2 - 1.1 + idx * 0.45) * (bouncy ? 0.55 : 0.3)
       : Math.sin(timeSec * 2.1 + idx * 0.6) * 0.08;
     const scaleY = 1 + bounce * 0.08;
+    // Camera-facing depthBias ensures lower/side curl blocks NEVER flash behind the skull's side/back face
+    // at oblique 3/4 angles, while far-side curls stay at bias 0 so they never pop through her face!
+    let curlBias = 0;
+    if (region === 'side') {
+      const sideCamZ = Math.sign(cz) * headMat[10];
+      if (sideCamZ > 0.06) curlBias = 1.95;
+    } else if (region === 'back') {
+      const sideBonus = cz !== 0 ? Math.sign(cz) * headMat[10] : 0;
+      if (headBackCamZ > 0.06 || sideBonus > 0.45) curlBias = 1.45;
+    }
     pushBox(
       faces,
       matMul(headMat, matMul(matTranslate(cx, cy + bounce, cz), matScale(1, scaleY, 1))),
@@ -451,7 +490,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       ch,
       cd,
       ccol,
-      { botScaleX: 0.9, botScaleZ: 0.9 }
+      { botScaleX: 0.9, botScaleZ: 0.9, depthBias: curlBias }
     );
   }
 

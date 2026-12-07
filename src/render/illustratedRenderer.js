@@ -3,7 +3,7 @@ import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=23';
 import { renderCreekWater, renderMeadowPond } from './water.js?v=38';
-import { renderAtmosphere } from './atmosphere.js?v=30';
+import { renderAtmosphere } from './atmosphere.js?v=31';
 import {
   collectEventDrawables,
   getActiveCampfirePos,
@@ -66,7 +66,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=49';
+} from './fauna.js?v=50';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -79,11 +79,11 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=79';
+} from './farmers.js?v=80';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=5';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=6';
 import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
@@ -91,6 +91,7 @@ import {
   drawLowPolyPond,
   drawLowPolyBedCrops,
   drawLowPolyTree,
+  getOuterHorizonTrees,
   drawLowPolyNature,
   drawLowPolyPoop,
   drawLowPolyCreature,
@@ -98,12 +99,12 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=42';
+} from './lowPolyWorld.js?v=43';
 import {
   evaluateParcelVillagers,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=9';
+} from './villagers.js?v=10';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -117,12 +118,12 @@ let farmPixelHiCanvas = null;
 let farmPixelOutCanvas = null;
 let farmPixelCacheKey = '';
 
-function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D) {
+function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D, isStorm = false) {
   ctx.save();
   const u = vp.scale * 0.06;
   const drawRing = (sx, sy, rad, alpha) => {
     ctx.strokeStyle = `rgba(232, 248, 255, ${alpha.toFixed(3)})`;
-    ctx.lineWidth = Math.max(0.75, u * 0.42);
+    ctx.lineWidth = Math.max(0.75, u * (isStorm ? 0.52 : 0.42));
     ctx.beginPath();
     if (lowPoly3D) {
       for (let k = 0; k < 6; k++) {
@@ -139,27 +140,31 @@ function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D) {
     ctx.stroke();
   };
 
-  // Gentle expanding raindrop rings across the meadow pond
+  // Gentle expanding raindrop rings across the meadow pond (2× denser & faster during massive rain storms!)
   if (parcel.pond && parcel.pond.center) {
     const [pcx, pcy] = parcel.pond.center;
     const rx = (parcel.pond.rx || 4.0) * 0.68;
     const ry = (parcel.pond.ry || 3.2) * 0.68;
-    for (let i = 0; i < 6; i++) {
-      const p = (timeSec * 0.92 + i * 0.167) % 1;
-      const seed = Math.floor(timeSec * 0.92 + i * 0.167) * 7 + i * 19;
+    const pondCount = isStorm ? 14 : 6;
+    const rate = isStorm ? 1.55 : 0.92;
+    for (let i = 0; i < pondCount; i++) {
+      const p = (timeSec * rate + i / pondCount) % 1;
+      const seed = Math.floor(timeSec * rate + i / pondCount) * 7 + i * 19;
       const ang = (seed * 2.39996) % (Math.PI * 2);
       const dist = 0.18 + ((seed * 37) % 100) / 135;
       const [sx, sy] = vp.projectGround([pcx + Math.cos(ang) * rx * dist, pcy + Math.sin(ang) * ry * dist]);
-      drawRing(sx, sy, u * (1.2 + p * 6.4), (1 - p) * 0.52);
+      drawRing(sx, sy, u * (1.2 + p * (isStorm ? 7.8 : 6.4)), (1 - p) * (isStorm ? 0.68 : 0.52));
     }
   }
 
   // Gentle raindrop rings along the creek centerline
   const pts = parcel.creek?.centerline || [];
   if (pts.length >= 4) {
-    for (let i = 0; i < 8; i++) {
-      const p = (timeSec * 0.85 + i * 0.125 + 0.08) % 1;
-      const idx = Math.min(pts.length - 1, Math.floor(((i + 0.5) / 8) * pts.length));
+    const creekCount = isStorm ? 18 : 8;
+    const rate = isStorm ? 1.45 : 0.85;
+    for (let i = 0; i < creekCount; i++) {
+      const p = (timeSec * rate + i / creekCount + 0.08) % 1;
+      const idx = Math.min(pts.length - 1, Math.floor(((i + 0.5) / creekCount) * pts.length));
       const base = pts[idx];
       const jitter = Math.sin(Math.floor(timeSec * 0.85 + i * 0.125) * 3.1 + i * 2.4) * 0.9;
       const [sx, sy] = vp.projectGround([base[0] + jitter, base[1] + jitter * 0.5]);
@@ -326,6 +331,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     isIceSkatingActive(parcel, season, phenology, forceSkating, {
       timeSec,
       worldHours,
+      weather,
     });
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
@@ -600,13 +606,23 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   if (activeEvent) {
     renderEventGroundScatter(ctx, parcel, activeEvent, vp, pal, lowPoly3D);
   }
-  if (weather === 'rain' && season !== 'winter') {
-    drawWaterRainRipples(ctx, parcel, vp, renderTimeSec, lowPoly3D);
+  if ((weather === 'rain' || weather === 'storm') && season !== 'winter') {
+    drawWaterRainRipples(ctx, parcel, vp, renderTimeSec, lowPoly3D, weather === 'storm');
   }
 
-  // 5. Unified directional ground shadows
+  // 5. Unified directional ground shadows (parcel structures/trees + outer horizon forest!)
+  const outerTrees = getOuterHorizonTrees(parcel);
   ctx.save();
   ctx.fillStyle = pal.shadow;
+  for (const obj of outerTrees) {
+    const s = vp.scale * (obj.scale ?? 1);
+    const r = obj.assetId === 'tree_pine' ? 1.55 : 1.85;
+    const [sx, sy] = vp.projectGround([obj.position[0] + r * 0.72, obj.position[1] + r * 0.34]);
+    if (sx < -objMargin || sx > cssW + objMargin || sy < -objMargin || sy > cssH + objMargin) continue;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, r * s * 1.12, r * s * 0.56, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  }
   for (const obj of parcel.objects) {
     const mesh = meshes.get(obj.id);
     if (mesh && mesh.shadowHull.length >= 3) {
@@ -689,6 +705,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   };
 
   const drawables = [];
+  for (const obj of outerTrees) {
+    const [sx, sy] = vp.projectGround(obj.position);
+    if (sx < -objMargin || sx > cssW + objMargin || sy < -objMargin || sy > cssH + objMargin) continue;
+    drawables.push({ kind: 'object', obj, depth: cameraDepth([obj.position[0], obj.position[1], 0]) });
+  }
   for (const obj of parcel.objects) {
     if (obj.assetId === 'wildflowers') continue;
     if (!isObjVisible(obj)) continue;

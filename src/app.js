@@ -15,7 +15,7 @@ import {
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
-} from './core/almanac.js?v=32';
+} from './core/almanac.js?v=33';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -26,11 +26,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=17';
+} from './core/economy.js?v=18';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=50';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=135';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=136';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -43,9 +43,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=79';
-import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=49';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=9';
+} from './render/farmers.js?v=80';
+import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=50';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=10';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=38';
@@ -54,12 +54,12 @@ import {
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=28';
+} from './studio/almanacUi.js?v=29';
 import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=13';
+} from './studio/gallery.js?v=14';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -224,7 +224,7 @@ const hasExplicitHashView = ['gallery', 'illustrated', 'split', 'plan', 'workben
 let currentSeed = normalizeSeed(hashParams.get('seed') || 'WILLOW-07');
 const hasExplicitHashLight = ['day', 'golden', 'moonlit'].includes(hashParams.get('light'));
 const hasExplicitHashSeason = ['spring', 'summer', 'autumn', 'winter'].includes(hashParams.get('season'));
-const hasExplicitHashWeather = ['clear', 'rain', 'blossoms', 'snow'].includes(hashParams.get('weather'));
+const hasExplicitHashWeather = ['clear', 'rain', 'storm', 'blossoms', 'snow', 'blizzard'].includes(hashParams.get('weather'));
 const hasExplicitManualAtmosphere =
   hasExplicitHashLight || hasExplicitHashSeason || hasExplicitHashWeather;
 
@@ -816,10 +816,10 @@ function updateUI() {
       btn.classList.toggle('is-active', w === weather);
       if (!allowed) {
         btn.title =
-          w === 'snow'
-            ? 'Snow only falls during Winter'
-            : w === 'rain'
-            ? 'Winter precipitation falls as snow'
+          w === 'snow' || w === 'blizzard'
+            ? 'Snow & Blizzards only fall during Winter'
+            : w === 'rain' || w === 'storm'
+            ? 'Winter precipitation falls as Snow or Blizzards'
             : 'Petals drift in Spring & Leaves fall in Autumn';
       } else {
         btn.title = '';
@@ -846,6 +846,7 @@ function updateUI() {
       isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
         timeSec: getWorldTimeSec(),
         worldHours: almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour,
+        weather,
       })
     );
     elBtnTestSkate.classList.toggle('is-active', forceSkating && skateOn);
@@ -1945,8 +1946,12 @@ function updateDatePill() {
       ? 'Autumn'
       : 'Winter';
   const weatherWord =
-    weather === 'snow'
+    weather === 'blizzard'
+      ? 'Blizzard'
+      : weather === 'snow'
       ? 'Snow'
+      : weather === 'storm'
+      ? 'Storm'
       : weather === 'rain'
       ? 'Rain'
       : weather === 'blossoms'
@@ -1977,6 +1982,7 @@ function updateDatePill() {
     isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
       timeSec: pillTimeSec,
       worldHours: pillWorldHours,
+      weather,
     });
   const fishingNow =
     !skatingNow &&
@@ -1996,8 +2002,12 @@ function updateDatePill() {
       ? '🎣'
       : lighting === 'moonlit'
       ? '☾'
+      : weather === 'blizzard'
+      ? '🌨'
       : weather === 'snow'
       ? '❄'
+      : weather === 'storm'
+      ? '⛈'
       : weather === 'rain'
       ? '☂'
       : weather === 'blossoms'
@@ -2358,7 +2368,7 @@ function setSeason(nextSeason) {
 }
 
 function setWeather(nextWeather) {
-  if (!['clear', 'rain', 'blossoms', 'snow'].includes(nextWeather)) return;
+  if (!['clear', 'rain', 'storm', 'blossoms', 'snow', 'blizzard'].includes(nextWeather)) return;
   if (!isWeatherAllowedInSeason(season, nextWeather)) return;
   weather = nextWeather;
   almanacState.driven = false;

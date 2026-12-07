@@ -1034,10 +1034,10 @@ function pickWeightedClimate(rng, primaryFarmId) {
 }
 
 export const ALLOWED_WEATHERS_BY_SEASON = {
-  spring: ['clear', 'rain', 'blossoms'],
-  summer: ['clear', 'rain'],
-  autumn: ['clear', 'rain', 'blossoms'],
-  winter: ['clear', 'snow'],
+  spring: ['clear', 'rain', 'storm', 'blossoms'],
+  summer: ['clear', 'rain', 'storm'],
+  autumn: ['clear', 'rain', 'storm', 'blossoms'],
+  winter: ['clear', 'snow', 'blizzard'],
 };
 
 export function isWeatherAllowedInSeason(season, weather) {
@@ -1048,7 +1048,9 @@ export function isWeatherAllowedInSeason(season, weather) {
 export function sanitizeWeatherForSeason(season, weather) {
   if (isWeatherAllowedInSeason(season, weather)) return weather;
   if (season === 'winter' && weather === 'rain') return 'snow';
+  if (season === 'winter' && weather === 'storm') return 'blizzard';
   if (season !== 'winter' && weather === 'snow') return 'clear';
+  if (season !== 'winter' && weather === 'blizzard') return 'storm';
   return 'clear';
 }
 
@@ -1263,12 +1265,20 @@ export function generateFarmAlmanac(parcel, options = {}) {
         : 0.36;
 
     // Strict Seasonal Weather Rules:
-    //  - Winter: Snow or Clear ONLY (never rain, never blossoms!)
-    //  - Spring: Rain, Petals (during blossom window / breezy spring), or Clear (never snow!)
-    //  - Summer: Rain or Clear ONLY (never snow, never petals!)
-    //  - Autumn: Rain, Falling Leaves (mid/late autumn breeze), or Clear (never snow!)
+    //  - Winter: Snow, rare Blizzard (intense snow+wind squall), or Clear ONLY (never rain, never blossoms!)
+    //  - Spring: Rain, rare Storm (intense thunderstorm front), Petals, or Clear (never snow!)
+    //  - Summer: Rain, rare Storm, or Clear ONLY (never snow, never petals!)
+    //  - Autumn: Rain, rare Storm, Falling Leaves, or Clear (never snow!)
+    // Evaluate extreme storm rarity relative to each climate's baseline moisture/wind bias so storms
+    // stay genuinely RARE (~2-9 days/yr) even in rainy coastal or snowy alpine climates!
+    const excessM = m - profile.moistureBias;
+    const excessW = w - profile.windBias;
     if (d.season === 'winter') {
+      if (m > wetThresh && excessM > 0.62 && excessW > 0.28) return 'blizzard';
       return m > wetThresh ? 'snow' : 'clear';
+    }
+    if (m > wetThresh && excessM > 0.64 && excessW > 0.28) {
+      return 'storm';
     }
     if (m > wetThresh) {
       return 'rain';
@@ -1285,7 +1295,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
   for (let i = 0; i < 365; i++) {
     const d = rawDays[i];
     const hourly = new Array(24);
-    const counts = { clear: 0, rain: 0, blossoms: 0, snow: 0 };
+    const counts = { clear: 0, rain: 0, storm: 0, blossoms: 0, snow: 0, blizzard: 0 };
     for (let h = 0; h < 24; h++) {
       const hw = classifyHourWeather(d, h);
       hourly[h] = hw;
@@ -1293,8 +1303,10 @@ export function generateFarmAlmanac(parcel, options = {}) {
     }
     d.hourlyWeather = hourly;
 
-    // Daily headline weather reflects any meaningful multi-hour weather window (3+ hours)
-    if (counts.snow >= 3) d.weather = 'snow';
+    // Daily headline weather reflects any meaningful multi-hour weather window (rare storms need 2+ hours)
+    if (counts.blizzard >= 2) d.weather = 'blizzard';
+    else if (counts.snow >= 3) d.weather = 'snow';
+    else if (counts.storm >= 2) d.weather = 'storm';
     else if (counts.rain >= 3) d.weather = 'rain';
     else if (counts.blossoms >= 3) d.weather = 'blossoms';
     else d.weather = 'clear';
@@ -1305,9 +1317,10 @@ export function generateFarmAlmanac(parcel, options = {}) {
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < 365; i++) {
       const d = rawDays[i];
-      const snowHours = d.hourlyWeather.filter((w) => w === 'snow').length;
+      const snowHours = d.hourlyWeather.filter((w) => w === 'snow' || w === 'blizzard').length;
+      const blizzardHours = d.hourlyWeather.filter((w) => w === 'blizzard').length;
       if (snowHours > 0) {
-        snowpack = Math.min(1, snowpack + 0.14 + (snowHours / 24) * 0.34);
+        snowpack = Math.min(1, snowpack + 0.14 + (snowHours / 24) * 0.34 + (blizzardHours / 24) * 0.25);
       } else if (d.season === 'winter') {
         snowpack = Math.max(0.28, snowpack - 0.035);
       } else if (d.tempC <= 2.5) {
@@ -1359,9 +1372,9 @@ export function generateFarmAlmanac(parcel, options = {}) {
     } else if (preferClear) {
       // Keep the celebration window dry and crisp while still allowing natural morning/late-night weather!
       for (let h = 0; h < 24; h++) {
-        if (day.hourlyWeather[h] === 'rain') day.hourlyWeather[h] = 'clear';
+        if (day.hourlyWeather[h] === 'rain' || day.hourlyWeather[h] === 'storm') day.hourlyWeather[h] = 'clear';
       }
-      if (day.weather === 'rain') day.weather = 'clear';
+      if (day.weather === 'rain' || day.weather === 'storm') day.weather = 'clear';
     }
 
     // Tune recommended viewing hour to this exact plot's astronomical sunset on this exact date!
@@ -1397,8 +1410,8 @@ export function generateFarmAlmanac(parcel, options = {}) {
     addMilestone(peakAutIdx, 'harvest_peak', 'Harvest Peak');
   }
   const firstSnow =
-    orderedBySeason.winter.map((i) => rawDays[i]).find((d) => d.weather === 'snow') ||
-    rawDays.find((d) => d.weather === 'snow');
+    orderedBySeason.winter.map((i) => rawDays[i]).find((d) => d.weather === 'snow' || d.weather === 'blizzard') ||
+    rawDays.find((d) => d.weather === 'snow' || d.weather === 'blizzard');
   if (firstSnow) addMilestone(firstSnow.index, 'first_snow', 'First Snowfall');
   addMilestone(winterSolsticeIdx, 'winter_solstice', 'Winter Solstice');
 

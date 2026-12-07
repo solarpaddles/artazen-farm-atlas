@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=79';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=80';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -741,7 +741,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const rng = createRng(`${parcel.seed}:villager-slots`);
   const slotCount = 2;
   const out = [];
-  const rainOrSnow = weather === 'rain' || weather === 'snow';
+  const rainOrSnow = weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard';
   const hasAnyPets = (parcel?.fauna?.pets?.length || 0) > 0;
 
   const entranceRoutes = route.entranceRoutes && route.entranceRoutes.length > 0 ? route.entranceRoutes : [route];
@@ -1088,7 +1088,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       purchaseReady,
       waving: steppedInPoop || dancing ? false : waving,
       steppedInPoop,
-      hasUmbrella: weather === 'rain',
+      hasUmbrella: weather === 'rain' || weather === 'storm',
       standPos: route.standPos,
       entrySide: inRoute.sideTag,
       exitSide: outRoute.sideTag,

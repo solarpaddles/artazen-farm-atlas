@@ -1538,6 +1538,12 @@ function renderAlmanacRolloverAndWallet() {
       });
     const fishingNow =
       !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+    const burglarNow = evaluateNightBurglar(currentParcel, timeSec, {
+      nightSleep,
+      lighting,
+      weather,
+      crewProfiles: crewProfile.crew,
+    });
     const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
       season,
       worldHours: currentWorldHours,
@@ -1555,6 +1561,7 @@ function renderAlmanacRolloverAndWallet() {
       weather,
       nightSleep,
       crewProfiles: crewProfile.crew,
+      burglarState: burglarNow,
       relationshipGraph,
       campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     });
@@ -2637,6 +2644,12 @@ function stepFarmEconomy(timeSec) {
     hasStock,
     petStates,
   });
+  const burglarState = evaluateNightBurglar(currentParcel, timeSec, {
+    nightSleep,
+    lighting,
+    weather,
+    crewProfiles: crewProfile.crew,
+  });
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
     season,
     worldHours: currentWorldHours,
@@ -2655,6 +2668,7 @@ function stepFarmEconomy(timeSec) {
     weather,
     nightSleep,
     crewProfiles: crewProfile.crew,
+    burglarState,
     activePicnics,
     petStates,
     petPoops,
@@ -2939,12 +2953,6 @@ function stepFarmEconomy(timeSec) {
   }
 
   // Nighttime Masked Burglar Event -> real robbery loss if uncontested or farmer flees, or Hero log if called out!
-  const burglarState = evaluateNightBurglar(currentParcel, timeSec, {
-    nightSleep,
-    lighting: currentLighting,
-    weather,
-    crewProfiles,
-  });
   if (burglarState) {
     if (burglarState.robberyReady) {
       economyRuntime.recordBurglarRobbery({

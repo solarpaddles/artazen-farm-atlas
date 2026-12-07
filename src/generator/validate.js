@@ -4,7 +4,7 @@ import {
   pointToPolylineDist,
   polyInBounds,
 } from '../core/geometry.js';
-import { objectFootprint, resolveConnection2D } from '../catalog/assets.js?v=33';
+import { objectFootprint, resolveConnection2D } from '../catalog/assets.js?v=34';
 
 /**
  * Evaluates a North-South creek (`orientation !== 'ew'`) at any world Y.
@@ -65,12 +65,27 @@ export function isPointInWater(creek, pt, buffer = 0) {
 
 /**
  * Checks whether a world 2D point lies inside (or within `buffer` meters of) a parcel's pond.
- * Uses the pond's rotated local ellipse bounds (slightly padded by its organic contour wobble).
+ * Accepts both `(pond, [x, y], buffer)` and `(parcel, x, y, buffer)` / `(parcel, [x, y], buffer)`
+ * so callers never silently miss pond collision checks.
  */
-export function isPointInPond(pond, pt, buffer = 0) {
+export function isPointInPond(pondOrParcel, ptOrX, bufferOrY = 0, maybeBuffer = 0) {
+  if (!pondOrParcel) return false;
+  const pond = pondOrParcel.center ? pondOrParcel : pondOrParcel.pond;
   if (!pond || !pond.center) return false;
-  const dx = pt[0] - pond.center[0];
-  const dy = pt[1] - pond.center[1];
+  let px;
+  let py;
+  let buffer;
+  if (Array.isArray(ptOrX)) {
+    px = ptOrX[0];
+    py = ptOrX[1];
+    buffer = Number(bufferOrY) || 0;
+  } else {
+    px = Number(ptOrX);
+    py = Number(bufferOrY);
+    buffer = Number(maybeBuffer) || 0;
+  }
+  const dx = px - pond.center[0];
+  const dy = py - pond.center[1];
   const ang = -(pond.angle || 0);
   const c = Math.cos(ang);
   const s = Math.sin(ang);

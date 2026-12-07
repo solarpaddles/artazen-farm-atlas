@@ -1,7 +1,7 @@
 import { cameraDepth, TOWARD_CAMERA } from '../core/camera.js';
 import { lerp, localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
+import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
 import { evaluateDuckState } from './fauna.js';
 import {
   drawLowPolyBonfire,
@@ -23,7 +23,7 @@ import {
   drawLowPolyTreeHolidayLights,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=36';
+} from './lowPolyWorld.js?v=37';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.

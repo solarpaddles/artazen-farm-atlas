@@ -1,6 +1,6 @@
 import { createIllustratedViewport } from '../core/camera.js';
 import { localToWorld, localToWorld2D, obbCorners } from '../core/geometry.js';
-import { ASSETS, ARTAZEN_FARMER_ROSTER, getAsset } from '../catalog/assets.js?v=33';
+import { ASSETS, ARTAZEN_FARMER_ROSTER, getAsset } from '../catalog/assets.js?v=34';
 import { getSeasonalPalette } from '../render/palette.js?v=21';
 import { renderStardewSpecimenBuffer } from '../render/pixelArt.js?v=20';
 import {
@@ -34,13 +34,14 @@ import {
   drawCow,
   drawDog,
   drawDuck,
+  drawGoat,
   drawGoose,
   drawHen,
   drawPig,
   drawRabbit,
   drawSheep,
-} from '../render/fauna.js?v=42';
-import { drawFarmer } from '../render/farmers.js?v=50';
+} from '../render/fauna.js?v=49';
+import { drawFarmer } from '../render/farmers.js?v=76';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';
@@ -51,7 +52,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=24';
+} from '../render/lowPolyWorld.js?v=37';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -126,11 +127,12 @@ export const WORKBENCH_GROUPS = [
     items: [
       { id: 'cow_dairy', name: 'Dairy Cow', rotatable: true, defaultZoom: 1.85, variants: ['Holstein Spotted', 'Warm Jersey', 'Belted Galloway'] },
       { id: 'sheep_meadow', name: 'Meadow Sheep', rotatable: true, defaultZoom: 2.15, variants: ['Cream Fleece', 'Oatmeal Wool', 'Grazing'] },
+      { id: 'goat_meadow', name: 'Meadow Goat', rotatable: true, defaultZoom: 2.15, variants: ['Alpine Cream', 'Caramel Brown', 'Spotted Dwarf', 'Belted Cocoa'] },
       { id: 'pig_meadow', name: 'Meadow Pig', rotatable: true, defaultZoom: 2.15, variants: ['Rosy Pink', 'Spotted Heritage', 'Warm Ginger'] },
       { id: 'duck_mallard', name: 'Creek Duck', rotatable: true, defaultZoom: 2.25, variants: ['Emerald Drake', 'Meadow Duck', 'Mother & Ducklings'] },
       { id: 'goose_white', name: 'Snowy Goose', rotatable: true, defaultZoom: 2.15, variants: ['Snowy White', 'Grey-Backed', 'Swimming'] },
       { id: 'hen_barnyard', name: 'Barnyard Hen', rotatable: true, defaultZoom: 2.45, variants: ['Russet Hen', 'Cream Hen', 'Speckled Hen'] },
-      { id: 'rabbit_cottontail', name: 'Cottontail Bunny', rotatable: true, defaultZoom: 2.45, variants: ['Cinnamon', 'Cream Lop', 'Warm Grey'] },
+      { id: 'rabbit_cottontail', name: 'Cottontail Bunny', rotatable: true, defaultZoom: 2.45, variants: ['Snow White', 'Midnight Black', 'Chestnut Brown', 'Fawn Brown', 'Brown & White Mix', 'Black & White Mix'] },
       { id: 'dog_farm', name: 'Farm Dog', rotatable: true, defaultZoom: 2.2, variants: ['Golden Retriever', 'Border Collie', 'Barn Hound'] },
       { id: 'cat_farm', name: 'Barn Cat', rotatable: true, defaultZoom: 2.35, variants: ['Ginger Tabby', 'Tuxedo Cat', 'Calico Cat'] },
     ],
@@ -636,6 +638,7 @@ export function renderAssetWorkbench(canvas, options = {}) {
     else if (
       assetId === 'duck_mallard' ||
       assetId === 'sheep_meadow' ||
+      assetId === 'goat_meadow' ||
       assetId === 'hen_barnyard' ||
       assetId === 'cow_dairy' ||
       assetId === 'pig_meadow' ||
@@ -678,6 +681,15 @@ export function renderAssetWorkbench(canvas, options = {}) {
         });
       } else if (assetId === 'sheep_meadow') {
         drawSheep(targetCtx, sx, sy, s * 1.22, pal, {
+          facing: animalFacing,
+          view: animalView,
+          variant,
+          timeSec: renderTimeSec,
+          phase: 0.6,
+          night,
+        });
+      } else if (assetId === 'goat_meadow') {
+        drawGoat(targetCtx, sx, sy, s * 1.22, pal, {
           facing: animalFacing,
           view: animalView,
           variant,

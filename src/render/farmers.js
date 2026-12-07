@@ -7,9 +7,9 @@
  */
 
 import { lerp, localToWorld } from '../core/geometry.js';
-import { resolveConnection2D } from '../catalog/assets.js?v=33';
-import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { evaluateLivestockState } from './fauna.js?v=48';
+import { resolveConnection2D } from '../catalog/assets.js?v=34';
+import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
+import { evaluateLivestockState } from './fauna.js?v=49';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -1031,55 +1031,188 @@ export function isFishingBreakActive(parcel, season, weather = 'clear', phenolog
   return ((h >>> 0) % 100) < 62;
 }
 
+const fishingSpotsCache = new WeakMap();
+
 /**
- * Resolves a dry, picturesque pondside or creekside bank spot & matching water bobber target
- * so fishing farmers always stand on dry ground and cast straight out into open water!
+ * Checks whether a candidate fishing bank coordinate is dry, inside parcel bounds,
+ * clear of solid buildings/trees/benches, and well-spaced from already chosen spots.
  */
-export function findFishingSpot(parcel) {
-  if (!parcel) return null;
+function isValidFishingBank(parcel, bx, by, existingSpots, minSep = 2.8) {
+  const b = parcel?.bounds;
+  if (b && (bx < b.minX + 2.0 || bx > b.maxX - 2.0 || by < b.minY + 2.0 || by > b.maxY - 2.0)) {
+    return false;
+  }
+  if (parcel.creek && isPointInWater(parcel.creek, [bx, by], 0.5)) return false;
+  if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [bx, by], 0.12)) {
+    return false;
+  }
+  // Keep clear of bridge approaches
+  if (parcel.bridge?.position && Math.hypot(bx - parcel.bridge.position[0], by - parcel.bridge.position[1]) < 4.0) {
+    return false;
+  }
+  // Keep clear of buildings, benches & solid tree trunks
+  for (const obj of parcel.objects || []) {
+    if (!obj?.position) continue;
+    const aid = obj.assetId || '';
+    const d = Math.hypot(bx - obj.position[0], by - obj.position[1]);
+    if (aid.startsWith('tree_') && d < 1.35) return false;
+    if (
+      (aid === 'cottage_timber' ||
+        aid === 'barn_timber' ||
+        aid === 'watermill_stone' ||
+        aid === 'greenhouse_large' ||
+        aid === 'greenhouse_glass') &&
+      d < 4.2
+    ) {
+      return false;
+    }
+    if ((aid === 'farmstand_wood' || aid === 'bench_wood' || aid === 'hive_cedar') && d < 1.8) {
+      return false;
+    }
+  }
+  for (const s of existingSpots) {
+    if (Math.hypot(bx - s.bankPt[0], by - s.bankPt[1]) < minSep) return false;
+  }
+  return true;
+}
+
+/**
+ * Resolves MULTIPLE dry, picturesque pondside and creekside fishing spots & matching water bobber
+ * targets (typically 3–5 distinct spots separated by >= 2.8m) so multiple farmers and/or villagers
+ * can fish at the same time without ever occupying the same spot!
+ */
+export function findFishingSpots(parcel) {
+  if (!parcel) return [];
+  if (fishingSpotsCache.has(parcel)) return fishingSpotsCache.get(parcel);
+
+  const spots = [];
+  const pushSpot = (bankPt, bobberPt, kind, minSep = 2.8) => {
+    if (!isValidFishingBank(parcel, bankPt[0], bankPt[1], spots, minSep)) return;
+    spots.push({
+      id: `fish_spot_${spots.length}`,
+      spotIndex: spots.length,
+      bankPt: [bankPt[0], bankPt[1], 0],
+      bobberPt: [bobberPt[0], bobberPt[1], bobberPt[2] ?? -0.34],
+      kind,
+    });
+  };
+
+  // 1) Pond-rim scenic fishing spots spread around the shoreline (east, south, north, west)
   if (parcel.pond && parcel.pond.center) {
     const [cx, cy] = parcel.pond.center;
     const rx = parcel.pond.rx || 3.8;
     const ry = parcel.pond.ry || 3.0;
     const cosA = Math.cos(parcel.pond.angle || 0);
     const sinA = Math.sin(parcel.pond.angle || 0);
+    const bobZ = parcel.pond.kind === 'meadow-pond' ? -0.32 : -0.36;
     const toWorld = (lx, ly) => [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
-    // Stand on the front-right sunny pond rim facing out into the calm center water
-    const bankPt = toWorld(rx * 1.16 + 0.45, ry * 0.25);
-    const bobberPt = toWorld(rx * 0.18, ry * 0.05);
-    return {
-      bankPt: [bankPt[0], bankPt[1], 0],
-      bobberPt: [bobberPt[0], bobberPt[1], parcel.pond.kind === 'meadow-pond' ? -0.32 : -0.36],
-      kind: 'pond',
-    };
-  }
-  // Creek-only parcel fallback: pick a tranquil mid-creek bank spot clear of the bridge!
-  const creek = parcel.creek;
-  if (creek?.centerline?.length) {
-    const bridgeY = parcel.bridge?.position?.[1] ?? 0;
-    const bestRow =
-      creek.centerline.find((r) => Math.abs((r.y ?? 0) - bridgeY) > 6.5 && Math.abs(r.y ?? 0) < 12) ||
-      creek.centerline[Math.floor(creek.centerline.length * 0.35)];
-    if (bestRow) {
-      if (creek.orientation === 'ew') {
-        const bx = bestRow.x ?? 0;
-        const by = (bestRow.bottomY ?? bestRow.y + 3) + 1.15;
-        return {
-          bankPt: [bx, by, 0],
-          bobberPt: [bx, bestRow.y ?? 0, -0.36],
-          kind: 'creek',
-        };
-      }
-      const bx = (bestRow.rightX ?? bestRow.x + 3) + 1.15;
-      const by = bestRow.y ?? 0;
-      return {
-        bankPt: [bx, by, 0],
-        bobberPt: [bestRow.x ?? 0, by, -0.36],
-        kind: 'creek',
-      };
+
+    // Candidate angles around the pond rim: sunny front-right, front-left, shady north-right, west, south-east
+    const pondSpecs = [
+      [rx * 1.18 + 0.45, ry * 0.25, rx * 0.18, ry * 0.05],
+      [-rx * 0.35, ry * 1.18 + 0.48, -rx * 0.10, ry * 0.24],
+      [rx * 0.42, -(ry * 1.18 + 0.48), rx * 0.12, -ry * 0.22],
+      [-(rx * 1.18 + 0.48), -ry * 0.18, -rx * 0.20, -ry * 0.05],
+      [rx * 0.92 + 0.42, ry * 0.88 + 0.35, rx * 0.22, ry * 0.22],
+      [-rx * 0.92 - 0.42, ry * 0.82 + 0.35, -rx * 0.22, ry * 0.20],
+    ];
+    for (const [blx, bly, wlx, wly] of pondSpecs) {
+      if (spots.length >= 3) break;
+      const bankPt = toWorld(blx, bly);
+      const bobberPt = toWorld(wlx, wly);
+      pushSpot(bankPt, [bobberPt[0], bobberPt[1], bobZ], 'pond', 3.0);
+    }
+    // Ultimate single-spot guarantee on tight ponds if all strict checks rejected
+    if (spots.length === 0) {
+      const bankPt = toWorld(rx * 1.16 + 0.45, ry * 0.25);
+      const bobberPt = toWorld(rx * 0.18, ry * 0.05);
+      spots.push({
+        id: 'fish_spot_0',
+        spotIndex: 0,
+        bankPt: [bankPt[0], bankPt[1], 0],
+        bobberPt: [bobberPt[0], bobberPt[1], bobZ],
+        kind: 'pond',
+      });
     }
   }
-  return null;
+
+  // 2) Creekside bank spots (upstream & downstream of the bridge, both banks as candidates!)
+  const creek = parcel.creek;
+  if (creek?.centerline?.length) {
+    const bridgeX = parcel.bridge?.position?.[0] ?? 0;
+    const bridgeY = parcel.bridge?.position?.[1] ?? 0;
+    const rows = creek.centerline;
+    const fracCandidates = [0.22, 0.78, 0.36, 0.64, 0.14, 0.86, 0.48];
+    const maxTotal = parcel.pond ? 5 : 4;
+    for (const frac of fracCandidates) {
+      if (spots.length >= maxTotal) break;
+      const r = rows[Math.min(rows.length - 1, Math.max(0, Math.floor(rows.length * frac)))];
+      if (!r) continue;
+      if (creek.orientation === 'ew') {
+        const rx = r.x ?? 0;
+        const ry = r.y ?? 0;
+        if (Math.abs(rx - bridgeX) < 5.0) continue;
+        // Try south bank first, then north bank
+        const southY = (r.bottomY ?? ry + 3) + 1.18;
+        const northY = (r.topY ?? ry - 3) - 1.18;
+        pushSpot([rx, southY], [rx, ry, -0.36], 'creek', 3.6);
+        if (spots.length < maxTotal) {
+          pushSpot([rx, northY], [rx, ry, -0.36], 'creek', 3.6);
+        }
+      } else {
+        const rx = r.x ?? 0;
+        const ry = r.y ?? 0;
+        if (Math.abs(ry - bridgeY) < 5.0) continue;
+        // Try east bank first, then west bank
+        const eastX = (r.rightX ?? rx + 3) + 1.18;
+        const westX = (r.leftX ?? rx - 3) - 1.18;
+        pushSpot([eastX, ry], [rx, ry, -0.36], 'creek', 3.6);
+        if (spots.length < maxTotal) {
+          pushSpot([westX, ry], [rx, ry, -0.36], 'creek', 3.6);
+        }
+      }
+    }
+    // Creek-only fallback if strict checks found 0
+    if (spots.length === 0) {
+      const bestRow =
+        creek.centerline.find((r) => Math.abs((r.y ?? 0) - bridgeY) > 6.5 && Math.abs(r.y ?? 0) < 12) ||
+        creek.centerline[Math.floor(creek.centerline.length * 0.35)];
+      if (bestRow) {
+        if (creek.orientation === 'ew') {
+          const bx = bestRow.x ?? 0;
+          const by = (bestRow.bottomY ?? bestRow.y + 3) + 1.15;
+          spots.push({
+            id: 'fish_spot_0',
+            spotIndex: 0,
+            bankPt: [bx, by, 0],
+            bobberPt: [bx, bestRow.y ?? 0, -0.36],
+            kind: 'creek',
+          });
+        } else {
+          const bx = (bestRow.rightX ?? bestRow.x + 3) + 1.15;
+          const by = bestRow.y ?? 0;
+          spots.push({
+            id: 'fish_spot_0',
+            spotIndex: 0,
+            bankPt: [bx, by, 0],
+            bobberPt: [bestRow.x ?? 0, by, -0.36],
+            kind: 'creek',
+          });
+        }
+      }
+    }
+  }
+
+  fishingSpotsCache.set(parcel, spots);
+  return spots;
+}
+
+/**
+ * Resolves the primary dry, picturesque pondside or creekside bank spot & matching water bobber target
+ * so fishing farmers always stand on dry ground and cast straight out into open water!
+ */
+export function findFishingSpot(parcel) {
+  return findFishingSpots(parcel)[0] || null;
 }
 
 /**
@@ -1146,8 +1279,9 @@ function sampleFishingWaypoints(pts, distTarget, forward) {
  *   3. Walk all the way back carrying the fresh fish basket (`carryingGood: 'fish'`) -> Roadside Farm Stand!
  *   4. Drop off the caught fish at the Farm Stand (`workPhase: 'stocking_fish'`) so customers can buy it!
  */
-function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, breakShare = 0.55 } = {}) {
-  const spot = findFishingSpot(parcel);
+function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, breakShare = 0.55, spotIndex = 0 } = {}) {
+  const spots = findFishingSpots(parcel);
+  const spot = spots.length > 0 ? spots[spotIndex % spots.length] : null;
   if (!spot) return null;
   const { bankPt, bobberPt } = spot;
   const tripPts = buildFishingTripWaypoints(parcel, spot);
@@ -1183,6 +1317,8 @@ function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, b
       speed: walkSpeed,
       state: 'walking',
       fishingPhase: 'walk_to_pond',
+      fishingSpotId: spot.id,
+      fishingSpotIndex: spot.spotIndex,
       carryingGood: null,
       visible: true,
       opacity: 1,
@@ -1224,6 +1360,8 @@ function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, b
       speed: 0,
       state: 'fishing',
       fishingPhase: 'fishing',
+      fishingSpotId: spot.id,
+      fishingSpotIndex: spot.spotIndex,
       fishPhase,
       nibbling,
       catchingFish,
@@ -2094,23 +2232,33 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
-  // Pick one farmer most inclined toward a leisurely pond fishing break (respecting personality & daily mood!)
-  let fisherIdx = -1;
-  if (fishingActive) {
-    let bestScore = -1;
-    for (let i = 0; i < farmers.length; i++) {
-      // On multi-farmer crews, prefer non-cottage farmers first so the lead steward keeps strolling
-      const profile = crewProfiles?.[i];
-      const baseBreak = profile?.breakShare ?? 0.52;
-      const anglerBoost = profile?.personality?.id === 'angler' ? 0.25 : 0;
-      const roleBias = farmers.length > 1 && i === 0 ? -0.15 : 0;
-      const score = baseBreak + anglerBoost + roleBias;
-      if (score > bestScore) {
-        bestScore = score;
-        fisherIdx = i;
+  // Pick 1–2 farmers most inclined toward a leisurely fishing break (each assigned a distinct unoccupied spot!)
+  const fishingSpots = fishingActive ? findFishingSpots(parcel) : [];
+  const fisherMap = new Map();
+  if (fishingActive && fishingSpots.length > 0) {
+    const ranked = farmers
+      .map((_, i) => {
+        const profile = crewProfiles?.[i];
+        const baseBreak = profile?.breakShare ?? 0.52;
+        const anglerBoost = profile?.personality?.id === 'angler' ? 0.25 : 0;
+        const roleBias = farmers.length > 1 && i === 0 ? -0.15 : 0;
+        return { i, score: baseBreak + anglerBoost + roleBias, isAngler: profile?.personality?.id === 'angler' };
+      })
+      .sort((a, b) => b.score - a.score);
+    if (ranked.length > 0) {
+      fisherMap.set(ranked[0].i, 0);
+      // Allow a second farmer to fish at a SEPARATE unoccupied spot when fishing is previewed
+      // or when a larger crew has a second avid angler!
+      if (
+        ranked.length >= 2 &&
+        fishingSpots.length >= 2 &&
+        (forceFishing || (farmers.length >= 3 && ranked[1].isAngler))
+      ) {
+        fisherMap.set(ranked[1].i, 1);
       }
     }
   }
+  const isFisher = (idx) => fisherMap.has(idx);
 
   // Reset cleanly on first frame, rewind, or one-shot static export jump
   if (isFreshOrJump) {
@@ -2309,7 +2457,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let i = 0; i < farmers.length; i++) {
         if (i === bd.farmerIdx) continue;
         const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-        if (skaterMap.has(i) || i === fisherIdx || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+        if (skaterMap.has(i) || isFisher(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
         const st = cur[i];
         if (!st || !st.visible || st.isBridge) continue;
         if (!options.forceCoupleBench && st.carryingGood) continue;
@@ -2357,7 +2505,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (skaterMap.has(i) || i === fisherIdx || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+      if (skaterMap.has(i) || isFisher(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
       if (!options.forceBench && !options.forceCoupleBench && st.carryingGood) continue;
@@ -2488,7 +2636,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
       if (
         skaterMap.has(i) ||
-        i === fisherIdx ||
+        isFisher(i) ||
         sim.petCuddles[i] ||
         inSocial ||
         sim.heartbreakShock?.[i] ||
@@ -2574,7 +2722,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
     if (
       skaterMap.has(i) ||
-      i === fisherIdx ||
+      isFisher(i) ||
       sim.petCuddles[i] ||
       inSocialI ||
       sim.heartbreakShock?.[i] ||
@@ -2589,7 +2737,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (
         i === j ||
         skaterMap.has(j) ||
-        j === fisherIdx ||
+        isFisher(j) ||
         sim.petCuddles[j] ||
         isOnBenchDetour(j) ||
         !cur[j].visible
@@ -2678,7 +2826,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     for (let k = 0; k < farmers.length; k++) {
       if (
         skaterMap.has(k) ||
-        k === fisherIdx ||
+        isFisher(k) ||
         sim.bedStates[k] ||
         sim.poopMad[k] ||
         sim.heartbreakShock[k] ||
@@ -2761,7 +2909,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         if (sp.witnessIdxs.includes(k)) continue;
         if (
           skaterMap.has(k) ||
-          k === fisherIdx ||
+          isFisher(k) ||
           sim.petCuddles[k] ||
           isOnBenchDetour(k)
         ) {
@@ -2814,7 +2962,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     for (let i = 0; i < farmers.length && !sim.socialPair; i++) {
       if (
         skaterMap.has(i) ||
-        i === fisherIdx ||
+        isFisher(i) ||
         sim.petCuddles[i] ||
         sim.heartbreakShock[i] ||
         isOnBenchDetour(i)
@@ -2829,7 +2977,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let j = i + 1; j < farmers.length; j++) {
         if (
           skaterMap.has(j) ||
-          j === fisherIdx ||
+          isFisher(j) ||
           sim.petCuddles[j] ||
           sim.heartbreakShock[j] ||
           isOnBenchDetour(j)
@@ -2929,10 +3077,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (skaterMap.has(i)) {
       return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
     }
-    if (i === fisherIdx) {
+    if (isFisher(i)) {
       const fState = evaluateFishingState(parcel, timeSec, f, {
         forceFishing,
         breakShare: crewProfiles?.[i]?.breakShare ?? 0.55,
+        spotIndex: fisherMap.get(i) ?? 0,
       });
       if (fState) return fState;
     }
@@ -3243,6 +3392,46 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       });
     }
   }
+  // Meadow Pond water body: solid obstacle using exact pond ellipse so walking farmers ALWAYS curve around the shoreline (never walk across water!)
+  const meadowPond = parcel.pond && parcel.pond.kind === 'meadow-pond' && parcel.pond.center ? parcel.pond : null;
+  const pushOutOfMeadowPond = (px, py, pad = 0.42) => {
+    if (!meadowPond) return { x: px, y: py, moved: false };
+    const cx = meadowPond.center[0];
+    const cy = meadowPond.center[1];
+    const ang = -(meadowPond.angle || 0);
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const dx = px - cx;
+    const dy = py - cy;
+    const lx = dx * c - dy * s;
+    const ly = dx * s + dy * c;
+    const rx = (meadowPond.rx || 3.8) * 1.14 + pad;
+    const ry = (meadowPond.ry || 3.0) * 1.14 + pad;
+    const q = (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry);
+    if (q >= 1.0) return { x: px, y: py, moved: false };
+    const scaleOut = q > 1e-6 ? 1.015 / Math.sqrt(q) : 1.015;
+    const nlx = q > 1e-6 ? lx * scaleOut : rx;
+    const nly = q > 1e-6 ? ly * scaleOut : 0;
+    const cp = Math.cos(meadowPond.angle || 0);
+    const sp = Math.sin(meadowPond.angle || 0);
+    return {
+      x: cx + nlx * cp - nly * sp,
+      y: cy + nlx * sp + nly * cp,
+      moved: true,
+    };
+  };
+  if (meadowPond) {
+    const minAxisR = Math.min(meadowPond.rx || 3.8, meadowPond.ry || 3.0) * 1.12 + 0.35;
+    activeObstacles.push({
+      id: 'meadow_pond_water',
+      x: meadowPond.center[0],
+      y: meadowPond.center[1],
+      r: minAxisR,
+      steerR: Math.max(meadowPond.rx || 3.8, meadowPond.ry || 3.0) * 1.15 + 1.25,
+      isCow: false,
+      isPond: true,
+    });
+  }
 
   const inAnyRaisedBed = (px, py, extraPad = 0) => {
     for (const b of raisedBeds) {
@@ -3519,6 +3708,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             hit = true;
           }
         }
+        if (meadowPond) {
+          const mp = pushOutOfMeadowPond(x, y, 0.38);
+          if (mp.moved) {
+            x = mp.x;
+            y = mp.y;
+            hit = true;
+          }
+        }
         for (const c of farmerObs) {
           const dx = x - c.x;
           const dy = y - c.y;
@@ -3601,6 +3798,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (raisedBeds.length > 0) {
       if (inAnyRaisedBed(nomX, nomY, 0.08)) nomBlockedByAny = true;
       if (inAnyRaisedBed(prevX, prevY, -0.02)) prevClearOfAll = false;
+    }
+    if (meadowPond) {
+      if (isPointInPond(meadowPond, [nomX, nomY], 0.38)) nomBlockedByAny = true;
+      if (isPointInPond(meadowPond, [prevX, prevY], 0.05)) prevClearOfAll = false;
     }
     if (isStationaryWork && nomBlockedByAny && prevClearOfAll && Math.hypot(prevX - nomX, prevY - nomY) < 3.4) {
       sim.cowLag[i] = 0; // Don't freeze the harvest dwell timer — let them calmly finish harvesting!
@@ -3818,6 +4019,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (rb.moved) {
         candX = rb.x;
         candY = rb.y;
+        obsPushed = true;
+        bedPushed = true;
+      }
+    }
+
+    // Step 3b-pond: Meadow Pond Exact Ellipse Shoreline Slide — walking farmers NEVER step across a pond!
+    if (meadowPond) {
+      const mp = pushOutOfMeadowPond(candX, candY, 0.34);
+      if (mp.moved) {
+        candX = mp.x;
+        candY = mp.y;
         obsPushed = true;
         bedPushed = true;
       }

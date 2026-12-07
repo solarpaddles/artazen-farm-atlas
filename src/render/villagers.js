@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findRiversideBench } from './farmers.js?v=74';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=76';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -171,6 +171,7 @@ export const VILLAGER_CAST = [
 const villagerRouteCache = new WeakMap();
 const picnicSpotCache = new WeakMap();
 const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute, petPos, standPt }>
+const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
 const treeObsCache = new WeakMap();
 
 const TREE_ASSET_RADII = {
@@ -588,9 +589,16 @@ export function buildVillagerStandRoute(parcel) {
   const faceDy = stand.position[1] - browsePt[1];
   const browseDir = worldDirToScreen(faceDx, faceDy);
 
-  // Precompute optional leisure routes from the Farm Stand (bench, fishing spot, open-grass picnic!)
+  // Precompute optional leisure routes from the Farm Stand (bench, MULTIPLE fishing spots, open-grass picnic!)
   const benchSpot = findRiversideBench(parcel);
-  const fishSpot = findFishingSpot(parcel);
+  const fishSpots = findFishingSpots(parcel);
+  const fishOptions = fishSpots
+    .map((spot) => ({
+      spot,
+      route: spot?.bankPt ? buildDrySubRoute(parcel, browsePt, spot.bankPt) : null,
+    }))
+    .filter((opt) => opt.route);
+  const fishSpot = fishOptions[0]?.spot || findFishingSpot(parcel);
   const picnicSpot = findOpenPicnicSpot(parcel);
 
   const benchRoute = benchSpot
@@ -614,7 +622,9 @@ export function buildVillagerStandRoute(parcel) {
     benchSpot,
     benchRoute,
     fishSpot,
-    fishRoute: fishSpot?.bankPt ? buildDrySubRoute(parcel, browsePt, fishSpot.bankPt) : null,
+    fishSpots,
+    fishOptions,
+    fishRoute: fishOptions[0]?.route || (fishSpot?.bankPt ? buildDrySubRoute(parcel, browsePt, fishSpot.bankPt) : null),
     picnicSpot,
     picnicRoute: picnicSpot ? buildDrySubRoute(parcel, browsePt, picnicSpot.pos) : null,
   };
@@ -725,13 +735,41 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const entranceRoutes = route.entranceRoutes && route.entranceRoutes.length > 0 ? route.entranceRoutes : [route];
   const maxLegDist = Math.max(...entranceRoutes.map((r) => r.totalDist || 12));
 
+  const fishOptions = route.fishOptions && route.fishOptions.length > 0 ? route.fishOptions : [];
   // Compute the worst-case excursion length ONCE so `cycleSec` is 100% invariant across frames!
   const maxSubDist = Math.max(
     route.benchRoute?.totalDist || 0,
+    ...fishOptions.map((o) => o.route?.totalDist || 0),
     route.fishRoute?.totalDist || 0,
     route.picnicRoute?.totalDist || 0,
     24
   );
+
+  // Track ALL fishing spots currently claimed by live fishing farmers (or earlier villager slots in this frame)
+  // so no two people ever fish on top of each other!
+  const claimedFishSpotIds = new Set();
+  if (Array.isArray(farmerStates)) {
+    for (const fst of farmerStates) {
+      if (!fst || !fst.visible) continue;
+      if (fst.state === 'fishing' || fst.fishingPhase === 'walk_to_pond') {
+        if (fst.fishingSpotId) {
+          claimedFishSpotIds.add(fst.fishingSpotId);
+        } else if (fst.pos) {
+          for (const opt of fishOptions) {
+            if (Math.hypot(fst.pos[0] - opt.spot.bankPt[0], fst.pos[1] - opt.spot.bankPt[1]) < 2.6) {
+              claimedFishSpotIds.add(opt.spot.id);
+            }
+          }
+        }
+      }
+    }
+  }
+  let visitFishCache = visitFishSpotCache.get(parcel);
+  if (!visitFishCache) {
+    visitFishCache = new Map();
+    visitFishSpotCache.set(parcel, visitFishCache);
+  }
+  if (visitFishCache.size > 48) visitFishCache.clear();
 
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
@@ -791,14 +829,48 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       actDwell = 12.0;
       const bh = route.benchSpot.heading ?? 0;
       actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
-    } else if (activity === 'fish' && route.fishRoute && route.fishSpot) {
-      subRoute = route.fishRoute;
-      actDwell = 14.0;
-      actFacingDir = worldDirToScreen(
-        route.fishSpot.bobberPt[0] - route.fishSpot.bankPt[0],
-        route.fishSpot.bobberPt[1] - route.fishSpot.bankPt[1]
-      );
-      extraMeta = { bobberPos: route.fishSpot.bobberPt };
+    } else if (activity === 'fish' && fishOptions.length > 0) {
+      // Pick an UNOCCUPIED fishing spot! Prefer spots 1, 2, 3, ..., 0 so spot 0 stays open for the farm's primary angler
+      // by default, while rotating by slot so two fishing visitors naturally fan out across distinct spots!
+      let chosenOpt = null;
+      const lockedId = visitFishCache.get(visitKey);
+      if (lockedId) {
+        const locked = fishOptions.find((o) => o.spot.id === lockedId);
+        if (locked && !claimedFishSpotIds.has(locked.spot.id)) {
+          chosenOpt = locked;
+        }
+      }
+      if (!chosenOpt) {
+        const ordered = [];
+        const len = fishOptions.length;
+        const startOffset = len > 1 ? 1 + (slot % (len - 1)) : 0;
+        for (let k = 0; k < len; k++) {
+          ordered.push(fishOptions[(startOffset + k) % len]);
+        }
+        chosenOpt = ordered.find((o) => !claimedFishSpotIds.has(o.spot.id)) || null;
+        if (chosenOpt) {
+          visitFishCache.set(visitKey, chosenOpt.spot.id);
+        }
+      }
+      if (chosenOpt) {
+        claimedFishSpotIds.add(chosenOpt.spot.id);
+        subRoute = chosenOpt.route;
+        actDwell = 14.0;
+        actFacingDir = worldDirToScreen(
+          chosenOpt.spot.bobberPt[0] - chosenOpt.spot.bankPt[0],
+          chosenOpt.spot.bobberPt[1] - chosenOpt.spot.bankPt[1]
+        );
+        extraMeta = { bobberPos: chosenOpt.spot.bobberPt, fishingSpotId: chosenOpt.spot.id };
+      } else if (route.benchRoute && route.benchSpot) {
+        // Every fishing spot is occupied right now -> smoothly relax on the bench instead of stacking!
+        activity = 'bench';
+        subRoute = route.benchRoute;
+        actDwell = 12.0;
+        const bh = route.benchSpot.heading ?? 0;
+        actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
+      } else {
+        activity = 'shop';
+      }
     } else if (activity === 'picnic' && route.picnicRoute && route.picnicSpot) {
       subRoute = route.picnicRoute;
       actDwell = 18.0;
@@ -950,7 +1022,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       entrySide: inRoute.sideTag,
       exitSide: outRoute.sideTag,
       ...(picnicking ? { picnicPos: extraMeta.picnicPos, picnicRadius: extraMeta.picnicRadius } : {}),
-      ...(fishing ? { bobberPos: extraMeta.bobberPos } : {}),
+      ...(fishing ? { bobberPos: extraMeta.bobberPos, fishingSpotId: extraMeta.fishingSpotId } : {}),
+      ...(activity === 'fish' && extraMeta.fishingSpotId ? { fishingSpotId: extraMeta.fishingSpotId } : {}),
       ...(pettingDog ? { petPos: extraMeta.petPos } : {}),
     });
   }

@@ -1804,11 +1804,27 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       }
     }
   } else if (kind === 'rabbit_cottontail') {
-    // *RUN BUNNY RUN* HERO BUNNY — Natural 3-phase meadow behavior!
+    // Natural Meadow Bunnies: White, Black, Chestnut Brown, Sandy Fawn Brown, and Patched Dutch Mix (NO red!)
     // (1) Unhurried pause-and-spring hops -> (2) Grazing/nibbling clover -> (3) Alert periscope sit!
     heightScale = 0.64;
-    const fur = [[240, 118, 86], [224, 154, 98], [242, 232, 218]][variant % 3];
-    const pawCol = [248, 190, 134];
+    const bunnyCoats = [
+      // 0: Snow White
+      { fur: [246, 243, 236], rump: [246, 243, 236], paw: [232, 224, 216], cheek: [238, 228, 222], patch: null, tail: [250, 248, 244] },
+      // 1: Midnight Black
+      { fur: [52, 48, 48], rump: [58, 54, 54], paw: [84, 78, 76], cheek: [74, 68, 68], patch: null, tail: [72, 68, 68] },
+      // 2: Warm Chestnut Brown
+      { fur: [138, 92, 58], rump: [158, 112, 76], paw: [188, 152, 118], cheek: [170, 128, 94], patch: null, tail: [234, 224, 208] },
+      // 3: Sandy Fawn Brown
+      { fur: [188, 148, 106], rump: [210, 178, 142], paw: [224, 198, 168], cheek: [212, 178, 144], patch: null, tail: [244, 238, 226] },
+      // 4: Dutch Patched Mix (White & Rich Brown / Charcoal markings!)
+      { fur: [244, 240, 232], rump: [112, 78, 52], paw: [234, 226, 214], cheek: [122, 86, 58], patch: [108, 74, 48], tail: [248, 245, 240] },
+      // 5: Black & White Spotted Mix
+      { fur: [244, 241, 236], rump: [54, 50, 50], paw: [228, 224, 220], cheek: [60, 56, 56], patch: [52, 48, 48], tail: [248, 246, 242] },
+    ];
+    const coat = bunnyCoats[Math.abs(variant) % bunnyCoats.length];
+    const fur = coat.fur;
+    const rumpCol = coat.rump;
+    const pawCol = coat.paw;
 
     // Sync with live meadow roaming when `roamingState` is set; otherwise run natural 11.5s cycle!
     const forceHop = roamingState === 'moving' || (roamingState == null && walkCycle > 0);
@@ -1833,13 +1849,16 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
     const bodyPitch = hopPitch - grazeEnv * 0.16 + alertEnv * 0.28;
     const bunnyM = matMul(matT(0, bodyY, 0), matMul(matRY(-heading), matMul(matT(hopSlide, 0, 0), matRZ(bodyPitch))));
 
-    // Compact torso + iconic contrasting cream pants/rump block + puffy tail cube!
+    // Compact torso + rump block (Dutch/spotted mixes show contrasting saddle!) + puffy tail cube!
     pushBox(faces, matMul(bunnyM, matT(-1.9, 0.2, 0)), 3.6, 3.8, 4.1, fur);
-    pushBox(faces, matMul(bunnyM, matT(-3.6, 0.7, 0)), 2.5, 4.1, 4.4, creamWhite);
+    pushBox(faces, matMul(bunnyM, matT(-3.6, 0.7, 0)), 2.5, 4.1, 4.4, rumpCol);
+    if (coat.patch) {
+      pushBox(faces, matMul(bunnyM, matT(-1.4, 1.85, 0.4)), 2.2, 1.1, 3.2, coat.patch);
+    }
     const tailPuff = grazeEnv * Math.sin(timeSec * 3.5) * 0.12;
-    pushBox(faces, matMul(bunnyM, matT(-5.1, 1.6 + tailPuff, 0)), 1.7, 1.7, 1.7, pawCol);
+    pushBox(faces, matMul(bunnyM, matT(-5.1, 1.6 + tailPuff, 0)), 1.7, 1.7, 1.7, coat.tail);
 
-    // OVERSIZED *Run Bunny Run* expressive head: dips to nibble clover OR looks around on alert!
+    // Expressive bunny head: dips to nibble clover OR looks around on alert!
     const nibble = grazeEnv * Math.sin(timeSec * 6.4 + phase * 5) * 0.16;
     const headLookYaw = alertEnv * Math.sin(timeSec * 1.15 + phase * 4) * 0.34;
     const headPitch = -bodyPitch * 0.52 - grazeEnv * 0.44 + nibble + hopEnv * Math.cos(hopPhase - 0.6) * 0.09;
@@ -1851,12 +1870,12 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
     pushBox(faces, headM, 6.2, 5.4, 5.4, fur);
     // Cute little twitching nose cube!
     const noseWiggle = (grazeEnv + alertEnv) * Math.sin(timeSec * 7.8 + phase * 3) * 0.14;
-    pushBox(faces, matMul(headM, matT(3.3, -0.3 + noseWiggle, 0)), 0.9, 1.0, 1.3, pawCol);
+    pushBox(faces, matMul(headM, matT(3.3, -0.3 + noseWiggle, 0)), 0.9, 1.0, 1.3, [232, 178, 178]);
 
-    // Side-mounted protruding blinking white eyes + square peach cheeks + SUPER-TALL expressive ears!
+    // Side-mounted protruding blinking white eyes + soft cheeks + SUPER-TALL expressive ears!
     for (const side of [-1, 1]) {
       pushExpressiveEye(faces, headM, 0.6, 0.62, 2.66, side, eyeScaleY);
-      pushBox(faces, matMul(headM, matT(0.55, -1.35, side * 2.68)), 1.85, 1.85, 0.62, pawCol);
+      pushBox(faces, matMul(headM, matT(0.55, -1.35, side * 2.68)), 1.85, 1.85, 0.62, coat.cheek);
 
       // Ears sweep back on hop, relax slightly while nibbling, perk upright + flick on alert!
       const earBase = -0.38 * hopEnv - 0.52 * grazeEnv - 0.12 * alertEnv;
@@ -1864,10 +1883,10 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       const earFlick = (side > 0 ? earTwitch : 0) * (1 - hopEnv * 0.7);
       const earRot = earBase + earHopLag + earFlick;
       const earM = matMul(headM, matMul(matT(-1.8, 2.5, side * 1.45), matMul(matRZ(earRot), matRX(side * 0.08))));
-      pushBox(faces, matMul(earM, matT(0, 4.2, 0)), 1.25, 8.4, 1.25, fur, { topX: 0.78, topZ: 0.78 });
+      pushBox(faces, matMul(earM, matT(0, 4.2, 0)), 1.25, 8.4, 1.25, coat.patch || fur, { topX: 0.78, topZ: 0.78 });
     }
 
-    // Springy detached peach paws (kick on hop, tuck neatly on grass while grazing/sitting!)
+    // Springy detached paws (kick on hop, tuck neatly on grass while grazing/sitting!)
     const fSwing = hopEnv * Math.sin(hopPhase) * 0.58;
     const bSwing = hopEnv * Math.sin(hopPhase + Math.PI) * 0.58;
     for (const side of [-1, 1]) {
@@ -1881,6 +1900,80 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
         matMul(matT(-3.6 + bSwing * 1.35, -2.55, side * 2.1), matRZ(hopEnv * (-0.48 + bSwing * 0.48) - bodyPitch * 0.5))
       );
       pushBox(faces, bPawM, 2.7, 1.45, 1.35, pawCol);
+    }
+  } else if (kind === 'goat_meadow') {
+    // Nimble Low-Poly 3D Meadow Goat with curved swept-back horns, cute goatee beard & upright wagging tail!
+    // Grazing (46%) -> Curious Alert Look & Playful Skip (34%) -> Nimble Trot (20%)
+    heightScale = 0.88;
+    const goatCoats = [
+      // 0: Alpine Cream-White
+      { coat: [244, 238, 226], patch: null, face: [236, 228, 214], muzzle: [72, 64, 58], beard: [228, 220, 206], hoof: [58, 52, 48], horn: [204, 186, 152] },
+      // 1: Warm Caramel Toggenburg Brown
+      { coat: [164, 114, 70], patch: [236, 224, 204], face: [148, 100, 60], muzzle: [66, 54, 46], beard: [112, 74, 44], hoof: [54, 46, 42], horn: [196, 178, 146] },
+      // 2: Black & White Nigerian Dwarf Spotted
+      { coat: [242, 238, 232], patch: [54, 50, 48], face: [62, 58, 56], muzzle: [48, 44, 42], beard: [56, 52, 50], hoof: [46, 42, 40], horn: [188, 174, 148] },
+      // 3: Cocoa & Cream Belted
+      { coat: [108, 74, 50], patch: [240, 232, 218], face: [96, 66, 44], muzzle: [58, 46, 38], beard: [84, 58, 38], hoof: [50, 44, 40], horn: [208, 192, 160] },
+    ];
+    const g = goatCoats[Math.abs(variant) % goatCoats.length];
+    const forceWalk = roamingState === 'moving' || (roamingState == null && walkCycle > 0);
+    const forcePause = roamingState === 'paused';
+    const u = ((timeSec + phase * 12.8) % 12.8) / 12.8;
+    const graze = forceWalk ? 0 : forcePause ? phaseWindow(u, 0.0, 0.58, 0.08) : phaseWindow(u, 0.0, 0.46, 0.075);
+    const look = forceWalk ? 0 : forcePause ? phaseWindow(u, 0.58, 1.0, 0.08) : phaseWindow(u, 0.46, 0.80, 0.065);
+    const trot = forceWalk ? 1 : forcePause ? 0 : phaseWindow(u, 0.80, 1.0, 0.05);
+
+    const stepT = forceWalk && walkCycle > 0 ? walkCycle : timeSec * 2.3 + phase * 6;
+    const skipHop = look * Math.pow(Math.max(0, Math.sin(timeSec * 2.2 + phase * 5)), 8) * 1.1;
+    const stepBob = trot * Math.abs(Math.sin(stepT)) * 0.34 + skipHop + breathe * 0.65;
+    const root = matMul(matT(0, stepBob, 0), matRY(-heading));
+    const bodyM = matMul(root, matMul(matT(0, 5.7, 0), matRZ(-graze * 0.1 + skipHop * 0.05)));
+
+    // Sleek agile goat torso + optional contrasting belt/saddle patch
+    pushBox(faces, bodyM, 8.8, 5.0, 5.2, g.coat, { topX: 0.94, topZ: 0.92 });
+    if (g.patch) {
+      pushBox(faces, matMul(bodyM, matT(-0.4, 0.25, 0)), 4.0, 5.15, 5.45, g.patch, { topX: 0.95 });
+    }
+    // Perky upright wagging goat tail!
+    const tailWag = Math.sin(timeSec * 5.6 + phase * 5) * 0.36;
+    pushBox(faces, matMul(bodyM, matMul(matT(-4.5, 2.5, 0), matMul(matRY(tailWag), matRZ(-0.55)))), 1.3, 2.6, 1.2, g.coat);
+
+    // Upright graceful neck + expressive head with goatee beard & curved swept-back horns!
+    const chew = graze * Math.sin(timeSec * 5.0 + phase * 4) * 0.09;
+    const headYaw = look * Math.sin(timeSec * 1.05 + phase * 5) * 0.38;
+    const neckM = matMul(bodyM, matMul(matT(3.8, 1.9 - graze * 1.1, 0), matRZ(-0.35 - graze * 0.45)));
+    pushBox(faces, neckM, 2.8, 4.2, 3.0, g.coat);
+
+    const headM = matMul(
+      bodyM,
+      matMul(matT(5.5 + graze * 1.15, 3.2 - graze * 3.65, 0), matMul(matRY(headYaw), matRZ(-graze * 0.56 + chew)))
+    );
+    pushBox(faces, headM, 4.4, 3.6, 3.5, g.face);
+    // Elongated goat snout / muzzle
+    pushBox(faces, matMul(headM, matT(2.6, -0.5, 0)), 2.2, 2.2, 2.4, g.muzzle, { topX: 0.85 });
+    // Iconic cute chin goatee beard!
+    pushBox(faces, matMul(headM, matT(1.9, -2.2, 0)), 1.1, 1.85, 1.2, g.beard, { topX: 0.65, topZ: 0.65 });
+
+    for (const side of [-1, 1]) {
+      pushExpressiveEye(faces, headM, 0.65, 0.55, 1.80, side, eyeScaleY);
+      // Flared sideways goat ears
+      const earF = side > 0 ? earTwitch * 0.7 : 0;
+      pushBox(faces, matMul(headM, matMul(matT(-0.6, 0.9, side * 2.4), matMul(matRX(side * 0.35), matRZ(earF)))), 1.1, 1.1, 2.2, g.face);
+      // Curved swept-back faceted goat horns!
+      const hornBaseM = matMul(headM, matMul(matT(-0.7, 2.35, side * 0.92), matMul(matRZ(0.36), matRX(side * 0.22))));
+      pushBox(faces, hornBaseM, 0.95, 2.4, 0.9, g.horn, { topX: 0.72, topZ: 0.72 });
+      const hornTipM = matMul(hornBaseM, matMul(matT(-0.55, 1.6, side * 0.28), matMul(matRZ(0.45), matRX(side * 0.16))));
+      pushBox(faces, hornTipM, 0.72, 1.9, 0.7, g.horn, { topX: 0.45, topZ: 0.45 });
+    }
+
+    // Nimble goat legs with dark hooves
+    for (const fx of [2.9, -2.9]) {
+      for (const fz of [-1.65, 1.65]) {
+        const legSwing = trot * Math.sin(stepT + (fx > 0 ? 0 : Math.PI) + (fz > 0 ? 0.35 : 0)) * 0.38;
+        const legM = matMul(root, matMul(matT(fx, 3.1, fz), matRZ(legSwing)));
+        pushBox(faces, matMul(legM, matT(0, -1.1, 0)), 1.35, 3.0, 1.35, g.coat);
+        pushBox(faces, matMul(legM, matT(0, -2.65, 0)), 1.4, 1.1, 1.4, g.hoof);
+      }
     }
   } else if (kind === 'sheep_meadow') {
     // Calm pastoral grazing sheep: Grazing (52%) -> Standing/Looking (32%) -> Slow Stroll (16%)

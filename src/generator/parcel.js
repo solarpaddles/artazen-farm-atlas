@@ -15,9 +15,9 @@ import {
   headingFacingPoint,
   objectFootprint,
   resolveConnection2D,
-} from '../catalog/assets.js?v=33';
+} from '../catalog/assets.js?v=34';
 import { FARM_RECIPES, PRIMARY_FARM_IDS } from '../catalog/recipes.js';
-import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js?v=2';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js?v=3';
 
 export const GENERATOR_VERSION = '1.6.0';
 
@@ -1267,7 +1267,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       lerp(gateOutside[1], bridgeStart[1], 0.52),
     ];
     primaryHub = courtyardHub;
-    throughEastHub = apiaryAccess;
+    throughEastHub = bridgeEnd;
     addPath(
       'west_entry',
       [
@@ -1363,66 +1363,100 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
 
   // Country through-road continuation out the far (east) edge of the parcel so the lane runs
   // all the way through the farm and villagers can travel in & out from BOTH sides!
+  // Curves cleanly AROUND the beehives, cottage, and farm enclosure so hives sit beside the path — NEVER on it!
   if (throughEastHub) {
     const cotGuard = objectFootprint(cottageObj, 1.9);
     const farmGuard = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 1.6);
-    const apiGuard = obbCorners(apiaryCenter, 0, apiW, apiD, 1.35);
+    const apiGuard = obbCorners(apiaryCenter, 0, apiW, apiD, 2.05);
+    const hiveObjs = objects.filter((o) => o.assetId === 'hive_cedar');
+    // If throughEastHub itself sits right next to a beehive (e.g. tight oxbow-bend), anchor east_exit
+    // slightly back toward bridgeEnd so even the junction stays cleanly clear of every hive!
+    let exitStart = throughEastHub;
+    if (hiveObjs.some((h) => dist2(exitStart, h.position) < 2.35)) {
+      for (const f of [0.35, 0.65, 1.0]) {
+        const cand = [lerp(throughEastHub[0], bridgeEnd[0], f), lerp(throughEastHub[1], bridgeEnd[1], f)];
+        if (
+          !isPointInWater(creek, cand, 1.1) &&
+          hiveObjs.every((h) => dist2(cand, h.position) >= 2.35)
+        ) {
+          exitStart = cand;
+          break;
+        }
+      }
+    }
     const isClearPt = (pt) =>
-      !isPointInWater(creek, pt, 1.4) &&
+      !isPointInWater(creek, pt, 1.25) &&
       !pointInConvexPoly(pt, cotGuard) &&
       !pointInConvexPoly(pt, farmGuard) &&
-      !pointInConvexPoly(pt, apiGuard);
+      !pointInConvexPoly(pt, apiGuard) &&
+      hiveObjs.every((h) => dist2(pt, h.position) >= 2.25);
 
+    const apiClearSouth = Math.min(bounds.maxY - 2.8, apiaryCenter[1] + apiD * 0.5 + 3.6);
+    const apiClearNorth = Math.max(bounds.minY + 2.8, apiaryCenter[1] - apiD * 0.5 - 3.6);
     const prefExitY =
       archetype === 'winding-brook'
-        ? Math.min(bounds.maxY - 3.5, Math.max(throughEastHub[1] + 1.5, 8.5))
-        : cottagePos[1] <= throughEastHub[1]
-          ? Math.min(bounds.maxY - 4.0, Math.max(throughEastHub[1] + 4.5, 6.5))
-          : Math.max(bounds.minY + 4.0, Math.min(throughEastHub[1] - 4.5, -6.5));
+        ? Math.min(bounds.maxY - 3.0, Math.max(exitStart[1] + 1.5, 8.5))
+        : archetype === 'edge-creek'
+          ? Math.abs(apiClearSouth - exitStart[1]) <= Math.abs(apiClearNorth - exitStart[1])
+            ? apiClearSouth
+            : apiClearNorth
+          : cottagePos[1] <= exitStart[1]
+            ? Math.min(bounds.maxY - 3.2, Math.max(exitStart[1] + 4.5, 6.5))
+            : Math.max(bounds.minY + 3.2, Math.min(exitStart[1] - 4.5, -6.5));
 
     const exitYs = [
       prefExitY,
-      throughEastHub[1],
-      Math.min(bounds.maxY - 3.6, throughEastHub[1] + 8.0),
-      Math.max(bounds.minY + 3.6, throughEastHub[1] - 8.0),
-      bounds.maxY - 4.2,
-      bounds.minY + 4.2,
+      apiClearSouth,
+      apiClearNorth,
+      bounds.maxY - 3.0,
+      bounds.minY + 3.0,
+      exitStart[1],
+      Math.min(bounds.maxY - 3.0, exitStart[1] + 8.5),
+      Math.max(bounds.minY + 3.0, exitStart[1] - 8.5),
     ];
+
+    const evalCtrl = (ctrl) => {
+      const samp = sampleSmoothPath(ctrl, 0.8);
+      for (const p of samp) {
+        if (p[0] > bounds.maxX - 0.5) continue;
+        // Skip first ~1.2m right at junction where existing road merges (still enforce hive clearance everywhere!)
+        if (hiveObjs.some((h) => dist2(p, h.position) < 2.2)) return false;
+        if (dist2(p, exitStart) < 1.35) continue;
+        if (!isClearPt(p)) return false;
+      }
+      return true;
+    };
 
     let bestThrough = null;
     for (const ey of exitYs) {
-      const edgeIn = [bounds.maxX - 3.2, ey];
-      const midA = [lerp(throughEastHub[0], edgeIn[0], 0.48), lerp(throughEastHub[1], ey, 0.56) + pathRng.range(-1.4, 1.4)];
-      const ctrl = [
-        throughEastHub,
-        midA,
-        edgeIn,
-        [bounds.maxX + 6, ey],
-        [bounds.maxX + 24, ey],
+      const edgeIn = [bounds.maxX - 3.0, ey];
+      const ctrlCandidates = [
+        // Direct smooth single-bend curves
+        [exitStart, [lerp(exitStart[0], edgeIn[0], 0.45), lerp(exitStart[1], ey, 0.72)], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
+        [exitStart, [lerp(exitStart[0], edgeIn[0], 0.35), ey], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
+        // Early lateral dip/climb BEFORE passing the apiary (graceful winding bend around the hives!)
+        [exitStart, [exitStart[0] + 0.9, lerp(exitStart[1], ey, 0.82)], [lerp(exitStart[0], edgeIn[0], 0.62), ey], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
+        [exitStart, [exitStart[0] + 0.3, ey], [lerp(exitStart[0], edgeIn[0], 0.55), ey], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
+        [exitStart, [exitStart[0] - 0.6, ey], [lerp(exitStart[0], edgeIn[0], 0.55), ey], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
+        // Gentle extra swing north/south
+        [exitStart, [lerp(exitStart[0], edgeIn[0], 0.55), Math.min(bounds.maxY - 2.6, ey + 2.2)], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
+        [exitStart, [lerp(exitStart[0], edgeIn[0], 0.55), Math.max(bounds.minY + 2.6, ey - 2.2)], edgeIn, [bounds.maxX + 6, ey], [bounds.maxX + 24, ey]],
       ];
-      let ok = true;
-      for (let i = 0; i < 3; i++) {
-        const a = ctrl[i];
-        const b = ctrl[i + 1];
-        for (const f of [0.25, 0.5, 0.75, 1.0]) {
-          const p = [lerp(a[0], b[0], f), lerp(a[1], b[1], f)];
-          if (p[0] <= bounds.maxX - 0.5 && !isClearPt(p)) {
-            ok = false;
-            break;
-          }
+      for (const ctrl of ctrlCandidates) {
+        if (evalCtrl(ctrl)) {
+          bestThrough = ctrl;
+          break;
         }
-        if (!ok) break;
       }
-      if (ok) {
-        bestThrough = ctrl;
-        break;
-      }
+      if (bestThrough) break;
     }
     if (!bestThrough) {
-      const ey = Math.max(bounds.minY + 4, Math.min(bounds.maxY - 4, throughEastHub[1]));
+      // Safe fallback curving early around whichever vertical side of the apiary has more room
+      const ey = Math.abs(apiClearSouth - exitStart[1]) <= Math.abs(apiClearNorth - exitStart[1]) ? apiClearSouth : apiClearNorth;
       bestThrough = [
-        throughEastHub,
-        [lerp(throughEastHub[0], bounds.maxX, 0.52), ey],
+        exitStart,
+        [exitStart[0] + 0.8, ey],
+        [bounds.maxX - 3.0, ey],
         [bounds.maxX + 6, ey],
         [bounds.maxX + 24, ey],
       ];
@@ -2481,7 +2515,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     });
   } else if (primaryFarmId === 'mushroom') {
     // Cottontail bunnies hopping near the mossy grove + optional rosy truffle pigs
-    spawnMeadowCluster('rabbit_cottontail', 4, 1.15, [toFarmWorld(0, -farmBox.d * 0.5 - 3.2)], 3);
+    spawnMeadowCluster('rabbit_cottontail', 4, 1.15, [toFarmWorld(0, -farmBox.d * 0.5 - 3.2)], 6);
     if (faunaRng.chance(0.65)) {
       spawnMeadowCluster('pig_meadow', 2, 1.6, barnSpots, 3);
     }
@@ -2489,13 +2523,13 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     // Rosy meadow pigs rooting near the pumpkin patch & barn!
     spawnMeadowCluster('pig_meadow', 3, 1.65, barnSpots, 3);
     if (faunaRng.chance(0.55)) {
-      spawnMeadowCluster('rabbit_cottontail', 2, 1.1, [toFarmWorld(0, farmBox.d * 0.5 + 3.0)], 3);
+      spawnMeadowCluster('rabbit_cottontail', 2, 1.1, [toFarmWorld(0, farmBox.d * 0.5 + 3.0)], 6);
     }
   } else {
     // Curated per-seed meadow species roll for orchard, vegetable, flower & vineyard!
     const pool = barnObj
-      ? ['sheep_meadow', 'cow_dairy', 'pig_meadow']
-      : ['sheep_meadow', 'rabbit_cottontail', 'pig_meadow'];
+      ? ['sheep_meadow', 'goat_meadow', 'cow_dairy', 'pig_meadow']
+      : ['sheep_meadow', 'goat_meadow', 'rabbit_cottontail', 'pig_meadow'];
     const chosen =
       seed === 'WILLOW-07'
         ? 'sheep_meadow'
@@ -2504,7 +2538,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         : seed === 'POPPY-08'
         ? 'rabbit_cottontail'
         : seed === 'VERDANT-64'
-        ? 'sheep_meadow'
+        ? 'goat_meadow'
         : seed === 'MAPLE-31'
         ? 'pig_meadow'
         : seed === 'CEDAR-14'
@@ -2512,7 +2546,8 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         : faunaRng.pick(pool);
     const count = chosen === 'cow_dairy' ? 2 : chosen === 'pig_meadow' ? 3 : 4;
     const minSep = chosen === 'cow_dairy' ? 2.2 : chosen === 'rabbit_cottontail' ? 1.1 : 1.55;
-    spawnMeadowCluster(chosen, count, minSep, barnSpots, 3);
+    const variantCount = chosen === 'rabbit_cottontail' ? 6 : chosen === 'goat_meadow' ? 4 : 3;
+    spawnMeadowCluster(chosen, count, minSep, barnSpots, variantCount);
   }
 
   // Optional Courtyard Fowl (Barnyard Hens OR Waddling Land Geese — NOT on every farm!)
@@ -3002,7 +3037,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       .filter((a) => a.assetId === 'hen_barnyard')
       .sort((a, b) => dist2(a.position, heroDoorPt) - dist2(b.position, heroDoorPt));
     const barnStock = livestock
-      .filter((a) => ['sheep_meadow', 'pig_meadow', 'cow_dairy', 'goose_white'].includes(a.assetId))
+      .filter((a) => ['sheep_meadow', 'goat_meadow', 'pig_meadow', 'cow_dairy', 'goose_white'].includes(a.assetId))
       .sort((a, b) => dist2(a.position, heroDoorPt) - dist2(b.position, heroDoorPt));
 
     let chosenSpot = null;

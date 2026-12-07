@@ -340,6 +340,16 @@ export const ASSETS = {
     connections: {},
     spriteUrl: null,
   },
+  goat_meadow: {
+    id: 'goat_meadow',
+    kind: 'fauna',
+    label: 'Meadow Goat',
+    footprint: { w: 1.15, d: 0.72 },
+    height: 0.96,
+    groundAnchor: [0.5, 0.9],
+    connections: {},
+    spriteUrl: null,
+  },
   hen_barnyard: {
     id: 'hen_barnyard',
     kind: 'fauna',

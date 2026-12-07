@@ -33,6 +33,7 @@ import {
   evaluateParcelFarmers,
   exportFarmerSimSnapshot,
   findFishingSpot,
+  findFishingSpots,
   findRiversideBench,
   getActivePetCuddles,
   isFishingBreakActive,
@@ -287,10 +288,10 @@ function runChecks() {
     if (parcel.fauna.bugs?.ladybugs?.length) bugLayersSeen.add('ladybugs');
     if (parcel.fauna.bugs?.spores?.length) bugLayersSeen.add('spores');
   }
-  assert.equal(speciesSeen.size, 7, 'Showcase fixtures must span all 7 distinct farm & meadow animal species');
+  assert.equal(speciesSeen.size, 8, 'Showcase fixtures must span all 8 distinct farm & meadow animal species');
   assert.equal(bugLayersSeen.size, 3, 'Showcase fixtures must exercise dragonflies, ladybugs, and mushroom spores');
   console.log(
-    `✓ Check 7: Curated Fauna & Bugs (${speciesSeen.size}/7 unique animal species, ${bugLayersSeen.size}/3 new bug layers, ${totalWaterfowl} waterfowl, ${totalLandCritters} land animals across ${fixtures.length} showcases)`
+    `✓ Check 7: Curated Fauna & Bugs (${speciesSeen.size}/8 unique animal species, ${bugLayersSeen.size}/3 new bug layers, ${totalWaterfowl} waterfowl, ${totalLandCritters} land animals across ${fixtures.length} showcases)`
   );
 
   // 8. Official 12 Artazen Farmers (1–4 unique named farmers per farm, dry lanes, arched bridges, cottage visits & polite yielding)
@@ -2549,6 +2550,113 @@ function runChecks() {
 
   console.log(
     `✓ Check 34: Building-Safe Halloween Roamers (0 house/porch hits, 0 tree hits across 11 farms), Two-Way Through-Road Villagers (${twoWayFarms}/11 farms, entries [${[...seenEntries].join('/')}], turn-back + full walk-through verified) & Minimal World Popups ("${fishPop.text}" / "${salePop.text}")`
+  );
+
+  // Check 35: Zero Farmer Pond Walk-Throughs, Hive-Clear Winding Through-Road (POPPY-08 + all showcases), Meadow Goats & Natural Bunny Coats
+  // 1) Verify isPointInPond works with BOTH (pond, [x,y], buf) AND (parcel, x, y, buf), and 0 walking farmers enter any pond!
+  let pondFarmsChecked = 0;
+  let farmerPondHits = 0;
+  for (const fp of fixtures) {
+    if (!fp.pond || fp.pond.kind !== 'meadow-pond') continue;
+    pondFarmsChecked++;
+    assert.ok(
+      isPointInPond(fp.pond, fp.pond.center, 0) && isPointInPond(fp, fp.pond.center[0], fp.pond.center[1], 0),
+      `${fp.seed} isPointInPond must support both (pond, pt) and (parcel, x, y) call signatures`
+    );
+    for (let t = 0; t <= 120; t += 0.5) {
+      const fStates = evaluateParcelFarmers(fp, t, { skatingActive: false });
+      for (const fs of fStates) {
+        if (!fs.visible || fs.state === 'skating' || fs.state === 'bridge') continue;
+        if (isPointInPond(fp.pond, fs.pos, -0.18)) farmerPondHits++;
+      }
+    }
+  }
+  assert.ok(pondFarmsChecked >= 1, 'Expected at least 1 meadow-pond showcase farm');
+  assert.equal(farmerPondHits, 0, `Walking farmers must NEVER walk across a pond (got ${farmerPondHits} hits across ${pondFarmsChecked} pond farms)`);
+
+  // 2) Verify NO beehive sits on or touches the east_exit winding path across all 11 showcase farms (especially POPPY-08!)
+  let minHiveEastExitDist = Infinity;
+  let poppyHiveClearance = Infinity;
+  for (const fp of fixtures) {
+    const eastPath = fp.paths.find((p) => p.id === 'east_exit');
+    const pts = eastPath?.samples || eastPath?.controlPoints || [];
+    assert.ok(eastPath && pts.length >= 2, `${fp.seed} must have east_exit path`);
+    const hives = (fp.objects || []).filter((o) => o.assetId === 'hive_cedar');
+    for (const h of hives) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [ax, ay] = pts[i];
+        const [bx, by] = pts[i + 1];
+        const vx = bx - ax;
+        const vy = by - ay;
+        const l2 = vx * vx + vy * vy || 1e-6;
+        const u = Math.max(0, Math.min(1, ((h.position[0] - ax) * vx + (h.position[1] - ay) * vy) / l2));
+        const d = Math.hypot(h.position[0] - (ax + u * vx), h.position[1] - (ay + u * vy));
+        if (d < minHiveEastExitDist) minHiveEastExitDist = d;
+        if (fp.seed === 'POPPY-08' && d < poppyHiveClearance) poppyHiveClearance = d;
+      }
+    }
+  }
+  assert.ok(
+    minHiveEastExitDist >= 1.8,
+    `Beehives must sit cleanly OFF the winding east_exit path (min dist=${minHiveEastExitDist.toFixed(2)}m, POPPY-08=${poppyHiveClearance.toFixed(2)}m)`
+  );
+
+  // 3) Verify Meadow Goats (`goat_meadow`) & 6 natural rabbit variants are wired cleanly
+  assert.ok(ASSETS.goat_meadow, 'ASSETS must define goat_meadow');
+  assert.ok(WORKBENCH_ITEMS.some((w) => w.id === 'goat_meadow'), 'Asset Workbench must include goat_meadow');
+  const goatFarms = fixtures.filter((fp) => (fp.fauna?.livestock || []).some((a) => a.assetId === 'goat_meadow'));
+  assert.ok(goatFarms.length >= 1, 'At least one showcase farm must feature Meadow Goats');
+  const rabbitItem = WORKBENCH_ITEMS.find((w) => w.id === 'rabbit_cottontail');
+  assert.ok(rabbitItem && rabbitItem.variants.length === 6, 'Cottontail Bunny must offer all 6 natural white/black/brown/mix coat variants');
+
+  // 4) Verify MULTIPLE fishing spots per farm & unoccupied spot coordination across farmers + villagers!
+  let minFishSpotsPerFarm = Infinity;
+  let sharedSpotCollisions = 0;
+  let multiAnglerFrames = 0;
+  for (const fp of fixtures) {
+    const spots = findFishingSpots(fp);
+    if (spots.length < minFishSpotsPerFarm) minFishSpotsPerFarm = spots.length;
+    assert.ok(spots.length >= 2, `${fp.seed} must provide at least 2 distinct dry fishing spots (got ${spots.length})`);
+    for (let i = 0; i < spots.length; i++) {
+      for (let j = i + 1; j < spots.length; j++) {
+        const sep = Math.hypot(spots[i].bankPt[0] - spots[j].bankPt[0], spots[i].bankPt[1] - spots[j].bankPt[1]);
+        assert.ok(sep >= 2.75, `${fp.seed} fishing spots ${i} & ${j} must be >= 2.75m apart (got ${sep.toFixed(2)}m)`);
+      }
+    }
+  }
+  // Test simultaneous multi-angler fishing (2 forced fishing farmers + forced fishing villagers) -> 0 shared spots!
+  const multiFishParcel = fixtures.find((fp) => fp.farmers.length >= 2 && fp.pond) || fixtures[0];
+  for (let t = 0; t <= 120; t += 1.0) {
+    const fSts = evaluateParcelFarmers(multiFishParcel, t, { fishingActive: true, forceFishing: true });
+    const vSts = evaluateParcelVillagers(multiFishParcel, t, {
+      weather: 'clear',
+      hasStock: true,
+      farmerStates: fSts,
+      forceActivity: 'fish',
+    });
+    const usedIds = new Set();
+    let activeAnglers = 0;
+    for (const fs of fSts) {
+      if (fs.visible && (fs.state === 'fishing' || fs.fishingPhase === 'walk_to_pond') && fs.fishingSpotId) {
+        activeAnglers++;
+        if (usedIds.has(fs.fishingSpotId)) sharedSpotCollisions++;
+        usedIds.add(fs.fishingSpotId);
+      }
+    }
+    for (const vs of vSts) {
+      if ((vs.fishing || vs.activity === 'fish') && vs.fishingSpotId) {
+        activeAnglers++;
+        if (usedIds.has(vs.fishingSpotId)) sharedSpotCollisions++;
+        usedIds.add(vs.fishingSpotId);
+      }
+    }
+    if (activeAnglers >= 2) multiAnglerFrames++;
+  }
+  assert.ok(multiAnglerFrames >= 20, `Expected simultaneous multi-angler frames (saw ${multiAnglerFrames})`);
+  assert.equal(sharedSpotCollisions, 0, `Multiple anglers must NEVER share the same fishing spot (got ${sharedSpotCollisions} collisions)`);
+
+  console.log(
+    `✓ Check 35: Zero Farmer Pond Walk-Throughs (0 hits across ${pondFarmsChecked} pond farms), Hive-Clear Winding Through-Road (min ${minHiveEastExitDist.toFixed(2)}m, POPPY-08 ${poppyHiveClearance.toFixed(2)}m), Meadow Goats (${goatFarms.map((f) => f.seed).join(', ')}), 6 Natural Rabbit Coats & Multi-Spot Unoccupied Fishing (min ${minFishSpotsPerFarm} spots/farm, ${multiAnglerFrames} multi-angler frames, 0 shared spots)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

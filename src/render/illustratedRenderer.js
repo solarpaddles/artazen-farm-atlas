@@ -51,6 +51,7 @@ import {
   drawCat,
   drawCow,
   drawDog,
+  drawGoat,
   drawGoose,
   drawHen,
   drawPig,
@@ -63,7 +64,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=48';
+} from './fauna.js?v=49';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -75,7 +76,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=74';
+} from './farmers.js?v=76';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -93,8 +94,8 @@ import {
   drawLowPolyFarmer,
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
-} from './lowPolyWorld.js?v=36';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=7';
+} from './lowPolyWorld.js?v=37';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=8';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -1178,6 +1179,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       if (lowPoly3D) {
         drawLowPolyCreature(ctx, sx, sy, vp.scale, pal, a.assetId, { ...opts, lighting });
       } else if (a.assetId === 'sheep_meadow') drawSheep(ctx, sx, sy, vp.scale, pal, opts);
+      else if (a.assetId === 'goat_meadow') drawGoat(ctx, sx, sy, vp.scale, pal, opts);
       else if (a.assetId === 'hen_barnyard') drawHen(ctx, sx, sy, vp.scale, pal, opts);
       else if (a.assetId === 'cow_dairy') drawCow(ctx, sx, sy, vp.scale, pal, opts);
       else if (a.assetId === 'pig_meadow') drawPig(ctx, sx, sy, vp.scale, pal, opts);

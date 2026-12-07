@@ -10,8 +10,8 @@
 
 import { lerp, pointInConvexPoly } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { resolveConnection2D } from '../catalog/assets.js?v=33';
-import { isPointInPond, isPointInWater } from '../generator/validate.js?v=2';
+import { resolveConnection2D } from '../catalog/assets.js?v=34';
+import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
 
 function mixHex(a, b, t) {
   const pa = parseInt(a.slice(1), 16);
@@ -460,6 +460,72 @@ export function drawDuck(ctx, sx, sy, unit, pal, options = {}) {
 /**
  * Draws a fluffy Woolly Meadow Sheep with gentle grazing head-bob animation.
  */
+/**
+ * Illustrated 2D Meadow Goat (fallback for non-lowPoly view) with curved horns, goatee beard & nimble legs.
+ */
+export function drawGoat(ctx, sx, sy, unit, pal, options = {}) {
+  const { facing = 1, variant = 0, timeSec = 0, phase = 0, night = false } = options;
+  const s = unit * 0.44;
+  const ink = pal.ink;
+  const lineW = Math.max(0.9, Math.min(2.8, s * 0.09));
+  const tint = night ? 0.42 : 0;
+  const coats = ['#f4eee2', '#a67448', '#eceae4', '#6c4a32'];
+  const coatC = mixHex(coats[Math.abs(variant) % coats.length], '#3d5166', tint);
+  const hoofC = mixHex('#3e3834', '#26303d', tint);
+  const hornC = mixHex('#d2c09a', '#647082', tint);
+  const bob = Math.sin(timeSec * 2.2 + phase) * s * 0.04;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = pal.shadow;
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.72, s * 0.28, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(facing, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lineW;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Legs + dark hooves
+  for (const lx of [-s * 0.42, -s * 0.22, s * 0.24, s * 0.42]) {
+    ctx.fillStyle = hoofC;
+    ctx.beginPath();
+    ctx.roundRect(lx - s * 0.07, -s * 0.48, s * 0.14, s * 0.50, s * 0.04);
+    ctx.fill();
+    ctx.stroke();
+  }
+  // Torso
+  ctx.fillStyle = coatC;
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.64, s * 0.58, s * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Upright tail
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.52, -s * 0.72);
+  ctx.lineTo(-s * 0.68, -s * 0.96);
+  ctx.stroke();
+  // Head + goatee beard + curved horns
+  ctx.beginPath();
+  ctx.ellipse(s * 0.60, -s * 0.96, s * 0.24, s * 0.18, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(s * 0.74, -s * 0.84);
+  ctx.lineTo(s * 0.72, -s * 0.66);
+  ctx.stroke();
+  ctx.strokeStyle = hornC;
+  ctx.lineWidth = lineW * 1.25;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.52, -s * 1.12);
+  ctx.quadraticCurveTo(s * 0.36, -s * 1.38, s * 0.20, -s * 1.32);
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawSheep(ctx, sx, sy, unit, pal, options = {}) {
   const {
     facing = 1,
@@ -1672,9 +1738,19 @@ export function drawRabbit(ctx, sx, sy, unit, pal, options = {}) {
   const hop = hopFrac * s * 0.55;
 
   const fur =
-    variant === 1 ? '#f5eedc' : variant === 2 ? '#a69e97' : '#b8845c';
+    variant % 6 === 0
+      ? '#f5f2ea' // Snow White
+      : variant % 6 === 1
+        ? '#383434' // Midnight Black
+        : variant % 6 === 2
+          ? '#8c5e3c' // Chestnut Brown
+          : variant % 6 === 3
+            ? '#bc946a' // Sandy Fawn Brown
+            : variant % 6 === 4
+              ? '#e8dfd1' // Dutch White & Brown Mix
+              : '#e6e3dd'; // Spotted Black & White Mix
   const furC = mixHex(fur, '#3d5166', tint);
-  const innerEar = '#f5b8c2';
+  const innerEar = variant % 6 === 1 ? '#5e5656' : '#e6c2c6';
 
   ctx.save();
   ctx.translate(sx, sy);
@@ -2339,7 +2415,7 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
       }
 
       if (bs.phase === 'to_bed') {
-        bs.dist = Math.min(bs.totalDist, bs.dist + 1.65 * dt);
+        bs.dist = Math.min(bs.totalDist, bs.dist + 2.15 * dt);
         const samp = samplePetBedRoute(bs.route, bs.dist);
         sim.lastPos[idx] = samp.pos;
         if (bs.dist >= bs.totalDist - 0.02) {
@@ -3679,6 +3755,7 @@ const ROAM_PROFILES = {
   hen_barnyard:      { minR: 1.15, maxR: 2.4, speed: 0.78, minDwell: 2.4, maxDwell: 4.8, cycleFreq: 6.2, pts: 4, pad: 0.30 },
   goose_white:       { minR: 1.25, maxR: 2.5, speed: 0.72, minDwell: 2.8, maxDwell: 5.5, cycleFreq: 4.6, pts: 3, pad: 0.38 },
   pig_meadow:        { minR: 1.10, maxR: 2.2, speed: 0.68, minDwell: 3.2, maxDwell: 6.0, cycleFreq: 4.8, pts: 3, pad: 0.48 },
+  goat_meadow:       { minR: 1.15, maxR: 2.35, speed: 0.66, minDwell: 3.0, maxDwell: 6.2, cycleFreq: 4.6, pts: 3, pad: 0.48 },
   sheep_meadow:      { minR: 1.05, maxR: 2.1, speed: 0.52, minDwell: 4.0, maxDwell: 7.4, cycleFreq: 3.8, pts: 3, pad: 0.50 },
   cow_dairy:         { minR: 0.90, maxR: 1.8, speed: 0.44, minDwell: 4.8, maxDwell: 8.6, cycleFreq: 3.2, pts: 3, pad: 0.68 },
 };
@@ -3687,6 +3764,7 @@ const BARN_ROAM_ANIMALS = new Set([
   'hen_barnyard',
   'goose_white',
   'sheep_meadow',
+  'goat_meadow',
   'pig_meadow',
   'cow_dairy',
 ]);

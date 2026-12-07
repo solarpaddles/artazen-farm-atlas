@@ -851,8 +851,13 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         timeSec: renderTimeSec,
       });
       if (vst.fishing && vst.bobberPos) {
-        const [bx, by] = vp.project([vst.bobberPos[0], vst.bobberPos[1], 0.04]);
-        drawFishingRodAndBobber(ctx, vx, vy, bx, by, vp.scale, pal, vst.facing, renderTimeSec);
+        const bobberScreenPos = vp.project(vst.bobberPos);
+        drawFishingRodAndBobber(ctx, vx, vy, vp.scale, pal, {
+          facing: vst.facing,
+          timeSec: renderTimeSec,
+          bobberScreenPos,
+          lowPoly3D,
+        });
       }
       if (vst.steppedInPoop) {
         const shakeX = Math.sin(renderTimeSec * 28) * vp.scale * 0.06;

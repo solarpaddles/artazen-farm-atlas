@@ -1753,9 +1753,29 @@ export function buildCartMesh(obj) {
   addBox(mesh, 0.76, -0.44, 0, 0.10, 0.10, 0.44, 'beam');
   addBox(mesh, 0.76, 0.34, 0, 0.10, 0.10, 0.44, 'beam');
 
-  // Wooden spoke wheel anchors on both sides (depth-sorted cleanly relative to cart body!)
-  mesh.wheels.push(mesh.put(-0.14, -0.66, 0.42));
-  mesh.wheels.push(mesh.put(-0.14, 0.66, 0.42));
+  // True 3D wooden spoke wheel descriptors on both sides (depth-sorted cleanly relative to cart body!)
+  mesh.wheels.push({
+    pt: mesh.put(-0.14, -0.60, 0.44),
+    origin: obj.position,
+    heading: obj.heading ?? 0,
+    u: -0.14,
+    v: -0.60,
+    z: 0.44,
+    radius: 0.44,
+    thickness: 0.13,
+    side: -1,
+  });
+  mesh.wheels.push({
+    pt: mesh.put(-0.14, 0.60, 0.44),
+    origin: obj.position,
+    heading: obj.heading ?? 0,
+    u: -0.14,
+    v: 0.60,
+    z: 0.44,
+    radius: 0.44,
+    thickness: 0.13,
+    side: 1,
+  });
 
   // Rich variant-specific cargo nested snugly inside the wagon bed!
   const rng = createRng(`${obj.id}:${kind}`);
@@ -2427,109 +2447,242 @@ export function buildHayBaleMesh(obj) {
   return mesh;
 }
 
+/**
+ * True 3D flat-shaded Low-Poly quad renderer for spoked cart wheels & spinning watermill wheels.
+ * Computes exact 3D sun-lit facet shading (`SUN_DIR`), sorts back-to-front along `TOWARD_CAMERA`,
+ * and projects every polygon cleanly through the shared orthographic viewport.
+ */
+function render3DFacetedQuads(ctx, quads, viewport, defaultEdge = 'rgba(28, 20, 14, 0.56)') {
+  const prepared = [];
+  for (const q of quads) {
+    const pts = q.pts;
+    if (!pts || pts.length < 3) continue;
+    let n = normalOf(pts[0], pts[1], pts[2]);
+    const camDot = dot3(n, TOWARD_CAMERA);
+    if (q.cullBack && camDot <= -0.02) continue;
+    if (camDot < 0) n = [-n[0], -n[1], -n[2]];
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (const p of pts) {
+      cx += p[0];
+      cy += p[1];
+      cz += p[2];
+    }
+    const inv = 1 / pts.length;
+    const depth = dot3([cx * inv, cy * inv, cz * inv], TOWARD_CAMERA) + (q.depthBias || 0);
+    const sunDot = Math.max(0, dot3(n, SUN_DIR));
+    const shade = (q.ambient ?? 0.72) + sunDot * (q.sunGain ?? 0.36);
+    prepared.push({
+      pts2d: pts.map((p) => viewport.project(p)),
+      fill: shadeHex(q.color, shade),
+      edge: q.edgeColor || defaultEdge,
+      lw: q.lw ?? 0.78,
+      depth,
+    });
+  }
+  prepared.sort((a, b) => a.depth - b.depth);
+  ctx.lineJoin = 'round';
+  for (const f of prepared) {
+    ctx.beginPath();
+    ctx.moveTo(f.pts2d[0][0], f.pts2d[0][1]);
+    for (let i = 1; i < f.pts2d.length; i++) {
+      ctx.lineTo(f.pts2d[i][0], f.pts2d[i][1]);
+    }
+    ctx.closePath();
+    ctx.fillStyle = f.fill;
+    ctx.fill();
+    if (f.lw > 0) {
+      ctx.strokeStyle = f.edge;
+      ctx.lineWidth = f.lw;
+      ctx.stroke();
+    }
+  }
+}
+
+/**
+ * Helper to append a closed 6-face 3D beam (box) defined by 8 world-space corner points:
+ * `b0..b3` = bottom/back quad (CCW), `t0..t3` = top/front quad (matching order).
+ */
+function push3DPrism8(quads, b0, b1, b2, b3, t0, t1, t2, t3, color, opts = {}) {
+  const { capColor = color, sideColor = color, edgeColor, lw = 0.75, depthBias = 0 } = opts;
+  quads.push({ pts: [b3, b2, b1, b0], color: capColor, edgeColor, lw, depthBias });
+  quads.push({ pts: [t0, t1, t2, t3], color: capColor, edgeColor, lw, depthBias });
+  quads.push({ pts: [b0, b1, t1, t0], color: sideColor, edgeColor, lw, depthBias });
+  quads.push({ pts: [b1, b2, t2, t1], color: sideColor, edgeColor, lw, depthBias });
+  quads.push({ pts: [b2, b3, t3, t2], color: sideColor, edgeColor, lw, depthBias });
+  quads.push({ pts: [b3, b0, t0, t3], color: sideColor, edgeColor, lw, depthBias });
+}
+
+/**
+ * True 3D Faceted Low-Poly Spinning Stone Watermill Wheel!
+ * Builds solid 12-sided twin cedar shroud rims, 8 angled 3D timber paddle buckets,
+ * 16 solid 3D oak spokes, an octagonal iron-banded axle hub, and faceted Low-Poly creek splash shards.
+ */
 function drawWaterwheel(ctx, ww, viewport, palette, timeSec) {
   const spin = timeSec * 1.15;
-  const projectRim = (ang, rad, uOff = 0) =>
-    viewport.project(
-      localToWorld(ww.origin, ww.heading, [
-        ww.u + uOff,
-        ww.v + Math.cos(ang) * rad,
-        ww.z + Math.sin(ang) * rad,
-      ])
+  const ptW = (uOff, ang, rad) =>
+    localToWorld(ww.origin, ww.heading, [
+      ww.u + uOff,
+      ww.v + Math.cos(ang) * rad,
+      ww.z + Math.sin(ang) * rad,
+    ]);
+  const ptLocal = (uOff, vOff, zOff) =>
+    localToWorld(ww.origin, ww.heading, [ww.u + uOff, ww.v + vOff, ww.z + zOff]);
+
+  const quads = [];
+  const woodDark = palette.wood[0];
+  const woodMid = palette.wood[1];
+  const woodLit = palette.wood[2];
+  const ironDark = '#3a3c42';
+  const rimSegs = 12;
+  const rOuter = ww.radius * 0.90;
+  const rInner = ww.radius * 0.73;
+
+  // 1. Twin 12-sided 3D faceted wooden shroud rims (inner shroud @ u-0.20, outer shroud @ u+0.21)
+  for (const [uA, uB] of [[-0.24, -0.15], [0.16, 0.25]]) {
+    for (let s = 0; s < rimSegs; s++) {
+      const a0 = spin + (s / rimSegs) * Math.PI * 2;
+      const a1 = spin + ((s + 1) / rimSegs) * Math.PI * 2;
+      const oA0 = ptW(uA, a0, rOuter);
+      const oA1 = ptW(uA, a1, rOuter);
+      const oB0 = ptW(uB, a0, rOuter);
+      const oB1 = ptW(uB, a1, rOuter);
+      const iA0 = ptW(uA, a0, rInner);
+      const iA1 = ptW(uA, a1, rInner);
+      const iB0 = ptW(uB, a0, rInner);
+      const iB1 = ptW(uB, a1, rInner);
+      // Outer tread band (dark weathered iron-bound rim) + inner rim wall + both side felloe faces
+      quads.push({ pts: [oA0, oA1, oB1, oB0], color: woodDark, lw: 0.72 });
+      quads.push({ pts: [iB0, iB1, iA1, iA0], color: woodDark, lw: 0.65 });
+      quads.push({ pts: [iA0, oA0, oA1, iA1], color: woodMid, lw: 0.68 });
+      quads.push({ pts: [iB1, oB1, oB0, iB0], color: woodLit, lw: 0.72 });
+    }
+  }
+
+  // 2. 8 Solid 3D Rotating Timber Paddle Buckets + 16 Solid 3D Oak Spokes!
+  const numPaddles = 8;
+  const spokeHalfW = 0.055;
+  const paddleHalfT = 0.038;
+  for (let i = 0; i < numPaddles; i++) {
+    const a = spin + (i / numPaddles) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const tv = -sa;
+    const tz = ca;
+
+    // Solid 3D paddle slab spanning between inner & outer rims (from rInner*0.96 out to ww.radius*1.03)
+    const rP0 = ww.radius * 0.71;
+    const rP1 = ww.radius * 1.03;
+    const pU0 = -0.20;
+    const pU1 = 0.21;
+    const pPt = (u, r, t) => ptLocal(u, ca * r + tv * t, sa * r + tz * t);
+    push3DPrism8(
+      quads,
+      pPt(pU0, rP0, -paddleHalfT),
+      pPt(pU0, rP1, -paddleHalfT),
+      pPt(pU0, rP1, paddleHalfT),
+      pPt(pU0, rP0, paddleHalfT),
+      pPt(pU1, rP0, -paddleHalfT),
+      pPt(pU1, rP1, -paddleHalfT),
+      pPt(pU1, rP1, paddleHalfT),
+      pPt(pU1, rP0, paddleHalfT),
+      woodLit,
+      { sideColor: woodMid, capColor: woodLit, lw: 0.76 }
     );
-  const hubIn = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u - 0.18, ww.v, ww.z]));
-  const hubOut = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u + 0.20, ww.v, ww.z]));
+
+    // Solid 3D spoke beams on both inner & outer shrouds
+    for (const [sU0, sU1, col] of [[-0.22, -0.16, woodMid], [0.17, 0.23, woodLit]]) {
+      const rS0 = 0.16;
+      const rS1 = rInner + 0.03;
+      push3DPrism8(
+        quads,
+        pPt(sU0, rS0, -spokeHalfW),
+        pPt(sU0, rS1, -spokeHalfW),
+        pPt(sU0, rS1, spokeHalfW),
+        pPt(sU0, rS0, spokeHalfW),
+        pPt(sU1, rS0, -spokeHalfW),
+        pPt(sU1, rS1, -spokeHalfW),
+        pPt(sU1, rS1, spokeHalfW),
+        pPt(sU1, rS0, spokeHalfW),
+        col,
+        { sideColor: woodDark, capColor: col, lw: 0.65 }
+      );
+    }
+  }
+
+  // 3. Solid 3D Octagonal Iron-Banded Wooden Axle Hub spanning from wall beam through outer rim!
+  const hubSegs = 8;
+  const hubR = 0.22;
+  const hU0 = -0.34;
+  const hU1 = 0.32;
+  const hubCapOut = [];
+  const hubCapIn = [];
+  for (let s = 0; s < hubSegs; s++) {
+    const a0 = spin + (s / hubSegs) * Math.PI * 2;
+    const a1 = spin + ((s + 1) / hubSegs) * Math.PI * 2;
+    const p0 = ptW(hU0, a0, hubR);
+    const p1 = ptW(hU0, a1, hubR);
+    const q0 = ptW(hU1, a0, hubR);
+    const q1 = ptW(hU1, a1, hubR);
+    quads.push({ pts: [p0, p1, q1, q0], color: s % 2 === 0 ? woodDark : ironDark, lw: 0.68, depthBias: 0.04 });
+    hubCapOut.push(q0);
+    hubCapIn.unshift(p0);
+  }
+  quads.push({ pts: hubCapOut, color: woodLit, lw: 0.78, depthBias: 0.06 });
+  quads.push({ pts: hubCapIn, color: woodDark, lw: 0.72, depthBias: 0.02 });
+  // Iron axle end-cap stud protruding at the outer hub center
+  const capR = 0.10;
+  const capOut = [];
+  for (let s = 0; s < 6; s++) {
+    const a0 = spin + (s / 6) * Math.PI * 2;
+    const a1 = spin + ((s + 1) / 6) * Math.PI * 2;
+    const c0 = ptW(hU1, a0, capR);
+    const c1 = ptW(hU1, a1, capR);
+    const d0 = ptW(hU1 + 0.09, a0, capR * 0.85);
+    const d1 = ptW(hU1 + 0.09, a1, capR * 0.85);
+    quads.push({ pts: [c0, c1, d1, d0], color: ironDark, lw: 0.65, depthBias: 0.08 });
+    capOut.push(d0);
+  }
+  quads.push({ pts: capOut, color: '#5b5f68', lw: 0.7, depthBias: 0.10 });
 
   ctx.save();
-  // Animated white water-splash foam & droplets right where paddles dip into the creek!
-  const splashBase = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u + 0.04, ww.v, 0.04]));
+  // Faceted Low-Poly creek foam polygon directly under the dipping paddles!
+  const splashBase = viewport.project(localToWorld(ww.origin, ww.heading, [ww.u + 0.02, ww.v, 0.04]));
+  const fRx = Math.max(7.5, viewport.scale * 0.62);
+  const fRy = Math.max(3.2, viewport.scale * 0.25);
   ctx.fillStyle = palette.rippleBright;
-  ctx.globalAlpha = 0.42;
+  ctx.globalAlpha = 0.44;
   ctx.beginPath();
-  ctx.ellipse(splashBase[0], splashBase[1] + 2, Math.max(7, viewport.scale * 0.55), Math.max(3, viewport.scale * 0.22), 0, 0, Math.PI * 2);
+  for (let s = 0; s < 7; s++) {
+    const a = (s / 7) * Math.PI * 2 + Math.sin(timeSec * 2.5 + s) * 0.12;
+    const rMul = 0.86 + (s % 2) * 0.24;
+    const fx = splashBase[0] + Math.cos(a) * fRx * rMul;
+    const fy = splashBase[1] + 2 + Math.sin(a) * fRy * rMul;
+    if (s === 0) ctx.moveTo(fx, fy);
+    else ctx.lineTo(fx, fy);
+  }
+  ctx.closePath();
   ctx.fill();
   ctx.globalAlpha = 1;
 
-  // Draw inner wooden rim first
-  for (const uOff of [-0.18]) {
-    ctx.beginPath();
-    for (let s = 0; s <= 24; s++) {
-      const a = (s / 24) * Math.PI * 2;
-      const [rx, ry] = projectRim(a, ww.radius * 0.88, uOff);
-      if (s === 0) ctx.moveTo(rx, ry);
-      else ctx.lineTo(rx, ry);
-    }
-    ctx.closePath();
-    ctx.strokeStyle = palette.wood[0];
-    ctx.lineWidth = Math.max(3.4, viewport.scale * 0.20);
-    ctx.stroke();
-    ctx.strokeStyle = palette.wood[1];
-    ctx.lineWidth = Math.max(1.8, viewport.scale * 0.11);
-    ctx.stroke();
-  }
+  // Render all true 3D depth-sorted waterwheel facets!
+  render3DFacetedQuads(ctx, quads, viewport);
 
-  // Draw 8 rotating timber paddles & crisp spokes
-  for (let i = 0; i < 8; i++) {
-    const a = spin + (i / 8) * Math.PI * 2;
-    const pIn = projectRim(a, ww.radius, -0.18);
-    const pOut = projectRim(a, ww.radius, 0.20);
-    // Outlined dark-edged spokes so they read clearly at every scale
-    ctx.strokeStyle = palette.wood[0];
-    ctx.lineWidth = Math.max(2.6, viewport.scale * 0.15);
-    ctx.beginPath();
-    ctx.moveTo(hubIn[0], hubIn[1]);
-    ctx.lineTo(pIn[0], pIn[1]);
-    ctx.moveTo(hubOut[0], hubOut[1]);
-    ctx.lineTo(pOut[0], pOut[1]);
-    ctx.stroke();
-    ctx.strokeStyle = palette.wood[2];
-    ctx.lineWidth = Math.max(1.3, viewport.scale * 0.075);
-    ctx.stroke();
-
-    // Paddle board spanning inner & outer rims
-    const pIn2 = projectRim(a, ww.radius * 0.74, -0.18);
-    const pOut2 = projectRim(a, ww.radius * 0.74, 0.20);
-    drawQuad(ctx, [pIn2, pIn, pOut, pOut2], palette.wood[2], palette.wood[0], 1.15);
-  }
-
-  // Outer wooden wheel rim
-  ctx.beginPath();
-  for (let s = 0; s <= 24; s++) {
-    const a = (s / 24) * Math.PI * 2;
-    const [rx, ry] = projectRim(a, ww.radius * 0.88, 0.20);
-    if (s === 0) ctx.moveTo(rx, ry);
-    else ctx.lineTo(rx, ry);
-  }
-  ctx.closePath();
-  ctx.strokeStyle = palette.wood[0];
-  ctx.lineWidth = Math.max(3.6, viewport.scale * 0.22);
-  ctx.stroke();
-  ctx.strokeStyle = palette.wood[2];
-  ctx.lineWidth = Math.max(2.0, viewport.scale * 0.12);
-  ctx.stroke();
-
-  // Iron-banded wooden center hub cap
-  ctx.fillStyle = palette.wood[1];
-  ctx.strokeStyle = palette.wood[0];
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(hubOut[0], hubOut[1], Math.max(3.6, viewport.scale * 0.22), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = palette.wood[3];
-  ctx.beginPath();
-  ctx.arc(hubOut[0] - 0.8, hubOut[1] - 0.8, Math.max(1.3, viewport.scale * 0.075), 0, Math.PI * 2);
-  ctx.fill();
-
-  // Flying white water-splash droplets kicked up by the spinning paddles
-  for (let k = 0; k < 4; k++) {
-    const cyc = (timeSec * 2.2 + k * 0.25) % 1;
-    const sx = splashBase[0] + (k - 1.5) * 4.0 + Math.sin(cyc * 4 + k) * 1.8;
-    const sy = splashBase[1] - Math.sin(cyc * Math.PI) * 5.8;
+  // Crisp Low-Poly angular diamond water-splash shards kicked up by the turning paddles!
+  for (let k = 0; k < 5; k++) {
+    const cyc = (timeSec * 2.1 + k * 0.2) % 1;
+    const sx = splashBase[0] + (k - 2) * (viewport.scale * 0.14) + Math.sin(cyc * 4.2 + k) * 2.0;
+    const sy = splashBase[1] - Math.sin(cyc * Math.PI) * Math.max(5.5, viewport.scale * 0.34);
+    const dr = Math.max(1.8, viewport.scale * 0.095) * (0.65 + (1 - cyc) * 0.55);
     ctx.fillStyle = palette.rippleBright;
-    ctx.globalAlpha = Math.sin(cyc * Math.PI) * 0.85;
+    ctx.globalAlpha = Math.sin(cyc * Math.PI) * 0.88;
     ctx.beginPath();
-    ctx.arc(sx, sy, 1.8 + (1 - cyc) * 1.3, 0, Math.PI * 2);
+    ctx.moveTo(sx, sy - dr * 1.2);
+    ctx.lineTo(sx + dr, sy);
+    ctx.lineTo(sx, sy + dr * 0.9);
+    ctx.lineTo(sx - dr, sy);
+    ctx.closePath();
     ctx.fill();
   }
   ctx.restore();
@@ -2578,15 +2731,164 @@ function drawIsoCube(ctx, cx, cy, rx, ry, h, baseHex, lw = 0.62) {
   ctx.stroke();
 }
 
-function drawSpokedWheel(ctx, pt, viewport, palette, lowPoly = false) {
+/**
+ * True 3D Faceted Low-Poly Wooden Spoked Cart Wheel!
+ * Lies cleanly in the cart's actual 3D side plane (rotated with `wheel.heading`),
+ * with a 10-sided iron-bound wooden rim tread, beveled felloe rings, 8 solid 3D oak spokes,
+ * and a protruding 3D hexagonal axle hub cap!
+ */
+function drawSpokedWheel(ctx, wheelSpec, viewport, palette, lowPoly = false) {
+  // Support rich 3D wheel descriptors `{ origin, heading, u, v, z, radius, thickness, side }`
+  if (wheelSpec && !Array.isArray(wheelSpec) && wheelSpec.origin) {
+    const {
+      origin,
+      heading = 0,
+      u = -0.14,
+      v = 0.60,
+      z = 0.44,
+      radius = 0.44,
+      thickness = 0.13,
+      side = 1,
+    } = wheelSpec;
+    const halfT = thickness * 0.5;
+    const rOuter = radius;
+    const rTireIn = radius * 0.89;
+    const rInner = radius * 0.72;
+    const segs = 10;
+
+    const ptLocal = (du, dv, dz) => localToWorld(origin, heading, [u + du, v + dv, z + dz]);
+    const ptRim = (vOff, ang, rad) => ptLocal(Math.cos(ang) * rad, vOff, Math.sin(ang) * rad);
+
+    const quads = [];
+    const ironCol = '#3b3532';
+    const woodDark = palette.wood[0];
+    const woodMid = palette.wood[1];
+    const woodLit = palette.wood[2];
+
+    // 1. 10-sided 3D Rim: Outer iron tire tread + inner cedar rim wall + both front/back faceted felloe rings!
+    for (let s = 0; s < segs; s++) {
+      const a0 = (s / segs) * Math.PI * 2 + Math.PI / segs;
+      const a1 = ((s + 1) / segs) * Math.PI * 2 + Math.PI / segs;
+      const oA0 = ptRim(-halfT, a0, rOuter);
+      const oA1 = ptRim(-halfT, a1, rOuter);
+      const oB0 = ptRim(halfT, a0, rOuter);
+      const oB1 = ptRim(halfT, a1, rOuter);
+
+      const tA0 = ptRim(-halfT, a0, rTireIn);
+      const tA1 = ptRim(-halfT, a1, rTireIn);
+      const tB0 = ptRim(halfT, a0, rTireIn);
+      const tB1 = ptRim(halfT, a1, rTireIn);
+
+      const iA0 = ptRim(-halfT, a0, rInner);
+      const iA1 = ptRim(-halfT, a1, rInner);
+      const iB0 = ptRim(halfT, a0, rInner);
+      const iB1 = ptRim(halfT, a1, rInner);
+
+      // Outer dark iron tire tread
+      quads.push({ pts: [oA0, oA1, oB1, oB0], color: ironCol, lw: 0.72 });
+      // Inner rim wall
+      quads.push({ pts: [iB0, iB1, iA1, iA0], color: woodDark, lw: 0.65 });
+      // Both sides: thin iron outer tire rim band + warm cedar wooden felloe ring!
+      quads.push({ pts: [tA0, oA0, oA1, tA1], color: ironCol, lw: 0.58 });
+      quads.push({ pts: [iA0, tA0, tA1, iA1], color: side < 0 ? woodLit : woodMid, lw: 0.68 });
+      quads.push({ pts: [tB1, oB1, oB0, tB0], color: ironCol, lw: 0.58 });
+      quads.push({ pts: [iB1, tB1, tB0, iB0], color: side > 0 ? woodLit : woodMid, lw: 0.68 });
+    }
+
+    // 2. 8 Solid 3D Faceted Oak Spokes radiating cleanly inside the rim!
+    const numSpokes = 8;
+    const spHalfW = 0.032;
+    const spV0 = -halfT * 0.58;
+    const spV1 = halfT * 0.58;
+    const rSp0 = 0.09;
+    const rSp1 = rInner + 0.02;
+    for (let i = 0; i < numSpokes; i++) {
+      const a = (i / numSpokes) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const tu = -sa;
+      const tz = ca;
+      const sPt = (vOff, r, t) => ptLocal(ca * r + tu * t, vOff, sa * r + tz * t);
+      push3DPrism8(
+        quads,
+        sPt(spV0, rSp0, -spHalfW),
+        sPt(spV0, rSp1, -spHalfW),
+        sPt(spV0, rSp1, spHalfW),
+        sPt(spV0, rSp0, spHalfW),
+        sPt(spV1, rSp0, -spHalfW),
+        sPt(spV1, rSp1, -spHalfW),
+        sPt(spV1, rSp1, spHalfW),
+        sPt(spV1, rSp0, spHalfW),
+        woodMid,
+        { sideColor: woodDark, capColor: woodLit, lw: 0.62 }
+      );
+    }
+
+    // 3. Solid 3D Hexagonal Wooden Axle Hub + Protruding Iron Lynchpin Cap!
+    const hubSegs = 6;
+    const hubR = 0.115;
+    const hubIn = side > 0 ? -halfT - 0.04 : halfT + 0.04;
+    const hubOut = side > 0 ? halfT + 0.065 : -halfT - 0.065;
+    const capOutPts = [];
+    const capInPts = [];
+    for (let s = 0; s < hubSegs; s++) {
+      const a0 = (s / hubSegs) * Math.PI * 2;
+      const a1 = ((s + 1) / hubSegs) * Math.PI * 2;
+      const p0 = ptRim(hubIn, a0, hubR);
+      const p1 = ptRim(hubIn, a1, hubR);
+      const q0 = ptRim(hubOut, a0, hubR * 0.92);
+      const q1 = ptRim(hubOut, a1, hubR * 0.92);
+      quads.push({ pts: [p0, p1, q1, q0], color: woodMid, lw: 0.65, depthBias: 0.02 });
+      capOutPts.push(q0);
+      capInPts.unshift(p0);
+    }
+    quads.push({ pts: capOutPts, color: woodLit, lw: 0.72, depthBias: 0.04 });
+    quads.push({ pts: capInPts, color: woodDark, lw: 0.68, depthBias: 0.01 });
+
+    // Iron axle stud at outer center
+    const studOut = hubOut + side * 0.035;
+    const studPts = [];
+    for (let s = 0; s < 6; s++) {
+      const a0 = (s / 6) * Math.PI * 2;
+      const a1 = ((s + 1) / 6) * Math.PI * 2;
+      const p0 = ptRim(hubOut, a0, hubR * 0.45);
+      const p1 = ptRim(hubOut, a1, hubR * 0.45);
+      const q0 = ptRim(studOut, a0, hubR * 0.38);
+      const q1 = ptRim(studOut, a1, hubR * 0.38);
+      quads.push({ pts: [p0, p1, q1, q0], color: ironCol, lw: 0.58, depthBias: 0.05 });
+      studPts.push(q0);
+    }
+    quads.push({ pts: studPts, color: '#565352', lw: 0.62, depthBias: 0.06 });
+
+    ctx.save();
+    // Subtle faceted wheel ground contact shadow directly under the tire
+    const shPts = [
+      viewport.project(ptLocal(-radius * 0.72, -halfT * 1.15, 0.01)),
+      viewport.project(ptLocal(radius * 0.72, -halfT * 1.15, 0.01)),
+      viewport.project(ptLocal(radius * 0.72, halfT * 1.15, 0.01)),
+      viewport.project(ptLocal(-radius * 0.72, halfT * 1.15, 0.01)),
+    ];
+    ctx.fillStyle = 'rgba(24, 38, 22, 0.22)';
+    ctx.beginPath();
+    ctx.moveTo(shPts[0][0], shPts[0][1]);
+    for (let i = 1; i < 4; i++) ctx.lineTo(shPts[i][0], shPts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+
+    render3DFacetedQuads(ctx, quads, viewport);
+    ctx.restore();
+    return;
+  }
+
+  // Fallback for plain `[x, y, z]` wheel point
+  const pt = wheelSpec;
   const r = Math.max(4.5, viewport.scale * 0.42);
   const [wx, wy] = viewport.project(pt);
   ctx.save();
   if (lowPoly) {
-    // Crisp Low-Poly Square-Cut Wooden Cart Wheel (square-chamfered timber rim + straight spokes + square axle hub!)
     const rw = r * 0.88;
     const rh = r * 0.98;
-    const ch = 0.24; // subtle timber corner chamfer keeping a bold, unmistakable square-block wheel silhouette
+    const ch = 0.24;
     const traceSquareRim = (sx, sy) => {
       ctx.beginPath();
       ctx.moveTo(wx - sx * (1 - ch), wy - sy);
@@ -2599,43 +2901,15 @@ function drawSpokedWheel(ctx, pt, viewport, palette, lowPoly = false) {
       ctx.lineTo(wx - sx, wy - sy * (1 - ch));
       ctx.closePath();
     };
-
-    // Dark iron-bound outer square rim
     ctx.strokeStyle = palette.wood[0];
     ctx.lineWidth = Math.max(2.3, r * 0.30);
     ctx.lineJoin = 'miter';
     traceSquareRim(rw, rh);
     ctx.stroke();
-
-    // Sunlit inner cedar rim trim
     ctx.strokeStyle = palette.wood[2];
     ctx.lineWidth = Math.max(1.15, r * 0.14);
     traceSquareRim(rw * 0.92, rh * 0.92);
     ctx.stroke();
-
-    // Crisp straight timber spokes (+ and × crossbars)
-    ctx.strokeStyle = palette.wood[1];
-    ctx.lineWidth = Math.max(1.2, r * 0.15);
-    ctx.beginPath();
-    ctx.moveTo(wx - rw * 0.86, wy);
-    ctx.lineTo(wx + rw * 0.86, wy);
-    ctx.moveTo(wx, wy - rh * 0.86);
-    ctx.lineTo(wx, wy + rh * 0.86);
-    ctx.moveTo(wx - rw * 0.72, wy - rh * 0.72);
-    ctx.lineTo(wx + rw * 0.72, wy + rh * 0.72);
-    ctx.moveTo(wx + rw * 0.72, wy - rh * 0.72);
-    ctx.lineTo(wx - rw * 0.72, wy + rh * 0.72);
-    ctx.stroke();
-
-    // Chunky square wooden axle hub cube at center!
-    const hs = Math.max(2.1, r * 0.25);
-    ctx.fillStyle = palette.wood[2];
-    ctx.strokeStyle = 'rgba(32, 24, 20, 0.55)';
-    ctx.lineWidth = 0.7;
-    ctx.fillRect(wx - hs, wy - hs, hs * 2, hs * 2);
-    ctx.strokeRect(wx - hs, wy - hs, hs * 2, hs * 2);
-    ctx.fillStyle = palette.wood[0];
-    ctx.fillRect(wx - hs * 0.42, wy - hs * 0.42, hs * 0.84, hs * 0.84);
     ctx.restore();
     return;
   }
@@ -3029,13 +3303,14 @@ export function drawProjectedMesh(
   const farWheels = [];
   const nearWheels = [];
   if (finalizedMesh.wheels && finalizedMesh.wheels.length) {
-    const centerDepth = dot3([finalizedMesh.origin[0], finalizedMesh.origin[1], 0.42], TOWARD_CAMERA);
-    for (const pt of finalizedMesh.wheels) {
-      if (dot3(pt, TOWARD_CAMERA) < centerDepth) farWheels.push(pt);
-      else nearWheels.push(pt);
+    const centerDepth = dot3([finalizedMesh.origin[0], finalizedMesh.origin[1], 0.44], TOWARD_CAMERA);
+    for (const wItem of finalizedMesh.wheels) {
+      const wPt = Array.isArray(wItem) ? wItem : wItem.pt;
+      if (dot3(wPt, TOWARD_CAMERA) < centerDepth) farWheels.push(wItem);
+      else nearWheels.push(wItem);
     }
   }
-  for (const pt of farWheels) drawSpokedWheel(ctx, pt, viewport, palette, lowPoly);
+  for (const wItem of farWheels) drawSpokedWheel(ctx, wItem, viewport, palette, lowPoly);
 
   const roofStyle = finalizedMesh.roofStyle || 'slate';
   const barnStyle = finalizedMesh.barnStyle || 'red';
@@ -3107,7 +3382,7 @@ export function drawProjectedMesh(
     drawWaterwheel(ctx, ww, viewport, palette, wheelTime);
   }
   // Near-side spoked cart wheels
-  for (const pt of nearWheels) drawSpokedWheel(ctx, pt, viewport, palette, lowPoly);
+  for (const wItem of nearWheels) drawSpokedWheel(ctx, wItem, viewport, palette, lowPoly);
   // Harvest contents inside crate, cart, or farmstand (apples, produce, or cut flower blooms)
   if (finalizedMesh.apples.length) {
     const r = Math.max(2.1, viewport.scale * 0.14);

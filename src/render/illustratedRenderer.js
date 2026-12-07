@@ -46,7 +46,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=41';
+} from './projection3d.js?v=42';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,

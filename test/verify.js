@@ -14,8 +14,14 @@ import {
   collectEventDrawables,
   evaluateChristmasSantaVisit,
   evaluateHalloweenRoamers,
+  evaluateHalloweenWitchVisit,
 } from '../src/render/events.js';
-import { evaluateParcelVillagers } from '../src/render/villagers.js';
+import {
+  evaluateParcelVillagers,
+  findOpenPicnicSpot,
+  getActiveVillagerPicnics,
+  minDistToAnyPath,
+} from '../src/render/villagers.js';
 import {
   computeSpectrumScore,
   createFarmRelationshipGraph,
@@ -684,8 +690,23 @@ function runChecks() {
     standPos: pondParcel.farmstand.position,
     modifiers: boomMods,
   });
-  assert.ok(delivery && delivery.revenue > 0 && runtime.liveEarned === delivery.revenue, 'Bringing goods to the Farm Stand must immediately earn money into the Farm Wallet');
-  assert.ok(runtime.log.length >= 1, 'Farm Stand deliveries must log to the Wallet ledger');
+  assert.ok(
+    delivery && delivery.revenue === 0 && runtime.liveEarned === 0 && runtime.stock[runtime.goods[1].id] >= 2,
+    'Farmers must strictly deposit goods onto the Farm Stand ($0 earned until visitors buy!)'
+  );
+  const standPurchase = runtime.recordVillagerPurchase({
+    visitKey: 'verify-stand-buyer-1',
+    villagerName: 'Maya',
+    timeSec: 2.0,
+    hour: 13.5,
+    standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
+  });
+  assert.ok(
+    standPurchase && standPurchase.revenue > 0 && runtime.liveEarned === standPurchase.revenue,
+    'Farm Wallet must earn real coins when a visiting villager buys stocked goods from the Stand'
+  );
+  assert.ok(runtime.log.length >= 2, 'Farm Stand stocking and visitor sales must log to the Wallet ledger');
 
   // Verify strict 1-hour New Year's Rollover Window (Jan 1, 12:00–12:59 AM ONLY!) & year-seeded event regeneration
   assert.equal(isNewYearsRolloverHour(1, 0.0), true, 'Jan 1 12:00 AM must open New Year rollover window');
@@ -809,8 +830,20 @@ function runChecks() {
     catchKey: 'verify-fish-1',
   });
   assert.ok(
-    fishDrop && fishDrop.revenue >= 6 && fishRuntime.liveEarned === fishDrop.revenue && fishRuntime.fishCount === 1,
-    'Bringing caught fish to the Farm Stand must immediately earn real coins into the Farm Wallet'
+    fishDrop && fishDrop.revenue === 0 && fishRuntime.liveEarned === 0 && fishRuntime.fishCount === 1,
+    'Bringing caught fish to the Farm Stand must deposit it onto the shelf ($0 until a visitor buys it!)'
+  );
+  const fishSale = fishRuntime.recordVillagerPurchase({
+    visitKey: 'verify-fish-buyer-1',
+    villagerName: 'Theo',
+    timeSec: 28.0,
+    hour: 15.1,
+    standPos: pondParcel.farmstand.position,
+    modifiers: boomMods,
+  });
+  assert.ok(
+    fishSale && fishSale.revenue > 0 && fishRuntime.liveEarned === fishSale.revenue,
+    'Visitor buying stocked fish from the Farm Stand must earn real coins into the Farm Wallet'
   );
 
   // Verify every Greenhouse showcase farm includes Greenhouse Blooms & routes a farmer to gather flowers for the Stand!
@@ -886,14 +919,25 @@ function runChecks() {
   const dupRes = payRuntime.processBiweeklyPayday({ parcel: pondParcel, dayOfYear: 14, hour: 13, timeSec: 10 });
   assert.equal(dupRes, null, 'Same 14-day payday cycle must not pay twice');
 
-  // Earn enough from Farm Stand deliveries to cover full Day 28 payroll + surplus
-  for (let i = 0; i < 6; i++) {
+  // Stock Farm Stand shelves & have visiting villagers buy goods to cover full Day 28 payroll + surplus!
+  for (let i = 0; i < 12; i++) {
     payRuntime.recordDelivery({
       farmerName: 'Bea',
       good: payRuntime.goods[1],
       qty: 2,
       timeSec: 20 + i,
       hour: 13,
+      standPos: pondParcel.farmstand.position,
+      modifiers: boomMods,
+    });
+  }
+  assert.equal(payRuntime.liveEarned, 0, 'Deposits alone must remain $0 until visitors purchase');
+  for (let v = 0; v < 12 && payRuntime.liveEarned < payroll.totalWage; v++) {
+    payRuntime.recordVillagerPurchase({
+      visitKey: `payday-buyer-${v}`,
+      villagerName: 'Maya',
+      timeSec: 33 + v,
+      hour: 13.5,
       standPos: pondParcel.farmstand.position,
       modifiers: boomMods,
     });
@@ -1325,13 +1369,34 @@ function runChecks() {
     santaCompleteVisits++;
 
     const sampleHlw = evaluateHalloweenRoamers(parcel, 5);
-    assert.ok(sampleHlw.length >= 4, `${parcel.seed} Halloween must spawn >=4 roaming spooky visitors`);
+    assert.ok(sampleHlw.length >= 3, `${parcel.seed} Halloween must spawn >=3 roaming zombies & skeletons`);
     const pKinds = new Set(sampleHlw.map((r) => r.kind));
     assert.ok(
-      pKinds.has('zombie') && pKinds.has('witch') && pKinds.has('skeleton'),
-      `${parcel.seed} Halloween must include zombies, witches & skeletons`
+      pKinds.has('zombie') && pKinds.has('skeleton') && !pKinds.has('witch'),
+      `${parcel.seed} Halloween roamers must include zombies & skeletons with ZERO duplicate ground witches`
     );
     for (const k of pKinds) hlwKindsSeen.add(k);
+
+    // Unified ONE-WITCH 6-phase Halloween Visit (fly_in -> landing -> wandering -> boarding -> takeoff -> away)
+    const witchPhases = new Set();
+    let sawParkedBroom = false;
+    for (let t = 0; t <= 180; t += 0.5) {
+      const wv = evaluateHalloweenWitchVisit(parcel, t);
+      witchPhases.add(wv.phase);
+      // NEVER two witches at once (either seated on broom OR on foot beside parked broom, never both!)
+      assert.ok(
+        !(wv.witchOnFoot && wv.broom?.witchSeated),
+        `${parcel.seed} Unified Witch must never render both seated on broom and on foot simultaneously!`
+      );
+      if (wv.phase === 'wandering' && wv.broom?.parked && !wv.broom?.witchSeated && wv.witchOnFoot) {
+        sawParkedBroom = true;
+      }
+    }
+    for (const req of ['fly_in', 'landing', 'wandering', 'boarding', 'takeoff', 'away']) {
+      assert.ok(witchPhases.has(req), `${parcel.seed} Unified Witch visit missing phase "${req}"`);
+    }
+    assert.ok(sawParkedBroom, `${parcel.seed} Witch broomstick must sit parked & empty while she wanders on foot`);
+    hlwKindsSeen.add('witch');
 
     for (let t = 0; t <= 160; t += 1.0) {
       const roamers = evaluateHalloweenRoamers(parcel, t);
@@ -2149,6 +2214,92 @@ function runChecks() {
   assert.ok(sawPetWalkHome && sawPetSleep && sawPetWakeWalk, 'Pets must smoothly trot home to shelter at dusk, sleep, and walk out at dawn');
   console.log(
     `✓ Check 31: Poop Mood Hit (${baseMood.happiness}→${poopMood.happiness}), Smart Poop Dodging (👀 Phew!) & Smooth Dusk/Dawn Walk-Home (farmer max ${maxDuskFarmerStep.toFixed(3)}m, pet max ${maxDuskPetStep.toFixed(3)}m)`
+  );
+
+  // Check 32: Rare Pet Pooping, Deposit-Only Farm Stand & Rich Visitor Activities (Bench, Fish, Pet Dog, Off-Path Picnic!)
+  // 1) Verify pets do NOT poop spam in the first 2.5 real minutes!
+  const calmParcel = generateParcel(SHOWCASE_SEEDS[2]);
+  for (let t = 0; t <= 140; t += 1.0) {
+    evaluateParcelPets(calmParcel, t, { worldHours: 1000 + t / 360, ignoreStorage: true });
+  }
+  const earlyPoops = getParcelPetPoops(calmParcel, 1000 + 140 / 360, { ignoreStorage: true });
+  assert.equal(earlyPoops.length, 0, `Pets must poop much less frequently (expected 0 poops in first 140s, got ${earlyPoops.length})`);
+
+  // 2) Verify open-grass picnic spots exist across showcase farms and are STRICTLY off ALL paths!
+  let picnicFarms = 0;
+  let minPicnicPathDist = Infinity;
+  for (const parcel of fixtures) {
+    const spot = findOpenPicnicSpot(parcel);
+    if (spot) {
+      picnicFarms++;
+      const dPath = minDistToAnyPath(parcel, spot.pos);
+      if (dPath < minPicnicPathDist) minPicnicPathDist = dPath;
+      assert.ok(dPath >= 2.15, `${parcel.seed} picnic spot must NEVER be on a path (dist=${dPath.toFixed(2)}m)`);
+      assert.ok(!isPointInWater(parcel.creek, spot.pos, 1.5), `${parcel.seed} picnic spot must be dry`);
+      assert.ok(!isPointInPond(parcel, spot.pos[0], spot.pos[1], 1.5), `${parcel.seed} picnic spot must not be in pond`);
+    }
+  }
+  assert.ok(picnicFarms >= 9, `At least 9/11 showcase farms must have an open-grass off-path picnic spot (got ${picnicFarms})`);
+
+  // 3) Verify visitors execute all 4 leisure activities: bench, fish, pet_dog & picnic!
+  const actParcel = fixtures.find(
+    (p) => findOpenPicnicSpot(p) && findRiversideBench(p) && findFishingSpot(p) && (p.fauna?.pets?.length || 0) > 0
+  );
+  assert.ok(actParcel, 'At least one showcase parcel must support bench, fish, pet_dog & picnic');
+  const seenActs = new Set();
+  const actPets = evaluateParcelPets(actParcel, 10, { ignoreStorage: true });
+  for (const forced of ['bench', 'fish', 'pet_dog', 'picnic']) {
+    for (let t = 0; t <= 120; t += 1.0) {
+      const vs = evaluateParcelVillagers(actParcel, t, {
+        weather: 'clear',
+        hasStock: true,
+        petStates: actPets,
+        forceActivity: forced,
+      });
+      for (const v of vs) {
+        if (forced === 'bench' && v.phase === 'sitting_bench') seenActs.add('bench');
+        if (forced === 'fish' && v.phase === 'fishing' && v.bobberPos) seenActs.add('fish');
+        if (forced === 'pet_dog' && v.phase === 'petting_dog') seenActs.add('pet_dog');
+        if (forced === 'picnic' && v.phase === 'picnicking' && v.picnicPos) seenActs.add('picnic');
+      }
+    }
+  }
+  for (const req of ['bench', 'fish', 'pet_dog', 'picnic']) {
+    assert.ok(seenActs.has(req), `Visitors must perform "${req}" activity (seen: ${[...seenActs].join(', ')})`);
+  }
+
+  // 4) Verify ZERO farmers AND ZERO other visitors walk through an active picnic!
+  const picParcel = generateParcel(actParcel.seed);
+  const picSpot = findOpenPicnicSpot(picParcel);
+  const testPicnic = [{ id: 'test_picnic', pos: [picSpot.pos[0], picSpot.pos[1]], r: 1.8, steerR: 2.85 }];
+  let farmerPicnicHits = 0;
+  let visitorPicnicHits = 0;
+  for (let t = 0; t <= 90; t += 0.25) {
+    const fSts = evaluateParcelFarmers(picParcel, t, { weather: 'clear', activePicnics: testPicnic });
+    for (const fs of fSts) {
+      if (!fs || !fs.visible || fs.indoors || fs.isBridge) continue;
+      const d = Math.hypot(fs.pos[0] - picSpot.pos[0], fs.pos[1] - picSpot.pos[1]);
+      if (d < 1.45) farmerPicnicHits++;
+    }
+    const vSts = evaluateParcelVillagers(picParcel, t, {
+      weather: 'clear',
+      hasStock: true,
+      forceActivity: 'picnic',
+    });
+    const activePics = vSts.filter((v) => v.picnicking && v.picnicPos);
+    for (const v of vSts) {
+      if (v.picnicking || v.isBridge) continue;
+      for (const p of activePics) {
+        const d = Math.hypot(v.pos[0] - p.picnicPos[0], v.pos[1] - p.picnicPos[1]);
+        if (d < 1.55) visitorPicnicHits++;
+      }
+    }
+  }
+  assert.equal(farmerPicnicHits, 0, `Farmers must NEVER walk through an active picnic (got ${farmerPicnicHits} hits)`);
+  assert.equal(visitorPicnicHits, 0, `Other visitors must NEVER walk through an active picnic (got ${visitorPicnicHits} hits)`);
+
+  console.log(
+    `✓ Check 32: Rare Pet Pooping (0 in 140s), Deposit-Only Stand & Visitor Activities (${[...seenActs].join('/')}, ${picnicFarms}/11 off-path picnics min ${minPicnicPathDist.toFixed(2)}m from paths, 0 farmer & 0 visitor picnic walk-throughs)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

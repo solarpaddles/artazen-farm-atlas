@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=42';
+} from './events.js?v=43';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -63,7 +63,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=47';
+} from './fauna.js?v=48';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -75,7 +75,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=72';
+} from './farmers.js?v=73';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -92,8 +92,9 @@ import {
   drawLowPolyCreature,
   drawLowPolyFarmer,
   drawLowPolyVillager,
-} from './lowPolyWorld.js?v=34';
-import { evaluateParcelVillagers } from './villagers.js?v=3';
+  drawLowPolyPicnicBlanket,
+} from './lowPolyWorld.js?v=35';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './villagers.js?v=4';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -654,6 +655,13 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   const indoorsFarmers = [];
   const barnFarmers = [];
   const millFarmers = [];
+  const activePicnics = getActiveVillagerPicnics(parcel, renderTimeSec, {
+    nightSleep,
+    weather,
+    hasStock: options.standHasStock !== false,
+    petStates,
+    forceActivity: options.forceVisitorActivity || null,
+  });
   const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
     skatingActive,
     fishingActive,
@@ -665,6 +673,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     weather,
     nightSleep,
     crewProfiles,
+    activePicnics,
     barnContext: barnAnimals,
     petStates,
     petPoops: activePoops,
@@ -761,20 +770,34 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   });
 
-  // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand (waving to nearby farmers!)
+  // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand & enjoying farm activities
+  // (sitting on bench, fishing, petting dogs, or picnicking on open grass!)
   const villagers = evaluateParcelVillagers(parcel, renderTimeSec, {
     nightSleep,
     weather,
     hasStock: options.standHasStock !== false,
     farmerStates,
+    petStates,
     petPoops: activePoops,
+    forceActivity: options.forceVisitorActivity || null,
   });
+  const benchDockObj = (parcel.objects || []).find((o) => o.assetId === 'dock_creek');
   for (const vst of villagers) {
     const [vx, vy] = vp.project(vst.pos);
     if (!inScreen(vx, vy, objMargin)) continue;
-    const vDepth = vst.isBridge
+    let vDepth = vst.isBridge
       ? bridgeDeckSlotDepth(vst.pos)
       : cameraDepth([vst.pos[0], vst.pos[1], vst.pos[2]]);
+    if (vst.phase === 'sitting_bench' && benchDockObj?.position) {
+      vDepth = cameraDepth([benchDockObj.position[0], benchDockObj.position[1], 0]) + 0.25;
+    }
+    if (vst.picnicking && vst.picnicPos) {
+      drawables.push({
+        kind: 'picnic_blanket',
+        pos: vst.picnicPos,
+        depth: vDepth - 0.14,
+      });
+    }
     drawables.push({
       kind: 'villager',
       state: vst,
@@ -815,6 +838,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       }
       continue;
     }
+    if (item.kind === 'picnic_blanket') {
+      const [px, py] = vp.project(item.pos);
+      drawLowPolyPicnicBlanket(ctx, px, py, vp.scale, pal, { lighting });
+      continue;
+    }
     if (item.kind === 'villager') {
       const vst = item.state;
       const [vx, vy] = vp.project(vst.pos);
@@ -822,6 +850,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         lighting,
         timeSec: renderTimeSec,
       });
+      if (vst.fishing && vst.bobberPos) {
+        const [bx, by] = vp.project([vst.bobberPos[0], vst.bobberPos[1], 0.04]);
+        drawFishingRodAndBobber(ctx, vx, vy, bx, by, vp.scale, pal, vst.facing, renderTimeSec);
+      }
       if (vst.steppedInPoop) {
         const shakeX = Math.sin(renderTimeSec * 28) * vp.scale * 0.06;
         const bx = vx + shakeX;

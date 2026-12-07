@@ -928,34 +928,29 @@ export function createFarmEconomyRuntime(parcel, year) {
 
     recordDelivery({ farmerName, moodEmoji = '', good, qty = 2, timeSec, hour = 13.5, standPos, modifiers = null }) {
       const g = good || this.goods[0];
-      const priceMult = modifiers?.priceMult ?? 1;
-      const honeyBonus = g.role === 'honey' ? (modifiers?.honeyMult ?? 1) : 1;
-      const unitPrice = Math.max(2, Math.round(g.basePrice * priceMult * honeyBonus));
-      const revenue = unitPrice * qty;
 
+      // Farmers strictly deposit fresh produce onto the Farm Stand shelves;
+      // NO cash is earned until a visiting townsfolk actually buys from the Stand!
       this.stock[g.id] = (this.stock[g.id] || 0) + qty;
       this.stockedCount += qty;
       this.deliveredCount += qty;
-      this.soldCount += qty;
-      this.liveEarned += revenue;
-      this.totalEarned += revenue;
       this.popups.push({
-        text: `+$${revenue} ${g.icon} ${qty}× ${g.shortName}`,
-        color: '#7d4906',
-        bg: 'rgba(255, 246, 210, 0.96)',
-        kind: 'sale',
+        text: `📦 +${qty}× ${g.icon} ${g.shortName}`,
+        color: '#255a34',
+        bg: 'rgba(238, 252, 238, 0.96)',
+        kind: 'stock',
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0], standPos[1], 3.35] : [0, 0, 3.35],
       });
       const who = moodEmoji ? `${moodEmoji} ${farmerName}` : farmerName;
       this.addLog({
         time: formatHour12(hour),
-        kind: 'sale',
+        kind: 'stock',
         icon: g.icon,
-        text: `${who} brought ${qty}× ${g.shortName} to Stand`,
-        amount: revenue,
+        text: `${who} stocked ${qty}× ${g.shortName} at Stand`,
+        amount: 0,
       });
-      return { good: g, qty, unitPrice, revenue };
+      return { good: g, qty, unitPrice: 0, revenue: 0 };
     },
 
     /**
@@ -1005,18 +1000,16 @@ export function createFarmEconomyRuntime(parcel, year) {
       const priceMult = modifiers?.priceMult ?? 1;
       const revenue = Math.max(6, Math.round(fish.basePrice * priceMult * (0.9 + fishingMult * 0.1)));
 
+      // Deposit the fresh catch onto the Farm Stand shelves; cash is earned when a visitor buys it!
       this.stock[fishGood.id] = (this.stock[fishGood.id] || 0) + 1;
       this.stockedCount += 1;
       this.deliveredCount += 1;
-      this.soldCount += 1;
       this.fishCount += 1;
-      this.liveEarned += revenue;
-      this.totalEarned += revenue;
       this.popups.push({
-        text: `+$${revenue} ${fish.icon} ${fish.shortName}`,
+        text: `📦 ${fish.icon} ${fish.shortName} stocked`,
         color: '#174f6e',
         bg: 'rgba(232, 249, 255, 0.96)',
-        kind: 'sale',
+        kind: 'stock',
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0], standPos[1], 3.35] : [0, 0, 3.35],
       });
@@ -1025,10 +1018,10 @@ export function createFarmEconomyRuntime(parcel, year) {
         time: formatHour12(hour),
         kind: 'fish',
         icon: fish.icon,
-        text: `${who} brought ${fish.name} to Stand`,
-        amount: revenue,
+        text: `${who} stocked ${fish.name} at Stand`,
+        amount: 0,
       });
-      return { good: fishGood, fish, qty: 1, revenue };
+      return { good: fishGood, fish, qty: 1, revenue: 0 };
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {

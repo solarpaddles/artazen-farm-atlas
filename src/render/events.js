@@ -23,7 +23,7 @@ import {
   drawLowPolyTreeHolidayLights,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=34';
+} from './lowPolyWorld.js?v=35';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -451,17 +451,207 @@ export function evaluateSantaSleighSky(parcel, timeSec = 0) {
 }
 
 /**
- * Evaluates a lively roaming Halloween troupe of Zombies, Witches & Skeletons!
+ * Unified ONE-WITCH Halloween Visit Cycle (mirrors Santa's 6-phase visit!):
+ *   1. `fly_in`    — Swoops in on her broomstick across the starry sky & banks toward the clearing
+ *   2. `landing`   — Glides smoothly down onto the dry meadow clearing
+ *   3. `wandering` — Parks her broomstick on the grass, hops off & wanders/helps on foot (with side hair!)
+ *   4. `boarding`  — Mounts back onto her parked broomstick
+ *   5. `takeoff`   — Lifts off smoothly with purple & gold sparkles and flies off-screen
+ *   6. `away`      — Quiet starry Halloween sky between visits (zero duplicate witches!)
+ */
+const witchVisitPlanCache = new WeakMap();
+
+export function evaluateHalloweenWitchVisit(parcel, timeSec = 0) {
+  let plan = witchVisitPlanCache.get(parcel);
+  if (!plan) {
+    plan = buildSantaVisitPlan(parcel);
+    witchVisitPlanCache.set(parcel, plan);
+  }
+  const halfX = parcel?.bounds ? (parcel.bounds.maxX - parcel.bounds.minX) * 0.5 : 32;
+  const halfY = parcel?.bounds ? (parcel.bounds.maxY - parcel.bounds.minY) * 0.5 : 21;
+  const [lx, ly] = plan.landingPt;
+
+  const tFlyIn = 18.0;
+  const tLand = 5.5;
+  const tWander = plan.walkDur;
+  const tBoard = 3.2;
+  const tTakeoff = 15.0;
+  const visitDur = tFlyIn + tLand + tWander + tBoard + tTakeoff;
+  const awayDur = 90.0;
+  const cycleSec = visitDur + awayDur;
+
+  const t = ((timeSec % cycleSec) + cycleSec) % cycleSec;
+  const appPt = [lx + 9.0, ly - 1.2, 4.8];
+
+  // ---- PHASE 1: FLY IN FROM OFF-SCREEN RIGHT & BANK OVER THE FARM ----
+  if (t < tFlyIn) {
+    const f = t / tFlyIn;
+    let pos;
+    let vel;
+    if (f < 0.52) {
+      const u = f / 0.52;
+      const p0 = [halfX * 1.9, -halfY * 0.44, 7.6];
+      const p1 = [halfX * 0.55, -halfY * 0.68, 7.3];
+      const p2 = [-halfX * 0.35, -halfY * 0.55, 7.0];
+      const p3 = [-halfX * 0.48, -halfY * 0.04, 6.4];
+      pos = evalCubicBezier3D(p0, p1, p2, p3, u);
+      vel = evalCubicBezierDeriv2D(p0, p1, p2, p3, u);
+    } else {
+      const u = (f - 0.52) / 0.48;
+      const p0 = [-halfX * 0.48, -halfY * 0.04, 6.4];
+      const p1 = [-halfX * 0.56, halfY * 0.46, 5.8];
+      const p2 = [lx + 16.5, ly + 4.2, 5.2];
+      const p3 = appPt;
+      pos = evalCubicBezier3D(p0, p1, p2, p3, u);
+      vel = evalCubicBezierDeriv2D(p0, p1, p2, p3, u);
+    }
+    const dir = worldDirToScreen(vel[0], vel[1]).facing;
+    return {
+      phase: 'fly_in',
+      cycleSec,
+      visitDur,
+      broomActive: true,
+      broom: { wx: pos[0], wy: pos[1], wz: pos[2], dir, witchSeated: true, parked: false, pitch: 0 },
+      witchOnFoot: false,
+      witch: null,
+    };
+  }
+
+  // ---- PHASE 2: SMOOTH TOUCHDOWN ON THE MEADOW ----
+  if (t < tFlyIn + tLand) {
+    const f = (t - tFlyIn) / tLand;
+    const u = smoothstep01(f);
+    const wx = lerp(appPt[0], lx, u);
+    const wy = lerp(appPt[1], ly, u);
+    const wz = appPt[2] * (1 - u);
+    const pitch = 0.10 * Math.sin(f * Math.PI);
+    return {
+      phase: 'landing',
+      cycleSec,
+      visitDur,
+      broomActive: true,
+      broom: { wx, wy, wz, dir: -1, witchSeated: true, parked: wz < 0.08, pitch },
+      witchOnFoot: false,
+      witch: null,
+    };
+  }
+
+  // ---- PHASE 3: BROOM PARKED EMPTY & WITCH WANDERING ON FOOT! ----
+  if (t < tFlyIn + tLand + tWander) {
+    const wt = t - (tFlyIn + tLand);
+    let dist = 0;
+    let forward = true;
+    let walking = true;
+    if (wt < plan.legSec) {
+      dist = (wt / plan.legSec) * plan.totalDist;
+      forward = true;
+    } else if (wt < plan.legSec + plan.dwellYard) {
+      dist = plan.totalDist;
+      forward = true;
+      walking = false;
+    } else {
+      dist = (1 - (wt - plan.legSec - plan.dwellYard) / plan.legSec) * plan.totalDist;
+      forward = false;
+    }
+
+    let rem = Math.max(0, Math.min(plan.totalDist, dist));
+    let idx = 0;
+    while (idx < plan.segLens.length - 1 && rem > plan.segLens[idx]) {
+      rem -= plan.segLens[idx];
+      idx++;
+    }
+    const len = plan.segLens[idx] || 1;
+    const f = Math.max(0, Math.min(1, rem / len));
+    const a = plan.walkPts[idx];
+    const b = plan.walkPts[idx + 1] || a;
+    const wx = lerp(a[0], b[0], f);
+    const wy = lerp(a[1], b[1], f);
+    const wz = lerp(a[2] || 0, b[2] || 0, f);
+    const dx = forward ? b[0] - a[0] : a[0] - b[0];
+    const dy = forward ? b[1] - a[1] : a[1] - b[1];
+    const dirInfo = walking ? worldDirToScreen(dx, dy) : { facing: 1, screenHeading: Math.PI * 0.36 };
+
+    return {
+      phase: 'wandering',
+      cycleSec,
+      visitDur,
+      broomActive: true,
+      broom: { wx: lx, wy: ly, wz: 0, dir: -1, witchSeated: false, parked: true, pitch: 0 },
+      witchOnFoot: true,
+      witch: {
+        kind: 'witch',
+        pos: [wx, wy, wz],
+        facing: dirInfo.facing,
+        screenHeading: dirInfo.screenHeading,
+        isBridge: !!(a[3] || b[3] || wz > 0.14),
+        walking,
+        walkCycle: walking ? timeSec * 5.8 : 0,
+        action: walking ? 'wandering' : 'spooky_random',
+        phase: 0.35,
+      },
+    };
+  }
+
+  // ---- PHASE 4: WITCH MOUNTS BACK ONTO HER BROOMSTICK ----
+  if (t < tFlyIn + tLand + tWander + tBoard) {
+    return {
+      phase: 'boarding',
+      cycleSec,
+      visitDur,
+      broomActive: true,
+      broom: { wx: lx, wy: ly, wz: 0, dir: -1, witchSeated: true, parked: true, pitch: 0 },
+      witchOnFoot: false,
+      witch: null,
+    };
+  }
+
+  // ---- PHASE 5: LIFTOFF & FLY ALL THE WAY OFF-SCREEN LEFT ----
+  if (t < visitDur) {
+    const f = (t - (tFlyIn + tLand + tWander + tBoard)) / tTakeoff;
+    const p0 = [lx, ly, 0.0];
+    const p1 = [lx - 12.0, ly - 1.5, 2.9];
+    const p2 = [-halfX * 0.85, -halfY * 0.36, 7.0];
+    const p3 = [-halfX * 1.95, -halfY * 0.44, 7.8];
+    const u = Math.pow(f, 1.18);
+    const pos = evalCubicBezier3D(p0, p1, p2, p3, u);
+    const pitch = -0.13 * Math.sin(Math.min(1, f * 2.1) * Math.PI);
+    return {
+      phase: 'takeoff',
+      cycleSec,
+      visitDur,
+      broomActive: true,
+      broom: { wx: pos[0], wy: pos[1], wz: pos[2], dir: -1, witchSeated: true, parked: pos[2] < 0.08, pitch },
+      witchOnFoot: false,
+      witch: null,
+    };
+  }
+
+  // ---- PHASE 6: AWAY (QUIET STARRY SKY BETWEEN VISITS) ----
+  return {
+    phase: 'away',
+    cycleSec,
+    visitDur,
+    broomActive: false,
+    broom: null,
+    witchOnFoot: false,
+    witch: null,
+  };
+}
+
+/**
+ * Evaluates a lively roaming Halloween troupe of Zombies & Skeletons!
+ * (The Witch has her own unified 6-phase flying/landing/wandering visit via `evaluateHalloweenWitchVisit`
+ * so there is NEVER a duplicate flying witch + ground witch!)
  * They wander along real parcel paths, bridges, and farm spots doing silly spooky antics (~72%)
  * and occasionally lending a hand on the farm (~28%, noticeably less likely than wandering!).
  */
 export function evaluateHalloweenRoamers(parcel, timeSec = 0) {
   if (!parcel) return [];
   const rng = createRng(`${parcel.seed}:halloween-troupe`);
-  // Always include at least 1 Zombie, 1 Witch & 1 Skeleton, plus 1–2 bonus spooky visitors!
-  const roster = ['zombie', 'witch', 'skeleton'];
+  // Always include Zombies & Skeletons (Witch visits uniquely via evaluateHalloweenWitchVisit!)
+  const roster = ['zombie', 'skeleton'];
   const extraCount = rng.int(1, 2);
-  const pool = ['zombie', 'witch', 'skeleton'];
+  const pool = ['zombie', 'skeleton'];
   for (let e = 0; e < extraCount; e++) {
     roster.push(pool[rng.int(0, pool.length - 1)]);
   }
@@ -3256,16 +3446,19 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       depth: cameraDepth([scarePos[0], scarePos[1], 0]),
       draw: (ctx) => drawScarecrow(ctx, scx, scy, vp.scale, pal, timeSec),
     });
-    // Glowing carved jack-o'-lanterns flanking cottage stoop!
+    // Glowing carved jack-o'-lanterns flanking cottage stoop (facing OUTWARD toward the front path!)
     if (cottage) {
       const h = cottage.heading || 0;
+      const outDir = worldDirToScreen(-Math.sin(h), Math.cos(h));
+      const stoopYaw = -outDir.screenHeading;
       [localToWorld2D(cottage.position, h, [-1.65, 2.95]), localToWorld2D(cottage.position, h, [1.65, 2.95])].forEach(
         (pt, idx) => {
           const [px, py] = vp.projectGround(pt);
+          const yaw = stoopYaw + (idx === 0 ? -0.14 : 0.14);
           drawables.push({
             kind: 'event',
             depth: cameraDepth([pt[0], pt[1], 0]),
-            draw: (ctx) => drawLowPolyJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7, night ? 'moonlit' : 'day'),
+            draw: (ctx) => drawLowPolyJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7, night ? 'moonlit' : 'day', yaw),
           });
           lights.push([px, py - vp.scale * 0.16]);
         }
@@ -3273,12 +3466,14 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
     }
   } else if (id === 'halloween') {
     const hLight = night ? 'moonlit' : 'day';
-    // Glowing Low-Poly 3D carved jack-o'-lanterns flanking cottage stoop & bridge landings!
-    const pumpkinSpots = [];
+    // Glowing Low-Poly 3D carved jack-o'-lanterns flanking cottage stoop & bridge landings (facing OUTWARD!)
+    const pumpkinEntries = [];
     if (cottage) {
       const h = cottage.heading || 0;
-      pumpkinSpots.push(localToWorld2D(cottage.position, h, [-1.65, 2.95]));
-      pumpkinSpots.push(localToWorld2D(cottage.position, h, [1.65, 2.95]));
+      const outDir = worldDirToScreen(-Math.sin(h), Math.cos(h));
+      const stoopYaw = -outDir.screenHeading;
+      pumpkinEntries.push({ pt: localToWorld2D(cottage.position, h, [-1.65, 2.95]), yaw: stoopYaw - 0.14 });
+      pumpkinEntries.push({ pt: localToWorld2D(cottage.position, h, [1.65, 2.95]), yaw: stoopYaw + 0.14 });
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,
@@ -3288,15 +3483,15 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       lights.push([lx, ly]);
     }
     if (parcel.bridge) {
-      pumpkinSpots.push([parcel.bridge.landingWest[0], parcel.bridge.landingWest[1] + 1.5]);
-      pumpkinSpots.push([parcel.bridge.landingEast[0], parcel.bridge.landingEast[1] + 1.5]);
+      pumpkinEntries.push({ pt: [parcel.bridge.landingWest[0], parcel.bridge.landingWest[1] + 1.5], yaw: -Math.PI * 0.5 - 0.16 });
+      pumpkinEntries.push({ pt: [parcel.bridge.landingEast[0], parcel.bridge.landingEast[1] + 1.5], yaw: -Math.PI * 0.5 + 0.16 });
     }
-    pumpkinSpots.forEach((pt, idx) => {
+    pumpkinEntries.forEach(({ pt, yaw }, idx) => {
       const [px, py] = vp.projectGround(pt);
       drawables.push({
         kind: 'event',
         depth: cameraDepth([pt[0], pt[1], 0]),
-        draw: (ctx) => drawLowPolyJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7, hLight),
+        draw: (ctx) => drawLowPolyJackOLantern(ctx, px, py, vp.scale, pal, timeSec, idx * 1.7, hLight, yaw),
       });
       lights.push([px, py - vp.scale * 0.16]);
     });
@@ -3312,7 +3507,36 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       });
       lights.push([gx, gy - vp.scale * 0.45]);
     });
-    // Roaming Low-Poly 3D Halloween Troupe: Zombies, Witches & Skeletons!
+    // Unified ONE-WITCH Halloween Visit (ground-layer Y-sorted parked broom & on-foot Witch!):
+    const witchVisit = evaluateHalloweenWitchVisit(parcel, timeSec);
+    if (witchVisit.broomActive && witchVisit.broom.wz < 1.2) {
+      const br = witchVisit.broom;
+      const [bx, by] = vp.project([br.wx, br.wy, br.wz]);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([br.wx, br.wy, 0]),
+        draw: (ctx) =>
+          drawLowPolySkyWitch(ctx, bx, by, vp.scale, pal, timeSec, hLight, br.dir, {
+            witchSeated: br.witchSeated,
+            parked: br.parked,
+            pitch: br.pitch,
+          }),
+      });
+      if (night && br.witchSeated) lights.push([bx, by - vp.scale * 0.45]);
+    }
+    if (witchVisit.witchOnFoot && witchVisit.witch) {
+      pushVisitor(
+        witchVisit.witch,
+        (ctx, sx, sy, st) =>
+          drawLowPolyHalloweenVisitor(ctx, sx, sy, vp.scale, pal, 'witch', st, {
+            lighting: hLight,
+            timeSec,
+            broomParked: true,
+          }),
+        night
+      );
+    }
+    // Roaming Low-Poly 3D Halloween Troupe: Zombies & Skeletons!
     const roamers = evaluateHalloweenRoamers(parcel, timeSec);
     for (const r of roamers) {
       pushVisitor(
@@ -3322,7 +3546,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
             lighting: hLight,
             timeSec,
           }),
-        r.kind === 'witch' && night
+        false
       );
     }
   } else if (id === 'harvest_supper') {
@@ -4152,21 +4376,27 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       ctx.stroke();
     }
 
-    // 2. World-Space, Human-Scale Low-Poly 3D Flying Witch on a Broomstick!
-    // Locked cleanly in 3D world space so zooming stays anchored right to her sky spot!
-    const halfX = parcel?.bounds?.halfX || 26;
-    const halfY = parcel?.bounds?.halfY || 18;
-    const cycle = (timeSec * 0.045 + 0.22) % 1;
-    const wx = lerp(halfX * 1.05, -halfX * 1.05, cycle);
-    const wy = -halfY * 0.45 + Math.sin(cycle * Math.PI * 2) * 3.2;
-    const wz = 6.8 + Math.sin(timeSec * 1.6) * 0.35;
-    const [sx, sy] = vp.project([wx, wy, wz]);
-    const [shX, shY] = vp.project([wx + 1.8, wy + 1.4, 0.05]);
-    ctx.fillStyle = 'rgba(20, 14, 34, 0.14)';
-    ctx.beginPath();
-    ctx.ellipse(shX, shY, vp.scale * 0.85, vp.scale * 0.38, -0.1, 0, Math.PI * 2);
-    ctx.fill();
-    drawLowPolySkyWitch(ctx, sx, sy, vp.scale, pal, timeSec, lighting, -1);
+    // 2. Unified ONE-WITCH Halloween Visit (airborne phases: fly_in, upper landing glide, takeoff):
+    // When wz < 1.2 her broomstick hands off seamlessly into Y-sorted ground drawables!
+    const witchVisit = evaluateHalloweenWitchVisit(parcel, timeSec);
+    if (witchVisit.broomActive && witchVisit.broom.wz >= 1.2) {
+      const br = witchVisit.broom;
+      const [sx, sy] = vp.project([br.wx, br.wy, br.wz]);
+      const altFade = Math.min(1, Math.max(0, (br.wz - 1.2) / 3.0));
+      if (altFade > 0.02) {
+        const shadowShift = Math.min(1, br.wz / 7.0);
+        const [shX, shY] = vp.project([br.wx + 1.8 * shadowShift, br.wy + 1.4 * shadowShift, 0.05]);
+        ctx.fillStyle = `rgba(20, 14, 34, ${(0.14 * altFade).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(shX, shY, vp.scale * 0.85, vp.scale * 0.38, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      drawLowPolySkyWitch(ctx, sx, sy, vp.scale, pal, timeSec, lighting, br.dir, {
+        witchSeated: br.witchSeated,
+        parked: false,
+        pitch: br.pitch,
+      });
+    }
     ctx.restore();
   } else if (id === 'christmas') {
     // Unified ONE-SANTA Christmas Visit (airborne phases: fly_in, upper landing glide, takeoff):

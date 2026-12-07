@@ -3498,7 +3498,17 @@ export function drawLowPolySleighAndReindeer(ctx, sx, sy, scale, pal, timeSec = 
 /**
  * Faceted 3D Low-Poly Carved Jack-o'-Lantern with flickering glowing triangle eyes & grin!
  */
-export function drawLowPolyJackOLantern(ctx, sx, sy, scale, pal, timeSec = 0, phase = 0, lighting = 'day') {
+export function drawLowPolyJackOLantern(
+  ctx,
+  sx,
+  sy,
+  scale,
+  pal,
+  timeSec = 0,
+  phase = 0,
+  lighting = 'day',
+  facingYaw = null
+) {
   const u = (scale * 1.45) / 30.0;
   const faces = [];
   const flick = 0.78 + 0.22 * Math.sin(timeSec * 8.4 + phase * 3.1);
@@ -3506,10 +3516,12 @@ export function drawLowPolyJackOLantern(ctx, sx, sy, scale, pal, timeSec = 0, ph
   const stem = [76, 112, 48];
   const glow = [255, 218, 86];
 
-  const root = matRY(-0.35 + Math.sin(phase) * 0.2);
+  // Face outward toward the viewer / cottage front path (defaulting to front-facing screen-south!)
+  const yaw = Number.isFinite(facingYaw) ? facingYaw : -Math.PI * 0.5 + Math.sin(phase) * 0.14;
+  const root = matRY(yaw);
   pushBox(faces, matMul(root, matT(0, 4.4, 0)), 9.6, 8.2, 9.6, pumpkin, { topX: 0.84, topZ: 0.84, botX: 0.86, botZ: 0.86 });
   pushBox(faces, matMul(root, matMul(matT(0, 9.2, 0), matRZ(0.18))), 2.2, 2.8, 2.2, stem);
-  // Glowing carved triangle eyes & grin
+  // Glowing carved triangle eyes & grin facing cleanly outward!
   for (const side of [-1, 1]) {
     pushBox(faces, matMul(root, matT(4.7, 5.4, side * 2.0)), 0.6, 1.8, 1.7, glow, { emissive: flick, depthBias: 1.8 });
   }
@@ -3653,7 +3665,13 @@ export function drawLowPolyHalloweenVisitor(ctx, sx, sy, scale, pal, kind = 'zom
 
     const head = matMul(torso, matT(0.2, 6.8, 0));
     pushBox(faces, matMul(head, matT(0, 4.4, 0)), 7.8, 8.2, 8.4, skin, { topX: 0.92, topZ: 0.92 });
-    pushBox(faces, matMul(head, matT(-3.6, 3.4, 0)), 2.0, 8.2, 9.2, hair);
+    // Lush raven-plum back hair + framing left & right side locks draping past her cheeks & shoulders!
+    const hairHi = [64, 38, 88];
+    pushBox(faces, matMul(head, matT(-3.8, 3.2, 0)), 2.2, 9.2, 9.6, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.6, 3.4, side * 4.45)), 5.8, 8.6, 1.8, hair, { botX: 0.82 });
+      pushBox(faces, matMul(head, matT(1.5, 4.4, side * 4.4)), 2.4, 6.4, 1.55, hairHi, { botX: 0.72, depthBias: 0.35 });
+    }
     for (const side of [-1, 1]) {
       pushBox(faces, matMul(head, matT(4.05, 4.6, side * 1.9)), 0.5, 1.75, 1.55, darkEye, { depthBias: 2.2 });
       pushBox(faces, matMul(head, matT(4.25, 4.9, side * 1.75)), 0.28, 0.55, 0.55, [214, 152, 255], { emissive: 0.6, depthBias: 2.5 });
@@ -3680,9 +3698,19 @@ export function drawLowPolyHalloweenVisitor(ctx, sx, sy, scale, pal, kind = 'zom
       pushBox(faces, matMul(armM, matT(0, -2.2, 0)), 2.8, 4.4, 2.8, cloak);
       pushBox(faces, matMul(armM, matT(0, -4.8, 0)), 1.9, 2.0, 1.9, skin);
       if (side === 1) {
-        const broomM = matMul(armM, matMul(matT(0.6, -4.2, 0.4), matRZ(-swing * 0.6 + 0.18)));
-        pushBox(faces, matMul(broomM, matT(0, 2.0, 0)), 1.2, 20.5, 1.2, broomWood);
-        pushPyramid(faces, matMul(broomM, matT(0, -10.8, 0)), 4.6, 5.4, 4.6, straw, 0, 0);
+        if (opts.broomParked) {
+          // Her main broomstick is parked on the meadow, so she carries a sparkling star-tipped magic wand!
+          const wandM = matMul(armM, matMul(matT(0.6, -4.6, 0.3), matRZ(-swing * 0.4 + 0.55)));
+          pushBox(faces, matMul(wandM, matT(0, 3.2, 0)), 0.9, 8.2, 0.9, broomWood);
+          pushBox(faces, matMul(wandM, matT(0, 7.8, 0)), 2.1, 2.1, 2.1, [242, 198, 255], {
+            emissive: 0.72,
+            depthBias: 1.4,
+          });
+        } else {
+          const broomM = matMul(armM, matMul(matT(0.6, -4.2, 0.4), matRZ(-swing * 0.6 + 0.18)));
+          pushBox(faces, matMul(broomM, matT(0, 2.0, 0)), 1.2, 20.5, 1.2, broomWood);
+          pushPyramid(faces, matMul(broomM, matT(0, -10.8, 0)), 4.6, 5.4, 4.6, straw, 0, 0);
+        }
       }
     }
   } else {
@@ -3784,10 +3812,22 @@ export function drawLowPolyHalloweenVisitor(ctx, sx, sy, scale, pal, kind = 'zom
 /**
  * World-Space, Human-Scale Low-Poly 3D Flying Witch on a Broomstick!
  */
-export function drawLowPolySkyWitch(ctx, sx, sy, scale, pal, timeSec = 0, lighting = 'day', dir = -1) {
+export function drawLowPolySkyWitch(
+  ctx,
+  sx,
+  sy,
+  scale,
+  pal,
+  timeSec = 0,
+  lighting = 'day',
+  dir = -1,
+  opts = {}
+) {
+  const { witchSeated = true, parked = false, pitch = 0 } = opts;
   const u = (scale * 1.52) / 30.0;
   const headingRad = dir >= 0 ? 0.0 : Math.PI;
-  const bob = Math.sin(timeSec * 3.4) * 1.8;
+  const bob = parked ? 0 : Math.sin(timeSec * 3.4) * 1.8;
+  const tilt = parked ? 0.04 : Math.sin(timeSec * 2.2) * 0.07 + pitch * 0.35;
   const faces = [];
 
   const broomWood = [118, 72, 36];
@@ -3795,38 +3835,63 @@ export function drawLowPolySkyWitch(ctx, sx, sy, scale, pal, timeSec = 0, lighti
   const cloak = [48, 30, 74];
   const cloakTrim = [148, 86, 212];
   const hatCol = [34, 22, 52];
+  const buckle = [248, 198, 66];
   const skin = [232, 214, 206];
+  const hair = [44, 26, 62];
+  const hairHi = [64, 38, 88];
+  const darkEye = [26, 18, 30];
 
-  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRZ(Math.sin(timeSec * 2.2) * 0.07)));
-  // Broomstick + bristles
+  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRZ(tilt)));
+  // Broomstick + bundled straw bristles (parks neatly on the grass when the Witch steps off!)
   pushBox(faces, matMul(root, matT(2.0, 2.0, 0)), 34.0, 1.5, 1.5, broomWood);
+  pushBox(faces, matMul(root, matT(-12.2, 2.0, 0)), 1.6, 2.4, 2.4, cloakTrim);
   pushPyramid(faces, matMul(root, matMul(matT(-15.5, 2.0, 0), matRZ(Math.PI * 0.5))), 5.2, 8.8, 5.2, straw, 0, 0);
-  // Seated human-scale witch
-  pushBox(faces, matMul(root, matT(1.5, 8.0, 0)), 6.6, 10.2, 8.0, cloak, { topX: 0.72, topZ: 0.76, botX: 1.18, botZ: 1.18 });
-  const head = matMul(root, matT(2.0, 14.0, 0));
-  pushBox(faces, matMul(head, matT(0, 4.2, 0)), 7.6, 7.8, 8.2, skin, { topX: 0.92, topZ: 0.92 });
-  pushBox(faces, matMul(head, matT(0, 8.0, 0)), 14.0, 1.2, 14.0, hatCol);
-  pushBox(faces, matMul(head, matT(0, 9.0, 0)), 7.6, 1.5, 7.6, cloakTrim);
-  pushPyramid(faces, matMul(head, matT(0, 9.8, 0)), 7.2, 10.6, 7.2, hatCol, -3.2, 0);
 
-  const trailStart = xfPt(root, [-20.0, 2.0, 0]);
-  ctx.save();
-  for (let s = 1; s <= 10; s++) {
-    const tx = sx + trailStart[0] * u - dir * s * u * 6.5;
-    const ty = sy - trailStart[1] * u + Math.sin(timeSec * 5 + s) * u * 2.4;
-    const a = Math.max(0, 1 - s / 11) * 0.85;
-    const r = Math.max(1.2, u * (2.4 - s * 0.14));
-    ctx.globalAlpha = a;
-    ctx.fillStyle = s % 2 === 0 ? '#ffe076' : '#c896ff';
-    ctx.beginPath();
-    ctx.moveTo(tx, ty - r * 1.2);
-    ctx.lineTo(tx + r, ty);
-    ctx.lineTo(tx, ty + r * 1.2);
-    ctx.lineTo(tx - r, ty);
-    ctx.closePath();
-    ctx.fill();
+  if (witchSeated) {
+    // Seated human-scale Witch with flowing raven-plum side & back hair, sash & crooked hat!
+    pushBox(faces, matMul(root, matT(1.5, 8.0, 0)), 6.6, 10.2, 8.0, cloak, { topX: 0.72, topZ: 0.76, botX: 1.18, botZ: 1.18 });
+    pushBox(faces, matMul(root, matT(1.5, 8.8, 0)), 6.2, 1.4, 7.6, cloakTrim, { depthBias: 0.7 });
+    const head = matMul(root, matT(2.0, 14.0, 0));
+    pushBox(faces, matMul(head, matT(0, 4.2, 0)), 7.6, 7.8, 8.2, skin, { topX: 0.92, topZ: 0.92 });
+    // Flowing back hair streaming slightly behind + lush left & right side locks framing her face!
+    pushBox(faces, matMul(head, matT(-3.9, 3.0, 0)), 2.4, 8.8, 9.2, hair);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.6, 3.2, side * 4.35)), 5.6, 8.2, 1.8, hair, { botX: 0.82 });
+      pushBox(faces, matMul(head, matT(1.4, 4.1, side * 4.3)), 2.2, 6.0, 1.5, hairHi, { botX: 0.72, depthBias: 0.35 });
+      pushBox(faces, matMul(head, matT(3.95, 4.4, side * 1.85)), 0.48, 1.65, 1.5, darkEye, { depthBias: 2.2 });
+      pushBox(faces, matMul(head, matT(4.15, 4.65, side * 1.7)), 0.26, 0.5, 0.5, [214, 152, 255], { emissive: 0.6, depthBias: 2.5 });
+    }
+    pushBox(faces, matMul(head, matT(0, 8.0, 0)), 14.0, 1.2, 14.0, hatCol);
+    pushBox(faces, matMul(head, matT(0, 9.0, 0)), 7.6, 1.5, 7.6, cloakTrim);
+    pushBox(faces, matMul(head, matT(3.95, 9.0, 0)), 0.45, 1.6, 1.9, buckle, { depthBias: 1.2 });
+    pushPyramid(faces, matMul(head, matT(0, 9.8, 0)), 7.2, 10.6, 7.2, hatCol, -3.2, 0);
   }
-  ctx.globalAlpha = 1;
+
+  ctx.save();
+  if (parked) {
+    ctx.fillStyle = 'rgba(20, 14, 34, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + u * 0.5, u * 16.5, u * 4.8, 0, 0, TAU);
+    ctx.fill();
+  } else {
+    const trailStart = xfPt(root, [-20.0, 2.0, 0]);
+    for (let s = 1; s <= 10; s++) {
+      const tx = sx + trailStart[0] * u - dir * s * u * 6.5;
+      const ty = sy - trailStart[1] * u + Math.sin(timeSec * 5 + s) * u * 2.4;
+      const a = Math.max(0, 1 - s / 11) * 0.85;
+      const r = Math.max(1.2, u * (2.4 - s * 0.14));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = s % 2 === 0 ? '#ffe076' : '#c896ff';
+      ctx.beginPath();
+      ctx.moveTo(tx, ty - r * 1.2);
+      ctx.lineTo(tx + r, ty);
+      ctx.lineTo(tx, ty + r * 1.2);
+      ctx.lineTo(tx - r, ty);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
   ctx.restore();
 }
@@ -3851,21 +3916,42 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   const u = (scale * 1.50) / 30.0;
   const headingRad = st.screenHeading ?? (st.facing < 0 ? Math.PI : 0);
   const walking = Boolean(st.walking);
+  const sitting = Boolean(st.sitting);
+  const fishing = Boolean(st.fishing);
+  const pettingDog = Boolean(st.pettingDog);
   const wc = st.walkCycle ?? timeSec * 5.8;
-  const bob = walking ? Math.abs(Math.sin(wc)) * 1.05 : Math.sin(timeSec * 2.3) * 0.22;
+  const bob = sitting
+    ? Math.sin(timeSec * 2.0) * 0.18
+    : walking
+      ? Math.abs(Math.sin(wc)) * 1.05
+      : Math.sin(timeSec * 2.3) * 0.22;
   const faces = [];
 
   const darkEye = [28, 22, 18];
   const boot = [74, 48, 32];
   const blush = [232, 134, 136];
-  const root = matMul(matT(0, bob, 0), matRY(-headingRad));
+  const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.4) : 0;
+  const leanPitch = pettingDog ? -0.22 : 0;
+  const root = matMul(matT(0, bob + sitDrop, 0), matMul(matRY(-headingRad), matRZ(leanPitch)));
 
-  // Legs
+  // Legs (bent forward cleanly when sitting on a bench or picnic blanket!)
   for (const side of [-1, 1]) {
-    const swing = walking ? Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.52 : 0;
-    const hipM = matMul(root, matMul(matT(0, 8.8, side * 2.2), matRZ(swing)));
-    pushBox(faces, matMul(hipM, matT(0, -3.4, 0)), 3.2, 6.2, 3.2, v.pants);
-    pushBox(faces, matMul(hipM, matT(0.4, -7.2, 0)), 3.8, 2.2, 3.3, boot);
+    if (sitting) {
+      const hipM = matMul(root, matT(0.6, 8.2, side * 2.3));
+      // Horizontal thighs resting forward + calves angled gently down/crossed
+      pushBox(faces, matMul(hipM, matT(2.6, 0.2, 0)), 5.4, 2.8, 3.0, v.pants);
+      if (st.picnicking) {
+        pushBox(faces, matMul(hipM, matT(5.0, -0.4, -side * 0.8)), 3.2, 2.4, 2.9, boot);
+      } else {
+        pushBox(faces, matMul(hipM, matT(5.1, -2.2, 0)), 2.8, 4.4, 2.9, v.pants);
+        pushBox(faces, matMul(hipM, matT(5.5, -4.6, 0)), 3.6, 2.0, 3.1, boot);
+      }
+    } else {
+      const swing = walking ? Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.52 : 0;
+      const hipM = matMul(root, matMul(matT(0, 8.8, side * 2.2), matRZ(swing)));
+      pushBox(faces, matMul(hipM, matT(0, -3.4, 0)), 3.2, 6.2, 3.2, v.pants);
+      pushBox(faces, matMul(hipM, matT(0.4, -7.2, 0)), 3.8, 2.2, 3.3, boot);
+    }
   }
   // Coat / Sweater torso + shirt collar
   const torso = matMul(root, matT(0, 12.6, 0));
@@ -3921,13 +4007,19 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
     });
   }
 
-  // Arms + shopping bag (right arm) + umbrella in rain (left arm) + cheerful wave to farmers!
+  // Arms + shopping bag (right arm) + umbrella in rain (left arm) + cheerful wave / fishing / petting!
   for (const side of [-1, 1]) {
     const holdBag = side === 1 && st.carryingBag;
     const holdUmb = side === -1 && st.hasUmbrella;
     const waveFreeArm = Boolean(st.waving) && !holdUmb && !holdBag && (side === -1 || st.hasUmbrella);
     const swing = holdUmb
       ? 1.15
+      : fishing && side === 1
+      ? 0.92 + Math.sin(timeSec * 2.4) * 0.08
+      : pettingDog && side === 1
+      ? 0.88 + Math.sin(timeSec * 6.4) * 0.22
+      : sitting
+      ? 0.34 + (st.picnicking && side === 1 ? Math.sin(timeSec * 2.8) * 0.14 : 0)
       : waveFreeArm
       ? 2.45 + Math.sin(timeSec * 12.0 + (st.slot || 0) * 2.0) * 0.35
       : holdBag
@@ -3983,6 +4075,20 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       ctx.fill();
       ctx.stroke();
     }
+  } else if (pettingDog) {
+    // Floating happy heart while petting a farm dog!
+    const p = (timeSec * 0.85 + (st.slot || 0) * 0.35) % 1;
+    const hy = sy - u * (23 + p * 7.5);
+    const hx = sx + Math.sin(p * Math.PI * 2) * u * 1.8;
+    const a = Math.sin(p * Math.PI) * 0.94;
+    if (a > 0.06) {
+      ctx.globalAlpha = a;
+      ctx.font = `${Math.max(10, Math.round(scale * 0.48))}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('💕', hx, hy);
+      ctx.globalAlpha = 1;
+    }
   } else if (st.waving) {
     // Friendly waving bubble when greeting a nearby farmer on the road!
     const bobW = Math.sin(timeSec * 6.0 + (st.slot || 0) * 2) * u * 1.1;
@@ -4007,6 +4113,63 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
     ctx.closePath();
     ctx.fill();
   }
+  ctx.restore();
+}
+
+/**
+ * Low-Poly 3D Checkered Meadow Picnic Blanket + Woven Wicker Picnic Basket + Fresh Fruit!
+ * Placed exclusively in open grass clearings (never on paths) while a visitor picnics!
+ */
+export function drawLowPolyPicnicBlanket(ctx, sx, sy, scale, pal, opts = {}) {
+  const { lighting = 'day' } = opts;
+  const u = (scale * 1.48) / 30.0;
+  const faces = [];
+
+  const cream = [248, 240, 224];
+  const crimson = [196, 62, 58];
+  const rose = [226, 134, 126];
+  const wicker = [196, 148, 86];
+  const wickerDark = [154, 110, 58];
+  const appleRed = [214, 54, 52];
+  const lemonGold = [244, 212, 92];
+  const bread = [216, 168, 92];
+
+  const root = matRY(0.32);
+
+  // Soft blanket drop shadow
+  ctx.save();
+  ctx.fillStyle = pal?.ao || 'rgba(18, 32, 20, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 1.0, u * 26.5, u * 25.5 * SIN_P * 0.74, 0.08, 0, TAU);
+  ctx.fill();
+
+  // 4×4 checkered gingham blanket lying flat on the grass!
+  const tile = 9.4;
+  for (let gx = 0; gx < 4; gx++) {
+    for (let gz = 0; gz < 4; gz++) {
+      const cx = (gx - 1.5) * tile;
+      const cz = (gz - 1.5) * tile;
+      const col = (gx + gz) % 2 === 0 ? crimson : gx % 2 === 0 ? rose : cream;
+      pushBox(faces, matMul(root, matT(cx, 0.45, cz)), tile - 0.15, 0.75, tile - 0.15, col);
+    }
+  }
+
+  // Woven wicker picnic basket sitting cleanly on the front-right corner of the blanket
+  const basketM = matMul(root, matMul(matT(9.2, 0.9, 6.2), matRY(-0.35)));
+  pushBox(faces, matMul(basketM, matT(0, 3.0, 0)), 9.6, 5.8, 6.8, wicker, { topX: 1.06, topZ: 1.06 });
+  pushBox(faces, matMul(basketM, matT(0, 6.1, 0)), 10.4, 1.0, 7.4, wickerDark);
+  // Arched handle over the wicker basket
+  pushBox(faces, matMul(basketM, matT(0, 8.6, 3.2)), 1.2, 4.4, 1.0, wickerDark);
+  pushBox(faces, matMul(basketM, matT(0, 8.6, -3.2)), 1.2, 4.4, 1.0, wickerDark);
+  pushBox(faces, matMul(basketM, matT(0, 10.5, 0)), 1.2, 1.0, 7.2, wickerDark);
+
+  // Fresh red apples, rustic baguette & golden lemonade pitcher on the blanket!
+  pushBox(faces, matMul(root, matT(-7.6, 2.0, 7.5)), 2.4, 2.4, 2.4, appleRed, { topX: 0.85, topZ: 0.85 });
+  pushBox(faces, matMul(root, matT(-4.8, 1.9, 9.2)), 2.2, 2.2, 2.2, appleRed, { topX: 0.85, topZ: 0.85 });
+  pushBox(faces, matMul(root, matMul(matT(-1.5, 1.8, 8.2), matRY(0.45))), 6.8, 1.9, 2.2, bread);
+  pushBox(faces, matMul(root, matT(4.5, 3.2, -7.2)), 3.2, 4.8, 3.2, lemonGold, { topX: 0.78, topZ: 0.78 });
+
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.50 });
   ctx.restore();
 }
 

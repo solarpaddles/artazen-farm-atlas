@@ -25,11 +25,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=14';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=3';
+} from './core/economy.js?v=15';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=4';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=119';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=120';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -41,9 +41,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=72';
-import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=47';
-import { evaluateParcelVillagers } from './render/villagers.js?v=3';
+} from './render/farmers.js?v=73';
+import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=48';
+import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=4';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -2315,6 +2315,13 @@ function stepFarmEconomy(timeSec) {
     worldHours: currentWorldHours,
   });
   const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
+  const hasStock = economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);
+  const activePicnics = getActiveVillagerPicnics(currentParcel, timeSec, {
+    nightSleep,
+    weather,
+    hasStock,
+    petStates,
+  });
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
     skatingActive,
     fishingActive,
@@ -2326,6 +2333,7 @@ function stepFarmEconomy(timeSec) {
     weather,
     nightSleep,
     crewProfiles: crewProfile.crew,
+    activePicnics,
     petStates,
     petPoops,
     relationshipGraph,
@@ -2587,11 +2595,13 @@ function stepFarmEconomy(timeSec) {
   }
 
   // Visiting Villagers purchasing fresh goods at the Farm Stand -> real Farm Wallet revenue!
-  const hasStock = economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);
   const villagers = evaluateParcelVillagers(currentParcel, timeSec, {
     nightSleep,
     weather,
     hasStock,
+    farmerStates: states,
+    petStates,
+    petPoops,
   });
   for (const v of villagers) {
     if (v.purchaseReady && !economyRuntime.villagerVisitsSeen.has(v.visitKey)) {

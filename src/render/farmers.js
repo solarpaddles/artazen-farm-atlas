@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=33';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { evaluateLivestockState } from './fauna.js?v=47';
+import { evaluateLivestockState } from './fauna.js?v=48';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -3210,6 +3210,20 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       steerR: pr + 0.85,
       isCow: false,
     });
+  }
+  // Active visitor picnics on open grass: farmers steer cleanly around them (never walk through!)
+  if (Array.isArray(options.activePicnics) && options.activePicnics.length > 0) {
+    for (const pic of options.activePicnics) {
+      if (!pic || !pic.pos) continue;
+      activeObstacles.push({
+        id: pic.id || `picnic_${pic.pos[0].toFixed(1)}_${pic.pos[1].toFixed(1)}`,
+        x: pic.pos[0],
+        y: pic.pos[1],
+        r: pic.r ?? 1.8,
+        steerR: pic.steerR ?? 2.8,
+        isCow: false,
+      });
+    }
   }
 
   const inAnyRaisedBed = (px, py, extraPad = 0) => {

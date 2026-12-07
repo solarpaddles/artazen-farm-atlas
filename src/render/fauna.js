@@ -2276,7 +2276,7 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
       lastTime: timeSec,
       localTimes: pets.map(() => timeSec),
       happyUntil: pets.map(() => -1),
-      nextPoopAt: pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28)),
+      nextPoopAt: pets.map((p, idx) => timeSec + 180 + (((p.phase || 0.3) * 180 + idx * 73) % 180)),
       poopAct: pets.map(() => null),
       lastPos: pets.map((p) => (p.position ? [p.position[0], p.position[1], 0] : null)),
       bedStates: pets.map((pet, idx) =>
@@ -2286,7 +2286,7 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
     petSimCache.set(parcel, sim);
   }
   if (!sim.nextPoopAt) {
-    sim.nextPoopAt = pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28));
+    sim.nextPoopAt = pets.map((p, idx) => timeSec + 180 + (((p.phase || 0.3) * 180 + idx * 73) % 180));
     sim.poopAct = pets.map(() => null);
   }
   if (!sim.bedStates) {
@@ -2506,20 +2506,20 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
       };
     }
 
-    // Trigger an occasional cute dog/cat poop pause on open dry ground (never on a bridge!)
+    // Trigger a rare cute dog/cat poop pause on open dry ground (never on a bridge!)
     if (
       !act &&
       !st.isBridge &&
-      (options.forcePoop || (timeSec >= sim.nextPoopAt[idx] && activePoops.length < 5))
+      (options.forcePoop || (timeSec >= sim.nextPoopAt[idx] && activePoops.length < 3))
     ) {
       const tooClose = activePoops.some(
-        (p) => Math.hypot(p.pos[0] - st.pos[0], p.pos[1] - st.pos[1]) < 2.2
+        (p) => Math.hypot(p.pos[0] - st.pos[0], p.pos[1] - st.pos[1]) < 2.6
       );
       if (!tooClose || options.forcePoop) {
         act = { elapsed: 0, dur: 2.3, dropped: false };
         sim.poopAct[idx] = act;
       } else {
-        sim.nextPoopAt[idx] = timeSec + 10;
+        sim.nextPoopAt[idx] = timeSec + 30;
       }
     }
 
@@ -2546,7 +2546,7 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
       }
       if (act.elapsed >= act.dur) {
         sim.poopAct[idx] = null;
-        sim.nextPoopAt[idx] = timeSec + 58 + (((pet.phase || 0.4) * 43 + idx * 17) % 36);
+        sim.nextPoopAt[idx] = timeSec + 360 + (((pet.phase || 0.4) * 240 + idx * 89) % 240);
       } else {
         return {
           ...st,

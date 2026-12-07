@@ -1,5 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
+import { findFishingSpot, findRiversideBench } from './farmers.js?v=73';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -18,6 +19,46 @@ function worldDirToScreen(dx, dy) {
     facing: sx >= -0.02 ? 1 : -1,
     screenHeading: Math.atan2(toward, sx),
   };
+}
+
+function distToSegment2D(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const l2 = vx * vx + vy * vy;
+  if (l2 < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / l2));
+  return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+}
+
+/**
+ * Returns the minimum distance in meters from `pt` to ANY path segment on `parcel`.
+ */
+export function minDistToAnyPath(parcel, pt) {
+  let best = Infinity;
+  for (const p of parcel?.paths || []) {
+    const s = p.samples || [];
+    for (let i = 0; i < s.length - 1; i++) {
+      const d = distToSegment2D(pt[0], pt[1], s[i][0], s[i][1], s[i + 1][0], s[i + 1][1]);
+      if (d < best) best = d;
+    }
+    if (s.length === 1) {
+      const d = Math.hypot(pt[0] - s[0][0], pt[1] - s[0][1]);
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
+function isInsideFarmAreaMargin(fa, pt, pad = 2.0) {
+  if (!fa || !fa.center) return false;
+  const h = fa.heading || 0;
+  const dx = pt[0] - fa.center[0];
+  const dy = pt[1] - fa.center[1];
+  const c = Math.cos(-h);
+  const s = Math.sin(-h);
+  const lx = dx * c - dy * s;
+  const ly = dx * s + dy * c;
+  return Math.abs(lx) < (fa.width || 6) * 0.5 + pad && Math.abs(ly) < (fa.depth || 6) * 0.5 + pad;
 }
 
 export const VILLAGER_CAST = [
@@ -128,6 +169,258 @@ export const VILLAGER_CAST = [
 ];
 
 const villagerRouteCache = new WeakMap();
+const picnicSpotCache = new WeakMap();
+
+/**
+ * Finds an open-grass meadow clearing suitable for a visitor picnic:
+ *  - Strictly OFF ALL paths (`minDistToAnyPath >= 2.75 m`)
+ *  - Strictly dry (well away from creek & pond)
+ *  - Outside every fenced/walled `farmArea` enclosure
+ *  - Clear of all buildings, trees, rocks, bushes, crops, hives, benches & bridges
+ */
+export function findOpenPicnicSpot(parcel) {
+  if (!parcel) return null;
+  if (picnicSpotCache.has(parcel)) return picnicSpotCache.get(parcel);
+
+  const b = parcel.bounds || { minX: -32, maxX: 32, minY: -21, maxY: 21 };
+  const standPos =
+    parcel.farmstand?.position ||
+    parcel.objects?.find((o) => o.assetId === 'farmstand_timber')?.position ||
+    [0, 0];
+  const creek = parcel.creek;
+  const bridge = parcel.bridge;
+  const isEW = creek?.orientation === 'ew';
+  const bPos = bridge?.position || [0, 0];
+  const sideOf = (pt) => (isEW ? pt[1] - bPos[1] : pt[0] - bPos[0]);
+  const standSide = sideOf(standPos);
+
+  const bigBuildings = new Set([
+    'cottage_farmhouse',
+    'barn_timber',
+    'greenhouse_glass',
+    'mill_water',
+    'farmstand_timber',
+    'coop_chicken',
+  ]);
+
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (const minPathDist of [2.95, 2.55, 2.2]) {
+    for (let x = b.minX + 4.0; x <= b.maxX - 4.0; x += 2.0) {
+      for (let y = b.minY + 3.6; y <= b.maxY - 3.6; y += 2.0) {
+        const pt = [x, y];
+        if (isPointInWater(creek, pt, 2.4)) continue;
+        if (isPointInPond(parcel, x, y, 2.4)) continue;
+
+        const pathDist = minDistToAnyPath(parcel, pt);
+        if (pathDist < minPathDist) continue;
+
+        let blocked = false;
+        for (const fa of parcel.farmAreas || []) {
+          if (isInsideFarmAreaMargin(fa, pt, 2.25)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+
+        if (bridge) {
+          for (const bp of [bridge.position, bridge.landingWest, bridge.landingEast]) {
+            if (bp && Math.hypot(x - bp[0], y - bp[1]) < 3.4) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) continue;
+        }
+
+        let minObjDist = Infinity;
+        for (const obj of parcel.objects || []) {
+          if (!obj.position) continue;
+          const d = Math.hypot(x - obj.position[0], y - obj.position[1]);
+          const minReq = bigBuildings.has(obj.assetId)
+            ? 4.4
+            : obj.assetId?.startsWith('tree_')
+              ? 2.85
+              : obj.assetId === 'wall_stone' || obj.assetId === 'fence_timber'
+                ? 2.2
+                : 2.35;
+          if (d < minReq) {
+            blocked = true;
+            break;
+          }
+          if (d < minObjDist) minObjDist = d;
+        }
+        if (blocked) continue;
+
+        const dStand = Math.hypot(x - standPos[0], y - standPos[1]);
+        if (dStand < 4.0) continue;
+        const sameBank = sideOf(pt) * standSide >= 0 ? 1 : 0;
+        // Prefer scenic open meadow on the same side of the creek, comfortably 6–15m from the Stand!
+        const distScore = -Math.abs(dStand - 9.5) * 0.45;
+        const openScore = Math.min(pathDist, 7.0) * 0.65 + Math.min(minObjDist, 6.0) * 0.55;
+        const score = sameBank * 6.5 + openScore + distScore;
+        if (score > bestScore) {
+          bestScore = score;
+          best = {
+            pos: [x, y, 0],
+            radius: 1.55,
+            pathClearance: pathDist,
+          };
+        }
+      }
+    }
+    if (best) break;
+  }
+
+  picnicSpotCache.set(parcel, best);
+  return best;
+}
+
+function buildPolylineMetrics(pts) {
+  const segLens = [];
+  let totalDist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(d);
+    totalDist += d;
+  }
+  return { pts, segLens, totalDist };
+}
+
+function pushSafePoint(pts, pt, parcel) {
+  const prev = pts[pts.length - 1];
+  if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) < 0.22) return;
+  if (prev && !prev[3] && !pt[3] && parcel?.pond?.center) {
+    const mx = (prev[0] + pt[0]) * 0.5;
+    const my = (prev[1] + pt[1]) * 0.5;
+    if (isPointInPond(parcel, mx, my, 0.95)) {
+      const dx = pt[0] - prev[0];
+      const dy = pt[1] - prev[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const pad = Math.max(parcel.pond.rx || 3.6, parcel.pond.ry || 3.0) + 1.45;
+      const c1 = [parcel.pond.center[0] + nx * pad, parcel.pond.center[1] + ny * pad, 0, 0];
+      const c2 = [parcel.pond.center[0] - nx * pad, parcel.pond.center[1] - ny * pad, 0, 0];
+      const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
+      const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
+      pts.push(d1 <= d2 ? c1 : c2);
+    }
+  }
+  pts.push(pt);
+}
+
+function creekSideAt(creek, pt) {
+  if (!creek?.centerline?.length) return 0;
+  const isEW = creek.orientation === 'ew';
+  let best = creek.centerline[0];
+  let bestD = Infinity;
+  for (const r of creek.centerline) {
+    const rx = r.x ?? 0;
+    const ry = r.y ?? 0;
+    const d = isEW ? Math.abs(pt[0] - rx) : Math.abs(pt[1] - ry);
+    if (d < bestD) {
+      bestD = d;
+      best = r;
+    }
+  }
+  return isEW ? pt[1] - (best.y ?? 0) : pt[0] - (best.x ?? 0);
+}
+
+function segmentHitsCreek(creek, a, b, pad = 0.55) {
+  if (!creek) return false;
+  const steps = Math.max(8, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2.5));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const px = a[0] + (b[0] - a[0]) * f;
+    const py = a[1] + (b[1] - a[1]) * f;
+    if (isPointInWater(creek, [px, py], pad)) return true;
+  }
+  return false;
+}
+
+function isPolylineDry(parcel, pts) {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (a[3] || b[3]) continue; // bridge deck segment
+    if (segmentHitsCreek(parcel.creek, a, b, 0.45)) return false;
+  }
+  return true;
+}
+
+function pushDrySegment(pts, toPt, parcel) {
+  const fromPt = pts[pts.length - 1];
+  if (!fromPt || fromPt[3] || toPt[3]) {
+    pushSafePoint(pts, toPt, parcel);
+    return;
+  }
+  if (!segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55)) {
+    pushSafePoint(pts, toPt, parcel);
+    return;
+  }
+  // Curve smoothly around a convex creek meander by testing perpendicular dry detour offsets!
+  const dx = toPt[0] - fromPt[0];
+  const dy = toPt[1] - fromPt[1];
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const mx = (fromPt[0] + toPt[0]) * 0.5;
+  const my = (fromPt[1] + toPt[1]) * 0.5;
+  for (const mag of [3.0, 5.5, 8.5, 12.0]) {
+    for (const sgn of [1, -1]) {
+      const mid = [mx + nx * mag * sgn, my + ny * mag * sgn, 0, 0];
+      if (
+        !isPointInWater(parcel.creek, mid, 0.75) &&
+        !isPointInPond(parcel, mid[0], mid[1], 0.85) &&
+        !segmentHitsCreek(parcel.creek, fromPt, mid, 0.5) &&
+        !segmentHitsCreek(parcel.creek, mid, toPt, 0.5)
+      ) {
+        pushSafePoint(pts, mid, parcel);
+        pushSafePoint(pts, toPt, parcel);
+        return;
+      }
+    }
+  }
+  pushSafePoint(pts, toPt, parcel);
+}
+
+/**
+ * Builds a dry, bridge-aware, meander-safe, pond-safe walking route between any two points on `parcel`.
+ */
+function buildDrySubRoute(parcel, fromPt, toPt) {
+  const pts = [];
+  const start = [fromPt[0], fromPt[1], 0, 0];
+  const end = [toPt[0], toPt[1], 0, 0];
+  pts.push(start);
+
+  const creek = parcel?.creek;
+  const bridge = parcel?.bridge;
+  const sideA = creekSideAt(creek, start);
+  const sideB = creekSideAt(creek, end);
+  const needBridge =
+    bridge?.landingWest &&
+    bridge?.landingEast &&
+    sideA * sideB < -0.1;
+
+  if (needBridge) {
+    const wL = bridge.landingWest;
+    const eL = bridge.landingEast;
+    const wSide = creekSideAt(creek, wL);
+    const firstL = wSide * sideA >= 0 ? wL : eL;
+    const secondL = firstL === wL ? eL : wL;
+    pushDrySegment(pts, [firstL[0], firstL[1], 0, 0], parcel);
+    pushSafePoint(pts, [(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1], parcel);
+    pushSafePoint(pts, [secondL[0], secondL[1], 0, 0], parcel);
+    pushDrySegment(pts, end, parcel);
+  } else {
+    pushDrySegment(pts, end, parcel);
+  }
+  if (!isPolylineDry(parcel, pts)) return null;
+  return buildPolylineMetrics(pts);
+}
 
 /**
  * Builds a dry, bridge-aware, pond-safe walking route from the parcel's off-screen entrance road
@@ -205,31 +498,7 @@ export function buildVillagerStandRoute(parcel) {
   const standSide = sideOf(browsePt);
 
   const pts = [];
-  const pushSafe = (pt) => {
-    const prev = pts[pts.length - 1];
-    if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) < 0.22) return;
-    if (prev && !prev[3] && !pt[3] && parcel.pond?.center) {
-      const mx = (prev[0] + pt[0]) * 0.5;
-      const my = (prev[1] + pt[1]) * 0.5;
-      if (isPointInPond(parcel, mx, my, 0.9)) {
-        const dx = pt[0] - prev[0];
-        const dy = pt[1] - prev[1];
-        const len = Math.hypot(dx, dy) || 1;
-        const nx = -dy / len;
-        const ny = dx / len;
-        const pad = Math.max(parcel.pond.rx || 3.6, parcel.pond.ry || 3.0) + 1.4;
-        const c1 = [parcel.pond.center[0] + nx * pad, parcel.pond.center[1] + ny * pad, 0, 0];
-        const c2 = [parcel.pond.center[0] - nx * pad, parcel.pond.center[1] - ny * pad, 0, 0];
-        const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
-        const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
-        pts.push(d1 <= d2 ? c1 : c2);
-      }
-    }
-    pts.push(pt);
-  };
-
   if (entrySide * standSide >= -0.25 || !bridge?.landingWest || !bridge?.landingEast) {
-    // Same side of creek: follow entrance road up to the closest point to the Farm Stand, then walk to counter!
     let bestI = trimmed.length - 1;
     let bestD = Infinity;
     for (let i = 0; i < trimmed.length; i++) {
@@ -239,10 +508,9 @@ export function buildVillagerStandRoute(parcel) {
         bestI = i;
       }
     }
-    for (let i = 0; i <= bestI; i++) pushSafe(trimmed[i]);
-    pushSafe([browsePt[0], browsePt[1], 0, 0]);
+    for (let i = 0; i <= bestI; i++) pushSafePoint(pts, trimmed[i], parcel);
+    pushSafePoint(pts, [browsePt[0], browsePt[1], 0, 0], parcel);
   } else {
-    // Opposite side of creek: follow entrance road -> arched bridge -> Farm Stand counter!
     const wL = bridge.landingWest;
     const eL = bridge.landingEast;
     const entryEnd = trimmed[trimmed.length - 1];
@@ -250,32 +518,46 @@ export function buildVillagerStandRoute(parcel) {
     const dE = Math.hypot(entryEnd[0] - eL[0], entryEnd[1] - eL[1]);
     const firstL = dW <= dE ? wL : eL;
     const secondL = dW <= dE ? eL : wL;
-    for (const p of trimmed) pushSafe(p);
-    pushSafe([firstL[0], firstL[1], 0, 0]);
-    pushSafe([(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1]);
-    pushSafe([secondL[0], secondL[1], 0, 0]);
-    pushSafe([browsePt[0], browsePt[1], 0, 0]);
+    for (const p of trimmed) pushSafePoint(pts, p, parcel);
+    pushSafePoint(pts, [firstL[0], firstL[1], 0, 0], parcel);
+    pushSafePoint(pts, [(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1], parcel);
+    pushSafePoint(pts, [secondL[0], secondL[1], 0, 0], parcel);
+    pushSafePoint(pts, [browsePt[0], browsePt[1], 0, 0], parcel);
   }
 
-  const segLens = [];
-  let totalDist = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    segLens.push(d);
-    totalDist += d;
-  }
-
+  const metrics = buildPolylineMetrics(pts);
   const faceDx = stand.position[0] - browsePt[0];
   const faceDy = stand.position[1] - browsePt[1];
   const browseDir = worldDirToScreen(faceDx, faceDy);
 
+  // Precompute optional leisure routes from the Farm Stand (bench, fishing spot, open-grass picnic!)
+  const benchSpot = findRiversideBench(parcel);
+  const fishSpot = findFishingSpot(parcel);
+  const picnicSpot = findOpenPicnicSpot(parcel);
+
+  const benchRoute = benchSpot
+    ? (() => {
+        const approach = buildDrySubRoute(parcel, browsePt, benchSpot.approachPt);
+        if (!approach) return null;
+        const pts = [...approach.pts];
+        for (const wp of [benchSpot.sideStepPt, benchSpot.frontCornerPt, benchSpot.frontSeatPt, benchSpot.seatPt]) {
+          if (wp) pushSafePoint(pts, [wp[0], wp[1], wp[2] || 0, 0], parcel);
+        }
+        return isPolylineDry(parcel, pts) ? buildPolylineMetrics(pts) : null;
+      })()
+    : null;
+
   const built = {
-    pts,
-    segLens,
-    totalDist,
+    ...metrics,
     browsePt,
     browseDir,
     standPos: stand.position,
+    benchSpot,
+    benchRoute,
+    fishSpot,
+    fishRoute: fishSpot?.bankPt ? buildDrySubRoute(parcel, browsePt, fishSpot.bankPt) : null,
+    picnicSpot,
+    picnicRoute: picnicSpot ? buildDrySubRoute(parcel, browsePt, picnicSpot.pos) : null,
   };
   villagerRouteCache.set(parcel, built);
   return built;
@@ -306,12 +588,49 @@ function sampleRoute(route, dist, forward) {
   };
 }
 
+function findDogTarget(parcel, petStates) {
+  // Prefer a live awake dog (or cat) on open dry land!
+  if (Array.isArray(petStates) && petStates.length > 0) {
+    const liveDog =
+      petStates.find((p) => p && !p.indoors && p.visible !== false && p.pet?.assetId === 'dog_farm' && p.pos) ||
+      petStates.find((p) => p && !p.indoors && p.visible !== false && p.pos);
+    if (liveDog) {
+      const standPt = [liveDog.pos[0] + 0.85, liveDog.pos[1] + 0.55];
+      if (!isPointInWater(parcel.creek, standPt, 0.7) && !isPointInPond(parcel, standPt[0], standPt[1], 0.7)) {
+        return { standPt, petPos: liveDog.pos };
+      }
+      return { standPt: [liveDog.pos[0], liveDog.pos[1]], petPos: liveDog.pos };
+    }
+  }
+  const dogs = (parcel?.fauna?.pets || []).filter((p) => p.assetId === 'dog_farm' || p.assetId === 'cat_farm');
+  const first = dogs.find((d) => d.assetId === 'dog_farm') || dogs[0];
+  if (first?.position) {
+    return {
+      standPt: [first.position[0] + 0.8, first.position[1] + 0.45],
+      petPos: [first.position[0], first.position[1], 0],
+    };
+  }
+  return null;
+}
+
 /**
  * Evaluates visiting Low-Poly 3D townsfolk strolling in from the off-screen entrance road,
- * browsing & buying fresh goods at the Farm Stand, and walking back off-screen with a shopping bag!
+ * browsing & buying fresh goods at the Farm Stand, and occasionally enjoying the farm:
+ *   - sitting on the riverside bench (`sitting_bench`)
+ *   - casting a fishing line at the pond/creek (`fishing`)
+ *   - petting a farm dog (`petting_dog`)
+ *   - having a checkered-blanket picnic in an open grass clearing (`picnicking`, NEVER on a path!)
+ * Other visitors smoothly steer around any active picnic so nobody walks through it!
  */
 export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
-  const { nightSleep = false, weather = 'clear', hasStock = true, farmerStates = null } = options;
+  const {
+    nightSleep = false,
+    weather = 'clear',
+    hasStock = true,
+    farmerStates = null,
+    petStates = null,
+    forceActivity = null,
+  } = options;
   if (nightSleep) return [];
   const route = buildVillagerStandRoute(parcel);
   if (!route || route.totalDist < 2) return [];
@@ -319,61 +638,172 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const rng = createRng(`${parcel.seed}:villager-slots`);
   const slotCount = 2;
   const out = [];
+  const rainOrSnow = weather === 'rain' || weather === 'snow';
+  const dogTarget = findDogTarget(parcel, petStates);
 
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
     const legSec = Math.max(10.0, route.totalDist / speed);
     const browseDur = 5.4;
-    // Stocked stands & clear days draw more frequent shoppers!
-    const awayDur = weather === 'rain' || weather === 'snow' ? 68.0 : hasStock ? 38.0 : 54.0;
-    const cycleSec = legSec + browseDur + legSec + awayDur;
-    const phaseOff = slot === 0 ? 0.04 * cycleSec : 0.54 * cycleSec;
 
-    const absT = Math.max(0, timeSec + phaseOff);
+    // Pick activity deterministically per visit cycle!
+    // Slot 0 & Slot 1 have slightly staggered cycles so visitors naturally overlap at the farm.
+    const baseAwayDur = rainOrSnow ? 62.0 : hasStock ? 30.0 : 44.0;
+    const baseCycleSeed = legSec * 2 + browseDur + 26.0 + baseAwayDur;
+    const phaseOff = slot === 0 ? 0.04 * baseCycleSeed : 0.52 * baseCycleSeed;
+    const approxCycle = Math.floor(Math.max(0, timeSec + phaseOff) / baseCycleSeed);
+
+    const actRng = createRng(`${parcel.seed}:v-act:${slot}:${approxCycle}`);
+    const avail = ['shop'];
+    if (!rainOrSnow) {
+      if (route.benchRoute && route.benchSpot) avail.push('bench');
+      if (route.fishRoute && route.fishSpot) avail.push('fish');
+      if (route.picnicRoute && route.picnicSpot) avail.push('picnic');
+    }
+    if (dogTarget) avail.push('pet_dog');
+
+    let activity = 'shop';
+    if (forceActivity && (forceActivity === 'shop' || avail.includes(forceActivity))) {
+      activity = forceActivity;
+    } else if (avail.length > 1) {
+      // ~70% chance to enjoy a farm activity after shopping (bench, fish, pet dog, or picnic!), ~30% quick shop
+      const roll = actRng();
+      if (roll < 0.72) {
+        const leisure = avail.filter((a) => a !== 'shop');
+        activity = leisure[Math.floor(actRng() * leisure.length)];
+      }
+    }
+
+    // Build the selected leisure excursion sub-route & dwell duration
+    let subRoute = null;
+    let actDwell = 0;
+    let actFacingDir = null;
+    let extraMeta = {};
+
+    if (activity === 'bench' && route.benchRoute && route.benchSpot) {
+      subRoute = route.benchRoute;
+      actDwell = 12.0;
+      const bh = route.benchSpot.heading ?? 0;
+      actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
+    } else if (activity === 'fish' && route.fishRoute && route.fishSpot) {
+      subRoute = route.fishRoute;
+      actDwell = 14.0;
+      actFacingDir = worldDirToScreen(
+        route.fishSpot.bobberPt[0] - route.fishSpot.bankPt[0],
+        route.fishSpot.bobberPt[1] - route.fishSpot.bankPt[1]
+      );
+      extraMeta = { bobberPos: route.fishSpot.bobberPt };
+    } else if (activity === 'picnic' && route.picnicRoute && route.picnicSpot) {
+      subRoute = route.picnicRoute;
+      actDwell = 18.0;
+      actFacingDir = { facing: 1, screenHeading: Math.PI * 0.42 };
+      extraMeta = {
+        picnicPos: route.picnicSpot.pos,
+        picnicRadius: route.picnicSpot.radius,
+      };
+    } else if (activity === 'pet_dog' && dogTarget) {
+      const dogSub = buildDrySubRoute(parcel, route.browsePt, dogTarget.standPt);
+      if (dogSub) {
+        subRoute = dogSub;
+        actDwell = 7.5;
+        actFacingDir = worldDirToScreen(
+          dogTarget.petPos[0] - dogTarget.standPt[0],
+          dogTarget.petPos[1] - dogTarget.standPt[1]
+        );
+        extraMeta = { petPos: dogTarget.petPos };
+      } else {
+        activity = 'shop';
+      }
+    } else {
+      activity = 'shop';
+    }
+
+    const subLegSec = subRoute ? Math.max(3.2, subRoute.totalDist / (speed * 0.94)) : 0;
+    const excursionDur = subRoute ? subLegSec + actDwell + subLegSec : 0;
+    const activeDur = legSec + browseDur + excursionDur + legSec;
+    const cycleSec = activeDur + baseAwayDur;
+
+    const absT = Math.max(0, timeSec + (slot === 0 ? 0.04 * cycleSec : 0.52 * cycleSec));
     const visitCycle = Math.floor(absT / cycleSec);
     const t = absT % cycleSec;
 
-    if (t >= legSec * 2 + browseDur) continue; // Currently away off-screen
+    if (t >= activeDur) continue; // Currently away off-screen
 
-    // Pick a distinct townsfolk character deterministically for this visit cycle!
     const castIdx = Math.abs((visitCycle * 3 + slot * 5 + Math.floor(rng() * 8)) % VILLAGER_CAST.length);
     const villager = VILLAGER_CAST[castIdx];
     const visitKey = `${parcel.seed}:v${slot}:${visitCycle}`;
 
     let phase = 'walking_in';
-    let dist = 0;
-    let forward = true;
+    let sampled;
+    let dir;
     let walking = true;
+    let sitting = false;
+    let fishing = false;
+    let pettingDog = false;
+    let picnicking = false;
     let carryingBag = false;
     let purchaseReady = false;
 
+    const tBrowseEnd = legSec + browseDur;
+    const tSubGoEnd = tBrowseEnd + subLegSec;
+    const tActEnd = tSubGoEnd + actDwell;
+    const tSubBackEnd = tActEnd + subLegSec;
+
     if (t < legSec) {
       phase = 'walking_in';
-      dist = (t / legSec) * route.totalDist;
-      forward = true;
-      walking = true;
-    } else if (t < legSec + browseDur) {
+      sampled = sampleRoute(route, (t / legSec) * route.totalDist, true);
+      dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
+    } else if (t < tBrowseEnd) {
       phase = 'browsing';
-      dist = route.totalDist;
-      forward = true;
+      sampled = sampleRoute(route, route.totalDist, true);
+      dir = route.browseDir;
       walking = false;
       const browseProg = (t - legSec) / browseDur;
       purchaseReady = browseProg >= 0.72;
       carryingBag = browseProg >= 0.72;
+    } else if (subRoute && t < tSubGoEnd) {
+      phase = 'walking_to_activity';
+      sampled = sampleRoute(subRoute, ((t - tBrowseEnd) / subLegSec) * subRoute.totalDist, true);
+      dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
+      carryingBag = true;
+      purchaseReady = true;
+    } else if (subRoute && t < tActEnd) {
+      sampled = sampleRoute(subRoute, subRoute.totalDist, true);
+      dir = actFacingDir || route.browseDir;
+      walking = false;
+      purchaseReady = true;
+      carryingBag = false;
+      if (activity === 'bench') {
+        phase = 'sitting_bench';
+        sitting = true;
+      } else if (activity === 'fish') {
+        phase = 'fishing';
+        fishing = true;
+      } else if (activity === 'picnic') {
+        phase = 'picnicking';
+        sitting = true;
+        picnicking = true;
+      } else if (activity === 'pet_dog') {
+        phase = 'petting_dog';
+        pettingDog = true;
+      }
+    } else if (subRoute && t < tSubBackEnd) {
+      phase = 'walking_from_activity';
+      sampled = sampleRoute(subRoute, (1 - (t - tActEnd) / subLegSec) * subRoute.totalDist, false);
+      dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
+      carryingBag = true;
+      purchaseReady = true;
     } else {
       phase = 'walking_out';
-      dist = (1 - (t - legSec - browseDur) / legSec) * route.totalDist;
-      forward = false;
-      walking = true;
+      sampled = sampleRoute(route, (1 - (t - tSubBackEnd) / legSec) * route.totalDist, false);
+      dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
       carryingBag = true;
       purchaseReady = true;
     }
 
-    const sampled = sampleRoute(route, dist, forward);
-    const dir = walking ? { facing: sampled.facing, screenHeading: sampled.screenHeading } : route.browseDir;
     // Cheerfully wave hello whenever passing near an outdoor farmer along the lane or stand!
     let waving = false;
-    if (Array.isArray(farmerStates) && farmerStates.length > 0) {
+    if (!sitting && !fishing && !pettingDog && Array.isArray(farmerStates) && farmerStates.length > 0) {
       for (const fst of farmerStates) {
         if (!fst || !fst.visible || fst.indoors) continue;
         const df = Math.hypot(fst.pos[0] - sampled.pos[0], fst.pos[1] - sampled.pos[1]);
@@ -383,6 +813,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         }
       }
     }
+
     // Check if villager just stepped right onto a fresh dog/cat poop pile -> instant mad reaction!
     const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
     let steppedInPoop = false;
@@ -395,17 +826,23 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         }
       }
     }
+
     out.push({
       slot,
       visitKey,
       visitCycle,
       villager,
+      activity,
       phase,
-      pos: sampled.pos,
+      pos: [sampled.pos[0], sampled.pos[1], sampled.pos[2]],
       facing: dir.facing,
       screenHeading: dir.screenHeading,
       isBridge: sampled.isBridge,
       walking,
+      sitting,
+      fishing,
+      pettingDog,
+      picnicking,
       walkCycle: walking ? timeSec * 5.8 + slot * 3.1 : 0,
       carryingBag,
       purchaseReady,
@@ -413,8 +850,50 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       steppedInPoop,
       hasUmbrella: weather === 'rain',
       standPos: route.standPos,
+      ...(picnicking ? { picnicPos: extraMeta.picnicPos, picnicRadius: extraMeta.picnicRadius } : {}),
+      ...(fishing ? { bobberPos: extraMeta.bobberPos } : {}),
+      ...(pettingDog ? { petPos: extraMeta.petPos } : {}),
     });
   }
 
+  // Ensure NO OTHER visitor can ever walk through an active picnic blanket!
+  const activePicnics = out.filter((v) => v.picnicking && v.picnicPos);
+  if (activePicnics.length > 0) {
+    for (const v of out) {
+      if (v.picnicking || v.isBridge) continue;
+      for (const pic of activePicnics) {
+        const minClear = (pic.picnicRadius || 1.55) + 0.95;
+        const dx = v.pos[0] - pic.picnicPos[0];
+        const dy = v.pos[1] - pic.picnicPos[1];
+        const dist = Math.hypot(dx, dy);
+        if (dist < minClear) {
+          const ang = dist > 0.01 ? Math.atan2(dy, dx) : 0.4;
+          const candA = [pic.picnicPos[0] + Math.cos(ang) * (minClear + 0.12), pic.picnicPos[1] + Math.sin(ang) * (minClear + 0.12)];
+          const candB = [pic.picnicPos[0] - Math.cos(ang) * (minClear + 0.12), pic.picnicPos[1] - Math.sin(ang) * (minClear + 0.12)];
+          const dryA = !isPointInWater(parcel.creek, candA, 0.7) && !isPointInPond(parcel, candA[0], candA[1], 0.7);
+          const pick = dryA ? candA : candB;
+          v.pos = [pick[0], pick[1], v.pos[2]];
+        }
+      }
+    }
+  }
+
   return out;
+}
+
+/**
+ * Returns active visitor picnic zones as circular obstacle descriptors
+ * so farmers (and other visitors) cleanly steer AROUND every picnic blanket!
+ */
+export function getActiveVillagerPicnics(parcel, timeSec = 0, options = {}) {
+  const villagers = evaluateParcelVillagers(parcel, timeSec, options);
+  return villagers
+    .filter((v) => v.picnicking && v.picnicPos)
+    .map((v) => ({
+      id: `picnic_${v.visitKey}`,
+      pos: [v.picnicPos[0], v.picnicPos[1]],
+      r: (v.picnicRadius || 1.55) + 0.25,
+      steerR: (v.picnicRadius || 1.55) + 1.25,
+      villagerName: v.villager?.name || 'Visitor',
+    }));
 }

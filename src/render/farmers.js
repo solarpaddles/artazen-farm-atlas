@@ -811,13 +811,80 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
 // Per-parcel live polite-yielding simulation cache (keeps farmers from clipping on bridges & narrow lanes!)
 const farmerSimCache = new WeakMap();
 
+/** In-world duration an ice fishing hole remains open on a frozen pond before refreezing (30 minutes = 0.50 farm hours!). */
+export const ICE_HOLE_WORLD_HOURS = 0.50;
+/** Real-time fallback duration matching 30 in-world minutes (at 6 real min = 1 farm hr -> 180s). */
+const ICE_HOLE_FALLBACK_SEC = 180.0;
+
+/**
+ * Returns the active cut ice-fishing hole on a parcel's frozen winter pond (or `null` if refrozen / non-winter).
+ * While a hole is open (for 30 in-world minutes), farmers will NOT ice skate on the pond; once it refreezes,
+ * ice skating can resume smoothly!
+ */
+export function getActiveIceFishingHole(parcel, timeSec = null, options = {}) {
+  if (!parcel || !parcel.pond) return null;
+  const sim = farmerSimCache.get(parcel);
+  if (!sim || !sim.iceHole) return null;
+  if (options.season && options.season !== 'winter') {
+    sim.iceHole = null;
+    return null;
+  }
+  const hole = sim.iceHole;
+  const wh = options.worldHours;
+  let remainingFrac = 1;
+  let remainingMinutes = 30;
+  if (Number.isFinite(wh) && Number.isFinite(hole.expiresAtWorldHours)) {
+    // Handle backwards time-scrubbing cleanly
+    if (wh < hole.openedAtWorldHours - 0.02) {
+      sim.iceHole = null;
+      return null;
+    }
+    const remH = hole.expiresAtWorldHours - wh;
+    if (remH <= 0) {
+      sim.iceHole = null;
+      return null;
+    }
+    remainingFrac = Math.max(0, Math.min(1, remH / ICE_HOLE_WORLD_HOURS));
+    remainingMinutes = remH * 60;
+  } else if (Number.isFinite(timeSec)) {
+    if (timeSec < hole.openedAtTimeSec - 0.5) {
+      sim.iceHole = null;
+      return null;
+    }
+    const remS = hole.expiresAtTimeSec - timeSec;
+    if (remS <= 0) {
+      sim.iceHole = null;
+      return null;
+    }
+    remainingFrac = Math.max(0, Math.min(1, remS / ICE_HOLE_FALLBACK_SEC));
+    remainingMinutes = (remS / ICE_HOLE_FALLBACK_SEC) * 30;
+  }
+  // Smooth frost refreezing over the final ~5 in-world minutes (~18% of 30m)
+  const refreezeProgress = remainingFrac < 0.18 ? 1 - remainingFrac / 0.18 : 0;
+  return {
+    pos: hole.pos,
+    bucketPos: hole.bucketPos,
+    farmerIdx: hole.farmerIdx,
+    activeFisher: Boolean(hole.activeFisher),
+    openedAtWorldHours: hole.openedAtWorldHours,
+    expiresAtWorldHours: hole.expiresAtWorldHours,
+    remainingFrac,
+    remainingMinutes,
+    refreezeProgress,
+  };
+}
+
 /**
  * Deterministic check for whether farmers lace up ice skates on a farm's frozen winter pond.
  * Occurs naturally on ~58% of crisp winter days (or anytime `forceSkating` preview is ON!).
+ * Automatically yields (returns `false`) while a 30-minute ice-fishing hole is open on the pond!
  */
-export function isIceSkatingActive(parcel, season, phenology = null, forceSkating = false) {
+export function isIceSkatingActive(parcel, season, phenology = null, forceSkating = false, options = {}) {
   if (!parcel || !parcel.pond || season !== 'winter') return false;
   if (forceSkating) return true;
+  if (getActiveIceFishingHole(parcel, options.timeSec ?? null, { season, worldHours: options.worldHours })) {
+    return false;
+  }
   const day = phenology?.dayOfYear ?? 15;
   const key = `${parcel.seed}:${day}:ice-skate`;
   let h = 2166136261;
@@ -1976,6 +2043,9 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     nextSquareAt: currentTimeSec + 125.0,
     campfireDetour: null,
     nextCampfireAt: currentTimeSec + 5.0,
+    iceHole: null,
+    iceFishDetour: null,
+    nextIceFishAt: currentTimeSec + 9.0,
   };
   farmerSimCache.set(parcel, sim);
   return true;
@@ -2106,6 +2176,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       nextSquareAt: timeSec + 125.0,
       campfireDetour: null,
       nextCampfireAt: timeSec + 5.0,
+      iceHole: null,
+      iceFishDetour: null,
+      nextIceFishAt: timeSec + 9.0,
     };
     farmerSimCache.set(parcel, sim);
     return farmers.map((f) => ({
@@ -2138,6 +2211,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     sim.benchDetour = null;
     sim.squareDetour = null;
     sim.campfireDetour = null;
+    sim.iceFishDetour = null;
+    if (sim.iceHole) sim.iceHole.activeFisher = false;
     sim.socialPair = null;
     for (let i = 0; i < farmers.length; i++) {
       sim.petCuddles[i] = null;
@@ -2232,7 +2307,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     });
   }
 
-  const skatingActive = Boolean(options.skatingActive && parcel.pond);
+  // If Test Mode explicitly forces Winter Ice Skating, clear any active ice-fishing hole so skaters glide right out!
+  if (options.forceSkating && sim) {
+    sim.iceHole = null;
+    sim.iceFishDetour = null;
+  }
+  const activeIceHoleBefore = getActiveIceFishingHole(parcel, timeSec, {
+    season: options.season,
+    worldHours: options.worldHours,
+  });
+  const skatingBlockedByIceHole = Boolean(
+    !options.forceSkating && (activeIceHoleBefore || sim?.iceFishDetour)
+  );
+  const skatingActive = Boolean(options.skatingActive && parcel.pond && !skatingBlockedByIceHole);
   const fishingActive = Boolean(!skatingActive && options.fishingActive && findFishingSpot(parcel));
   const forceFishing = Boolean(options.forceFishing);
 
@@ -2311,12 +2398,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       nextSquareAt: timeSec + 125.0,
       campfireDetour: null,
       nextCampfireAt: timeSec + 5.0,
+      iceHole: sim?.iceHole || null,
+      iceFishDetour: null,
+      nextIceFishAt: timeSec + 9.0,
     };
     farmerSimCache.set(parcel, sim);
   }
   if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
   if (sim.nextSquareAt === undefined) sim.nextSquareAt = timeSec + 125.0;
   if (sim.nextCampfireAt === undefined) sim.nextCampfireAt = timeSec + 5.0;
+  if (sim.nextIceFishAt === undefined) sim.nextIceFishAt = timeSec + 9.0;
   if (!sim.poopDodgeToast) sim.poopDodgeToast = farmers.map(() => null);
   if (!sim.dodgedPoopIds) sim.dodgedPoopIds = farmers.map(() => new Set());
   if (!sim.actualPos) {
@@ -2412,6 +2503,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const cf = sim.campfireDetour;
     if (!cf) return false;
     return cf.actors.some((a) => a.farmerIdx === idx && !(a.phase === 'from_fire' && a.dist <= 0));
+  };
+  const isOnIceFishDetour = (idx) => {
+    const ic = sim.iceFishDetour;
+    if (!ic) return false;
+    return ic.farmerIdx === idx && !(ic.phase === 'from_ice' && ic.dist <= 0);
   };
 
   if (sim.benchDetour) {
@@ -2565,7 +2661,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (skaterMap.has(i) || isFisher(i) || isOnSquareDetour(i) || isOnCampfireDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+      if (skaterMap.has(i) || isFisher(i) || isOnSquareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
       const curRealPos = sim.actualPos?.[i] || st.pos;
@@ -2711,6 +2807,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isFisher(i) ||
         isOnBenchDetour(i) ||
         isOnCampfireDetour(i) ||
+        isOnIceFishDetour(i) ||
         sim.petCuddles[i] ||
         inSocial ||
         sim.heartbreakShock?.[i] ||
@@ -2915,6 +3012,173 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
+  // ==================== 1d. WINTER FROZEN POND ICE FISHING (30-MIN ICE HOLE, SKATING-MUTEX!) ====================
+  // If no one is currently ice skating on the frozen winter pond, a farmer can stroll onto the ice,
+  // drill an ice-fishing hole, fish peacefully, and walk off — leaving the cut ice hole visibly open
+  // for 30 in-world minutes before it refreezes and allows ice skating again!
+  const iceFishAllowed = Boolean(
+    parcel.pond &&
+      !skatingActive &&
+      !nightSleep &&
+      (options.season === 'winter' || options.forceIceFishing)
+  );
+  // Keep sim.iceHole synchronized with expiration (refreezes cleanly after 30 in-world minutes!)
+  const liveHoleNow = getActiveIceFishingHole(parcel, timeSec, {
+    season: options.season,
+    worldHours: options.worldHours,
+  });
+  if (sim.iceFishDetour) {
+    const ic = sim.iceFishDetour;
+    const iceWalkSpeed = 1.44;
+    const forceIce = Boolean(options.forceIceFishing);
+    if (ic.phase === 'to_ice') {
+      if (!iceFishAllowed) {
+        ic.phase = 'from_ice';
+      } else {
+        ic.dist += iceWalkSpeed * dt;
+        if (ic.dist >= ic.totalDist) {
+          ic.dist = ic.totalDist;
+          // If an open ice hole is already cut here, skip straight to fishing; otherwise drill a fresh hole!
+          if (sim.iceHole) {
+            ic.phase = 'fishing';
+            ic.fishTimer = 0;
+            sim.iceHole.activeFisher = true;
+          } else {
+            ic.phase = 'drilling';
+            ic.drillTimer = 0;
+          }
+        }
+      }
+    } else if (ic.phase === 'drilling') {
+      ic.drillTimer += dt;
+      if (!iceFishAllowed) {
+        ic.phase = 'from_ice';
+      } else if (ic.drillTimer >= 2.2) {
+        // Cut the ice hole! It stays visibly open on the frozen pond for 30 in-world minutes (0.50h / 180s)!
+        const wh = options.worldHours;
+        sim.iceHole = {
+          pos: [ic.holePos[0], ic.holePos[1]],
+          bucketPos: [ic.bucketPos[0], ic.bucketPos[1]],
+          farmerIdx: ic.farmerIdx,
+          activeFisher: true,
+          openedAtWorldHours: Number.isFinite(wh) ? wh : null,
+          expiresAtWorldHours: Number.isFinite(wh) ? wh + ICE_HOLE_WORLD_HOURS : null,
+          openedAtTimeSec: timeSec,
+          expiresAtTimeSec: timeSec + ICE_HOLE_FALLBACK_SEC,
+        };
+        ic.phase = 'fishing';
+        ic.fishTimer = 0;
+      }
+    } else if (ic.phase === 'fishing') {
+      ic.fishTimer += dt;
+      if (sim.iceHole) sim.iceHole.activeFisher = true;
+      if (!iceFishAllowed || (!forceIce && ic.fishTimer >= ic.fishDur)) {
+        ic.phase = 'from_ice';
+        if (sim.iceHole) sim.iceHole.activeFisher = false;
+      }
+    } else if (ic.phase === 'from_ice') {
+      ic.dist = Math.max(0, ic.dist - iceWalkSpeed * dt);
+      if (ic.dist <= 0) {
+        if (sim.iceHole) sim.iceHole.activeFisher = false;
+        sim.iceFishDetour = null;
+        sim.nextIceFishAt = timeSec + 48.0;
+      }
+    }
+  } else if (
+    iceFishAllowed &&
+    (options.forceIceFishing || (!liveHoleNow && timeSec >= sim.nextIceFishAt))
+  ) {
+    const pond = parcel.pond;
+    const [pcx, pcy] = pond.center;
+    const prx = pond.rx || 3.8;
+    const pry = pond.ry || 3.0;
+    const cosA = Math.cos(pond.angle || 0);
+    const sinA = Math.sin(pond.angle || 0);
+    const pondToWorld = (lx, ly) => [pcx + lx * cosA - ly * sinA, pcy + lx * sinA + ly * cosA];
+
+    // Pick the nearest eligible outdoor farmer (not skating, not inside fenced enclosure, not in another detour!)
+    let bestIdx = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < farmers.length; i++) {
+      if (
+        skaterMap.has(i) ||
+        isFisher(i) ||
+        isOnBenchDetour(i) ||
+        isOnSquareDetour(i) ||
+        isOnCampfireDetour(i) ||
+        isOnIceFishDetour(i) ||
+        sim.petCuddles[i] ||
+        sim.heartbreakShock?.[i]
+      ) {
+        continue;
+      }
+      if (sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i)) continue;
+      const st = cur[i];
+      if (!st || !st.visible || st.isBridge) continue;
+      const realPos = sim.actualPos?.[i] || st.pos;
+      if (!options.forceIceFishing && (st.carryingGood || isInsideEnclosedFarm(realPos))) continue;
+      const d = Math.hypot(realPos[0] - pcx, realPos[1] - pcy);
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      const startPos = sim.actualPos?.[bestIdx] || cur[bestIdx].pos;
+      // Cut hole cleanly in the frozen pond interior (or reuse an already-open hole when forced!)
+      const holePos = liveHoleNow
+        ? [liveHoleNow.pos[0], liveHoleNow.pos[1]]
+        : pondToWorld(prx * 0.14, pry * 0.10);
+      // Pick the closest dry shore rim point around the frozen pond (avoiding creek/enclosures)
+      let shorePt = null;
+      let bestShoreScore = Infinity;
+      const rimRx = prx + 0.78;
+      const rimRy = pry + 0.78;
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
+        const cand = pondToWorld(Math.cos(ang) * rimRx, Math.sin(ang) * rimRy);
+        if (parcel.creek && isPointInWater(parcel.creek, cand, 0.35)) continue;
+        if (isInsideEnclosedFarm(cand)) continue;
+        const sc = Math.hypot(cand[0] - startPos[0], cand[1] - startPos[1]);
+        if (sc < bestShoreScore) {
+          bestShoreScore = sc;
+          shorePt = cand;
+        }
+      }
+      if (!shorePt) {
+        shorePt = pondToWorld(0, pry + 0.78);
+      }
+      // Stand 0.78m toward the shore entry point from the cut ice hole so the rod dips cleanly into the hole
+      const toShoreX = shorePt[0] - holePos[0];
+      const toShoreY = shorePt[1] - holePos[1];
+      const toShoreLen = Math.hypot(toShoreX, toShoreY) || 1;
+      const uxSh = toShoreX / toShoreLen;
+      const uySh = toShoreY / toShoreLen;
+      const standPos = [holePos[0] + uxSh * 0.78, holePos[1] + uySh * 0.78];
+      const bucketPos = [standPos[0] - uySh * 0.62, standPos[1] + uxSh * 0.62];
+      const dryRoute = buildDryRouteBetween(parcel, startPos, shorePt);
+      const pts = [...dryRoute, [standPos[0], standPos[1], 0, 0]];
+      let totalDist = 0;
+      for (let m = 0; m < pts.length - 1; m++) {
+        totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+      }
+      sim.iceFishDetour = {
+        farmerIdx: bestIdx,
+        pts,
+        totalDist,
+        holePos,
+        standPos,
+        bucketPos,
+        shoreDist: Math.max(0, totalDist - Math.hypot(standPos[0] - shorePt[0], standPos[1] - shorePt[1])),
+        phase: 'to_ice',
+        dist: 0,
+        drillTimer: 0,
+        fishTimer: 0,
+        fishDur: 18.0 + ((bestIdx * 5) % 8),
+      };
+    }
+  }
+
   // ==================== 2. PETTING FARM CATS & DOGS (ZERO-TELEPORT, HAPPINESS BOOST) ====================
   const claimedPetIds = new Set();
   for (let i = 0; i < farmers.length; i++) {
@@ -2967,7 +3231,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.heartbreakShock?.[i] ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
-        isOnCampfireDetour(i)
+        isOnCampfireDetour(i) ||
+        isOnIceFishDetour(i)
       ) {
         continue;
       }
@@ -3069,6 +3334,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isOnBenchDetour(j) ||
         isOnSquareDetour(j) ||
         isOnCampfireDetour(j) ||
+        isOnIceFishDetour(j) ||
         !cur[j].visible
       ) {
         continue;
@@ -3162,7 +3428,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.petCuddles[k] ||
         isOnBenchDetour(k) ||
         isOnSquareDetour(k) ||
-        isOnCampfireDetour(k)
+        isOnCampfireDetour(k) ||
+        isOnIceFishDetour(k)
       ) {
         continue;
       }
@@ -3244,7 +3511,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.petCuddles[k] ||
           isOnBenchDetour(k) ||
           isOnSquareDetour(k) ||
-          isOnCampfireDetour(k)
+          isOnCampfireDetour(k) ||
+        isOnIceFishDetour(k)
         ) {
           continue;
         }
@@ -3300,7 +3568,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.heartbreakShock[i] ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
-        isOnCampfireDetour(i)
+        isOnCampfireDetour(i) ||
+        isOnIceFishDetour(i)
       ) {
         continue;
       }
@@ -3317,7 +3586,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.heartbreakShock[j] ||
           isOnBenchDetour(j) ||
           isOnSquareDetour(j) ||
-          isOnCampfireDetour(j)
+          isOnCampfireDetour(j) ||
+          isOnIceFishDetour(j)
         ) {
           continue;
         }
@@ -3368,6 +3638,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
         isOnCampfireDetour(i) ||
+        isOnIceFishDetour(i) ||
         inSocial ||
         sim.heartbreakShock[i] ||
         sim.poopMad?.[i]
@@ -3501,6 +3772,57 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         visible: true,
         opacity: 1,
         socialCompleted: isA ? completedSocial : null,
+      };
+    }
+
+    // Active Winter Frozen-Pond Ice Fishing state (drilling hole + peaceful ice fishing + smooth walk off ice!)
+    if (isOnIceFishDetour(i)) {
+      const ic = sim.iceFishDetour;
+      if (ic.phase === 'drilling' || ic.phase === 'fishing') {
+        const dx = ic.holePos[0] - ic.standPos[0];
+        const dy = ic.holePos[1] - ic.standPos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        const fishPhase = (ic.fishTimer || 0) % 9.5;
+        const nibbling = ic.phase === 'fishing' && fishPhase >= 5.2 && fishPhase < 6.8;
+        const catchingFish = ic.phase === 'fishing' && fishPhase >= 6.8 && fishPhase < 8.4;
+        return {
+          pos: [ic.standPos[0], ic.standPos[1], -0.18],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.58,
+          profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: ic.phase === 'drilling' ? 'ice_drilling' : 'ice_fishing',
+          bobberPos: [ic.holePos[0], ic.holePos[1], -0.34],
+          nibbling,
+          catchingFish,
+          fishPhase: catchingFish ? (fishPhase - 6.8) / 1.6 : 0,
+          onFrozenIce: true,
+          happyGlow: catchingFish ? 1.0 : 0.65,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = ic.phase === 'to_ice';
+      const s = sampleFishingWaypoints(ic.pts, ic.dist, fwd);
+      const onIce = ic.dist >= ic.shoreDist - 0.4;
+      return {
+        ...s,
+        pos: [s.pos[0], s.pos[1], onIce ? -0.16 : s.pos[2] || 0],
+        walkCycle: timeSec * 6.0 + i * 2.1,
+        strideAmp: 0.85,
+        speed: 1.44,
+        state: 'walking',
+        onFrozenIce: onIce,
+        visible: true,
+        opacity: 1,
       };
     }
 
@@ -3928,7 +4250,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       st.state === 'skating' ||
       st.state === 'bench_relaxing' ||
       st.state === 'bench_date' ||
-      st.state === 'fishing';
+      st.state === 'fishing' ||
+      st.state === 'ice_drilling' ||
+      st.state === 'ice_fishing' ||
+      Boolean(st.onFrozenIce);
 
     if (skipAvoid) {
       if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) {
@@ -9862,7 +10187,7 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
     if (opts.season === 'winter') {
       drawWinterScarfClassic(ctx, sx, sy, scale, palette, opts);
     }
-    if (opts.state === 'fishing') {
+    if (opts.state === 'fishing' || opts.state === 'ice_fishing') {
       drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts);
     } else if (opts.carryingGood) {
       drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);
@@ -9874,7 +10199,7 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   }
   if (opts.assetId === 'farmer_gardener') {
     drawGardenerGirl(ctx, sx, sy, scale, palette, opts);
-    if (opts.state === 'fishing') {
+    if (opts.state === 'fishing' || opts.state === 'ice_fishing') {
       drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts);
     } else if (opts.carryingGood) {
       drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts);

@@ -740,12 +740,34 @@ export function renderMeadowPond(ctx, parcel, vp, pal, timeSec = 0, options = {}
   const pond = parcel.pond;
   if (!pond) return;
 
-  const { season = pal.season || 'summer', lighting = 'day', skatingActive = false } = options;
+  const { season = pal.season || 'summer', lighting = 'day', skatingActive = false, iceHole = null } = options;
   const isSpring = season === 'spring';
   const isAutumn = season === 'autumn';
   const isWinter = season === 'winter' || !!pal.snowy;
   const night = lighting === 'moonlit';
   const u = Math.max(0.65, Math.min(2.6, vp.scale / 19));
+
+  const drawClassicIceHole = () => {
+    if (!iceHole || !iceHole.pos) return;
+    const [hx, hy] = iceHole.pos;
+    const [sx, sy] = vp.projectGround([hx, hy]);
+    const refreeze = Math.max(0, Math.min(1, iceHole.refreezeProgress || 0));
+    const rOut = Math.max(5.5, vp.scale * 0.54);
+    const rIn = Math.max(2.6, vp.scale * 0.34 * (1 - refreeze * 0.72));
+    ctx.save();
+    ctx.fillStyle = night ? 'rgba(182, 214, 238, 0.55)' : 'rgba(246, 252, 255, 0.84)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, rOut, rOut * 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = night ? '#123149' : '#184e6e';
+    ctx.strokeStyle = night ? '#5ea4cf' : '#8ec6e6';
+    ctx.lineWidth = Math.max(1.0, vp.scale * 0.05);
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, rIn, rIn * 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  };
 
   // For `creek-basin` (`pond-meadow` archetype like LILY-44), the creek itself already painted the pool;
   // in Winter, layer a luminous frozen skating sheet + crystal sheen & etched skate trails over the basin!
@@ -791,9 +813,10 @@ export function renderMeadowPond(ctx, parcel, vp, pal, timeSec = 0, options = {}
       ctx.lineTo(scx + sr * 0.5 + s * 14 * u, scy - sr * 0.65);
       ctx.stroke();
     }
-    if (skatingActive) {
+    if (skatingActive && !iceHole) {
       drawFrozenSkateEtchings(ctx, pond, vp, u, night, timeSec);
     }
+    if (iceHole) drawClassicIceHole();
     ctx.restore();
     return;
   }
@@ -895,9 +918,10 @@ export function renderMeadowPond(ctx, parcel, vp, pal, timeSec = 0, options = {}
       ctx.fill();
     }
 
-    if (skatingActive) {
+    if (skatingActive && !iceHole) {
       drawFrozenSkateEtchings(ctx, pond, vp, u, night, timeSec);
     }
+    if (iceHole) drawClassicIceHole();
   } else {
     // Open water: sandy shallow verge, gentle breathing ripples, lily pads & sparkles!
     tracePoly(ctx, screenPoly);

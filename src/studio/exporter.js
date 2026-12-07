@@ -1,4 +1,4 @@
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=128';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=135';
 import { renderOverheadPlan } from '../render/planRenderer.js?v=2';
 import { renderAssetWorkbench } from './workbench.js?v=76';
 import { extractParcelTraits } from './traits.js?v=35';

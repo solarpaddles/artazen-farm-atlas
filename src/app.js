@@ -30,19 +30,20 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=50';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=133';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=135';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
   exportFarmerSimSnapshot,
   findFishingSpot,
   findRiversideBench,
+  getActiveIceFishingHole,
   getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=78';
+} from './render/farmers.js?v=79';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=49';
 import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=9';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
@@ -96,6 +97,7 @@ const elBtnViewSplit = document.getElementById('btn-view-split');
 const elBtnViewPlan = document.getElementById('btn-view-plan');
 const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
 const elBtnTestSkate = document.getElementById('btn-test-skate');
+const elBtnTestIceFish = document.getElementById('btn-test-ice-fish');
 const elBtnTestFish = document.getElementById('btn-test-fish');
 const elBtnTestStand = document.getElementById('btn-test-stand');
 const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
@@ -275,6 +277,7 @@ function getLightingFadeState(nowMs = performance.now()) {
 }
 let forceSkating = false;
 let forceFishing = false;
+let forceIceFishing = false;
 let forceBench = false;
 let forceCoupleBench = false;
 let forceDrama = null;
@@ -837,9 +840,21 @@ function updateUI() {
 
   if (elBtnViewGallery) elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
   if (elBtnTestSkate) {
-    const skateOn = !!(currentParcel && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating));
+    const skateOn = !!(
+      currentParcel &&
+      !forceIceFishing &&
+      isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
+        timeSec: getWorldTimeSec(),
+        worldHours: almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour,
+      })
+    );
     elBtnTestSkate.classList.toggle('is-active', forceSkating && skateOn);
     elBtnTestSkate.setAttribute('aria-pressed', String(forceSkating && skateOn));
+  }
+  if (elBtnTestIceFish) {
+    const iceFishOn = !!(currentParcel?.pond && season === 'winter' && forceIceFishing);
+    elBtnTestIceFish.classList.toggle('is-active', iceFishOn);
+    elBtnTestIceFish.setAttribute('aria-pressed', String(iceFishOn));
   }
   if (elBtnTestFish) {
     const fishOn = !!(
@@ -1016,15 +1031,27 @@ function getCurrentCrewProfile() {
 
 function getHeroFarmerTarget(timeSec) {
   if (!currentParcel || !currentParcel.farmers?.length) return null;
-  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
-  const skatingActive = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const currentWorldHours =
+    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const skatingActive =
+    !nightSleep &&
+    !forceIceFishing &&
+    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
+      timeSec,
+      worldHours: currentWorldHours,
+    });
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
+    season,
+    worldHours: currentWorldHours,
     skatingActive,
+    forceSkating,
     fishingActive,
     forceFishing,
+    forceIceFishing,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -1037,6 +1064,8 @@ function getHeroFarmerTarget(timeSec) {
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
     let idx = skatingActive
       ? states.findIndex((s) => s.state === 'skating')
+      : forceIceFishing
+      ? states.findIndex((s) => s.state === 'ice_fishing' || s.state === 'ice_drilling' || s.onFrozenIce)
       : fishingActive
       ? states.findIndex((s) => s.state === 'fishing')
       : currentParcel.farmers.findIndex((f) => f.entersHouse);
@@ -1463,14 +1492,26 @@ function renderAlmanacRolloverAndWallet() {
 
   if (elWalletCrewList) {
     const timeSec = getWorldTimeSec();
-    const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
-    const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+    const currentWorldHours =
+      almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
+    const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+    const skatingNow =
+      !nightSleep &&
+      !forceIceFishing &&
+      isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
+        timeSec,
+        worldHours: currentWorldHours,
+      });
     const fishingNow =
       !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
     const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
+      season,
+      worldHours: currentWorldHours,
       skatingActive: skatingNow,
+      forceSkating,
       fishingActive: fishingNow,
       forceFishing,
+      forceIceFishing,
       forceBench,
       forceCoupleBench,
       forceDrama,
@@ -1495,6 +1536,10 @@ function renderAlmanacRolloverAndWallet() {
             ? '💤 Sleeping'
             : st?.state === 'indoors'
             ? '🏠 In House'
+            : st?.state === 'ice_drilling'
+            ? '⛏️ Cutting Ice Hole'
+            : st?.state === 'ice_fishing'
+            ? '🧊🎣 Ice Fishing'
             : st?.state === 'fishing'
             ? '🎣 Fishing'
             : st?.fishingPhase === 'walk_to_pond'
@@ -1663,6 +1708,10 @@ function getFarmerActivityLabel(st) {
     ? st?.pettingKind === 'cat_farm'
       ? '🐱 Petting Cat'
       : '🐶 Petting Dog'
+    : st?.state === 'ice_drilling'
+    ? '⛏️ Cutting Ice Hole'
+    : st?.state === 'ice_fishing'
+    ? '🧊🎣 Ice Fishing'
     : st?.state === 'fishing'
     ? '🎣 Fishing'
     : st?.fishingPhase === 'walk_to_pond'
@@ -1694,8 +1743,16 @@ function getLiveFarmerStatesNow() {
   if (!currentParcel) return [];
   const tSec = getWorldTimeSec();
   const crewProfile = getCurrentCrewProfile();
-  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
-  const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const currentWorldHours =
+    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const skatingNow =
+    !nightSleep &&
+    !forceIceFishing &&
+    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
+      timeSec: tSec,
+      worldHours: currentWorldHours,
+    });
   const fishingNow =
     !nightSleep &&
     !skatingNow &&
@@ -1707,8 +1764,6 @@ function getLiveFarmerStatesNow() {
     lighting,
     tempC: tempInfo?.tempC,
   });
-  const currentWorldHours =
-    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
   const petStates = evaluateParcelPets(currentParcel, tSec, {
     activePetCuddles: getActivePetCuddles(currentParcel),
     nightSleep,
@@ -1716,9 +1771,13 @@ function getLiveFarmerStatesNow() {
   });
   const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
   return evaluateParcelFarmers(currentParcel, tSec, {
+    season,
+    worldHours: currentWorldHours,
     skatingActive: skatingNow,
+    forceSkating,
     fishingActive: fishingNow,
     forceFishing,
+    forceIceFishing,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -1900,15 +1959,37 @@ function updateDatePill() {
       ? 'Golden Hour'
       : 'Clear';
 
-  const skatingNow = isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const pillTimeSec = getWorldTimeSec();
+  const pillWorldHours =
+    almanacState.year * 8760 + (shownDay - 1) * 24 + shownHour;
+  const activeIceHole =
+    currentParcel && season === 'winter'
+      ? getActiveIceFishingHole(currentParcel, pillTimeSec, {
+          season,
+          worldHours: pillWorldHours,
+        })
+      : null;
+  const iceFishingNow = Boolean(
+    currentParcel?.pond && season === 'winter' && (forceIceFishing || activeIceHole)
+  );
+  const skatingNow =
+    !iceFishingNow &&
+    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
+      timeSec: pillTimeSec,
+      worldHours: pillWorldHours,
+    });
   const fishingNow =
-    !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
+    !skatingNow &&
+    !iceFishingNow &&
+    isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const rolloverNow = isNewYearsRolloverHour(shownDay, shownHour);
   const sealGlyph =
     rolloverNow
       ? '🎆'
       : almanacState.driven && activeEvent
       ? activeEvent.icon || '✦'
+      : iceFishingNow
+      ? '🎣'
       : skatingNow
       ? '⛸'
       : forceFishing && fishingNow
@@ -1931,6 +2012,12 @@ function updateDatePill() {
       elDatePillKicker.textContent = `✨ New Year's Roll Hour · ${almanacState.year}`;
     } else if (almanacState.driven && activeEvent) {
       elDatePillKicker.textContent = `★ ${activeEvent.shortName} · ${tempF}°F`;
+    } else if (iceFishingNow) {
+      const remLabel =
+        activeIceHole && !activeIceHole.activeFisher
+          ? `Ice Hole (${Math.max(1, Math.ceil(activeIceHole.remainingMinutes))}m)`
+          : 'Ice Fishing';
+      elDatePillKicker.textContent = `${isToday ? 'Today · ' : ''}${remLabel} · ${tempF}°F`;
     } else if (skatingNow) {
       elDatePillKicker.textContent = `${isToday ? 'Today · ' : ''}Ice Skating · ${tempF}°F`;
     } else if (forceFishing && fishingNow) {
@@ -2152,6 +2239,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   if (currentParcel) saveFarmShortTermMemory(currentParcel);
   forceSkating = false;
   forceFishing = false;
+  forceIceFishing = false;
   forceBench = false;
   forceCoupleBench = false;
   forceDrama = null;
@@ -2248,7 +2336,10 @@ function setLighting(mode) {
 function setSeason(nextSeason) {
   if (!['spring', 'summer', 'autumn', 'winter'].includes(nextSeason)) return;
   season = nextSeason;
-  if (season !== 'winter') forceSkating = false;
+  if (season !== 'winter') {
+    forceSkating = false;
+    forceIceFishing = false;
+  }
   if (season === 'winter') forceFishing = false;
   weather = sanitizeWeatherForSeason(season, weather);
   almanacState.driven = false;
@@ -2361,13 +2452,19 @@ function drawStaticPlan() {
 
 function stepFarmEconomy(timeSec) {
   if (!currentParcel || !currentAlmanac || !economyRuntime || !currentParcel.farmstand) return;
-  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
-  const skatingActive = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
+  const currentWorldHours =
+    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const skatingActive =
+    !nightSleep &&
+    !forceIceFishing &&
+    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
+      timeSec,
+      worldHours: currentWorldHours,
+    });
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
-  const currentWorldHours =
-    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
   const petStates = evaluateParcelPets(currentParcel, timeSec, {
     activePetCuddles: getActivePetCuddles(currentParcel),
     nightSleep,
@@ -2382,9 +2479,13 @@ function stepFarmEconomy(timeSec) {
     petStates,
   });
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
+    season,
+    worldHours: currentWorldHours,
     skatingActive,
+    forceSkating,
     fishingActive,
     forceFishing,
+    forceIceFishing,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -2452,8 +2553,8 @@ function stepFarmEconomy(timeSec) {
       }
     }
 
-    // 1b. Step 1 of fishing: farmer catches a fish at the pond & puts it in their basket (no cash yet!)
-    if (st && st.state === 'fishing' && st.catchingFish && st.fishCatchCycle != null) {
+    // 1b. Step 1 of fishing: farmer catches a fish at the pond (or frozen winter ice hole!) & puts it in their basket (no cash yet!)
+    if (st && (st.state === 'fishing' || st.state === 'ice_fishing') && st.catchingFish && st.fishCatchCycle != null) {
       const prevFishCycle = economyRuntime.lastFishCatchSeen.get(f.id);
       if (prevFishCycle !== st.fishCatchCycle) {
         economyRuntime.lastFishCatchSeen.set(f.id, st.fishCatchCycle);
@@ -2740,6 +2841,7 @@ function drawIllustratedFrame() {
     floraTrial,
     forceSkating,
     forceFishing,
+    forceIceFishing,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -2915,6 +3017,7 @@ function previewIceSkating(toggle = true) {
   }
   forceSkating = true;
   forceFishing = false;
+  forceIceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   // Pick a crisp clear winter afternoon day on this farm's Almanac so skaters shine!
@@ -2941,6 +3044,45 @@ function previewIceSkating(toggle = true) {
       ? `${skaters[0].shortName || skaters[0].name} is`
       : 'Farmers are';
   showToast(`⛸ ${who} ice skating on ${currentParcel.title}'s frozen pond!`);
+}
+
+function previewIceFishing(toggle = true) {
+  if (toggle && forceIceFishing && season === 'winter' && currentParcel?.pond) {
+    forceIceFishing = false;
+    resetCamera(false);
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Winter ice fishing preview off');
+    return;
+  }
+  const needsPondParcel = viewMode === 'gallery' || !currentParcel?.pond;
+  if (needsPondParcel) {
+    viewMode = 'illustrated';
+    loadSeed('WILLOW-07', { snapToFarmNow: false });
+  } else if (viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  if (currentAlmanac?.days) {
+    const winDays = currentAlmanac.days.filter((d) => d.season === 'winter');
+    const clearWin = winDays.find((d) => d.weather === 'clear') || winDays[Math.floor(winDays.length * 0.45)];
+    const dayNum = clearWin ? clearWin.dayOfYear : 15;
+    setAlmanacMoment(dayNum, 13.5, { openDrawer: false, syncUrl: true, isLiveNow: false });
+  } else {
+    season = 'winter';
+    transitionLightingTo('day', { animate: true });
+    weather = 'clear';
+    updateUI();
+    drawIllustratedFrame();
+  }
+  if (currentParcel?.pond?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.pond.center, 2.15));
+  }
+  showToast(`🧊🎣 Heading to ${currentParcel.title}'s frozen pond to ice fish — the hole stays open for 30 in-world minutes!`);
 }
 
 function getActiveEconomicModifiers() {
@@ -3004,6 +3146,7 @@ function previewPondFishing(toggle = true) {
   }
   forceSkating = false;
   forceFishing = true;
+  forceIceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   if (currentAlmanac?.days) {
@@ -3101,6 +3244,7 @@ function previewFarmStand() {
   }
   forceSkating = false;
   forceFishing = false;
+  forceIceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   if (currentAlmanac?.days) {
@@ -3123,6 +3267,7 @@ function previewOddCropEvent(specificId = null) {
   }
   forceSkating = false;
   forceFishing = false;
+  forceIceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   let ev = null;
@@ -3171,6 +3316,7 @@ function previewNewYearsRollover() {
   }
   forceSkating = false;
   forceFishing = false;
+  forceIceFishing = false;
   almanacState.playing = false;
   almanacState.liveNow = false;
   resetCamera(false);
@@ -3183,10 +3329,16 @@ function previewNewYearsRollover() {
   showToast(`🎆 Jan 1 · 12:15 AM — New Year's Hour! Click "🎲 Re-roll Year Events" to randomize ${almanacState.year}!`);
 }
 
-if (elBtnTestSkate) {
+  if (elBtnTestSkate) {
   elBtnTestSkate.addEventListener('click', () => {
     closeExportMenu();
     previewIceSkating(true);
+  });
+}
+if (elBtnTestIceFish) {
+  elBtnTestIceFish.addEventListener('click', () => {
+    closeExportMenu();
+    previewIceFishing(true);
   });
 }
 if (elBtnTestFish) {
@@ -3251,6 +3403,7 @@ function triggerDramaPreview(mode) {
   }
   forceSkating = false;
   forceFishing = false;
+  forceIceFishing = false;
   forceBench = false;
   forceCoupleBench = false;
   transitionLightingTo('day', { animate: true });
@@ -3925,10 +4078,19 @@ window.__ATLAS__ = {
   setShowTraits,
   selectWorkbenchAsset,
   previewIceSkating,
+  previewIceFishing,
+  getActiveIceFishingHole: () =>
+    currentParcel
+      ? getActiveIceFishingHole(currentParcel, getWorldTimeSec(), {
+          season,
+          worldHours: almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour,
+        })
+      : null,
   previewPondFishing,
   previewBenchRelax: () => {
     forceSkating = false;
     forceFishing = false;
+    forceIceFishing = false;
     forceBench = true;
     transitionLightingTo('day', { animate: true });
     weather = 'clear';
@@ -3938,6 +4100,7 @@ window.__ATLAS__ = {
   previewPetCuddle: () => {
     forceSkating = false;
     forceFishing = false;
+    forceIceFishing = false;
     forcePetCuddle = true;
     transitionLightingTo('day', { animate: true });
     drawIllustratedFrame();
@@ -3946,6 +4109,7 @@ window.__ATLAS__ = {
   previewCoupleBenchDate: () => {
     forceSkating = false;
     forceFishing = false;
+    forceIceFishing = false;
     forceBench = false;
     forceCoupleBench = true;
     transitionLightingTo('day', { animate: true });

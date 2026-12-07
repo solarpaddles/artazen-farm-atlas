@@ -1127,10 +1127,104 @@ export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = '
 export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'day', options = {}) {
   const pond = parcel.pond;
   if (!pond) return;
-  const { season = pal.season || 'summer', skatingActive = false } = options;
+  const { season = pal.season || 'summer', skatingActive = false, iceHole = null } = options;
   const isWinter = season === 'winter' || !!pal.snowy;
   const night = lighting === 'moonlit';
   const u = Math.max(0.65, Math.min(2.6, vp.scale / 19));
+
+  // Crisp Low-Poly 3D Cut Ice Fishing Hole (+ snowy slush ring, gentle frost refreeze shards, & bait bucket!)
+  const drawLpIceHole = () => {
+    if (!iceHole || !iceHole.pos) return;
+    const [hx, hy] = iceHole.pos;
+    const [sx, sy] = vp.project([hx, hy, -0.31]);
+    const refreeze = Math.max(0, Math.min(1, iceHole.refreezeProgress || 0));
+    const openScale = 1 - refreeze * 0.72;
+    const rOuter = Math.max(5.5, vp.scale * 0.56);
+    const rHole = Math.max(2.6, vp.scale * 0.36 * openScale);
+    const sides = 7;
+
+    ctx.save();
+    // 1) Snowy chiseled ice-shaving collar around the cut hole
+    ctx.beginPath();
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2 + 0.28;
+      const wob = 0.92 + 0.16 * Math.sin(k * 2.3);
+      const px = sx + Math.cos(a) * rOuter * wob;
+      const py = sy + Math.sin(a) * rOuter * 0.56 * wob;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = night ? 'rgba(182, 214, 238, 0.55)' : 'rgba(246, 252, 255, 0.85)';
+    ctx.strokeStyle = night ? 'rgba(92, 138, 178, 0.55)' : 'rgba(150, 192, 224, 0.65)';
+    ctx.lineWidth = Math.max(0.8, vp.scale * 0.036);
+    ctx.fill();
+    ctx.stroke();
+
+    // 2) Deep icy-teal cut water opening (facets shrink as hole refreezes near 30 in-world mins!)
+    ctx.beginPath();
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2 + 0.28;
+      const px = sx + Math.cos(a) * rHole;
+      const py = sy + Math.sin(a) * rHole * 0.56;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = night ? '#123149' : '#184e6e';
+    ctx.strokeStyle = night ? '#5ea4cf' : '#8ec6e6';
+    ctx.lineWidth = Math.max(1.1, vp.scale * 0.055);
+    ctx.fill();
+    ctx.stroke();
+
+    // 3) Subtle cold water ripple ring inside the hole while actively fishing (or crystal frost shards when refreezing!)
+    if (refreeze > 0.08) {
+      ctx.strokeStyle = night ? 'rgba(206, 234, 255, 0.68)' : 'rgba(244, 252, 255, 0.86)';
+      ctx.lineWidth = Math.max(0.8, vp.scale * 0.04);
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + 0.4;
+        ctx.beginPath();
+        ctx.moveTo(sx + Math.cos(a) * rHole, sy + Math.sin(a) * rHole * 0.56);
+        ctx.lineTo(
+          sx + Math.cos(a) * rHole * (1 - refreeze * 0.88),
+          sy + Math.sin(a) * rHole * 0.56 * (1 - refreeze * 0.88)
+        );
+        ctx.stroke();
+      }
+    } else if (iceHole.activeFisher) {
+      const rp = (timeSec * 0.75) % 1;
+      ctx.strokeStyle = `rgba(218, 246, 255, ${(0.58 * (1 - rp)).toFixed(2)})`;
+      ctx.lineWidth = Math.max(0.75, vp.scale * 0.032);
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rHole * (0.25 + rp * 0.65), rHole * 0.56 * (0.25 + rp * 0.65), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 4) Cozy Low-Poly wooden ice-fishing bait bucket resting on the snow beside the hole while fishing!
+    if (iceHole.activeFisher && iceHole.bucketPos) {
+      const [bx, by] = vp.project([iceHole.bucketPos[0], iceHole.bucketPos[1], -0.28]);
+      const bw = Math.max(3.4, vp.scale * 0.22);
+      const bh = Math.max(3.8, vp.scale * 0.25);
+      ctx.fillStyle = night ? '#5c4028' : '#9c6c40';
+      ctx.strokeStyle = pal.ink || '#1f2b22';
+      ctx.lineWidth = Math.max(0.75, vp.scale * 0.035);
+      ctx.beginPath();
+      ctx.moveTo(bx - bw * 0.85, by - bh);
+      ctx.lineTo(bx + bw * 0.85, by - bh);
+      ctx.lineTo(bx + bw * 0.68, by);
+      ctx.lineTo(bx - bw * 0.68, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Snowy bucket rim
+      ctx.fillStyle = night ? '#94b8d0' : '#dcecf8';
+      ctx.beginPath();
+      ctx.ellipse(bx, by - bh, bw * 0.85, bw * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
 
   const drawLpSkateArcs = () => {
     const [cx, cy] = pond.center;
@@ -1192,7 +1286,8 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
       ctx.fill();
       ctx.stroke();
     }
-    if (skatingActive) drawLpSkateArcs();
+    if (skatingActive && !iceHole) drawLpSkateArcs();
+    if (iceHole) drawLpIceHole();
     ctx.restore();
     return;
   }
@@ -1319,9 +1414,10 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
     ctx.stroke();
   }
 
-  // 3. Winter skate arcs OR Summer angular lily pads
+  // 3. Winter skate arcs / cut ice-fishing hole OR Summer angular lily pads
   if (isWinter) {
-    if (skatingActive) drawLpSkateArcs();
+    if (skatingActive && !iceHole) drawLpSkateArcs();
+    if (iceHole) drawLpIceHole();
   } else if (season !== 'autumn') {
     const padRng = createRng(`${parcel.seed}::lp-pond-pads`);
     for (let i = 0; i < 4; i++) {
@@ -2882,11 +2978,14 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const chatting = st.state === 'chatting' || st.state === 'apologizing' || campfireChat;
   const heartbrokenShock = st.state === 'heartbroken_shock';
   const steppedInPoop = st.state === 'stepped_in_poop';
+  const iceDrilling = st.state === 'ice_drilling';
+  const iceFishing = st.state === 'ice_fishing';
   const harvesting =
     st.state === 'harvesting' ||
     st.state === 'barn_chores' ||
     st.state === 'feeding_chickens' ||
     st.state === 'tending_animals' ||
+    iceDrilling ||
     st.state === 'checking_wheel';
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
   const petWave = pettingPet ? Math.sin(timeSec * 7.8 + (farmerObj.phase || 0) * 4) : 0;

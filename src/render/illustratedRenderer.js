@@ -2,7 +2,7 @@ import { cameraDepth, createIllustratedViewport } from '../core/camera.js';
 import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=23';
-import { renderCreekWater, renderMeadowPond } from './water.js?v=37';
+import { renderCreekWater, renderMeadowPond } from './water.js?v=38';
 import { renderAtmosphere } from './atmosphere.js?v=30';
 import {
   collectEventDrawables,
@@ -74,11 +74,12 @@ import {
   drawFishingRodAndBobber,
   drawHarvestWorkProp,
   evaluateParcelFarmers,
+  getActiveIceFishingHole,
   getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=78';
+} from './farmers.js?v=79';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -97,7 +98,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=41';
+} from './lowPolyWorld.js?v=42';
 import {
   evaluateParcelVillagers,
   getActiveSquareDancers,
@@ -300,6 +301,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     floraTrial = false,
     forceSkating = false,
     forceFishing = false,
+    forceIceFishing = false,
     forceBench = false,
     forcePetCuddle = false,
     crewProfiles = null,
@@ -312,8 +314,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     dpr: overrideDpr,
   } = options;
   const night = lighting === 'moonlit';
-  const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(hour, lighting);
-  const skatingActive = !nightSleep && isIceSkatingActive(parcel, season, phenology, forceSkating);
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(hour, lighting);
+  const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : timeSec / 360;
+  const activeIceHole = getActiveIceFishingHole(parcel, timeSec, {
+    season,
+    worldHours,
+  });
+  const skatingActive =
+    !nightSleep &&
+    !forceIceFishing &&
+    isIceSkatingActive(parcel, season, phenology, forceSkating, {
+      timeSec,
+      worldHours,
+    });
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
   const pal = getSeasonalPalette(lighting, season, phenology);
@@ -463,7 +476,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, renderTimeSec);
     drawLowPolyPaths(ctx, parcel, vp, pal, lighting);
     drawLowPolyRiver(ctx, parcel, vp, pal, renderTimeSec, lighting);
-    drawLowPolyPond(ctx, parcel, vp, pal, renderTimeSec, lighting, { season, skatingActive });
+    drawLowPolyPond(ctx, parcel, vp, pal, renderTimeSec, lighting, {
+      season,
+      skatingActive: skatingActive && !activeIceHole,
+      iceHole: activeIceHole,
+    });
     // Render depth-sorted swimming Low-Poly 3D river ducks, geese & trailing baby ducklings!
     // Sorting back-to-front by cameraDepth ensures baby ducklings ALWAYS stay cleanly behind Mama Duck
     // (never drawing on top of her head/back when swimming toward the camera!).
@@ -536,7 +553,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   } else {
     renderCreekWater(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, activeEvent });
-    renderMeadowPond(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, skatingActive });
+    renderMeadowPond(ctx, parcel, vp, pal, renderTimeSec, {
+      season,
+      lighting,
+      skatingActive: skatingActive && !activeIceHole,
+      iceHole: activeIceHole,
+    });
     if (!frozenBasin) {
       renderWaterFauna(ctx, parcel, vp, pal, renderTimeSec, night);
     }
@@ -708,7 +730,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       depth: cameraDepth([lst.pos[0], lst.pos[1], 0]),
     });
   });
-  const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : renderTimeSec / 360;
   const petStates = evaluateParcelPets(parcel, renderTimeSec, {
     activePetCuddles: getActivePetCuddles(parcel),
     nightSleep,
@@ -770,9 +791,13 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   });
   const campfirePos = getActiveCampfirePos(parcel, activeEvent);
   const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
+    season,
+    worldHours,
     skatingActive,
+    forceSkating,
     fishingActive,
     forceFishing,
+    forceIceFishing,
     forceBench,
     forceCoupleBench: Boolean(options.forceCoupleBench),
     forceDrama: options.forceDrama || null,
@@ -1044,7 +1069,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         }
         ctx.restore();
       }
-      const bobberScreenPos = st.state === 'fishing' && st.bobberPos ? vp.project(st.bobberPos) : null;
+      const isAnyFishing = st.state === 'fishing' || st.state === 'ice_fishing';
+      const bobberScreenPos = isAnyFishing && st.bobberPos ? vp.project(st.bobberPos) : null;
       if (lowPoly3D && !floraTrial) {
         const res = drawLowPolyFarmer(ctx, sx, sy, vp.scale, pal, f, st, {
           lighting,
@@ -1052,7 +1078,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           weather,
           timeSec: renderTimeSec,
         });
-        if (st.state === 'fishing') {
+        if (isAnyFishing) {
           drawFishingRodAndBobber(ctx, sx, sy, vp.scale, pal, {
             facing: st.facing,
             timeSec: renderTimeSec,

@@ -35,7 +35,9 @@ import {
   findFishingSpot,
   findFishingSpots,
   findRiversideBench,
+  getActiveIceFishingHole,
   getActivePetCuddles,
+  ICE_HOLE_WORLD_HOURS,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
@@ -2752,6 +2754,123 @@ function runChecks() {
 
   console.log(
     `✓ Check 36: Optional Farm Square (${squareFixtures.length}/11 showcases, ${randSquareCount}/120 randoms), Contagious Dancing (villager=${villagerDanceFrames}f, farmer=${farmerDanceFrames}f, max step ${maxDanceStep.toFixed(3)}m), Romantic Square Moments (${farmerRomanceFrames}f), Campfire Gatherings (${campfireFrames}f [${[...cfStatesSeen].join('/')}]) & River Ducks`
+  );
+
+  // 37. Winter Pond Ice Fishing, 30-Minute Ice Hole Persistence & Skating Resumption
+  const iceParcel = generateParcel('WILLOW-07');
+  assert.ok(iceParcel.pond, 'WILLOW-07 must have a pond for winter ice fishing test');
+  assert.strictEqual(ICE_HOLE_WORLD_HOURS, 0.5, 'Ice fishing hole must persist for 0.50 in-world hours (30 min)');
+  // Pick a natural winter skating day for WILLOW-07 BEFORE cutting the hole so we verify true -> false -> true!
+  let skatePheno = null;
+  for (let d = 1; d <= 60; d++) {
+    if (isIceSkatingActive(iceParcel, 'winter', { dayOfYear: d }, false)) {
+      skatePheno = { dayOfYear: d };
+      break;
+    }
+  }
+  assert.ok(skatePheno, 'WILLOW-07 must have natural winter skating days');
+  const baseWorldH = 100.0;
+  let drillFrames = 0;
+  let iceFishFrames = 0;
+  let maxIceStep = 0;
+  let holeOpenedAtH = null;
+  let holeOpenedT = null;
+  let finishedWalkOffT = null;
+  const prevIcePos = new Array(iceParcel.farmers.length).fill(null);
+
+  for (let t = 0; t <= 115; t += 0.1) {
+    // Advance world clock gently (1 real sec = 1/360 farm hr -> ~0.32h over 115s, well under 30m)
+    const wh = baseWorldH + t / 360;
+    const states = evaluateParcelFarmers(iceParcel, t, {
+      season: 'winter',
+      weather: 'clear',
+      worldHours: wh,
+      skatingActive: false,
+      forceIceFishing: holeOpenedAtH === null,
+    });
+    for (let i = 0; i < states.length; i++) {
+      const st = states[i];
+      if (st.state === 'ice_drilling') drillFrames++;
+      if (st.state === 'ice_fishing') iceFishFrames++;
+      if (st.visible && prevIcePos[i]) {
+        const step = Math.hypot(st.pos[0] - prevIcePos[i][0], st.pos[1] - prevIcePos[i][1]);
+        if (step > maxIceStep) maxIceStep = step;
+        assert.ok(
+          step < 0.65,
+          `Farmer ${i} teleported during winter ice fishing (${step.toFixed(2)}m at t=${t.toFixed(1)}, state=${st.state})`
+        );
+      }
+      prevIcePos[i] = st.visible ? st.pos : null;
+    }
+    const liveHole = getActiveIceFishingHole(iceParcel, t, { season: 'winter', worldHours: wh });
+    if (liveHole && holeOpenedAtH === null) {
+      holeOpenedAtH = liveHole.openedAtWorldHours;
+      holeOpenedT = t;
+    }
+    if (holeOpenedAtH !== null && liveHole && !liveHole.activeFisher && finishedWalkOffT === null) {
+      finishedWalkOffT = t;
+    }
+  }
+  assert.ok(drillFrames >= 5, `Farmer must drill/cut the ice hole first (got ${drillFrames} frames)`);
+  assert.ok(iceFishFrames >= 25, `Farmer must ice fish at the cut hole (got ${iceFishFrames} frames)`);
+  assert.ok(holeOpenedAtH !== null, 'Ice fishing must cut an active ice hole on the pond');
+  assert.ok(finishedWalkOffT !== null, 'Farmer must walk smoothly off the ice while the cut hole remains open');
+
+  // At +15 min (0.25h) and +29.4 min (0.49h): hole MUST remain open & skating MUST be blocked!
+  const wh15 = holeOpenedAtH + 0.25;
+  const hole15 = getActiveIceFishingHole(iceParcel, finishedWalkOffT + 1, { season: 'winter', worldHours: wh15 });
+  assert.ok(hole15 && !hole15.activeFisher, 'Ice hole must remain open after farmer leaves (+15 in-world min)');
+  assert.strictEqual(
+    isIceSkatingActive(iceParcel, 'winter', skatePheno, false, { timeSec: finishedWalkOffT + 1, worldHours: wh15 }),
+    false,
+    'Ice skating must stay blocked while ice fishing hole is open (+15m)'
+  );
+  const blockedStates15 = evaluateParcelFarmers(iceParcel, finishedWalkOffT + 1.2, {
+    season: 'winter',
+    weather: 'clear',
+    worldHours: wh15,
+    skatingActive: true,
+    forceSkating: false,
+  });
+  assert.strictEqual(
+    blockedStates15.filter((s) => s.state === 'skating').length,
+    0,
+    'No farmer may skate while ice fishing hole is still open (+15m)'
+  );
+
+  const wh29 = holeOpenedAtH + 0.49;
+  const hole29 = getActiveIceFishingHole(iceParcel, finishedWalkOffT + 2, { season: 'winter', worldHours: wh29 });
+  assert.ok(hole29 && hole29.refreezeProgress > 0.5, 'Ice hole must still be open & visibly refreezing at +29.4 in-world min');
+  assert.strictEqual(
+    isIceSkatingActive(iceParcel, 'winter', skatePheno, false, { timeSec: finishedWalkOffT + 2, worldHours: wh29 }),
+    false,
+    'Ice skating must still be blocked at +29.4 in-world min'
+  );
+
+  // At +30.6 min (0.51h): ice hole MUST refreeze completely and ice skating MUST resume!
+  const wh31 = holeOpenedAtH + 0.51;
+  const hole31 = getActiveIceFishingHole(iceParcel, finishedWalkOffT + 3, { season: 'winter', worldHours: wh31 });
+  assert.strictEqual(hole31, null, 'Ice hole must completely refreeze after 30 in-world minutes (+0.51h)');
+  assert.strictEqual(
+    isIceSkatingActive(iceParcel, 'winter', skatePheno, false, { timeSec: finishedWalkOffT + 3, worldHours: wh31 }),
+    true,
+    'Ice skating must resume once the 30-minute ice hole refreezes'
+  );
+  let resumedSkaters = 0;
+  for (let dt = 3.2; dt <= 15.0; dt += 0.25) {
+    const stAfter = evaluateParcelFarmers(iceParcel, finishedWalkOffT + dt, {
+      season: 'winter',
+      weather: 'clear',
+      worldHours: wh31 + dt / 360,
+      skatingActive: true,
+      forceSkating: false,
+    });
+    resumedSkaters = Math.max(resumedSkaters, stAfter.filter((s) => s.state === 'skating').length);
+  }
+  assert.ok(resumedSkaters >= 1, `Farmers must resume skating after the 30m hole refreezes (got ${resumedSkaters} skaters)`);
+
+  console.log(
+    `✓ Check 37: Winter Pond Ice Fishing (drill=${drillFrames}f, fish=${iceFishFrames}f, max step ${maxIceStep.toFixed(3)}m), 30m Ice Hole Refreeze (open @+15m/+29.4m blocking skating, closed @+30.6m) & Skating Resumption (${resumedSkaters} skaters)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

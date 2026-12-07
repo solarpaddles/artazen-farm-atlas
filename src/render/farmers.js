@@ -1963,7 +1963,19 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     socialPair: null,
     socialCooldownUntil: farmers.map(() => currentTimeSec + 4.0),
     heartbreakShock: farmers.map(() => null),
+    poopMad: farmers.map(() => null),
+    poopDodgeToast: farmers.map(() => null),
+    steppedPoopIds: farmers.map(() => new Set()),
+    dodgedPoopIds: farmers.map(() => new Set()),
     socialSeq: 0,
+    cowSideChoice: farmers.map(() => new Map()),
+    actualPos: farmers.map(() => null),
+    cowLag: farmers.map(() => 0),
+    bedStates: farmers.map(() => null),
+    squareDetour: null,
+    nextSquareAt: currentTimeSec + 125.0,
+    campfireDetour: null,
+    nextCampfireAt: currentTimeSec + 5.0,
   };
   farmerSimCache.set(parcel, sim);
   return true;
@@ -2090,6 +2102,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       actualPos: farmers.map(() => null),
       cowLag: farmers.map(() => 0),
       bedStates: farmers.map(() => ({ phase: 'sleeping' })),
+      squareDetour: null,
+      nextSquareAt: timeSec + 125.0,
+      campfireDetour: null,
+      nextCampfireAt: timeSec + 5.0,
     };
     farmerSimCache.set(parcel, sim);
     return farmers.map((f) => ({
@@ -2116,8 +2132,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const dtBed = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
     sim.lastTime = timeSec;
     if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
+    if (!sim.actualPos) sim.actualPos = farmers.map(() => null);
+    if (!sim.petCuddles) sim.petCuddles = farmers.map(() => null);
     // Cancel active daytime detours cleanly as dusk arrives
     sim.benchDetour = null;
+    sim.squareDetour = null;
+    sim.campfireDetour = null;
     sim.socialPair = null;
     for (let i = 0; i < farmers.length; i++) {
       sim.petCuddles[i] = null;

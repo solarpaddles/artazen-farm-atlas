@@ -2341,11 +2341,12 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
   const nightSleep = Boolean(options.nightSleep);
 
   let sim = petSimCache.get(parcel);
+  // Tolerate tab switches / background pauses up to 1 hour (3600s) WITHOUT resetting sim or teleporting pets!
   const isFreshOrJump =
     !sim ||
     sim.localTimes.length !== pets.length ||
     timeSec < sim.lastTime - 0.05 ||
-    timeSec - sim.lastTime > 1.5;
+    timeSec - sim.lastTime > 3600.0;
 
   if (isFreshOrJump) {
     sim = {

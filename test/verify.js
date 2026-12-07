@@ -2778,12 +2778,15 @@ function runChecks() {
   let holeOpenedAtH = null;
   let holeOpenedT = null;
   let finishedWalkOffT = null;
+  let tabSwitchVerified = false;
+  let simOffsetSec = 0;
   const prevIcePos = new Array(iceParcel.farmers.length).fill(null);
 
   for (let t = 0; t <= 115; t += 0.1) {
+    const evalT = t + simOffsetSec;
     // Advance world clock gently (1 real sec = 1/360 farm hr -> ~0.32h over 115s, well under 30m)
     const wh = baseWorldH + t / 360;
-    const states = evaluateParcelFarmers(iceParcel, t, {
+    const states = evaluateParcelFarmers(iceParcel, evalT, {
       season: 'winter',
       weather: 'clear',
       worldHours: wh,
@@ -2799,20 +2802,42 @@ function runChecks() {
         if (step > maxIceStep) maxIceStep = step;
         assert.ok(
           step < 0.65,
-          `Farmer ${i} teleported during winter ice fishing (${step.toFixed(2)}m at t=${t.toFixed(1)}, state=${st.state})`
+          `Farmer ${i} teleported during winter ice fishing (${step.toFixed(2)}m at t=${evalT.toFixed(1)}, state=${st.state})`
         );
       }
       prevIcePos[i] = st.visible ? st.pos : null;
     }
-    const liveHole = getActiveIceFishingHole(iceParcel, t, { season: 'winter', worldHours: wh });
+    const liveHole = getActiveIceFishingHole(iceParcel, evalT, { season: 'winter', worldHours: wh });
+    // Simulate leaving the browser tab for 15 seconds mid-ice-fishing & coming back: ZERO disappearing / ZERO teleporting!
+    if (!tabSwitchVerified && iceFishFrames >= 6 && liveHole && liveHole.activeFisher) {
+      const fisherIdx = states.findIndex((s) => s.state === 'ice_fishing');
+      assert.ok(fisherIdx >= 0, 'Expected active ice_fishing farmer before tab switch');
+      const posBeforeTab = [...states[fisherIdx].pos];
+      simOffsetSec += 15.0; // 15-second tab switch gap
+      const afterTabStates = evaluateParcelFarmers(iceParcel, t + simOffsetSec, {
+        season: 'winter',
+        weather: 'clear',
+        worldHours: wh,
+        skatingActive: false,
+        forceIceFishing: false,
+      });
+      const stAfterTab = afterTabStates[fisherIdx];
+      assert.strictEqual(stAfterTab.state, 'ice_fishing', 'Farmer must stay ice_fishing after a 15s tab switch (no disappearing!)');
+      const tabJump = Math.hypot(stAfterTab.pos[0] - posBeforeTab[0], stAfterTab.pos[1] - posBeforeTab[1]);
+      assert.ok(tabJump < 0.05, `Farmer must NOT teleport after a 15s tab switch (moved ${tabJump.toFixed(3)}m)`);
+      const holeAfterTab = getActiveIceFishingHole(iceParcel, t + simOffsetSec, { season: 'winter', worldHours: wh });
+      assert.ok(holeAfterTab && holeAfterTab.activeFisher, 'Ice hole & bait bucket must remain linked to active fisher after tab switch');
+      tabSwitchVerified = true;
+    }
     if (liveHole && holeOpenedAtH === null) {
       holeOpenedAtH = liveHole.openedAtWorldHours;
-      holeOpenedT = t;
+      holeOpenedT = evalT;
     }
     if (holeOpenedAtH !== null && liveHole && !liveHole.activeFisher && finishedWalkOffT === null) {
-      finishedWalkOffT = t;
+      finishedWalkOffT = evalT;
     }
   }
+  assert.ok(tabSwitchVerified, 'Must verify 15s tab-switch zero-teleport persistence during active ice fishing');
   assert.ok(drillFrames >= 5, `Farmer must drill/cut the ice hole first (got ${drillFrames} frames)`);
   assert.ok(iceFishFrames >= 25, `Farmer must ice fish at the cut hole (got ${iceFishFrames} frames)`);
   assert.ok(holeOpenedAtH !== null, 'Ice fishing must cut an active ice hole on the pond');

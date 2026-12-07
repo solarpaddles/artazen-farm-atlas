@@ -30,7 +30,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=50';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=136';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=137';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -43,8 +43,8 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=80';
-import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=50';
+} from './render/farmers.js?v=81';
+import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=51';
 import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=10';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';

@@ -1266,57 +1266,87 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
   const night = lighting === 'moonlit';
   const u = Math.max(0.65, Math.min(2.6, vp.scale / 19));
 
-  // Crisp Low-Poly 3D Cut Ice Fishing Hole (+ snowy slush ring, gentle frost refreeze shards, & bait bucket!)
+  // Crisp 100% Low-Poly 3D Cut Ice Fishing Hole (+ faceted snow collar, beveled ice wall, hexagonal ripples & 3D wooden bait bucket!)
   const drawLpIceHole = () => {
     if (!iceHole || !iceHole.pos) return;
     const [hx, hy] = iceHole.pos;
     const [sx, sy] = vp.project([hx, hy, -0.31]);
     const refreeze = Math.max(0, Math.min(1, iceHole.refreezeProgress || 0));
     const openScale = 1 - refreeze * 0.72;
-    const rOuter = Math.max(5.5, vp.scale * 0.56);
-    const rHole = Math.max(2.6, vp.scale * 0.36 * openScale);
+    const rOuter = Math.max(5.5, vp.scale * 0.58);
+    const rWall = Math.max(3.4, vp.scale * 0.42 * openScale);
+    const rHole = Math.max(2.4, vp.scale * 0.34 * openScale);
     const sides = 7;
 
     ctx.save();
-    // 1) Snowy chiseled ice-shaving collar around the cut hole
-    ctx.beginPath();
+    ctx.lineJoin = 'miter';
+    // 1) Faceted snowy chiseled ice-shaving collar around the cut hole (polygon ring + crisp sunlit/shaded edge!)
+    const collarPts = [];
     for (let k = 0; k < sides; k++) {
       const a = (k / sides) * Math.PI * 2 + 0.28;
       const wob = 0.92 + 0.16 * Math.sin(k * 2.3);
-      const px = sx + Math.cos(a) * rOuter * wob;
-      const py = sy + Math.sin(a) * rOuter * 0.56 * wob;
-      if (k === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+      collarPts.push([sx + Math.cos(a) * rOuter * wob, sy + Math.sin(a) * rOuter * 0.56 * wob]);
     }
+    ctx.beginPath();
+    collarPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
     ctx.closePath();
-    ctx.fillStyle = night ? 'rgba(182, 214, 238, 0.55)' : 'rgba(246, 252, 255, 0.85)';
-    ctx.strokeStyle = night ? 'rgba(92, 138, 178, 0.55)' : 'rgba(150, 192, 224, 0.65)';
+    ctx.fillStyle = night ? 'rgba(182, 214, 238, 0.58)' : 'rgba(246, 252, 255, 0.88)';
+    ctx.strokeStyle = night ? 'rgba(92, 138, 178, 0.58)' : 'rgba(146, 188, 220, 0.68)';
     ctx.lineWidth = Math.max(0.8, vp.scale * 0.036);
     ctx.fill();
     ctx.stroke();
 
-    // 2) Deep icy-teal cut water opening (facets shrink as hole refreezes near 30 in-world mins!)
+    // 2) Faceted beveled icy cut wall showing frozen slab thickness
     ctx.beginPath();
     for (let k = 0; k < sides; k++) {
       const a = (k / sides) * Math.PI * 2 + 0.28;
-      const px = sx + Math.cos(a) * rHole;
-      const py = sy + Math.sin(a) * rHole * 0.56;
+      const px = sx + Math.cos(a) * rWall;
+      const py = sy + Math.sin(a) * rWall * 0.56;
       if (k === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
-    ctx.fillStyle = night ? '#123149' : '#184e6e';
-    ctx.strokeStyle = night ? '#5ea4cf' : '#8ec6e6';
-    ctx.lineWidth = Math.max(1.1, vp.scale * 0.055);
+    ctx.fillStyle = night ? '#3c77a3' : '#7ec0e6';
+    ctx.strokeStyle = night ? '#5ea4cf' : '#9ed4f0';
+    ctx.lineWidth = Math.max(0.85, vp.scale * 0.036);
     ctx.fill();
     ctx.stroke();
 
-    // 3) Subtle cold water ripple ring inside the hole while actively fishing (or crystal frost shards when refreezing!)
+    // 3) Deep icy-teal faceted water opening (7-sided polygon + deeper inner facet, shrinking cleanly as hole refreezes!)
+    ctx.beginPath();
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2 + 0.28;
+      const px = sx + Math.cos(a) * rHole;
+      const py = sy + Math.sin(a) * rHole * 0.56 + rWall * 0.06;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = night ? '#112e45' : '#164a6a';
+    ctx.strokeStyle = night ? '#275980' : '#2a6f99';
+    ctx.lineWidth = Math.max(0.8, vp.scale * 0.035);
+    ctx.fill();
+    ctx.stroke();
+
+    // Deeper angled center facet inside water hole (pure Low-Poly!)
+    ctx.beginPath();
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2 + 0.28;
+      const px = sx + Math.cos(a) * rHole * 0.64;
+      const py = sy + Math.sin(a) * rHole * 0.56 * 0.64 + rWall * 0.10;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = night ? '#0a1e30' : '#0f3650';
+    ctx.fill();
+
+    // 4) Faceted frost-crystal shards while refreezing (or crisp hexagonal water ripple while fishing!)
     if (refreeze > 0.08) {
-      ctx.strokeStyle = night ? 'rgba(206, 234, 255, 0.68)' : 'rgba(244, 252, 255, 0.86)';
-      ctx.lineWidth = Math.max(0.8, vp.scale * 0.04);
-      for (let k = 0; k < 4; k++) {
-        const a = (k / 4) * Math.PI * 2 + 0.4;
+      ctx.strokeStyle = night ? 'rgba(206, 234, 255, 0.72)' : 'rgba(244, 252, 255, 0.88)';
+      ctx.lineWidth = Math.max(0.85, vp.scale * 0.04);
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2 + 0.35;
         ctx.beginPath();
         ctx.moveTo(sx + Math.cos(a) * rHole, sy + Math.sin(a) * rHole * 0.56);
         ctx.lineTo(
@@ -1327,35 +1357,82 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
       }
     } else if (iceHole.activeFisher) {
       const rp = (timeSec * 0.75) % 1;
+      const rRad = rHole * (0.28 + rp * 0.62);
       ctx.strokeStyle = `rgba(218, 246, 255, ${(0.58 * (1 - rp)).toFixed(2)})`;
       ctx.lineWidth = Math.max(0.75, vp.scale * 0.032);
       ctx.beginPath();
-      ctx.ellipse(sx, sy, rHole * (0.25 + rp * 0.65), rHole * 0.56 * (0.25 + rp * 0.65), 0, 0, Math.PI * 2);
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + 0.25;
+        const px = sx + Math.cos(a) * rRad;
+        const py = sy + Math.sin(a) * rRad * 0.56 + rWall * 0.06;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
       ctx.stroke();
     }
 
-    // 4) Cozy Low-Poly wooden ice-fishing bait bucket resting on the snow beside the hole while fishing!
+    // 5) True Low-Poly 3D Cedar Wooden Bait Bucket (built with pushBox + flushFaces to match our 3D world!)
     if (iceHole.activeFisher && iceHole.bucketPos) {
       const [bx, by] = vp.project([iceHole.bucketPos[0], iceHole.bucketPos[1], -0.28]);
-      const bw = Math.max(3.4, vp.scale * 0.22);
-      const bh = Math.max(3.8, vp.scale * 0.25);
-      ctx.fillStyle = night ? '#5c4028' : '#9c6c40';
-      ctx.strokeStyle = pal.ink || '#1f2b22';
-      ctx.lineWidth = Math.max(0.75, vp.scale * 0.035);
+      const bu = (vp.scale * 1.52) / 30.0;
+      // Soft faceted polygonal shadow on the ice beneath the bucket
+      ctx.fillStyle = night ? 'rgba(12, 26, 44, 0.32)' : 'rgba(62, 96, 128, 0.24)';
       ctx.beginPath();
-      ctx.moveTo(bx - bw * 0.85, by - bh);
-      ctx.lineTo(bx + bw * 0.85, by - bh);
-      ctx.lineTo(bx + bw * 0.68, by);
-      ctx.lineTo(bx - bw * 0.68, by);
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        const px = bx + Math.cos(a) * bu * 3.8 + bu * 0.8;
+        const py = by + Math.sin(a) * bu * 2.1 + bu * 0.4;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
       ctx.closePath();
       ctx.fill();
-      ctx.stroke();
-      // Snowy bucket rim
-      ctx.fillStyle = night ? '#94b8d0' : '#dcecf8';
-      ctx.beginPath();
-      ctx.ellipse(bx, by - bh, bw * 0.85, bw * 0.36, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+
+      const bFaces = [];
+      const bRoot = matRY(0.42);
+      const cedar = [166, 110, 62];
+      const cedarDark = [128, 82, 44];
+      const ironBand = [62, 74, 88];
+      const bucketWater = [188, 224, 244];
+      const fishBlue = [126, 178, 214];
+      // Tapered 3D faceted cedar bucket body (wider top, snug base!)
+      pushBox(bFaces, matMul(bRoot, matT(0, 2.7, 0)), 5.0, 5.4, 5.0, cedar, {
+        topX: 1.08,
+        topZ: 1.08,
+        botX: 0.78,
+        botZ: 0.78,
+      });
+      // Lower & upper dark charcoal iron stave hoops
+      pushBox(bFaces, matMul(bRoot, matT(0, 1.15, 0)), 4.45, 0.65, 4.45, ironBand, {
+        topX: 1.02,
+        topZ: 1.02,
+        botX: 0.96,
+        botZ: 0.96,
+        depthBias: 0.35,
+      });
+      pushBox(bFaces, matMul(bRoot, matT(0, 4.35, 0)), 5.35, 0.68, 5.35, ironBand, {
+        topX: 1.02,
+        topZ: 1.02,
+        botX: 0.98,
+        botZ: 0.98,
+        depthBias: 0.4,
+      });
+      // Recessed icy water/snow top surface inside bucket rim
+      pushBox(bFaces, matMul(bRoot, matT(0, 5.15, 0)), 4.5, 0.6, 4.5, bucketWater, { depthBias: 0.55 });
+      // Tiny wooden rim lugs + angled 3D charcoal iron wire bail handle resting over one side
+      for (const side of [-1, 1]) {
+        pushBox(bFaces, matMul(bRoot, matT(0, 5.1, side * 2.85)), 0.9, 1.1, 0.65, cedarDark, { depthBias: 0.5 });
+      }
+      const bailM = matMul(bRoot, matMul(matT(0, 5.4, 0), matRZ(-0.55)));
+      pushBox(bFaces, matMul(bailM, matT(0, 1.5, -2.75)), 0.45, 3.0, 0.45, ironBand, { depthBias: 0.6 });
+      pushBox(bFaces, matMul(bailM, matT(0, 1.5,  2.75)), 0.45, 3.0, 0.45, ironBand, { depthBias: 0.6 });
+      pushBox(bFaces, matMul(bailM, matT(0, 2.95, 0)), 0.52, 0.52, 5.95, ironBand, { depthBias: 0.65 });
+      // Cute tiny Low-Poly silver-blue fish tail peeking out of the bait bucket!
+      const tailM = matMul(bRoot, matMul(matT(0.6, 5.95, 0.5), matRZ(-0.42)));
+      pushBox(bFaces, tailM, 1.65, 1.85, 0.72, fishBlue, { topX: 1.25, botX: 0.45, depthBias: 0.85 });
+
+      flushFaces(ctx, bFaces, bx, by, bu, lighting, { edged: true, edgeAlpha: 0.52 });
     }
     ctx.restore();
   };

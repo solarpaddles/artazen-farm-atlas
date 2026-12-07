@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=50';
+import { evaluateLivestockState } from './fauna.js?v=51';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -1942,6 +1942,8 @@ export function exportFarmerSimSnapshot(parcel) {
           countedRelax: Boolean(sim.benchDetour.countedRelax),
         }
       : null,
+    iceHole: sim.iceHole ? { ...sim.iceHole } : null,
+    iceFishDetour: sim.iceFishDetour ? { ...sim.iceFishDetour } : null,
   };
 }
 
@@ -2044,8 +2046,11 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     nextSquareAt: currentTimeSec + 125.0,
     campfireDetour: null,
     nextCampfireAt: currentTimeSec + 5.0,
-    iceHole: null,
-    iceFishDetour: null,
+    iceHole: snap.iceHole ? { ...snap.iceHole } : null,
+    iceFishDetour:
+      snap.iceFishDetour && snap.iceFishDetour.farmerIdx < farmers.length
+        ? { ...snap.iceFishDetour }
+        : null,
     nextIceFishAt: currentTimeSec + 9.0,
   };
   farmerSimCache.set(parcel, sim);
@@ -2140,11 +2145,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     cottagePos;
 
   let sim = farmerSimCache.get(parcel);
+  // Tolerate tab switches / background pauses up to 1 hour (3600s) WITHOUT resetting sim or teleporting farmers!
   const isFreshOrJump =
     !sim ||
     sim.localTimes.length !== farmers.length ||
     timeSec < sim.lastTime - 0.05 ||
-    timeSec - sim.lastTime > 1.5;
+    timeSec - sim.lastTime > 3600.0;
 
   // Fresh load / direct jump into night: immediately tuck every farmer cozily asleep inside the Farmhouse Cottage!
   if (isFreshOrJump && nightSleep) {
@@ -2399,7 +2405,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       nextSquareAt: timeSec + 125.0,
       campfireDetour: null,
       nextCampfireAt: timeSec + 5.0,
-      iceHole: sim?.iceHole || null,
+      iceHole: sim?.iceHole ? { ...sim.iceHole, activeFisher: false } : null,
       iceFishDetour: null,
       nextIceFishAt: timeSec + 9.0,
     };

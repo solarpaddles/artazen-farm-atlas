@@ -1981,13 +1981,20 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       }
     }
 
-    // Happy relaxed tail wag (extra lively & joyful while being petted or glowing with pet happiness!)
-    const tailFreq = isDog
-      ? beingPetted ? 12.0 : petMoving ? 6.2 + happyGlow * 3.5 : 4.0 + happyGlow * 3.0
-      : beingPetted ? 4.8 : petMoving ? 2.8 + happyGlow * 1.2 : 1.7 + happyGlow * 1.0;
+    // Smooth, phase-continuous tail motion (constant base frequency so fading happyGlow
+    // NEVER causes rapid helicopter spinning on cats or dogs at large timeSec!)
+    const tailFreq = isDog ? 5.6 : 1.55;
     const tailAmp = isDog
-      ? beingPetted ? 0.68 : 0.42 + happyGlow * 0.16
-      : beingPetted ? 0.52 : 0.34 + happyGlow * 0.12;
+      ? beingPetted
+        ? 0.66
+        : petMoving
+        ? 0.48 + happyGlow * 0.14
+        : 0.34 + happyGlow * 0.14
+      : beingPetted
+      ? 0.30
+      : petMoving
+      ? 0.22 + happyGlow * 0.06
+      : 0.16 + happyGlow * 0.06;
     const tailWag = Math.sin(timeSec * tailFreq + phase * 4) * tailAmp;
     const tailM = matMul(bodyM, matMul(matT(isDog ? -3.6 : -3.1, 1.6, 0), matMul(matRY(tailWag), matRZ(-0.55))));
     pushBox(faces, matMul(tailM, matT(-1.1, 1.6, 0)), 1.35, isDog ? 3.8 : 4.6, 1.35, accentPal);
@@ -2328,23 +2335,52 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       }
     }
   } else if (kind === 'duck_mallard') {
-    // Plump Low-Poly 3D Mallard Duck with emerald drake head, white neck ring & bright orange bill!
+    // Plump Low-Poly 3D River Ducks in 4 natural plumages:
+    // 0 = Emerald Mallard Drake, 1 = Full Pure White Pekin, 2 = Full Sleek Black Cayuga, 3 = Warm Tawny Mallard Hen
     heightScale = 0.94;
-    const isHen = variant % 2 === 1;
-    const bodyCol = isHen ? [174, 132, 86] : [242, 238, 230];
-    const wingCol = isHen ? [124, 88, 56] : [124, 114, 108];
-    const headCol = isHen ? [154, 112, 72] : [26, 128, 78];
-    const billCol = [248, 166, 38];
+    const plumage = ((variant % 4) + 4) % 4;
+    const isDrake = plumage === 0;
+    const isWhite = plumage === 1;
+    const isBlack = plumage === 2;
+    const bodyCol = isWhite
+      ? [248, 246, 240]
+      : isBlack
+      ? [44, 46, 52]
+      : isDrake
+      ? [242, 238, 230]
+      : [174, 132, 86];
+    const wingCol = isWhite
+      ? [228, 226, 220]
+      : isBlack
+      ? [30, 34, 40]
+      : isDrake
+      ? [124, 114, 108]
+      : [124, 88, 56];
+    const headCol = isWhite
+      ? [250, 248, 242]
+      : isBlack
+      ? [36, 40, 46]
+      : isDrake
+      ? [26, 128, 78]
+      : [154, 112, 72];
+    const tailCol = isWhite
+      ? [232, 230, 224]
+      : isBlack
+      ? [26, 28, 34]
+      : isDrake
+      ? [58, 62, 66]
+      : [112, 80, 50];
+    const billCol = isBlack ? [228, 152, 48] : [248, 166, 38];
     const floatY = Math.sin(timeSec * 1.8 + phase * 4) * 0.4;
     const root = matMul(matT(0, floatY, 0), matRY(-heading));
     const bodyM = matMul(root, matT(0, 2.4, 0));
     pushBox(faces, bodyM, 6.8, 3.4, 4.4, bodyCol, { topX: 0.88 });
     pushBox(faces, matMul(bodyM, matT(-0.3, 0.25, 0)), 4.6, 2.5, 4.7, wingCol);
     // Upturned tail feather wedge
-    pushBox(faces, matMul(bodyM, matT(-3.4, 1.1, 0)), 2.0, 1.8, 2.2, isHen ? [112, 80, 50] : [58, 62, 66]);
+    pushBox(faces, matMul(bodyM, matT(-3.4, 1.1, 0)), 2.0, 1.8, 2.2, tailCol);
     const headM = matMul(bodyM, matT(3.1, 2.8, 0));
     pushBox(faces, headM, 3.3, 3.2, 3.1, headCol);
-    if (!isHen) pushBox(faces, matMul(bodyM, matT(2.8, 1.25, 0)), 2.5, 0.85, 2.6, creamWhite);
+    if (isDrake) pushBox(faces, matMul(bodyM, matT(2.8, 1.25, 0)), 2.5, 0.85, 2.6, creamWhite);
     pushBox(faces, matMul(headM, matT(2.2, -0.3, 0)), 2.1, 1.1, 1.65, billCol, { topX: 0.72 });
     for (const side of [-1, 1]) {
       pushExpressiveEye(faces, headM, 0.6, 0.48, 1.58, side, eyeScaleY);

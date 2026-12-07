@@ -97,7 +97,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=40';
+} from './lowPolyWorld.js?v=41';
 import {
   evaluateParcelVillagers,
   getActiveSquareDancers,
@@ -464,8 +464,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     drawLowPolyPaths(ctx, parcel, vp, pal, lighting);
     drawLowPolyRiver(ctx, parcel, vp, pal, renderTimeSec, lighting);
     drawLowPolyPond(ctx, parcel, vp, pal, renderTimeSec, lighting, { season, skatingActive });
-    // Render swimming Low-Poly 3D river ducks & geese (with trailing water wake rings!) right on the river!
+    // Render depth-sorted swimming Low-Poly 3D river ducks, geese & trailing baby ducklings!
+    // Sorting back-to-front by cameraDepth ensures baby ducklings ALWAYS stay cleanly behind Mama Duck
+    // (never drawing on top of her head/back when swimming toward the camera!).
     if (!frozenBasin && parcel.fauna?.ducks?.length) {
+      const waterBirdDrawList = [];
       for (const bird of parcel.fauna.ducks) {
         const dState = evaluateDuckState(parcel.creek, bird, renderTimeSec);
         const [sx, sy] = vp.project([dState.pos[0], dState.pos[1], -0.26]);
@@ -476,49 +479,60 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         const screenToward = 0.5 * ux + 0.866 * uy;
         const facing = screenDx >= -0.02 ? 1 : -1;
         const view = screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side';
-        // Crisp Low-Poly hexagonal water wake ring around each swimming duck/goose
-        ctx.save();
-        const wr = Math.max(5.5, vp.scale * 0.52);
-        ctx.strokeStyle = night ? 'rgba(175, 222, 248, 0.42)' : 'rgba(248, 253, 255, 0.68)';
-        ctx.lineWidth = Math.max(0.95, vp.scale * 0.048);
-        ctx.beginPath();
-        for (let k = 0; k < 6; k++) {
-          const a = (k / 6) * Math.PI * 2 + renderTimeSec * 0.4;
-          const rx = sx + Math.cos(a) * wr;
-          const ry = sy + Math.sin(a) * wr * 0.52;
-          if (k === 0) ctx.moveTo(rx, ry);
-          else ctx.lineTo(rx, ry);
-        }
-        ctx.closePath();
-        ctx.stroke();
-        ctx.restore();
-        drawLowPolyCreature(ctx, sx, sy, vp.scale * 1.18, pal, bird.assetId, {
-          facing,
-          view,
-          variant: bird.variant,
-          swimming: true,
-          timeSec: renderTimeSec,
-          phase: bird.phase,
-          lighting,
+        waterBirdDrawList.push({
+          depth: cameraDepth([dState.pos[0], dState.pos[1], -0.26]),
+          draw: () => {
+            ctx.save();
+            const wr = Math.max(5.5, vp.scale * 0.52);
+            ctx.strokeStyle = night ? 'rgba(175, 222, 248, 0.42)' : 'rgba(248, 253, 255, 0.68)';
+            ctx.lineWidth = Math.max(0.95, vp.scale * 0.048);
+            ctx.beginPath();
+            for (let k = 0; k < 6; k++) {
+              const a = (k / 6) * Math.PI * 2 + renderTimeSec * 0.4;
+              const rx = sx + Math.cos(a) * wr;
+              const ry = sy + Math.sin(a) * wr * 0.52;
+              if (k === 0) ctx.moveTo(rx, ry);
+              else ctx.lineTo(rx, ry);
+            }
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+            drawLowPolyCreature(ctx, sx, sy, vp.scale * 1.18, pal, bird.assetId, {
+              facing,
+              view,
+              variant: bird.variant,
+              swimming: true,
+              timeSec: renderTimeSec,
+              phase: bird.phase,
+              lighting,
+            });
+          },
         });
-        // Render cute bobbing Low-Poly 3D golden baby ducklings trailing right behind Mama Duck!
+        // Trail cute bobbing Low-Poly 3D golden baby ducklings cleanly BEHIND Mama Duck's tail!
         const nBabies = bird.ducklings || 0;
         for (let b = 1; b <= nBabies; b++) {
-          const lag = b * 0.72;
+          const lag = 0.65 + b * 0.85;
           const sway = Math.sin(renderTimeSec * 2.4 + bird.phase * 3 + b * 1.4) * 0.14;
           const bx = dState.pos[0] - ux * lag - uy * sway;
           const by = dState.pos[1] - uy * lag + ux * sway;
           const [bsx, bsy] = vp.project([bx, by, -0.24]);
-          drawLowPolyCreature(ctx, bsx, bsy, vp.scale * 1.08, pal, 'duckling', {
-            facing,
-            view,
-            swimming: true,
-            timeSec: renderTimeSec,
-            phase: bird.phase + b * 0.6,
-            lighting,
+          waterBirdDrawList.push({
+            depth: cameraDepth([bx, by, -0.24]),
+            draw: () => {
+              drawLowPolyCreature(ctx, bsx, bsy, vp.scale * 1.04, pal, 'duckling', {
+                facing,
+                view,
+                swimming: true,
+                timeSec: renderTimeSec,
+                phase: bird.phase + b * 0.6,
+                lighting,
+              });
+            },
           });
         }
       }
+      waterBirdDrawList.sort((a, b) => a.depth - b.depth);
+      for (const item of waterBirdDrawList) item.draw();
     }
   } else {
     renderCreekWater(ctx, parcel, vp, pal, renderTimeSec, { season, lighting, activeEvent });

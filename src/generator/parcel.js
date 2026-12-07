@@ -2561,7 +2561,8 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           laneOffset: faunaRng.range(-0.34, 0.34),
           speed: faunaRng.range(0.14, 0.22),
           phase: faunaRng.range(0, Math.PI * 2),
-          variant: i === 0 ? 0 : i === 1 ? 2 : 1,
+          // Rich natural plumage variety: 0=Emerald Mallard, 1=Full White, 2=Full Black, 3=Tawny Hen
+          variant: (Math.floor(faunaRng.range(0, 4)) + i) % 4,
           ducklings: i === 1 ? 2 : 0,
         });
       }

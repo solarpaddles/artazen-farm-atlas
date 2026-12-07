@@ -3665,12 +3665,22 @@ export function drawLowPolyHalloweenVisitor(ctx, sx, sy, scale, pal, kind = 'zom
 
     const head = matMul(torso, matT(0.2, 6.8, 0));
     pushBox(faces, matMul(head, matT(0, 4.4, 0)), 7.8, 8.2, 8.4, skin, { topX: 0.92, topZ: 0.92 });
-    // Lush raven-plum back hair + framing left & right side locks draping past her cheeks & shoulders!
+    // Full 360° raven-plum witch hair: crown cap under brim + layered flowing back hair + framing side locks!
     const hairHi = [64, 38, 88];
-    pushBox(faces, matMul(head, matT(-3.8, 3.2, 0)), 2.2, 9.2, 9.6, hair);
+    // Seamless crown cap tucked right under hat brim (zero pale gaps from back or sides)
+    pushBox(faces, matMul(head, matT(-0.2, 7.65, 0)), 8.4, 1.5, 9.2, hair, { topX: 0.95, topZ: 0.95 });
+    // Full back hair panel overlapping cleanly with left & right side locks
+    pushBox(faces, matMul(head, matT(-3.75, 3.6, 0)), 2.9, 9.6, 10.2, hair, { botX: 1.16, botZ: 1.06 });
+    // Flowing layered lower back hair wave draping gracefully over her cloak shoulders
+    pushBox(faces, matMul(head, matMul(matT(-4.45, -1.35, 0), matRZ(0.14))), 2.6, 4.2, 9.6, hairHi, {
+      topX: 0.92,
+      botX: 1.18,
+      botZ: 0.88,
+      depthBias: 0.25,
+    });
     for (const side of [-1, 1]) {
-      pushBox(faces, matMul(head, matT(-0.6, 3.4, side * 4.45)), 5.8, 8.6, 1.8, hair, { botX: 0.82 });
-      pushBox(faces, matMul(head, matT(1.5, 4.4, side * 4.4)), 2.4, 6.4, 1.55, hairHi, { botX: 0.72, depthBias: 0.35 });
+      pushBox(faces, matMul(head, matT(-0.75, 3.6, side * 4.45)), 6.2, 9.4, 1.9, hair, { botX: 0.86 });
+      pushBox(faces, matMul(head, matT(1.5, 4.5, side * 4.4)), 2.4, 6.8, 1.55, hairHi, { botX: 0.72, depthBias: 0.35 });
     }
     for (const side of [-1, 1]) {
       pushBox(faces, matMul(head, matT(4.05, 4.6, side * 1.9)), 0.5, 1.75, 1.55, darkEye, { depthBias: 2.2 });
@@ -3853,11 +3863,20 @@ export function drawLowPolySkyWitch(
     pushBox(faces, matMul(root, matT(1.5, 8.8, 0)), 6.2, 1.4, 7.6, cloakTrim, { depthBias: 0.7 });
     const head = matMul(root, matT(2.0, 14.0, 0));
     pushBox(faces, matMul(head, matT(0, 4.2, 0)), 7.6, 7.8, 8.2, skin, { topX: 0.92, topZ: 0.92 });
-    // Flowing back hair streaming slightly behind + lush left & right side locks framing her face!
-    pushBox(faces, matMul(head, matT(-3.9, 3.0, 0)), 2.4, 8.8, 9.2, hair);
+    // Full 360° raven-plum hair: crown cap + wind-swept layered back hair + lush side locks!
+    pushBox(faces, matMul(head, matT(-0.2, 7.35, 0)), 8.2, 1.4, 9.0, hair, { topX: 0.95, topZ: 0.95 });
+    pushBox(faces, matMul(head, matMul(matT(-3.85, 3.4, 0), matRZ(0.16))), 2.8, 9.2, 9.8, hair, {
+      botX: 1.2,
+      botZ: 1.05,
+    });
+    pushBox(faces, matMul(head, matMul(matT(-5.3, -0.6, 0), matRZ(0.32))), 2.6, 4.2, 9.0, hairHi, {
+      botX: 1.25,
+      botZ: 0.85,
+      depthBias: 0.25,
+    });
     for (const side of [-1, 1]) {
-      pushBox(faces, matMul(head, matT(-0.6, 3.2, side * 4.35)), 5.6, 8.2, 1.8, hair, { botX: 0.82 });
-      pushBox(faces, matMul(head, matT(1.4, 4.1, side * 4.3)), 2.2, 6.0, 1.5, hairHi, { botX: 0.72, depthBias: 0.35 });
+      pushBox(faces, matMul(head, matT(-0.75, 3.4, side * 4.35)), 6.0, 9.0, 1.9, hair, { botX: 0.86 });
+      pushBox(faces, matMul(head, matT(1.4, 4.2, side * 4.3)), 2.2, 6.2, 1.5, hairHi, { botX: 0.72, depthBias: 0.35 });
       pushBox(faces, matMul(head, matT(3.95, 4.4, side * 1.85)), 0.48, 1.65, 1.5, darkEye, { depthBias: 2.2 });
       pushBox(faces, matMul(head, matT(4.15, 4.65, side * 1.7)), 0.26, 0.5, 0.5, [214, 152, 255], { emissive: 0.6, depthBias: 2.5 });
     }

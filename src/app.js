@@ -29,7 +29,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=3';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=115';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=116';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,

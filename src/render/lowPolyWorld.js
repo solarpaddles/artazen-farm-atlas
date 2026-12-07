@@ -1458,36 +1458,32 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
     pushCrystal(faces, matMul(m, matT(2.6, 1.5, 1.4)), 2.8, 2.1, 2.6, stone);
     pushBox(faces, matMul(m, matT(-0.3, 4.1, 0.2)), 4.0, 1.2, 3.4, moss, { topX: 0.72, topZ: 0.72 });
   } else if (obj.assetId === 'shrub_meadow') {
-    // Grounded, lush multi-puff low-poly garden berry bush sitting squarely on y=0 (never floating pyramids or brown rocks!)
-    // Use true botanical shrub greens tailored by season so bushes ALWAYS read unmistakably as leafy shrubs
-    const pine0 = hexToRgb(pal.pine?.[0] || '#2f5d38');
-    const pine1 = hexToRgb(pal.pine?.[1] || '#427c44');
-    const pine2 = hexToRgb(pal.pine?.[2] || '#62a454');
-    const mixRgb = (a, b, t) => [
-      Math.round(a[0] + (b[0] - a[0]) * t),
-      Math.round(a[1] + (b[1] - a[1]) * t),
-      Math.round(a[2] + (b[2] - a[2]) * t),
-    ];
-    const cDark = mixRgb(pine0, [58, 108, 52], 0.55);
-    const cMid = mixRgb(pine1, [86, 146, 68], 0.62);
-    const cBright = mixRgb(pine2, [122, 182, 88], 0.58);
+    // Grounded, lush multi-puff low-poly garden berry bush sitting squarely on y=0!
+    // Matches the seasonal tree foliage palette (rich warm terracotta/amber in Autumn,
+    // fresh lush greens in Spring/Summer, snow-kissed evergreen in Winter) using bright mid-stops
+    // so it stays vivid and cohesive with the surrounding orchard & oak trees.
+    const leafPal = pal.oak || ['#2c5c33', '#4b8f3e', '#74b856', '#9cd468'];
+    const cDark = hexToRgb(leafPal[1] || leafPal[0]);
+    const cMid = hexToRgb(leafPal[2] || leafPal[1] || leafPal[0]);
+    const cBright = hexToRgb(leafPal[3] || leafPal[2] || leafPal[1]);
+    const cSnow = pal.snowy ? [234, 243, 248] : null;
     const stemCol = [96, 68, 44];
     const m = matRY(yaw);
 
     // Subtle grounded woody stem tucked beneath the foliage puffs
     pushBox(faces, matMul(m, matT(0, 0.35, 0)), 1.2, 0.7, 1.2, stemCol, { topX: 1.0, topZ: 1.0 });
 
-    // Four plump overlapping grounded leafy domes forming an unmistakable bushy silhouette
+    // Four plump overlapping grounded leafy domes matching seasonal tree colors
     pushBushDome(faces, matMul(m, matT(0, 0.08, 0)), 3.25, 3.55, 3.05, cMid);
     pushBushDome(faces, matMul(m, matT(-2.15, 0.04, 0.85)), 2.25, 2.55, 2.15, cDark);
-    pushBushDome(faces, matMul(m, matT(2.1, 0.05, -0.5)), 2.25, 2.75, 2.1, cBright);
+    pushBushDome(faces, matMul(m, matT(2.1, 0.05, -0.5)), 2.25, 2.75, 2.1, cSnow || cBright);
     pushBushDome(faces, matMul(m, matT(0.45, 0.04, 1.85)), 1.9, 2.2, 1.85, cBright);
 
     // Delicate clustered wild berries / blossom buds perched visibly on the outer foliage surface
     const berryColors = [
-      [234, 78, 96],  // bright wild rosehip / raspberry red
-      [248, 208, 84], // sunny buttercup gold
-      [244, 146, 178], // sweet meadow blossom pink
+      [248, 212, 86],  // sunny golden buttercup / winterberry
+      [250, 228, 198], // warm cream meadow blossom (pops cleanly on autumn foliage)
+      [242, 118, 134], // bright wild rosehip berry
     ];
     const bloom = berryColors[(obj.variant ?? 0) % berryColors.length];
     const budSpots = [

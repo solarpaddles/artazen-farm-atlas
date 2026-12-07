@@ -89,7 +89,7 @@ import {
   drawLowPolyCreature,
   drawLowPolyFarmer,
   drawLowPolyVillager,
-} from './lowPolyWorld.js?v=31';
+} from './lowPolyWorld.js?v=32';
 import { evaluateParcelVillagers } from './villagers.js?v=2';
 
 /**

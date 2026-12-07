@@ -10,7 +10,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=48';
+} from './events.js?v=49';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -99,7 +99,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=44';
+} from './lowPolyWorld.js?v=45';
 import {
   evaluateParcelVillagers,
   getActiveSquareDancers,

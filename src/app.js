@@ -30,8 +30,8 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=50';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=139';
-import { getActiveCampfirePos } from './render/events.js?v=48';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=140';
+import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,

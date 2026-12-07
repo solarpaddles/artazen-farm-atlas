@@ -5037,6 +5037,10 @@ export function drawLowPolyPieBaker(ctx, sx, sy, scale, pal, st = {}, opts = {})
   }
   pushBox(faces, matMul(root, matT(0, 12.6, 0)), 6.4, 7.6, 8.0, apron, { botX: 1.08, botZ: 1.08 });
   pushBox(faces, matMul(root, matT(3.1, 12.2, 0)), 0.7, 6.2, 4.6, cream, { depthBias: 0.7 });
+  // Cream apron tie sash on back so his 360° back & 3/4-back angles look crisp too!
+  pushBox(faces, matMul(root, matT(-3.25, 11.8, 0)), 0.7, 1.3, 4.8, cream, { depthBias: 0.6 });
+  pushBox(faces, matMul(root, matT(-3.45, 10.6, -1.0)), 0.6, 2.2, 1.1, cream, { depthBias: 0.6 });
+  pushBox(faces, matMul(root, matT(-3.45, 10.6, 1.0)), 0.6, 2.2, 1.1, cream, { depthBias: 0.6 });
 
   // Steaming 3D golden lattice pie held proudly out front!
   const pieM = matMul(root, matT(5.8, 12.8, 0));
@@ -5045,7 +5049,11 @@ export function drawLowPolyPieBaker(ctx, sx, sy, scale, pal, st = {}, opts = {})
 
   const head = matMul(root, matT(0.1, 16.6, 0));
   pushBox(faces, matMul(head, matT(0, 4.2, 0)), 7.6, 7.8, 8.0, skin, { topX: 0.92, topZ: 0.92 });
+  // Warm chestnut hair around back & sides beneath the baker's toque!
+  const hairCol = [94, 58, 36];
+  pushBox(faces, matMul(head, matT(-3.45, 4.8, 0)), 1.5, 5.4, 7.8, hairCol, { depthBias: 0.5 });
   for (const side of [-1, 1]) {
+    pushBox(faces, matMul(head, matT(-0.6, 5.2, side * 3.85)), 4.6, 4.2, 1.1, hairCol, { depthBias: 0.5 });
     pushBox(faces, matMul(head, matT(3.9, 4.5, side * 1.85)), 0.45, 1.5, 1.35, darkEye, { depthBias: 2.0 });
   }
   // Puffy white baker toque hat!
@@ -5064,15 +5072,25 @@ export function drawLowPolyPieBaker(ctx, sx, sy, scale, pal, st = {}, opts = {})
   ctx.fill();
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
 
-  // Soft warm pie steam wisps rising!
+  // Soft warm faceted Low-Poly pie steam wisps rising directly from the 3D pie at every heading angle!
+  const pieScreenX = sx + Math.cos(headingRad) * u * 5.6;
+  const pieScreenY = sy + Math.sin(headingRad) * u * 5.6 * SIN_P;
   for (let k = 0; k < 2; k++) {
     const cyc = (timeSec * 0.7 + k * 0.5) % 1;
-    const wx = sx + (st.facing || 1) * u * 5.4 + Math.sin(timeSec * 3.5 + k) * u * 1.5;
-    const wy = sy - u * (15 + cyc * 9);
-    ctx.globalAlpha = Math.sin(cyc * Math.PI) * 0.65;
+    const wx = pieScreenX + Math.sin(timeSec * 3.5 + k) * u * 1.4;
+    const wy = pieScreenY - u * (15 + cyc * 9);
+    const pr = u * (1.25 + cyc * 1.15);
+    ctx.globalAlpha = Math.sin(cyc * Math.PI) * 0.62;
     ctx.fillStyle = '#fff9ee';
     ctx.beginPath();
-    ctx.arc(wx, wy, u * (1.2 + cyc * 1.2), 0, TAU);
+    for (let v = 0; v < 5; v++) {
+      const a = (v / 5) * TAU + cyc * 0.9;
+      const px = wx + Math.cos(a) * pr;
+      const py = wy + Math.sin(a) * pr * 0.85;
+      if (v === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
     ctx.fill();
   }
   ctx.restore();

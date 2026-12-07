@@ -52,7 +52,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=44';
+} from '../render/lowPolyWorld.js?v=45';
 import {
   drawAppleTree,
   drawMossyRock,

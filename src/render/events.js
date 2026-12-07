@@ -23,7 +23,7 @@ import {
   drawLowPolyTreeHolidayLights,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=38';
+} from './lowPolyWorld.js?v=45';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -61,10 +61,9 @@ function sampleRoute(pts, distTarget, forward) {
   const z = lerp(a[2] || 0, b[2] || 0, f);
   const dx = forward ? b[0] - a[0] : a[0] - b[0];
   const dy = forward ? b[1] - a[1] : a[1] - b[1];
-  const screenDx = 0.866 * dx - 0.5 * dy;
-  const facing = screenDx >= -0.02 ? 1 : -1;
+  const { facing, screenHeading } = worldDirToScreen(dx, dy);
   const isBridge = !!(a[3] || b[3] || z > 0.14);
-  return { pos: [x, y, z], facing, isBridge, totalDist };
+  return { pos: [x, y, z], facing, screenHeading, isBridge, totalDist };
 }
 
 function evaluateVisitorAlongRoad(parcel, timeSec, { speed = 1.05, phase = 0.25, trailBehind = 0 } = {}) {

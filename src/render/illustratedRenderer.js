@@ -79,7 +79,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=81';
+} from './farmers.js?v=83';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -309,6 +309,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     forceIceFishing = false,
     forceBench = false,
     forcePetCuddle = false,
+    forceSquareDance = false,
+    forceSquareRomance = false,
+    forceCampfire = false,
     crewProfiles = null,
     hour = null,
     newYearsRollover = false,
@@ -319,7 +322,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     dpr: overrideDpr,
   } = options;
   const night = lighting === 'moonlit';
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(hour, lighting);
+  const nightSleep =
+    !forceSkating &&
+    !forceFishing &&
+    !forceIceFishing &&
+    !forceSquareDance &&
+    !forceSquareRomance &&
+    !forceCampfire &&
+    isNightSleepHour(hour, lighting);
   const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : timeSec / 360;
   const activeIceHole = getActiveIceFishingHole(parcel, timeSec, {
     season,
@@ -829,7 +839,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     activePicnics,
     squareDanceActive: squareDanceInfo.active,
     occupiedSquareSpots: squareDanceInfo.spots,
+    forceSquareDance,
+    forceSquareRomance,
     campfirePos,
+    forceCampfire,
     barnContext: barnAnimals,
     petStates,
     petPoops: activePoops,

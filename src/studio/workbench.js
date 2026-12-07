@@ -41,7 +41,7 @@ import {
   drawRabbit,
   drawSheep,
 } from '../render/fauna.js?v=51';
-import { drawFarmer } from '../render/farmers.js?v=81';
+import { drawFarmer } from '../render/farmers.js?v=83';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';

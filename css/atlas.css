@@ -3344,6 +3344,7 @@ body {
 .test-time-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 6px 9px;
   border-radius: 8px;
@@ -3352,8 +3353,22 @@ body {
 }
 
 .test-solar-wrap {
-  flex: 1;
-  min-width: 140px;
+  flex: 1 1 130px;
+  min-width: 110px;
+}
+
+.test-day-track {
+  background: linear-gradient(
+    90deg,
+    #8eb8dc 0%,
+    #b7d6ea 16%,
+    #95d19d 28%,
+    #78be6a 44%,
+    #e5c95c 58%,
+    #e29447 76%,
+    #b87354 88%,
+    #8eb8dc 100%
+  );
 }
 
 .test-views-row {

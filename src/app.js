@@ -30,7 +30,8 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=50';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=137';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=139';
+import { getActiveCampfirePos } from './render/events.js?v=48';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -43,7 +44,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=81';
+} from './render/farmers.js?v=83';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=51';
 import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=10';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
@@ -99,6 +100,9 @@ const elBtnViewWorkbench = document.getElementById('btn-view-workbench');
 const elBtnTestSkate = document.getElementById('btn-test-skate');
 const elBtnTestIceFish = document.getElementById('btn-test-ice-fish');
 const elBtnTestFish = document.getElementById('btn-test-fish');
+const elBtnTestSquareDance = document.getElementById('btn-test-square-dance');
+const elBtnTestSquareRomance = document.getElementById('btn-test-square-romance');
+const elBtnTestCampfire = document.getElementById('btn-test-campfire');
 const elBtnTestStand = document.getElementById('btn-test-stand');
 const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
 const elBtnTestNewYear = document.getElementById('btn-test-newyear');
@@ -278,6 +282,9 @@ function getLightingFadeState(nowMs = performance.now()) {
 let forceSkating = false;
 let forceFishing = false;
 let forceIceFishing = false;
+let forceSquareDance = false;
+let forceSquareRomance = false;
+let forceCampfire = false;
 let forceBench = false;
 let forceCoupleBench = false;
 let forceDrama = null;
@@ -865,6 +872,21 @@ function updateUI() {
     elBtnTestFish.classList.toggle('is-active', forceFishing && fishOn);
     elBtnTestFish.setAttribute('aria-pressed', String(forceFishing && fishOn));
   }
+  if (elBtnTestSquareDance) {
+    const sqDanceOn = !!(currentParcel?.farmSquare && forceSquareDance);
+    elBtnTestSquareDance.classList.toggle('is-active', sqDanceOn);
+    elBtnTestSquareDance.setAttribute('aria-pressed', String(sqDanceOn));
+  }
+  if (elBtnTestSquareRomance) {
+    const sqRomOn = !!(currentParcel?.farmSquare && forceSquareRomance);
+    elBtnTestSquareRomance.classList.toggle('is-active', sqRomOn);
+    elBtnTestSquareRomance.setAttribute('aria-pressed', String(sqRomOn));
+  }
+  if (elBtnTestCampfire) {
+    const cfOn = !!(forceCampfire && currentParcel && getActiveCampfirePos(currentParcel, activeEvent));
+    elBtnTestCampfire.classList.toggle('is-active', cfOn);
+    elBtnTestCampfire.setAttribute('aria-pressed', String(cfOn));
+  }
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
   elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
@@ -1053,6 +1075,9 @@ function getHeroFarmerTarget(timeSec) {
     fishingActive,
     forceFishing,
     forceIceFishing,
+    forceSquareDance,
+    forceSquareRomance,
+    forceCampfire,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -1060,6 +1085,7 @@ function getHeroFarmerTarget(timeSec) {
     nightSleep,
     crewProfiles: crewProfile.crew,
     relationshipGraph,
+    campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
   });
   // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
@@ -1513,6 +1539,9 @@ function renderAlmanacRolloverAndWallet() {
       fishingActive: fishingNow,
       forceFishing,
       forceIceFishing,
+      forceSquareDance,
+      forceSquareRomance,
+      forceCampfire,
       forceBench,
       forceCoupleBench,
       forceDrama,
@@ -1520,6 +1549,7 @@ function renderAlmanacRolloverAndWallet() {
       nightSleep,
       crewProfiles: crewProfile.crew,
       relationshipGraph,
+      campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     });
     if (elFarmersCrewTitle) {
       const n = crewProfile.crew.length;
@@ -1779,6 +1809,9 @@ function getLiveFarmerStatesNow() {
     fishingActive: fishingNow,
     forceFishing,
     forceIceFishing,
+    forceSquareDance,
+    forceSquareRomance,
+    forceCampfire,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -1790,6 +1823,7 @@ function getLiveFarmerStatesNow() {
     petStates,
     petPoops,
     relationshipGraph,
+    campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
   });
 }
 
@@ -2250,6 +2284,9 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceSkating = false;
   forceFishing = false;
   forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
   forceBench = false;
   forceCoupleBench = false;
   forceDrama = null;
@@ -2496,6 +2533,9 @@ function stepFarmEconomy(timeSec) {
     fishingActive,
     forceFishing,
     forceIceFishing,
+    forceSquareDance,
+    forceSquareRomance,
+    forceCampfire,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -2507,6 +2547,7 @@ function stepFarmEconomy(timeSec) {
     petStates,
     petPoops,
     relationshipGraph,
+    campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
   });
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
@@ -2852,6 +2893,10 @@ function drawIllustratedFrame() {
     forceSkating,
     forceFishing,
     forceIceFishing,
+    forceSquareDance,
+    forceSquareRomance,
+    forceCampfire,
+    forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -3074,6 +3119,9 @@ function previewIceFishing(toggle = true) {
   }
   forceSkating = false;
   forceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
   forceIceFishing = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -3093,6 +3141,129 @@ function previewIceFishing(toggle = true) {
     requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.pond.center, 2.15));
   }
   showToast(`🧊🎣 Heading to ${currentParcel.title}'s frozen pond to ice fish — the hole stays open for 30 in-world minutes!`);
+}
+
+function previewTownSquareDance(toggle = true) {
+  if (toggle && forceSquareDance && currentParcel?.farmSquare) {
+    forceSquareDance = false;
+    resetCamera(false);
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Town Square dance preview off');
+    return;
+  }
+  const needsSquareParcel = viewMode === 'gallery' || !currentParcel?.farmSquare;
+  if (needsSquareParcel) {
+    viewMode = 'illustrated';
+    loadSeed('WILLOW-07', { snapToFarmNow: false });
+  } else if (viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceSquareDance = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  if (season === 'winter') season = 'summer';
+  weather = 'clear';
+  transitionLightingTo('day', { animate: true });
+  almanacState.hour = 13.5;
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  if (currentParcel?.farmSquare?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.farmSquare.center, 2.35));
+  }
+  showToast(`💃 Town Square Dance on ${currentParcel.title} — visiting villager & farmers are gathering to dance!`);
+}
+
+function previewTownSquareRomance(toggle = true) {
+  if (toggle && forceSquareRomance && currentParcel?.farmSquare) {
+    forceSquareRomance = false;
+    resetCamera(false);
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Town Square slow-dance preview off');
+    return;
+  }
+  const needsSquareCouple =
+    viewMode === 'gallery' || !currentParcel?.farmSquare || (currentParcel.farmers?.length || 0) < 2;
+  if (needsSquareCouple) {
+    viewMode = 'illustrated';
+    loadSeed('WILLOW-07', { snapToFarmNow: false });
+  } else if (viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceSquareRomance = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  if (season === 'winter') season = 'autumn';
+  weather = 'clear';
+  transitionLightingTo('golden', { animate: true });
+  almanacState.hour = 18.0;
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  if (currentParcel?.farmSquare?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.farmSquare.center, 2.45));
+  }
+  showToast(`💞 Couple slow-dancing under the glowing lanterns in ${currentParcel.title}'s Town Square!`);
+}
+
+function previewCampfire(toggle = true) {
+  if (toggle && forceCampfire && currentParcel && getActiveCampfirePos(currentParcel, activeEvent)) {
+    forceCampfire = false;
+    resetCamera(false);
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Campfire gathering preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceCampfire = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  if (currentAlmanac?.days) {
+    const fireDay =
+      currentAlmanac.days.find((d) => d.event?.id === 'harvest_moon' || d.event?.id === 'harvest_supper') || null;
+    if (fireDay) {
+      setAlmanacMoment(fireDay.dayOfYear, 18.5, { openDrawer: false, syncUrl: true, isLiveNow: false });
+    }
+  }
+  if (!getActiveCampfirePos(currentParcel, activeEvent)) {
+    activeEvent = { id: 'harvest_moon', name: 'Harvest Moon Bonfire', category: 'holiday' };
+  }
+  weather = 'clear';
+  transitionLightingTo('golden', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  const firePos = getActiveCampfirePos(currentParcel, activeEvent);
+  if (firePos) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(firePos, 2.3));
+  }
+  showToast(`🔥 Cozy Harvest Moon Campfire on ${currentParcel.title} — farmers are gathering for s'mores & warmth!`);
 }
 
 function getActiveEconomicModifiers() {
@@ -3355,6 +3526,24 @@ if (elBtnTestFish) {
   elBtnTestFish.addEventListener('click', () => {
     closeExportMenu();
     previewPondFishing(true);
+  });
+}
+if (elBtnTestSquareDance) {
+  elBtnTestSquareDance.addEventListener('click', () => {
+    closeExportMenu();
+    previewTownSquareDance(true);
+  });
+}
+if (elBtnTestSquareRomance) {
+  elBtnTestSquareRomance.addEventListener('click', () => {
+    closeExportMenu();
+    previewTownSquareRomance(true);
+  });
+}
+if (elBtnTestCampfire) {
+  elBtnTestCampfire.addEventListener('click', () => {
+    closeExportMenu();
+    previewCampfire(true);
   });
 }
 if (elBtnWalletShuffleMoods) {
@@ -4097,6 +4286,9 @@ window.__ATLAS__ = {
         })
       : null,
   previewPondFishing,
+  previewTownSquareDance,
+  previewTownSquareRomance,
+  previewCampfire,
   previewBenchRelax: () => {
     forceSkating = false;
     forceFishing = false;

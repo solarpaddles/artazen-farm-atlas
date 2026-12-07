@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=56" />
+  <link rel="stylesheet" href="css/atlas.css?v=57" />
 </head>
 <body>
   <header class="topbar">
@@ -269,7 +269,10 @@
 
           <div class="test-time-bar">
             <span class="alm-atmo-label">Day</span>
-            <input id="test-day-slider" class="alm-hour-slider" type="range" min="1" max="365" step="1" value="145" aria-label="Jump to day of year (Test Mode)" style="flex:1" />
+            <div class="alm-solar-bar-wrap test-solar-wrap">
+              <div id="test-day-track" class="alm-solar-track test-day-track"></div>
+              <input id="test-day-slider" class="alm-hour-slider" type="range" min="1" max="365" step="1" value="145" aria-label="Jump to day of year (Test Mode)" />
+            </div>
             <span id="test-day-label" class="alm-atmo-label" style="min-width:86px;text-align:right">Day 145</span>
             <button type="button" id="btn-test-day-jump" class="alm-act-btn" aria-pressed="false" title="Allow clicking days in the Almanac grid to jump the farm to that date (Test Mode only)">📅 Grid Jump: Off</button>
           </div>
@@ -286,6 +289,18 @@
             <button type="button" class="test-card-btn" id="btn-test-fish" aria-pressed="false">
               <span>🎣 Summer Pond Fishing</span>
               <span class="mt-sub">Walk, catch &amp; cash in</span>
+            </button>
+            <button type="button" class="test-card-btn" id="btn-test-square-dance" aria-pressed="false">
+              <span>💃 Town Square Dance</span>
+              <span class="mt-sub">Villager &amp; crew dance</span>
+            </button>
+            <button type="button" class="test-card-btn" id="btn-test-square-romance" aria-pressed="false">
+              <span>💞 Square Slow-Dance</span>
+              <span class="mt-sub">Couple dance in square</span>
+            </button>
+            <button type="button" class="test-card-btn" id="btn-test-campfire" aria-pressed="false">
+              <span>🔥 Campfire &amp; S'mores</span>
+              <span class="mt-sub">Gather by harvest fire</span>
             </button>
             <button type="button" class="test-card-btn" id="btn-test-stand">
               <span>🧺 Focus Farm Stand</span>
@@ -450,6 +465,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=169"></script>
+  <script type="module" src="src/app.js?v=171"></script>
 </body>
 </html>

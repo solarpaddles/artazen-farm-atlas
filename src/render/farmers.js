@@ -2760,14 +2760,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   //   - When a villager starts dancing in the square (`options.squareDanceActive`), nearby farmers eagerly join!
   //   - Romantic farmer pairs/crushes can also share sweet slow-dance moments right in the square!
   const farmSquare = parcel.farmSquare || null;
-  const squareAllowed = Boolean(farmSquare && !skatingActive && weather !== 'rain' && weather !== 'snow');
+  const squareAllowed = Boolean(
+    farmSquare && !skatingActive && weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard'
+  );
   const squareDanceActive = Boolean(options.squareDanceActive);
   const occupiedSquareSpots = new Set(Array.isArray(options.occupiedSquareSpots) ? options.occupiedSquareSpots : []);
 
   if (sim.squareDetour) {
     const sd = sim.squareDetour;
-    const sqSpeed = 1.32;
     const forceSq = Boolean(options.forceSquareDance || options.forceSquareRomance);
+    const sqSpeed = forceSq ? 1.95 : 1.32;
+    // Allow smooth live switching between Town Square Dance and Town Square Romance in Test Mode!
+    if (options.forceSquareRomance && sd.mode === 'dance' && sd.partner) {
+      sd.mode = 'romance';
+    } else if (options.forceSquareDance && sd.mode === 'romance') {
+      sd.mode = 'dance';
+    }
     const stepActor = (actor) => {
       if (actor.phase === 'to_square') {
         if (!squareAllowed) {
@@ -2831,7 +2839,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       ) {
         continue;
       }
-      if (st.state !== 'walking' && st.state !== 'tending') continue;
+      if (
+        !options.forceSquareDance &&
+        !options.forceSquareRomance &&
+        st.state !== 'walking' &&
+        st.state !== 'tending'
+      ) {
+        continue;
+      }
       const d = Math.hypot(st.pos[0] - sqCx, st.pos[1] - sqCy);
       eligible.push({ idx: i, dist: d });
     }
@@ -2857,8 +2872,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           partnerIdx = farmers.findIndex((f) => f.id === matchId);
           mode = 'romance';
         }
-      } else if (squareDanceActive && eligible.length >= 2 && spotPool.length >= 2) {
-        // When a villager starts dancing, up to 2 farmers can joyfully join in!
+      } else if ((squareDanceActive || options.forceSquareDance) && eligible.length >= 2 && spotPool.length >= 2) {
+        // When a villager starts dancing (or Test Mode previews Town Square Dance), up to 2 farmers joyfully join in!
         partnerIdx = eligible[1].idx;
         mode = 'dance';
       }
@@ -2910,11 +2925,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   // ==================== 1c. COZY CAMPFIRE GATHERING (S'MORES, WARMING HANDS, CHATTING & ROMANCE!) ====================
   const campfirePos = options.campfirePos || null;
-  const campfireAllowed = Boolean(campfirePos && !skatingActive && weather !== 'rain' && weather !== 'snow');
+  const campfireAllowed = Boolean(
+    campfirePos && !skatingActive && weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard'
+  );
   if (sim.campfireDetour) {
     const cf = sim.campfireDetour;
-    const cfSpeed = 1.3;
     const forceCf = Boolean(options.forceCampfire);
+    const cfSpeed = forceCf ? 1.95 : 1.3;
     let allDone = true;
     for (const actor of cf.actors) {
       if (actor.phase === 'to_fire') {

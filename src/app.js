@@ -29,7 +29,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=2';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=111';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=113';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -57,20 +57,20 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=8';
+} from './studio/gallery.js?v=10';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=73';
+} from './studio/workbench.js?v=75';
 import {
   exportClean4K,
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=48';
+} from './studio/exporter.js?v=50';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');

@@ -3,7 +3,7 @@ import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=22';
 import { renderCreekWater, renderMeadowPond } from './water.js?v=37';
-import { renderAtmosphere } from './atmosphere.js?v=26';
+import { renderAtmosphere } from './atmosphere.js?v=28';
 import {
   collectEventDrawables,
   renderEventAtmosphere,
@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=39';
+} from './projection3d.js?v=41';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,

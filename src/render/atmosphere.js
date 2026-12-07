@@ -86,21 +86,59 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
 
   // 2. Daytime / Golden Hour ambient pollinators (sheltered indoors during rain, snow & winter!)
   if (lighting !== 'moonlit' && !harshWeather && season !== 'winter') {
+    const hives = (parcel.objects || []).filter((o) => o.assetId === 'hive_cedar');
     const apiary = parcel.farmAreas.find((f) => f.farmId === 'honey');
-    if (apiary) {
-      for (let i = 0; i < 5; i++) {
-        const a = timeSec * (0.85 + i * 0.16) + i * 1.5;
-        const bx = apiary.center[0] + Math.cos(a) * (2.1 + (i % 2) * 1.3);
-        const by = apiary.center[1] + Math.sin(a * 1.25) * 1.55;
-        const bz = 1.45 + Math.sin(timeSec * 3.1 + i) * 0.35;
+    if (hives.length || apiary) {
+      const beeCount = hives.length ? Math.min(10, hives.length * 2) : 6;
+      for (let i = 0; i < beeCount; i++) {
+        const host = hives.length ? hives[i % hives.length].position : apiary.center;
+        const speed = 1.05 + (i % 3) * 0.26;
+        const a = timeSec * speed + i * 1.95;
+        const rx = hives.length ? 0.95 + (i % 2) * 0.55 : 2.2 + (i % 2) * 1.2;
+        const ry = hives.length ? 0.72 + ((i + 1) % 2) * 0.45 : 1.55;
+        const bx = host[0] + Math.cos(a) * rx;
+        const by = host[1] + Math.sin(a * 1.35) * ry + 0.35;
+        const bz = 1.12 + Math.sin(timeSec * 3.6 + i * 1.3) * 0.38;
         const [sx, sy] = vp.project([bx, by, bz]);
-        ctx.fillStyle = '#ffe066';
-        ctx.strokeStyle = pal.ink;
-        ctx.lineWidth = 0.9;
+        const dir = -Math.sin(a) >= 0 ? 1 : -1;
+        const wingBeat = Math.abs(Math.sin(timeSec * 24 + i * 2.1));
+
+        ctx.save();
+        ctx.translate(sx, sy);
+        // Tiny fluttering translucent wings on top
+        ctx.fillStyle = 'rgba(250, 253, 255, 0.92)';
+        ctx.strokeStyle = 'rgba(56, 44, 28, 0.62)';
+        ctx.lineWidth = 0.7;
         ctx.beginPath();
-        ctx.arc(sx, sy, 2.1, 0, Math.PI * 2);
+        ctx.ellipse(-1.5, -2.6 - wingBeat * 1.3, 2.7, 1.55, -0.45, 0, Math.PI * 2);
+        ctx.ellipse(1.5, -2.6 - wingBeat * 1.3, 2.7, 1.55, 0.45, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+
+        // Cute golden oval body with crisp dark honeybee stripes!
+        ctx.fillStyle = '#ffd54a';
+        ctx.strokeStyle = pal.ink;
+        ctx.lineWidth = 0.95;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 3.6, 2.45, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.strokeStyle = '#24180d';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(-1.0, -2.1);
+        ctx.lineTo(-1.0, 2.1);
+        ctx.moveTo(1.1, -2.0);
+        ctx.lineTo(1.1, 2.0);
+        ctx.stroke();
+
+        // Tiny dark head dot facing flight direction
+        ctx.fillStyle = '#24180d';
+        ctx.beginPath();
+        ctx.arc(dir * 2.8, -0.1, 1.05, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
     }
 

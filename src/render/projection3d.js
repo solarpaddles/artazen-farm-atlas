@@ -523,6 +523,20 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
         if (i % 2 === 0) subQuad(i / stripes, 0, (i + 1) / stripes, 1, shadeHex(aCol, light));
       }
     }
+    if (detail === 'hive-front-brood') {
+      // Recessed dark bee entrance slot right above the protruding landing board + warm golden wax lip
+      subQuad(0.24, 0.04, 0.76, 0.30, '#2a1b10', ink, 0.85);
+      subQuad(0.28, 0.08, 0.72, 0.22, '#18100a');
+      // Subtle golden honey-wax gleam inside the entrance reducer
+      subQuad(0.32, 0.08, 0.68, 0.13, shadeHex('#e6a832', light * 0.85));
+      // Small arched vent notch above the entrance
+      subQuad(0.45, 0.56, 0.55, 0.72, '#3a2614', ink, 0.65);
+    } else if (detail === 'hive-front-top') {
+      // Cute painted golden honeycomb medallion badge + cream trim strip on the top honey super
+      subQuad(0.0, 0.82, 1.0, 0.94, shadeHex(palette.roofTrim, light * 0.96), ink, 0.55);
+      subQuad(0.40, 0.22, 0.60, 0.68, shadeHex('#f0b429', light * 1.05), ink, 0.75);
+      subQuad(0.45, 0.33, 0.55, 0.57, shadeHex('#ffd966', light * 1.08));
+    }
 
     // Cottage windows with painted timber shutters, crisp mullions & overflowing flower boxes
     const drawWindow = (u, v, w, h, withBox = false, withShutters = false) => {
@@ -1034,21 +1048,105 @@ export function buildCottageMesh(obj) {
 }
 
 export function buildHiveMesh(obj) {
-  const mesh = createMesh(obj.position, obj.heading, obj.id);
-  const w = 1.15;
-  const d = 0.95;
-  // Legs
-  for (const lx of [-0.44, 0.34]) {
-    for (const ly of [-0.36, 0.26]) {
-      addBox(mesh, lx, ly, 0, 0.1, 0.1, 0.28, 'beam');
+  const roofStyle = obj.roofStyle || ['slate', 'moss', 'terracotta'][(obj.variant ?? 0) % 3] || 'slate';
+  const mesh = createMesh(obj.position, obj.heading, obj.id, { roofStyle });
+  const w = 1.18;
+  const d = 0.96;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+
+  // 1. Sturdy timber hive stand with 4 legs + front/back horizontal cross-braces
+  for (const lx of [-0.48, 0.36]) {
+    for (const ly of [-0.38, 0.26]) {
+      addBox(mesh, lx, ly, 0, 0.12, 0.12, 0.28, 'beam');
     }
   }
-  // Slatted hive body
-  addBox(mesh, -w * 0.5, -d * 0.5, 0.26, w, d, 0.88, 'hive', { top: false });
-  // Pitched slate-blue cap
-  const rw = w * 0.5 + 0.12;
-  const rd = d * 0.5 + 0.12;
-  addBox(mesh, -rw, -rd, 1.12, rw * 2, rd * 2, 0.16, 'roof');
+  addBox(mesh, -0.44, -0.36, 0.10, 0.88, 0.08, 0.09, 'beam');
+  addBox(mesh, -0.44, 0.28, 0.10, 0.88, 0.08, 0.09, 'beam');
+
+  // 2. Wide cedar bottom board base + real 3D protruding bee landing board (alighting shelf) on front (+Y)
+  addBox(mesh, -hw - 0.05, -hd - 0.04, 0.26, w + 0.10, d + 0.08, 0.09, 'fence');
+  addBox(mesh, -hw + 0.04, hd + 0.02, 0.26, w - 0.08, 0.24, 0.08, 'fence');
+
+  // 3. Three distinct 3D stacked Langstroth cedar super boxes with stepped reveal seams & side lift cleats!
+  // Deep brood box (bottom) with dark bee entrance slot facing the landing board
+  addBox(mesh, -hw, -hd, 0.35, w, d, 0.34, 'hive', {
+    top: false,
+    front: 'hive-front-brood',
+  });
+  // Mid honey super (slightly inset by 0.025m for crisp shadow band & dimensional stacking)
+  addBox(mesh, -hw + 0.025, -hd + 0.02, 0.69, w - 0.05, d - 0.04, 0.27, 'hive', {
+    top: false,
+  });
+  // Top honey super with painted honeycomb badge & cream fascia accent
+  addBox(mesh, -hw, -hd, 0.96, w, d, 0.26, 'hive', {
+    top: false,
+    front: 'hive-front-top',
+  });
+  // Carved cedar side hand-hold lift cleats on left & right walls of brood + upper super
+  for (const cz of [0.55, 0.84, 1.09]) {
+    addBox(mesh, -hw - 0.05, -0.22, cz, 0.055, 0.44, 0.07, 'beam');
+    addBox(mesh, hw - 0.005, -0.22, cz, 0.055, 0.44, 0.07, 'beam');
+  }
+
+  // 4. Charming pitched 2-slope gabled shingle roof cap + overhanging eaves + cedar ridge beam!
+  const eaveZ = 1.21;
+  const peakZ = 1.56;
+  const rx = hw + 0.16;
+  const ry = hd + 0.16;
+  // Front & back gable triangles closing cleanly under the pitched cap (outward-facing normals!)
+  addFace(
+    mesh,
+    [
+      [-hw, hd, eaveZ],
+      [hw, hd, eaveZ],
+      [0, hd, peakZ - 0.02],
+    ],
+    'hive'
+  );
+  addFace(
+    mesh,
+    [
+      [hw, -hd, eaveZ],
+      [-hw, -hd, eaveZ],
+      [0, -hd, peakZ - 0.02],
+    ],
+    'hive'
+  );
+  // Left & right pitched shingle roof slopes (CCW outward-upward normals!)
+  addFace(
+    mesh,
+    [
+      [-rx, ry, eaveZ - 0.03],
+      [-rx, -ry, eaveZ - 0.03],
+      [0, -ry, peakZ],
+      [0, ry, peakZ],
+    ],
+    'roof'
+  );
+  addFace(
+    mesh,
+    [
+      [rx, -ry, eaveZ - 0.03],
+      [rx, ry, eaveZ - 0.03],
+      [0, ry, peakZ],
+      [0, -ry, peakZ],
+    ],
+    'roof'
+  );
+  // Crisp eave fascia thickness strips along left & right overhangs so the cap feels chunky & solid!
+  addBox(mesh, -rx - 0.02, -ry, eaveZ - 0.09, 0.07, ry * 2, 0.08, 'roofTrim');
+  addBox(mesh, rx - 0.05, -ry, eaveZ - 0.09, 0.07, ry * 2, 0.08, 'roofTrim');
+  // Crisp cedar ridge beam capping the gabled roof peak
+  addBox(mesh, -0.065, -ry - 0.02, peakZ - 0.03, 0.13, ry * 2 + 0.04, 0.09, 'beam');
+
+  // 5. Little golden honey jar resting neatly on a mini side shelf on alternating hives!
+  if ((obj.variant ?? 0) % 2 === 0) {
+    addBox(mesh, hw + 0.02, -0.16, 0.27, 0.28, 0.32, 0.07, 'fence');
+    mesh.cargoItems = mesh.cargoItems || [];
+    mesh.cargoItems.push({ kind: 'honey_jar', pt: mesh.put(hw + 0.16, 0.0, 0.35), r: 0.13 });
+  }
+
   return mesh;
 }
 

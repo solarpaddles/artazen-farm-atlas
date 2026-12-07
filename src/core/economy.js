@@ -1020,7 +1020,10 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     lastFishDropSeen: new Map(), // farmerId -> last trip index dropped at stand
     pendingFishByFarmer: new Map(), // farmerId -> { fish, catchPrice } carried in basket to Farm Stand!
     villagerVisitsSeen: new Set(), // visitKey -> prevents duplicate purchase per villager visit
+    burglarEventsSeen: new Set(), // eventKey -> prevents duplicate robbery/foiled entries
     villagerSalesCount: 0,
+    burglarRobberiesCount: 0,
+    burglarFoiledCount: 0,
     version: 0,
 
     addLog(entry) {
@@ -1126,6 +1129,74 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
         amount: 0,
       });
       return { good: fishGood, fish, qty: 1, revenue: 0 };
+    },
+
+    recordBurglarRobbery({ eventKey, amount = 18, timeSec, hour = 23.0, standPos }) {
+      if (eventKey && this.burglarEventsSeen.has(eventKey)) return null;
+      if (eventKey) this.burglarEventsSeen.add(eventKey);
+      // Steal up to 2 stocked items from the stand shelves + modest cash from the stand till (never below $0)
+      let stolenItems = 0;
+      let stolenIcon = '💰';
+      const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
+      if (stocked.length > 0) {
+        stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
+        const pick = stocked[0];
+        stolenItems = Math.min(2, this.stock[pick.id] || 0);
+        this.stock[pick.id] = Math.max(0, (this.stock[pick.id] || 0) - stolenItems);
+        stolenIcon = pick.icon || '💰';
+      }
+      const stolenCash = Math.min(this.liveEarned, Math.max(0, Math.round(amount)));
+      this.liveEarned = Math.max(0, this.liveEarned - stolenCash);
+      this.burglarRobberiesCount++;
+      const popupText =
+        stolenCash > 0 ? `🦝 -$${stolenCash}` : stolenItems > 0 ? `🦝 -${stolenItems} ${stolenIcon}` : '🦝 Robbed!';
+      this.popups.push({
+        text: popupText,
+        color: '#8f1924',
+        bg: 'rgba(255, 236, 238, 0.78)',
+        kind: 'robbery',
+        bornAt: timeSec,
+        worldPos: standPos ? [standPos[0], standPos[1], 3.55] : [0, 0, 3.55],
+      });
+      const desc =
+        stolenCash > 0 && stolenItems > 0
+          ? `Masked Burglar robbed Stand (-$${stolenCash} & ${stolenItems}× stock)`
+          : stolenCash > 0
+          ? `Masked Burglar robbed Farm Stand (-$${stolenCash})`
+          : stolenItems > 0
+          ? `Masked Burglar swiped ${stolenItems}× goods from Stand`
+          : `Masked Burglar raided the empty Farm Stand`;
+      this.addLog({
+        time: formatHour12(hour),
+        kind: 'robbery',
+        icon: '🦝',
+        text: desc,
+        amount: -stolenCash,
+      });
+      return { stolenCash, stolenItems };
+    },
+
+    recordBurglarFoiled({ eventKey, farmerName = 'Farmer', timeSec, hour = 23.0, standPos }) {
+      const k = eventKey ? `${eventKey}:foiled` : null;
+      if (k && this.burglarEventsSeen.has(k)) return null;
+      if (k) this.burglarEventsSeen.add(k);
+      this.burglarFoiledCount++;
+      this.popups.push({
+        text: '🚨 Foiled!',
+        color: '#1b4f72',
+        bg: 'rgba(232, 246, 255, 0.78)',
+        kind: 'hero',
+        bornAt: timeSec,
+        worldPos: standPos ? [standPos[0], standPos[1], 3.55] : [0, 0, 3.55],
+      });
+      this.addLog({
+        time: formatHour12(hour),
+        kind: 'hero',
+        icon: '🚨',
+        text: `${farmerName} called out & scared off a Night Burglar!`,
+        amount: 0,
+      });
+      return { foiled: true };
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {

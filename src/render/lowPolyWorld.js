@@ -1012,26 +1012,67 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
  * Cozy Low-Poly 3D Farm Square Corner Lantern Post (stone plinth, warm cedar post, iron bracket & glowing glass lantern!)
  * Gently illuminates the courtyard at dusk/night and whenever farmers or villagers are dancing in the Farm Square!
  */
+const PARTY_LANTERN_COLORS = [
+  [255, 76, 168],  // hot berry pink
+  [64, 224, 255],  // electric sky cyan
+  [255, 206, 56],  // festival gold
+  [92, 245, 138],  // party mint green
+  [186, 108, 255], // neon lavender
+  [255, 118, 66],  // sunset coral
+];
+
+function samplePartyLanternColor(timeSec, lanternIndex = 0) {
+  const n = PARTY_LANTERN_COLORS.length;
+  const phase = ((timeSec * 1.45 + lanternIndex * 1.85) % n + n) % n;
+  const i0 = Math.floor(phase) % n;
+  const i1 = (i0 + 1) % n;
+  const f = phase - Math.floor(phase);
+  const c0 = PARTY_LANTERN_COLORS[i0];
+  const c1 = PARTY_LANTERN_COLORS[i1];
+  return [
+    Math.round(c0[0] + (c1[0] - c0[0]) * f),
+    Math.round(c0[1] + (c1[1] - c0[1]) * f),
+    Math.round(c0[2] + (c1[2] - c0[2]) * f),
+  ];
+}
+
 export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {}) {
-  const { lighting = 'day', timeSec = 0, dancingActive = false } = opts;
+  const { lighting = 'day', timeSec = 0, dancingActive = false, partyMode = false, lanternIndex = 0 } = opts;
   const u = (scale * 1.45) / 28.0;
   const night = lighting === 'moonlit';
   const golden = lighting === 'golden';
-  const lit = night || golden || dancingActive;
+  const lit = night || golden || dancingActive || partyMode;
+  const partyCol = partyMode ? samplePartyLanternColor(timeSec, lanternIndex) : null;
   const faces = [];
 
   const stoneCol = [166, 158, 144];
   const timberCol = [124, 84, 52];
   const ironCol = [56, 62, 70];
-  const glassCol = lit ? [255, 224, 126] : [218, 228, 232];
+  const glassCol = partyCol ? partyCol : lit ? [255, 224, 126] : [218, 228, 232];
 
   pushBox(faces, matT(0, 2.2, 0), 5.0, 4.4, 5.0, stoneCol, { topX: 0.78, topZ: 0.78 });
   pushBox(faces, matT(0, 14.5, 0), 2.3, 21.0, 2.3, timberCol, { topX: 0.88, topZ: 0.88 });
   pushBox(faces, matT(2.6, 23.6, 0), 6.2, 1.35, 1.35, ironCol);
-  pushBox(faces, matT(4.6, 21.8, 0), 3.4, 3.6, 3.4, glassCol, { topX: 0.9, topZ: 0.9 });
+  pushBox(faces, matT(4.6, 21.8, 0), 3.4, 3.6, 3.4, glassCol, {
+    topX: 0.9,
+    topZ: 0.9,
+    emissive: partyCol ? 0.78 : lit ? 0.42 : 0,
+  });
   pushPyramid(faces, matT(4.6, 24.4, 0), 4.6, 2.2, 4.6, ironCol, 0, 0);
 
   ctx.save();
+  // Festive multicolor party light pool cast onto the courtyard stone floor when >3 people are dancing!
+  if (partyCol) {
+    const beatPulse = 0.86 + Math.sin(timeSec * 5.8 + lanternIndex * 1.7) * 0.14;
+    const poolR = u * (night ? 18.5 : 13.5) * beatPulse;
+    const poolGrad = ctx.createRadialGradient(sx + u * 2.4, sy + u * 0.8, u * 1.0, sx + u * 2.4, sy + u * 0.8, poolR);
+    poolGrad.addColorStop(0, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.44 : 0.26})`);
+    poolGrad.addColorStop(1, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, 0)`);
+    ctx.fillStyle = poolGrad;
+    ctx.beginPath();
+    ctx.ellipse(sx + u * 2.4, sy + u * 0.8, poolR, poolR * SIN_P * 0.85, 0, 0, TAU);
+    ctx.fill();
+  }
   ctx.fillStyle = pal?.ao || 'rgba(18, 30, 20, 0.22)';
   ctx.beginPath();
   ctx.ellipse(sx, sy + u * 0.4, u * 4.4, u * 4.4 * SIN_P * 0.72, 0, 0, TAU);
@@ -1041,18 +1082,46 @@ export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {})
   const lampX = sx + u * 4.2;
   const lampY = sy - u * 21.2;
   if (lit) {
-    const pulse = 0.88 + Math.sin(timeSec * 3.6) * 0.12;
-    const glowR = u * (night ? 14.5 : dancingActive ? 11.0 : 9.0) * pulse;
+    const pulse = partyCol
+      ? 0.86 + Math.sin(timeSec * 5.8 + lanternIndex * 1.7) * 0.16
+      : 0.88 + Math.sin(timeSec * 3.6) * 0.12;
+    const glowR = u * (partyCol ? (night ? 19.0 : 14.5) : night ? 14.5 : dancingActive ? 11.0 : 9.0) * pulse;
     const grad = ctx.createRadialGradient(lampX, lampY, u * 0.8, lampX, lampY, glowR);
-    grad.addColorStop(0, night ? 'rgba(255, 228, 136, 0.62)' : 'rgba(255, 222, 128, 0.36)');
-    grad.addColorStop(1, 'rgba(255, 214, 110, 0)');
+    if (partyCol) {
+      grad.addColorStop(0, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.78 : 0.56})`);
+      grad.addColorStop(0.55, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.34 : 0.20})`);
+      grad.addColorStop(1, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, 0)`);
+    } else {
+      grad.addColorStop(0, night ? 'rgba(255, 228, 136, 0.62)' : 'rgba(255, 222, 128, 0.36)');
+      grad.addColorStop(1, 'rgba(255, 214, 110, 0)');
+    }
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(lampX, lampY, glowR, 0, TAU);
     ctx.fill();
+
+    // Twinkling floating party confetti sparkles orbiting each rainbow lantern during >3 dancer parties!
+    if (partyCol) {
+      for (let k = 0; k < 3; k++) {
+        const ang = timeSec * 2.6 + lanternIndex * 2.1 + k * (TAU / 3);
+        const rad = u * (5.2 + Math.sin(timeSec * 4.0 + k * 2.0) * 1.6);
+        const px = lampX + Math.cos(ang) * rad;
+        const py = lampY + Math.sin(ang) * rad * 0.62 - u * 1.2;
+        const sc = samplePartyLanternColor(timeSec + k * 0.55, lanternIndex + k);
+        ctx.fillStyle = `rgba(${sc[0]}, ${sc[1]}, ${sc[2]}, 0.92)`;
+        const sr = Math.max(1.2, u * 0.85);
+        ctx.beginPath();
+        ctx.moveTo(px, py - sr);
+        ctx.lineTo(px + sr * 0.85, py);
+        ctx.lineTo(px, py + sr);
+        ctx.lineTo(px - sr * 0.85, py);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
   }
   ctx.restore();
-  return { lightPos: [lampX, lampY], lit };
+  return { lightPos: [lampX, lampY], lit, partyColor: partyCol };
 }
 
 /**
@@ -3119,14 +3188,14 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ctx.stroke();
       ctx.restore();
     }
-    return drawFloraLowPoly3D(ctx, sx, sy - (skating ? uFlora * 1.1 : 0), scale, pal, {
+    const floraRes = drawFloraLowPoly3D(ctx, sx, sy - (skating ? uFlora * 1.1 : 0), scale, pal, {
       headingRad,
       lighting,
-      walking: st.state === 'walking' || skating,
+      walking: st.state === 'walking' || st.state === 'fleeing_burglar' || skating,
       walkCycle: st.walkCycle,
       timeSec,
       opacity: st.opacity,
-      bouncy: false,
+      bouncy: st.state === 'fleeing_burglar',
       edged: true,
       heightFactor: 1.56,
       variant,
@@ -3136,6 +3205,28 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       benchBackFacing: Boolean(opts.benchBackFacing),
       pettingPet: pettingPetTop,
     });
+    if (st.burglarPopup) {
+      const calling = st.state === 'calling_out_burglar';
+      const py = sy - uFlora * 27.5 + Math.sin(timeSec * 9.0) * uFlora * 1.1;
+      const fs = Math.max(10, Math.round(scale * 0.36));
+      ctx.save();
+      ctx.font = `800 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+      const bw = ctx.measureText(st.burglarPopup).width + 10;
+      const bh = fs + 6;
+      ctx.fillStyle = calling ? 'rgba(255, 248, 224, 0.90)' : 'rgba(255, 236, 238, 0.90)';
+      ctx.strokeStyle = calling ? '#c87018' : '#c92a2a';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(sx - bw * 0.5, py - bh * 0.5, bw, bh, bh * 0.5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = calling ? '#5a2d08' : '#7a121a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(st.burglarPopup, sx, py + 0.5);
+      ctx.restore();
+    }
+    return floraRes;
   }
 
   // Every other Artazen farmer gets a crisp Low-Poly 3D Artazen Edged rig with their exact official palette, signature hair & hat!
@@ -3189,6 +3280,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const makingWine = st.state === 'making_wine';
   const sharingWine = st.state === 'sharing_wine';
   const sharingSunleaf = st.state === 'sharing_sunleaf';
+  const callingOutBurglar = st.state === 'calling_out_burglar';
+  const fleeingBurglar = st.state === 'fleeing_burglar';
   const harvesting =
     st.state === 'harvesting' ||
     st.state === 'barn_chores' ||
@@ -3372,6 +3465,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 1.52 + Math.sin(timeSec * 3.8 + (farmerObj.phase || 0) * 3) * 0.16
         : holdsSunleaf
         ? 1.32 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 3) * 0.14
+        : callingOutBurglar && side === 1
+        ? 2.48 + Math.sin(timeSec * 14.0) * 0.32
+        : fleeingBurglar
+        ? 2.25 + Math.sin(timeSec * 16.0 + (side < 0 ? 0 : Math.PI)) * 0.35
         : campfireWarm
         ? 1.12 + Math.sin(timeSec * 4.2 + side * 1.4) * 0.10
         : dancing && !holdsLantern && !holdsBasket
@@ -3537,6 +3634,28 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     lanternCamPos: flameCam,
     lanternStrength: lightStrength * flamePower,
   });
+  // Crisp minimal reaction popup when calling out or fleeing a nighttime burglar!
+  if (st.burglarPopup) {
+    const bobP = Math.sin(timeSec * 9.0) * u * 1.1;
+    const py = sy - u * 27.5 + bobP;
+    const fs = Math.max(10, Math.round(scale * 0.36));
+    ctx.save();
+    ctx.font = `800 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+    const bw = ctx.measureText(st.burglarPopup).width + 10;
+    const bh = fs + 6;
+    ctx.fillStyle = callingOutBurglar ? 'rgba(255, 248, 224, 0.90)' : 'rgba(255, 236, 238, 0.90)';
+    ctx.strokeStyle = callingOutBurglar ? '#c87018' : '#c92a2a';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(sx - bw * 0.5, py - bh * 0.5, bw, bh, bh * 0.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = callingOutBurglar ? '#5a2d08' : '#7a121a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(st.burglarPopup, sx, py + 0.5);
+    ctx.restore();
+  }
   // Joyful floating music notes (Farm Square dancing), hearts (Square/Campfire romance), wine/Sunleaf sharing, or warm fire icons!
   if (squareRomance || dancing || campfireSmores || campfireWarm || campfireChat || sharingWine || sharingSunleaf || makingWine) {
     const p = (timeSec * 0.78 + (farmerObj.phase || 0) * 1.7) % 1;
@@ -4735,15 +4854,22 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
         : Math.sin(timeSec * 2.3) * 0.22;
   const faces = [];
 
+  const isBurglar = Boolean(st.isBurglar);
+  const sneaking = Boolean(st.sneaking);
+  const running = Boolean(st.running);
   const darkEye = [28, 22, 18];
-  const boot = [74, 48, 32];
+  const boot = isBurglar ? [14, 14, 18] : [74, 48, 32];
   const blush = [232, 134, 136];
   const benchSit = sitting && !st.picnicking;
   const benchBackFacing = Boolean(opts.benchBackFacing);
   const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.8) : 0;
   const seatBackX = benchSit ? -2.0 : 0;
   const leanPitch =
-    pettingDog && !st.steppedInPoop
+    running
+      ? -0.32
+      : sneaking
+      ? -0.24
+      : pettingDog && !st.steppedInPoop
       ? -0.22
       : benchSit
       ? 0.14
@@ -4792,11 +4918,25 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   });
   // Back hair slab
   pushBox(faces, matMul(head, matT(-3.45, 4.7, 0)), 2.1, 6.2, 8.5, v.hair, { depthBias: 0.3 });
-  // Side framing hair / temples on both sides + eyes & blush
-  for (const side of [-1, 1]) {
-    pushBox(faces, matMul(head, matT(-0.7, 5.75, side * 4.15)), 5.6, 3.3, 0.9, v.hair, { depthBias: 0.35 });
-    pushBox(faces, matMul(head, matT(3.9, 4.5, side * 1.85)), 0.45, 1.5, 1.35, darkEye, { depthBias: 2.0 });
-    pushBox(faces, matMul(head, matT(3.85, 3.0, side * 2.7)), 0.35, 0.95, 1.15, blush, { depthBias: 1.8 });
+  // Side framing hair / temples on both sides + eyes & blush (or classic black bandit eye mask for Night Burglar!)
+  if (isBurglar) {
+    // Classic wrap-around matte-black bandit domino eye mask + crisp white eye slits & shifty pupils!
+    pushBox(faces, matMul(head, matT(0.15, 4.55, 0)), 8.25, 2.25, 8.55, [12, 14, 18], { depthBias: 1.9 });
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(4.32, 4.62, side * 1.85)), 0.36, 1.05, 1.55, [246, 248, 255], {
+        depthBias: 2.4,
+        emissive: 0.35,
+      });
+      pushBox(faces, matMul(head, matT(4.52, 4.58, side * 1.75)), 0.24, 0.72, 0.65, [18, 20, 26], {
+        depthBias: 2.7,
+      });
+    }
+  } else {
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(head, matT(-0.7, 5.75, side * 4.15)), 5.6, 3.3, 0.9, v.hair, { depthBias: 0.35 });
+      pushBox(faces, matMul(head, matT(3.9, 4.5, side * 1.85)), 0.45, 1.5, 1.35, darkEye, { depthBias: 2.0 });
+      pushBox(faces, matMul(head, matT(3.85, 3.0, side * 2.7)), 0.35, 0.95, 1.15, blush, { depthBias: 1.8 });
+    }
   }
   // Sculpted side-swept forehead bangs (visible from front, 3/4, and profile!)
   pushBox(faces, matMul(head, matMul(matT(3.85, 7.15, -1.1), matRX(-0.12))), 1.05, 1.55, 4.8, v.hair, {
@@ -4829,11 +4969,12 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
     });
   }
 
-  // Arms + shopping bag (right arm) + umbrella in rain (left arm) + cheerful wave / fishing / petting!
+  // Arms + shopping bag / burglar burlap loot sack (right arm) + umbrella in rain (left arm) + cheerful wave / fishing / petting!
   for (const side of [-1, 1]) {
     const holdBag = side === 1 && st.carryingBag;
+    const holdLoot = side === 1 && Boolean(st.carryingLoot);
     const holdUmb = side === -1 && st.hasUmbrella;
-    const waveFreeArm = Boolean(st.waving) && !holdUmb && !holdBag && (side === -1 || st.hasUmbrella);
+    const waveFreeArm = Boolean(st.waving) && !holdUmb && !holdBag && !holdLoot && (side === -1 || st.hasUmbrella);
     const swing = holdUmb
       ? 1.15
       : dancing
@@ -4846,8 +4987,16 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       ? 0.34 + (st.picnicking && side === 1 ? Math.sin(timeSec * 2.8) * 0.14 : 0)
       : waveFreeArm
       ? 2.45 + Math.sin(timeSec * 12.0 + (st.slot || 0) * 2.0) * 0.35
+      : holdLoot
+      ? 0.48 + Math.sin(wc) * 0.18
       : holdBag
       ? 0.25
+      : isBurglar && st.phase === 'robbing'
+      ? 0.95 + Math.sin(timeSec * 9.0 + side * 2.1) * 0.32
+      : isBurglar && sneaking
+      ? 0.65 - Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.28
+      : running
+      ? -Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.92
       : walking
       ? -Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.48
       : st.phase === 'browsing' && side === 1
@@ -4855,8 +5004,16 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       : 0;
     const armM = matMul(root, matMul(matT(0.2, 15.2, side * 4.8), matRZ(swing)));
     pushBox(faces, matMul(armM, matT(0, -2.5, 0)), 2.7, 5.2, 2.7, v.coat);
-    pushBox(faces, matMul(armM, matT(0, -5.2, 0)), 2.1, 1.8, 2.1, v.skin);
+    // Burglar wears stealth black gloves!
+    pushBox(faces, matMul(armM, matT(0, -5.2, 0)), 2.1, 1.8, 2.1, isBurglar ? [14, 16, 20] : v.skin);
 
+    // Chunky burlap loot sack stuffed with glinting gold coins!
+    if (holdLoot) {
+      const sackM = matMul(armM, matT(1.5, -7.8, 0.5));
+      pushBox(faces, sackM, 5.2, 5.6, 4.6, [168, 134, 86], { topX: 0.65, topZ: 0.65, botX: 1.12, botZ: 1.12 });
+      pushBox(faces, matMul(sackM, matT(0, 3.0, 0)), 2.6, 1.1, 2.6, [112, 78, 42]); // tied sack neck
+      pushBox(faces, matMul(sackM, matT(0.8, 3.6, 0.4)), 1.5, 1.2, 1.5, [250, 206, 64], { emissive: 0.35 }); // gold glint!
+    }
     // Cute kraft paper shopping bag with baguette & greens poking out!
     if (holdBag) {
       const bagM = matMul(armM, matT(1.2, -7.8, 0.4));
@@ -4881,6 +5038,28 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   }
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
 
+  // Nighttime Burglar crisp reaction badge ("😱!", "😈", "💰", "💦")
+  if (isBurglar && st.reactionPopup) {
+    const bobB = Math.sin(timeSec * 9.5) * u * 1.1;
+    const by = sy - u * 27.2 + bobB;
+    const fs = Math.max(10, Math.round(scale * 0.38));
+    ctx.save();
+    ctx.font = `800 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+    const bw = ctx.measureText(st.reactionPopup).width + 10;
+    const bh = fs + 6;
+    ctx.fillStyle = 'rgba(26, 28, 36, 0.88)';
+    ctx.strokeStyle = st.phase === 'robbing' || st.carryingLoot ? '#f2c14e' : '#e05263';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(sx - bw * 0.5, by - bh * 0.5, bw, bh, bh * 0.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(st.reactionPopup, sx, by + 0.5);
+    ctx.restore();
+  }
   // Cheerful browsing sparkle while admiring Farm Stand wares!
   if (st.phase === 'browsing') {
     const p = (timeSec * 0.9 + (st.slot || 0) * 0.4) % 1;

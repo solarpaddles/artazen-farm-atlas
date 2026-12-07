@@ -2224,23 +2224,30 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       nextIceFishAt: timeSec + 9.0,
     };
     farmerSimCache.set(parcel, sim);
-    return farmers.map((f) => ({
-      pos: [cottagePos[0], cottagePos[1], 0],
-      facing: f.facing || 1,
-      backView: false,
-      profileAmt: 0.5,
-      screenHeading: 0,
-      isBridge: false,
-      walkCycle: 0,
-      strideAmp: 0,
-      speed: 0,
-      state: 'sleeping',
-      indoors: true,
-      indoorsReason: 'sleep',
-      visible: false,
-      opacity: 0,
-      dwellProgress: 0.5,
-    }));
+    const bDirFresh = options.burglarState?.farmerDirective || null;
+    return farmers.map((f, i) => {
+      if (bDirFresh && bDirFresh.farmerIdx === i) {
+        sim.actualPos[i] = [bDirFresh.pos[0], bDirFresh.pos[1]];
+        return { ...bDirFresh };
+      }
+      return {
+        pos: [cottagePos[0], cottagePos[1], 0],
+        facing: f.facing || 1,
+        backView: false,
+        profileAmt: 0.5,
+        screenHeading: 0,
+        isBridge: false,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'sleeping',
+        indoors: true,
+        indoorsReason: 'sleep',
+        visible: false,
+        opacity: 0,
+        dwellProgress: 0.5,
+      };
+    });
   }
 
   // Smooth continuous dusk bedtime walk-home (farmers stroll back through the gate & over the bridge to the Cottage door!)
@@ -2262,7 +2269,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (sim.poopMad) sim.poopMad[i] = null;
     }
 
+    const bDirNight = options.burglarState?.farmerDirective || null;
     return farmers.map((f, i) => {
+      if (bDirNight && bDirNight.farmerIdx === i) {
+        sim.actualPos[i] = [bDirNight.pos[0], bDirNight.pos[1]];
+        return { ...bDirNight };
+      }
       let bs = sim.bedStates[i];
       if (!bs) {
         const startPt = sim.actualPos?.[i] || null;
@@ -2834,6 +2846,83 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     } else if (options.forceSquareDance && sd.mode === 'romance') {
       sd.mode = 'dance';
     }
+    // Allow other available outdoor crewmates to join an active Farm Square dance party mid-dance!
+    if (
+      squareAllowed &&
+      sd.mode === 'dance' &&
+      (partyBoostActive || squareDanceActive || forceSq) &&
+      sd.phase !== 'from_square' &&
+      farmSquare.danceSpots?.length >= 2
+    ) {
+      if (!Array.isArray(sd.extras)) sd.extras = [];
+      const inSqIdxs = new Set([
+        sd.farmerIdx,
+        ...(sd.partner ? [sd.partner.farmerIdx] : []),
+        ...sd.extras.map((e) => e.farmerIdx),
+      ]);
+      const usedSpots = new Set([
+        sd.spotIdx,
+        ...(sd.partner ? [sd.partner.spotIdx] : []),
+        ...sd.extras.map((e) => e.spotIdx),
+        ...occupiedSquareSpots,
+      ]);
+      if (inSqIdxs.size < Math.min(4, farmers.length)) {
+        for (let fi = 0; fi < farmers.length; fi++) {
+          if (inSqIdxs.has(fi)) continue;
+          const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === fi || sim.socialPair.idxB === fi));
+          if (
+            skaterMap.has(fi) ||
+            isFisher(fi) ||
+            isOnBenchDetour(fi) ||
+            isOnCraftShareDetour(fi) ||
+            isOnCampfireDetour(fi) ||
+            isOnIceFishDetour(fi) ||
+            sim.petCuddles[fi] ||
+            inSocial ||
+            sim.heartbreakShock?.[fi] ||
+            sim.poopMad?.[fi]
+          ) {
+            continue;
+          }
+          const fst = cur[fi];
+          if (!fst || !fst.visible || fst.isBridge) continue;
+          if (!forceSq && (fst.carryingGood || isInsideEnclosedFarm(fst.pos) || (sim.cowLag?.[fi] || 0) > 0.35)) continue;
+          const freeIdx = farmSquare.danceSpots.findIndex((_, idx) => !usedSpots.has(idx));
+          const spotIdx = freeIdx >= 0 ? freeIdx : inSqIdxs.size % farmSquare.danceSpots.length;
+          const targetPos = farmSquare.danceSpots[spotIdx];
+          const startPos = sim.actualPos[fi] || fst.pos;
+          const pts = buildDryRouteBetween(parcel, startPos, targetPos);
+          let totalDist = 0;
+          for (let k = 0; k < pts.length - 1; k++) {
+            totalDist += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+          }
+          sd.extras.push({
+            farmerIdx: fi,
+            pts,
+            totalDist,
+            spotIdx,
+            spotPos: targetPos,
+            phase: 'to_square',
+            dist: 0,
+            dwellTimer: 0,
+            dwellDur: sd.dwellDur || 14.0,
+          });
+          inSqIdxs.add(fi);
+          usedSpots.add(spotIdx);
+          if (inSqIdxs.size >= Math.min(4, farmers.length)) break;
+        }
+      }
+    }
+
+    // Count live people dancing in the Farm Square (farmers + villagers):
+    // When > 3 people are dancing together, extend the party duration (>2.3× longer!) & trigger multicolor party lanterns!
+    const allSqActors = [sd, ...(sd.partner ? [sd.partner] : []), ...(Array.isArray(sd.extras) ? sd.extras : [])];
+    const liveFarmerDancers = allSqActors.filter((a) => a && a.phase === 'in_square').length;
+    const totalSquareDancers = liveFarmerDancers + (options.villagerSquareDancerCount || 0);
+    const bigDanceParty = totalSquareDancers > 3;
+    if (bigDanceParty) sd.bigPartyActive = true;
+    const dwellRate = bigDanceParty ? 0.42 : 1.0;
+
     const stepActor = (actor) => {
       if (actor.phase === 'to_square') {
         if (!squareAllowed) {
@@ -2847,7 +2936,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           }
         }
       } else if (actor.phase === 'in_square') {
-        actor.dwellTimer += dt;
+        actor.dwellTimer += dt * dwellRate;
         if (!squareAllowed || (!forceSq && actor.dwellTimer >= actor.dwellDur)) {
           actor.phase = 'from_square';
         }
@@ -2977,14 +3066,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             })()
           : null;
 
-      // During a Wine/Sunleaf Festive Dance Party, invite extra outdoor crewmates onto the dance floor too!
+      // Invite extra outdoor crewmates onto the dance floor during Wine/Sunleaf parties, contagious villager dances, or forced dance!
       const extras = [];
-      if (mode === 'dance' && partyBoostActive && eligible.length >= 3) {
+      if (
+        mode === 'dance' &&
+        (partyBoostActive || squareDanceActive || options.forceSquareDance) &&
+        eligible.length >= 3
+      ) {
         const usedIdxs = new Set([eligible[0].idx, partnerIdx]);
         let nextSlot = 2;
         for (const cand of eligible) {
-          if (usedIdxs.has(cand.idx) || nextSlot >= spotPool.length) continue;
-          const rEx = buildSqRoute(cand.idx, spotPool[nextSlot]);
+          if (usedIdxs.has(cand.idx)) continue;
+          const spotIdx = spotPool[nextSlot % spotPool.length];
+          const rEx = buildSqRoute(cand.idx, spotIdx);
           extras.push({
             farmerIdx: cand.idx,
             pts: rEx.pts,
@@ -4041,6 +4135,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
     }
+    const bDirAwake = options.burglarState?.farmerDirective || null;
+    if (bDirAwake && bDirAwake.farmerIdx === i) {
+      return { ...bDirAwake };
+    }
     if (skaterMap.has(i)) {
       return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
     }
@@ -4257,7 +4355,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           speed: 0,
           state: isRomance ? 'square_romance' : 'dancing',
           dancing: true,
-          partyDance: Boolean(sd.partyBoost),
+          partyDance: Boolean(sd.partyBoost || sd.bigPartyActive),
+          squarePartyMode: Boolean(sd.bigPartyActive),
           romanticMoment: isRomance,
           squareSpotIdx: actor.spotIdx,
           happyGlow: 1.0,
@@ -4703,6 +4802,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       st.state === 'fishing' ||
       st.state === 'ice_drilling' ||
       st.state === 'ice_fishing' ||
+      st.state === 'calling_out_burglar' ||
+      st.state === 'fleeing_burglar' ||
+      Boolean(st.burglarPhase) ||
       Boolean(st.onFrozenIce);
 
     if (skipAvoid) {

@@ -42,7 +42,7 @@ import {
   drawRabbit,
   drawSheep,
 } from '../render/fauna.js?v=52';
-import { drawFarmer } from '../render/farmers.js?v=86';
+import { drawFarmer } from '../render/farmers.js?v=88';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';
@@ -53,7 +53,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=48';
+} from '../render/lowPolyWorld.js?v=49';
 import {
   drawAppleTree,
   drawMossyRock,

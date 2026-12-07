@@ -97,6 +97,7 @@ import {
 } from '../src/core/economy.js';
 import { extractParcelTraits } from '../src/studio/traits.js';
 import { WORKBENCH_ITEMS } from '../src/studio/workbench.js';
+import { evaluateNightBurglar } from '../src/render/burglar.js';
 
 function runChecks() {
   // 1. Seed replay determinism
@@ -3076,6 +3077,138 @@ function runChecks() {
 
   console.log(
     `✓ Check 39: Full-River Off-Screen Ducks, Live Pet-Cuddle Stops (0 ghost petting), Vineyard Oak Wine Barrels (${barrelMesh.faces.length} faces, ${wineShareFrames}f wine-share) & Greenhouse Sunleaf (${sunleafShareFrames}f share) Dance Party Boost (max step ${maxCraftStep.toFixed(3)}m)`
+  );
+
+  // 40. Nighttime Masked Burglar (Unnoticed Robbery, Farmer Call-Out -> Flee, Farmer Flees -> Robbery) & >3 Dancer Extended Multicolor Lantern Party!
+  const dayBurglar = evaluateNightBurglar(generateParcel('WILLOW-07'), 10, {
+    nightSleep: false,
+    lighting: 'day',
+    weather: 'clear',
+  });
+  assert.equal(dayBurglar, null, 'Burglar must never appear in daylight');
+
+  const runBurglarScenario = (outcome) => {
+    const bp = generateParcel('WILLOW-07');
+    const econ = createFarmEconomyRuntime(bp, 2026, { ignoreStorage: true, startingFunds: 100 });
+    econ.recordDelivery({ farmerName: 'Rowan', qty: 3, timeSec: 0, standPos: bp.farmstand.position });
+    let robbed = false;
+    let foiled = false;
+    let sawLoot = false;
+    let sawCallOut = false;
+    let sawFarmerFlee = false;
+    let maxBStep = 0;
+    let maxFStep = 0;
+    let prevB = null;
+    let prevF = null;
+    for (let t = 0; t <= 90; t += 0.2) {
+      const bst = evaluateNightBurglar(bp, t, {
+        nightSleep: true,
+        lighting: 'moonlit',
+        weather: 'clear',
+        forceBurglar: t === 0,
+        forceBurglarOutcome: outcome,
+      });
+      const fsts = evaluateParcelFarmers(bp, t, {
+        season: 'summer',
+        weather: 'clear',
+        nightSleep: true,
+        burglarState: bst,
+      });
+      if (bst) {
+        assert.equal(bst.isBurglar, true, 'Night intruder must carry isBurglar flag');
+        if (bst.carryingLoot) sawLoot = true;
+        if (bst.robberyReady && !robbed) {
+          robbed = true;
+          econ.recordBurglarRobbery({
+            eventKey: bst.eventKey,
+            amount: bst.robberyAmount,
+            timeSec: t,
+            standPos: bst.standPos,
+          });
+        }
+        if (bst.foiledReady && !foiled) {
+          foiled = true;
+          econ.recordBurglarFoiled({
+            eventKey: bst.eventKey,
+            farmerName: 'Rowan',
+            timeSec: t,
+            standPos: bst.standPos,
+          });
+        }
+        if (prevB && bst.visible) {
+          const d = Math.hypot(bst.pos[0] - prevB[0], bst.pos[1] - prevB[1]);
+          if (d > maxBStep) maxBStep = d;
+        }
+        prevB = bst.visible ? [...bst.pos] : null;
+      } else {
+        prevB = null;
+      }
+      const rf = bst && bst.responderFarmerIdx >= 0 ? fsts[bst.responderFarmerIdx] : null;
+      if (rf && rf.visible) {
+        if (rf.state === 'calling_out_burglar') sawCallOut = true;
+        if (rf.state === 'fleeing_burglar') sawFarmerFlee = true;
+        if (prevF) {
+          const d = Math.hypot(rf.pos[0] - prevF[0], rf.pos[1] - prevF[1]);
+          if (d > maxFStep) maxFStep = d;
+        }
+        prevF = [...rf.pos];
+      } else {
+        prevF = null;
+      }
+    }
+    return { robbed, foiled, sawLoot, sawCallOut, sawFarmerFlee, wallet: econ.liveEarned, maxBStep, maxFStep };
+  };
+
+  const bUnnoticed = runBurglarScenario('unnoticed');
+  assert.ok(bUnnoticed.robbed && bUnnoticed.sawLoot, 'Unnoticed burglar must rob stand & carry burlap loot sack');
+  assert.ok(bUnnoticed.wallet < 100, `Unnoticed burglary must reduce farm wallet (got $${bUnnoticed.wallet})`);
+  assert.ok(bUnnoticed.maxBStep < 0.85, `Unnoticed burglar must move smoothly (max 0.2s step ${bUnnoticed.maxBStep.toFixed(3)}m)`);
+
+  const bCalledOut = runBurglarScenario('called_out');
+  assert.ok(bCalledOut.sawCallOut, 'Brave farmer must call out the burglar');
+  assert.ok(bCalledOut.foiled && !bCalledOut.robbed && !bCalledOut.sawLoot, 'Called-out burglar must flee empty-handed without robbing');
+  assert.equal(bCalledOut.wallet, 100, 'Foiled burglary must leave farm wallet untouched');
+  assert.ok(bCalledOut.maxBStep < 0.85 && bCalledOut.maxFStep < 0.85, 'Called-out confrontation must be teleport-free');
+
+  const bFarmerFled = runBurglarScenario('farmer_fled');
+  assert.ok(bFarmerFled.sawFarmerFlee, 'Spooked farmer must run away from the masked burglar');
+  assert.ok(bFarmerFled.robbed && bFarmerFled.sawLoot, 'When farmer runs away, burglar must rob the stand & grab loot sack');
+  assert.ok(bFarmerFled.wallet < 100, `Farmer-fled burglary must deduct stolen cash (got $${bFarmerFled.wallet})`);
+
+  // Big Town Square Dance Party (> 3 dancers -> >2x longer dance + squarePartyMode for multicolor lanterns!)
+  const sqPartyParcelNormal = generateParcel('WILLOW-07');
+  const sqPartyParcelBig = generateParcel('WILLOW-07');
+  let normalDanceFrames = 0;
+  let bigPartyDanceFrames = 0;
+  let bigPartyFlagSeen = false;
+  for (let t = 0; t <= 85; t += 0.25) {
+    const nSts = evaluateParcelFarmers(sqPartyParcelNormal, t, {
+      season: 'summer',
+      weather: 'clear',
+      squareDanceActive: true,
+      villagerSquareDancerCount: 0,
+      forceSquareDance: t < 18,
+    });
+    if (nSts.some((s) => s.state === 'dancing')) normalDanceFrames++;
+
+    const bSts = evaluateParcelFarmers(sqPartyParcelBig, t, {
+      season: 'summer',
+      weather: 'clear',
+      squareDanceActive: true,
+      villagerSquareDancerCount: 2, // 2 villagers + 2+ farmers = 4+ dancers (> 3!)
+      forceSquareDance: t < 18,
+    });
+    if (bSts.some((s) => s.state === 'dancing')) bigPartyDanceFrames++;
+    if (bSts.some((s) => s.squarePartyMode)) bigPartyFlagSeen = true;
+  }
+  assert.ok(bigPartyFlagSeen, '>3 dancers in the Farm Square must trigger squarePartyMode (multicolor party lanterns)');
+  assert.ok(
+    bigPartyDanceFrames > normalDanceFrames * 1.45,
+    `>3 dancers must dance significantly longer (big=${bigPartyDanceFrames}f vs normal=${normalDanceFrames}f)`
+  );
+
+  console.log(
+    `✓ Check 40: Nighttime Masked Burglar (unnoticed=$${100 - bUnnoticed.wallet} stolen, called-out=foiled/$0, farmer-fled=$${100 - bFarmerFled.wallet} stolen, max step ${Math.max(bUnnoticed.maxBStep, bCalledOut.maxBStep, bFarmerFled.maxFStep).toFixed(3)}m) & >3-Dancer Extended Rainbow Lantern Party (${bigPartyDanceFrames}f vs ${normalDanceFrames}f)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

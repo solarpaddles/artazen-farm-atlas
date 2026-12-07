@@ -81,7 +81,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=86';
+} from './farmers.js?v=88';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -101,13 +101,14 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=48';
+} from './lowPolyWorld.js?v=49';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=12';
+} from './villagers.js?v=14';
+import { evaluateNightBurglar } from './burglar.js?v=2';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -348,7 +349,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       weather,
     });
   const fishingActive =
-    !nightSleep && !skatingActive && isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
+    !nightSleep &&
+    !skatingActive &&
+    !forceSquareDance &&
+    !forceSquareRomance &&
+    isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
   const pal = getSeasonalPalette(lighting, season, phenology);
   const phenoKey = `${phenology ? (phenology.blossomActive ? 1 : 0) : 'm'}${
     phenology && phenology.snowOnRoofs ? 1 : 0
@@ -831,6 +836,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     forceActivity: options.forceVisitorActivity || null,
   });
   const campfirePos = getActiveCampfirePos(parcel, activeEvent);
+  const burglarState = evaluateNightBurglar(parcel, renderTimeSec, {
+    nightSleep,
+    lighting,
+    weather,
+    crewProfiles,
+    forceBurglar: Boolean(options.forceBurglar),
+    forceBurglarOutcome: options.forceBurglarOutcome || null,
+  });
   const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
     season,
     worldHours,
@@ -849,10 +862,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     activePicnics,
     squareDanceActive: squareDanceInfo.active,
     occupiedSquareSpots: squareDanceInfo.spots,
+    villagerSquareDancerCount: Array.isArray(squareDanceInfo.spots) ? squareDanceInfo.spots.length : 0,
     forceSquareDance,
     forceSquareRomance,
     campfirePos,
     forceCampfire,
+    burglarState,
     barnContext: barnAnimals,
     petStates,
     petPoops: activePoops,
@@ -1027,6 +1042,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand & enjoying farm activities
   // (sitting on bench, fishing, petting dogs, or picnicking on open grass!)
   const partyBoost = getActivePartyDanceBoost(parcel, renderTimeSec);
+  const farmerSquareDancers = farmerStates.filter(
+    (st) => st && st.visible && (st.state === 'dancing' || st.state === 'square_romance')
+  ).length;
   const villagers = evaluateParcelVillagers(parcel, renderTimeSec, {
     nightSleep,
     weather,
@@ -1035,6 +1053,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petStates,
     petPoops: activePoops,
     squareDanceBoost: partyBoost.active,
+    squarePartyMode: farmerSquareDancers + (squareDanceInfo.spots?.length || 0) > 3,
     forceActivity: options.forceVisitorActivity || null,
   });
   for (const vst of villagers) {
@@ -1064,22 +1083,43 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   }
 
+  // Nighttime Masked Burglar (dressed in all-black with bandit mask sneaking toward the Farm Stand!)
+  if (burglarState && burglarState.visible) {
+    const [bx, by] = vp.project(burglarState.pos);
+    if (inScreen(bx, by, objMargin)) {
+      let bDepth = burglarState.isBridge
+        ? bridgeDeckSlotDepth(burglarState.pos)
+        : cameraDepth([burglarState.pos[0], burglarState.pos[1], burglarState.pos[2]]);
+      if (benchSortInfo && !burglarState.isBridge) {
+        bDepth = resolveBenchPersonDepth(burglarState.pos, bDepth, false, false);
+      }
+      drawables.push({
+        kind: 'villager',
+        state: burglarState,
+        depth: bDepth,
+      });
+    }
+  }
+
   // Optional Farm Square corner lantern posts (y-sorted cleanly alongside farmers & villagers!)
-  const anySquareDancer =
-    squareDanceInfo.active ||
-    farmerStates.some((st) => st && st.visible && (st.state === 'dancing' || st.state === 'square_romance')) ||
-    villagers.some((v) => v && v.dancing);
+  // When > 3 people (farmers + villagers) are dancing in the Farm Square, lanterns turn multicolor like a party!
+  const villagerSquareDancers = villagers.filter((v) => v && v.dancing).length;
+  const totalSquareDancers = farmerSquareDancers + villagerSquareDancers;
+  const partyLanterns = totalSquareDancers > 3;
+  const anySquareDancer = squareDanceInfo.active || totalSquareDancers > 0;
   if (parcel.farmSquare?.lanternPosts?.length) {
-    for (const lp of parcel.farmSquare.lanternPosts) {
+    parcel.farmSquare.lanternPosts.forEach((lp, lpIdx) => {
       const [lx, ly] = vp.project([lp.position[0], lp.position[1], 0]);
-      if (!inScreen(lx, ly, objMargin)) continue;
+      if (!inScreen(lx, ly, objMargin)) return;
       drawables.push({
         kind: 'square_lantern',
         pos: [lp.position[0], lp.position[1], 0],
         dancingActive: anySquareDancer,
+        partyMode: partyLanterns,
+        lanternIndex: lpIdx,
         depth: cameraDepth([lp.position[0], lp.position[1], 0]),
       });
-    }
+    });
   }
 
   const eventBundle = activeEvent
@@ -1126,8 +1166,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         lighting,
         timeSec: renderTimeSec,
         dancingActive: item.dancingActive,
+        partyMode: Boolean(item.partyMode),
+        lanternIndex: item.lanternIndex ?? 0,
       });
-      if (night && res?.lightPos) {
+      if (night && res?.lightPos && !item.partyMode) {
         emissiveLights.push([res.lightPos[0], res.lightPos[1]]);
       }
       continue;

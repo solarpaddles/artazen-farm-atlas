@@ -30,7 +30,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=149';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=152';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -44,9 +44,10 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=86';
+} from './render/farmers.js?v=88';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=52';
-import { evaluateParcelVillagers, getActiveVillagerPetCuddles, getActiveVillagerPicnics } from './render/villagers.js?v=12';
+import { evaluateParcelVillagers, getActiveVillagerPetCuddles, getActiveVillagerPicnics } from './render/villagers.js?v=14';
+import { evaluateNightBurglar } from './render/burglar.js?v=2';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=38';
@@ -1589,6 +1590,10 @@ function renderAlmanacRolloverAndWallet() {
             ? (st?.partyDance ? '🎉 Dance Party!' : '💃 Square Dance')
             : st?.state === 'square_romance'
             ? '💞 Slow-Dancing'
+            : st?.state === 'calling_out_burglar'
+            ? '📣 Calling Out Burglar!'
+            : st?.state === 'fleeing_burglar'
+            ? '😱 Running from Burglar!'
             : st?.state === 'making_wine'
             ? '🍷 Pressing Wine'
             : st?.state === 'sharing_wine'
@@ -2929,6 +2934,35 @@ function stepFarmEconomy(timeSec) {
         hour: almanacState.hour,
         standPos: v.standPos || currentParcel.farmstand.position,
         modifiers: mods,
+      });
+    }
+  }
+
+  // Nighttime Masked Burglar Event -> real robbery loss if uncontested or farmer flees, or Hero log if called out!
+  const burglarState = evaluateNightBurglar(currentParcel, timeSec, {
+    nightSleep,
+    lighting: currentLighting,
+    weather,
+    crewProfiles,
+  });
+  if (burglarState) {
+    if (burglarState.robberyReady) {
+      economyRuntime.recordBurglarRobbery({
+        eventKey: burglarState.eventKey,
+        amount: burglarState.robberyAmount,
+        timeSec,
+        hour: almanacState.hour,
+        standPos: burglarState.standPos || currentParcel.farmstand?.position,
+      });
+    } else if (burglarState.foiledReady) {
+      const heroFarmer =
+        burglarState.responderFarmerIdx >= 0 ? currentParcel.farmers?.[burglarState.responderFarmerIdx] : null;
+      economyRuntime.recordBurglarFoiled({
+        eventKey: burglarState.eventKey,
+        farmerName: heroFarmer?.shortName || heroFarmer?.name || 'Farmer',
+        timeSec,
+        hour: almanacState.hour,
+        standPos: burglarState.standPos || currentParcel.farmstand?.position,
       });
     }
   }

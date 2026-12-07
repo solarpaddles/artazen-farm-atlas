@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=86';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=88';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -449,7 +449,7 @@ function pushDrySegment(pts, toPt, parcel) {
 /**
  * Builds a dry, bridge-aware, meander-safe, pond-safe walking route between any two points on `parcel`.
  */
-function buildDrySubRoute(parcel, fromPt, toPt) {
+export function buildDrySubRoute(parcel, fromPt, toPt) {
   const pts = [];
   const start = [fromPt[0], fromPt[1], 0, 0];
   const end = [toPt[0], toPt[1], 0, 0];
@@ -673,7 +673,7 @@ export function buildVillagerStandRoute(parcel) {
   return built;
 }
 
-function sampleRoute(route, dist, forward) {
+export function sampleRoute(route, dist, forward) {
   let rem = Math.max(0, Math.min(route.totalDist, dist));
   let idx = 0;
   while (idx < route.segLens.length - 1 && rem > route.segLens[idx]) {
@@ -818,7 +818,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   }
 
   const rng = createRng(`${parcel.seed}:villager-slots`);
-  const slotCount = 2;
+  const slotCount = parcel.farmSquare ? 3 : 2;
   const out = [];
   const activePetCuddles = [];
   const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
@@ -849,11 +849,13 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   // Track if a farmer or earlier villager is dancing in the Farm Square -> contagious dance boost!
   const claimedSquareSpots = new Set();
   let someoneDancingInSquare = Boolean(options.squareDanceBoost);
+  let liveFarmerSquareDancers = 0;
   if (Array.isArray(farmerStates)) {
     for (const fst of farmerStates) {
       if (!fst || !fst.visible) continue;
       if (fst.state === 'dancing' || fst.state === 'square_romance' || fst.dancing) {
         someoneDancingInSquare = true;
+        liveFarmerSquareDancers++;
         if (typeof fst.squareSpotIdx === 'number') claimedSquareSpots.add(fst.squareSpotIdx);
       }
     }
@@ -900,7 +902,10 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     // Strictly CONSTANT cycle length regardless of stock, weather, or chosen activity/direction!
     const maxExcursionDur = (maxSubDist / (speed * 0.94)) * 2 + 18.0;
     const cycleSec = maxLegSec * 2 + browseDur + maxExcursionDur + 26.0;
-    const phaseOff = slot === 0 ? 0.04 * cycleSec : 0.52 * cycleSec;
+    const phaseOff =
+      slotCount === 3
+        ? (slot === 0 ? 0.04 : slot === 1 ? 0.16 : 0.56) * cycleSec
+        : (slot === 0 ? 0.04 : 0.52) * cycleSec;
 
     const absT = Math.max(0, timeSec + phaseOff);
     const visitCycle = Math.floor(absT / cycleSec);
@@ -1017,10 +1022,19 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       }
       chosenSq = chosenSq || squareOptions[slot % squareOptions.length];
       claimedSquareSpots.add(chosenSq.spotIdx);
-      squarePlanCache.set(visitKey, { activity: 'square_dance', spotIdx: chosenSq.spotIdx });
+      const existingPlan = squarePlanCache.get(visitKey);
+      const bigPartyDwell =
+        existingPlan?.partyExtended ??
+        Boolean(options.squarePartyMode || liveFarmerSquareDancers >= 2 || (options.squareDanceBoost && liveFarmerSquareDancers >= 1));
+      squarePlanCache.set(visitKey, {
+        activity: 'square_dance',
+        spotIdx: chosenSq.spotIdx,
+        partyExtended: bigPartyDwell,
+      });
       someoneDancingInSquare = true;
       subRoute = chosenSq.route;
-      actDwell = 16.0;
+      // When >3 people gather to dance in the Farm Square, extend the dance party significantly!
+      actDwell = bigPartyDwell ? 26.0 : 16.0;
       const [sqCx, sqCy] = parcel.farmSquare.center;
       actFacingDir = worldDirToScreen(sqCx - chosenSq.pos[0], sqCy - chosenSq.pos[1]);
       extraMeta = { squareSpotIdx: chosenSq.spotIdx, squareCenter: parcel.farmSquare.center };

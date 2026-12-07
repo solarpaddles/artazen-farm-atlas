@@ -1375,7 +1375,7 @@ function runChecks() {
   // Short-term reload memory: simulate a farmer sitting on the bench, snapshot, reload 2s later -> STILL sitting!
   const memParcelA = generateParcel('WILLOW-07');
   let sittingAtT = -1;
-  for (let t = 0; t <= 45; t += 0.25) {
+  for (let t = 0; t <= 80; t += 0.25) {
     const sts = evaluateParcelFarmers(memParcelA, t, { weather: 'clear', forceBench: true });
     if (sts.some((s) => s.state === 'bench_relaxing')) {
       sittingAtT = t;
@@ -1936,6 +1936,54 @@ function runChecks() {
   assert.ok(daytimePetsAwakeCount > 0, 'Expected pets awake outdoors during the day');
   console.log(
     `✓ Check 28: Pets Sleep in Cottage or Timber Barn at Night (${cottageSleepPetsCount} in cottage, ${barnSleepPetsCount} in timber barn, ${daytimePetsAwakeCount} awake by day)`
+  );
+
+  // Check 29: Zero Farmer Stone-Wall & Timber-Fence Walk-Throughs (gate-routed detours + hard wall OBB slide!)
+  let wallCheckedFarms = 0;
+  let wallHits = 0;
+  let wallMaxStep = 0;
+  for (const seed of Object.keys(SHOWCASE_SEEDS)) {
+    const p = generateParcel(seed);
+    const walls = (p.objects || []).filter(
+      (o) => (o.assetId === 'wall_stone' || o.assetId === 'fence_timber') && o.position
+    );
+    if (walls.length === 0) continue;
+    wallCheckedFarms++;
+    const prevPos = [];
+    for (let t = 0; t <= 160; t += 0.25) {
+      const petStates = evaluateParcelPets(p, t, { activePetCuddles: getActivePetCuddles(p) });
+      const sts = evaluateParcelFarmers(p, t, { weather: 'clear', petStates });
+      for (let i = 0; i < sts.length; i++) {
+        const st = sts[i];
+        if (!st || !st.visible || st.isBridge) {
+          prevPos[i] = null;
+          continue;
+        }
+        if (prevPos[i]) {
+          const step = Math.hypot(st.pos[0] - prevPos[i][0], st.pos[1] - prevPos[i][1]);
+          if (step > wallMaxStep) wallMaxStep = step;
+          assert.ok(step < 0.72, `${seed}: farmer ${p.farmers[i]?.name} teleported near wall (${step.toFixed(2)}m)`);
+        }
+        prevPos[i] = st.pos;
+        for (const w of walls) {
+          const h = w.heading || 0;
+          const dx = st.pos[0] - w.position[0];
+          const dy = st.pos[1] - w.position[1];
+          const u = dx * Math.cos(-h) - dy * Math.sin(-h);
+          const v = dx * Math.sin(-h) + dy * Math.cos(-h);
+          const hw = (w.width || 3.4) * 0.5 + 0.35;
+          const hd = (w.depth || 0.72) * 0.5 + 0.35;
+          if (Math.abs(u) < hw && Math.abs(v) < hd) {
+            wallHits++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(wallHits, 0, `Expected 0 farmer stone-wall/fence overlaps, got ${wallHits}`);
+  assert.ok(wallCheckedFarms >= 9, `Expected >=9 enclosed showcase farms verified, got ${wallCheckedFarms}`);
+  console.log(
+    `✓ Check 29: Zero Stone-Wall & Timber-Fence Walk-Throughs (${wallCheckedFarms} enclosed farms, 0 wall hits, max 0.25s step ${wallMaxStep.toFixed(3)}m)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

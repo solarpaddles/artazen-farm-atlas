@@ -1091,34 +1091,7 @@ function buildFishingTripWaypoints(parcel, spot) {
   const bridge = parcel.bridge;
   const creek = parcel.creek;
 
-  if (bridge && creek) {
-    const isEW = creek.orientation === 'ew';
-    const bPos = bridge.position || [0, 0];
-    const sideA = isEW ? a[1] - bPos[1] : a[0] - bPos[0];
-    const sideB = isEW ? b[1] - bPos[1] : b[0] - bPos[0];
-    if (sideA * sideB < -0.5 && bridge.landingWest && bridge.landingEast) {
-      const wL = bridge.landingWest;
-      const eL = bridge.landingEast;
-      const dAW = Math.hypot(a[0] - wL[0], a[1] - wL[1]);
-      const dAE = Math.hypot(a[0] - eL[0], a[1] - eL[1]);
-      const firstL = dAW <= dAE ? wL : eL;
-      const secondL = dAW <= dAE ? eL : wL;
-      const midDeck = [
-        (firstL[0] + secondL[0]) * 0.5,
-        (firstL[1] + secondL[1]) * 0.5,
-        0.52,
-        1,
-      ];
-      return [
-        a,
-        [firstL[0], firstL[1], 0, 0],
-        midDeck,
-        [secondL[0], secondL[1], 0, 0],
-        b,
-      ];
-    }
-  }
-  return [a, b];
+  return buildDryRouteBetween(parcel, a, b);
 }
 
 function sampleFishingWaypoints(pts, distTarget, forward) {
@@ -1363,6 +1336,211 @@ export function findRiversideBench(parcel) {
  * Builds a dry ground walking route between any two land points, crossing the parcel's
  * arched bridge whenever they sit on opposite sides of the creek and curving around the pond & bench!
  */
+const enclosureInfoCache = new WeakMap();
+
+/**
+ * Computes exact stone-wall / timber-fence OBB geometry and blue-gate passage points
+ * for a parcel's primary enclosed farm so dynamic farmer routes (bench breaks, fishing,
+ * pet cuddles, social encounters, and obstacle slides) NEVER walk through stone walls or fences!
+ */
+function getPrimaryEnclosureInfo(parcel) {
+  if (!parcel) return null;
+  if (enclosureInfoCache.has(parcel)) return enclosureInfoCache.get(parcel);
+
+  const wallObjs = (parcel.objects || []).filter(
+    (o) => (o.assetId === 'wall_stone' || o.assetId === 'fence_timber') && o.position
+  );
+  if (wallObjs.length === 0) {
+    enclosureInfoCache.set(parcel, null);
+    return null;
+  }
+
+  const wallSegments = wallObjs.map((w) => {
+    const h = w.heading || 0;
+    const bw = w.width ?? (w.assetId === 'wall_stone' ? 3.4 : 3.2);
+    const bd = w.depth ?? (w.assetId === 'wall_stone' ? 0.72 : 0.45);
+    return {
+      id: w.id || `${w.assetId}_${w.position[0].toFixed(1)}`,
+      cx: w.position[0],
+      cy: w.position[1],
+      cosH: Math.cos(-h),
+      sinH: Math.sin(-h),
+      cosP: Math.cos(h),
+      sinP: Math.sin(h),
+      hw: bw * 0.5 + 0.42,
+      hd: bd * 0.5 + 0.42,
+    };
+  });
+
+  const fa = (parcel.farmAreas || []).find(
+    (a) => a && a.role === 'primary' && a.center && a.w && a.d
+  );
+  const gateObj = (parcel.objects || []).find(
+    (o) => (o.assetId === 'gate_orchard' || o.assetId === 'gate_timber') && o.position
+  );
+
+  const pointHitsWall = (px, py, extraPad = 0) => {
+    for (const w of wallSegments) {
+      const dx = px - w.cx;
+      const dy = py - w.cy;
+      const u = dx * w.cosH - dy * w.sinH;
+      const v = dx * w.sinH + dy * w.cosH;
+      if (Math.abs(u) < w.hw + extraPad && Math.abs(v) < w.hd + extraPad) return true;
+    }
+    return false;
+  };
+
+  const segmentHitsWall = (a, b, extraPad = 0) => {
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(2, Math.ceil(d / 0.28));
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      if (pointHitsWall(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, extraPad)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let info = {
+    wallSegments,
+    pointHitsWall,
+    segmentHitsWall,
+    hasBox: false,
+  };
+
+  if (fa) {
+    const h = fa.heading || 0;
+    const cosH = Math.cos(-h);
+    const sinH = Math.sin(-h);
+    const cosP = Math.cos(h);
+    const sinP = Math.sin(h);
+    const hw = fa.w * 0.5;
+    const hd = fa.d * 0.5;
+    const cx = fa.center[0];
+    const cy = fa.center[1];
+
+    const toLocal = (pt) => {
+      const dx = pt[0] - cx;
+      const dy = pt[1] - cy;
+      return [dx * cosH - dy * sinH, dx * sinH + dy * cosH];
+    };
+    const toWorld = (u, v) => [cx + u * cosP - v * sinP, cy + u * sinP + v * cosP, 0, 0];
+    const isInside = (pt, margin = 0) => {
+      const [u, v] = toLocal(pt);
+      return Math.abs(u) < hw + margin && Math.abs(v) < hd + margin;
+    };
+
+    const gPos = gateObj?.position || fa.accessPoint || toWorld(0, hd);
+    const [gu, gv] = toLocal(gPos);
+    // Determine which side of the enclosure holds the gate to compute exact gateInside / gateOutside
+    const dN = Math.abs(gv + hd);
+    const dS = Math.abs(gv - hd);
+    const dE = Math.abs(gu - hw);
+    const dW = Math.abs(gu + hw);
+    const minSide = Math.min(dN, dS, dE, dW);
+    let outU = 0;
+    let outV = 1;
+    if (minSide === dN) {
+      outU = 0;
+      outV = -1;
+    } else if (minSide === dS) {
+      outU = 0;
+      outV = 1;
+    } else if (minSide === dE) {
+      outU = 1;
+      outV = 0;
+    } else {
+      outU = -1;
+      outV = 0;
+    }
+    const gatePt = [gPos[0], gPos[1], 0, 0];
+    const gateOutside = toWorld(gu + outU * 1.75, gv + outV * 1.75);
+    const gateInside = toWorld(gu - outU * 1.65, gv - outV * 1.65);
+
+    const pad = 1.58;
+    const extCorners = [
+      toWorld(-(hw + pad), -(hd + pad)), // 0: NW
+      toWorld(hw + pad, -(hd + pad)),    // 1: NE
+      toWorld(hw + pad, hd + pad),       // 2: SE
+      toWorld(-(hw + pad), hd + pad),    // 3: SW
+    ];
+
+    const routeAroundOutside = (fromPt, toPt) => {
+      if (!segmentHitsWall(fromPt, toPt, 0.05)) return [];
+      const candidates = [];
+      // Try 1-corner detours first
+      for (let i = 0; i < 4; i++) {
+        const c = extCorners[i];
+        if (
+          !segmentHitsWall(fromPt, c, 0.02) &&
+          !segmentHitsWall(c, toPt, 0.02)
+        ) {
+          const len =
+            Math.hypot(c[0] - fromPt[0], c[1] - fromPt[1]) +
+            Math.hypot(toPt[0] - c[0], toPt[1] - c[1]);
+          const waterPen =
+            (parcel.creek && isPointInWater(parcel.creek, c, 0.5) ? 60 : 0) +
+            (isPointInPond(parcel, c[0], c[1], 0.6) ? 35 : 0);
+          candidates.push({ pts: [c], score: len + waterPen });
+        }
+      }
+      // Try 2-corner perimeter detours (adjacent clockwise & counter-clockwise corners)
+      for (let i = 0; i < 4; i++) {
+        for (const step of [1, 3]) {
+          const j = (i + step) % 4;
+          const c1 = extCorners[i];
+          const c2 = extCorners[j];
+          if (
+            !segmentHitsWall(fromPt, c1, 0.02) &&
+            !segmentHitsWall(c1, c2, 0.02) &&
+            !segmentHitsWall(c2, toPt, 0.02)
+          ) {
+            const len =
+              Math.hypot(c1[0] - fromPt[0], c1[1] - fromPt[1]) +
+              Math.hypot(c2[0] - c1[0], c2[1] - c1[1]) +
+              Math.hypot(toPt[0] - c2[0], toPt[1] - c2[1]);
+            const waterPen =
+              (parcel.creek && isPointInWater(parcel.creek, c1, 0.5) ? 60 : 0) +
+              (parcel.creek && isPointInWater(parcel.creek, c2, 0.5) ? 60 : 0) +
+              (isPointInPond(parcel, c1[0], c1[1], 0.6) ? 35 : 0) +
+              (isPointInPond(parcel, c2[0], c2[1], 0.6) ? 35 : 0);
+            candidates.push({ pts: [c1, c2], score: len + waterPen });
+          }
+        }
+      }
+      if (candidates.length === 0) return [];
+      candidates.sort((x, y) => x.score - y.score);
+      return candidates[0].pts;
+    };
+
+    info = {
+      ...info,
+      hasBox: true,
+      center: [cx, cy],
+      hw,
+      hd,
+      toLocal,
+      toWorld,
+      isInside,
+      gatePt,
+      gateOutside,
+      gateInside,
+      extCorners,
+      routeAroundOutside,
+    };
+  }
+
+  enclosureInfoCache.set(parcel, info);
+  return info;
+}
+
+/**
+ * Builds a clean dry-ground waypoint polyline between two world positions,
+ * routing strictly through the blue gate when entering/exiting a stone-walled or
+ * timber-fenced enclosure, curving around exterior walls, ponds & benches, and
+ * crossing the bridge when the points lie on opposite banks of the creek.
+ */
 function buildDryRouteBetween(parcel, startPt, targetPt) {
   const a = [startPt[0], startPt[1], startPt[2] || 0, 0];
   const b = [targetPt[0], targetPt[1], targetPt[2] || 0, 0];
@@ -1370,8 +1548,9 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
   const bridge = parcel?.bridge;
   const creek = parcel?.creek;
   const benchObj = parcel?.objects?.find((o) => o.assetId === 'dock_creek');
+  const enc = getPrimaryEnclosureInfo(parcel);
 
-  const pushPondSafeSeg = (fromPt, toPt) => {
+  const pushDirectSafe = (fromPt, toPt) => {
     const pond = parcel?.pond;
     if (pond && pond.center) {
       const mx = (fromPt[0] + toPt[0]) * 0.5;
@@ -1387,7 +1566,10 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
         const c2 = [pond.center[0] - nx * pad, pond.center[1] - ny * pad, 0, 0];
         const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
         const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
-        pts.push(d1 <= d2 ? c1 : c2);
+        const pick = d1 <= d2 ? c1 : c2;
+        if (!enc || (!enc.segmentHitsWall(fromPt, pick) && !enc.segmentHitsWall(pick, toPt))) {
+          pts.push(pick);
+        }
       }
     }
     // Curve cleanly behind/around the standalone bench so farmers NEVER walk through the backrest!
@@ -1421,6 +1603,50 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
       }
     }
     pts.push(toPt);
+  };
+
+  const pushExteriorSafe = (fromPt, toPt) => {
+    if (enc?.hasBox && enc.segmentHitsWall(fromPt, toPt, 0.05)) {
+      const around = enc.routeAroundOutside(fromPt, toPt);
+      if (around.length > 0) {
+        let curPt = fromPt;
+        for (const wp of around) {
+          pushDirectSafe(curPt, wp);
+          curPt = wp;
+        }
+        pushDirectSafe(curPt, toPt);
+        return;
+      }
+    }
+    pushDirectSafe(fromPt, toPt);
+  };
+
+  const pushPondSafeSeg = (fromPt, toPt) => {
+    if (enc?.hasBox) {
+      const fromIn = enc.isInside(fromPt, -0.05);
+      const toIn = enc.isInside(toPt, -0.05);
+      if (fromIn && !toIn) {
+        // Exiting the stone-walled / fenced farm: walk cleanly out through the blue gate first!
+        pushDirectSafe(fromPt, enc.gateInside);
+        pts.push(enc.gatePt);
+        pts.push(enc.gateOutside);
+        pushExteriorSafe(enc.gateOutside, toPt);
+        return;
+      }
+      if (!fromIn && toIn) {
+        // Entering the stone-walled / fenced farm: walk around outside to the blue gate, then step inside!
+        pushExteriorSafe(fromPt, enc.gateOutside);
+        pts.push(enc.gatePt);
+        pts.push(enc.gateInside);
+        pushDirectSafe(enc.gateInside, toPt);
+        return;
+      }
+      if (!fromIn && !toIn) {
+        pushExteriorSafe(fromPt, toPt);
+        return;
+      }
+    }
+    pushDirectSafe(fromPt, toPt);
   };
 
   if (bridge && creek) {
@@ -2064,6 +2290,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           const midX = (st.pos[0] + pst.pos[0]) * 0.5;
           const midY = (st.pos[1] + pst.pos[1]) * 0.5;
           if (isPointInPond(parcel, midX, midY, 0.45)) continue;
+          const encInfo = getPrimaryEnclosureInfo(parcel);
+          if (encInfo && encInfo.segmentHitsWall(st.pos, pst.pos, 0.05)) continue;
           bestD = d;
           bestPetIdx = pi;
         }
@@ -2277,6 +2505,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const d = Math.hypot(stA.pos[0] - stB.pos[0], stA.pos[1] - stB.pos[1]);
         const maxSocialD = options.forceDrama ? 14.0 : options.forceSocial ? 4.8 : 2.95;
         if (d > maxSocialD || d < 0.45) continue;
+        if (!options.forceDrama) {
+          const encInfo = getPrimaryEnclosureInfo(parcel);
+          if (encInfo && encInfo.segmentHitsWall(stA.pos, stB.pos, 0.05)) continue;
+        }
 
         let kind = relGraph ? relGraph.pickInteractionKind(farmers[i].id, farmers[j].id) : 'chat';
         if (options.forceDrama === 'kiss' || options.forceDrama === 'heartbreak') {
@@ -2612,8 +2844,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return false;
   };
 
+  // Solid dry-stone walls & split-rail fences so farmers NEVER clip through enclosure walls or corners!
+  const encInfo = getPrimaryEnclosureInfo(parcel);
+  const solidWalls = encInfo?.wallSegments || [];
+  const inAnySolidWall = (px, py, extraPad = 0) =>
+    encInfo ? encInfo.pointHitsWall(px, py, extraPad) : false;
+
   const anyCowLag = sim.cowLag.some((l) => l > 0.002);
-  if (activeObstacles.length === 0 && raisedBeds.length === 0 && !anyCowLag) {
+  if (activeObstacles.length === 0 && raisedBeds.length === 0 && solidWalls.length === 0 && !anyCowLag) {
     for (let i = 0; i < rawStates.length; i++) {
       const s = rawStates[i];
       sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
@@ -2678,6 +2916,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         return false;
       }
       if (raisedBeds.length > 0 && inAnyRaisedBed(px, py, -0.02)) {
+        return false;
+      }
+      if (solidWalls.length > 0 && inAnySolidWall(px, py, -0.04)) {
         return false;
       }
       for (const bld of solidBuildings) {
@@ -3146,6 +3387,43 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
+    // Step 3c: Hard Stone-Wall & Timber-Fence OBB Slide — farmers NEVER walk or clip through walls!
+    if (solidWalls.length > 0) {
+      for (let iter = 0; iter < 4; iter++) {
+        let hitWall = false;
+        for (const w of solidWalls) {
+          const dx = candX - w.cx;
+          const dy = candY - w.cy;
+          const u = dx * w.cosH - dy * w.sinH;
+          const v = dx * w.sinH + dy * w.cosH;
+          if (Math.abs(u) < w.hw && Math.abs(v) < w.hd) {
+            hitWall = true;
+            obsPushed = true;
+            bedPushed = true;
+            // Always push out onto the SAME side as prevPos so a farmer can NEVER cross through a wall!
+            const pdx = prevX - w.cx;
+            const pdy = prevY - w.cy;
+            const pu = pdx * w.cosH - pdy * w.sinH;
+            const pv = pdx * w.sinH + pdy * w.cosH;
+            const penU = w.hw + 0.03 - Math.abs(u);
+            const penV = w.hd + 0.03 - Math.abs(v);
+            let outU = u;
+            let outV = v;
+            if (penV <= penU) {
+              const sV = Math.abs(pv) > 0.05 ? (pv >= 0 ? 1 : -1) : v >= 0 ? 1 : -1;
+              outV = sV * (w.hd + 0.03);
+            } else {
+              const sU = Math.abs(pu) > 0.05 ? (pu >= 0 ? 1 : -1) : u >= 0 ? 1 : -1;
+              outU = sU * (w.hw + 0.03);
+            }
+            candX = w.cx + outU * w.cosP - outV * w.sinP;
+            candY = w.cy + outU * w.sinP + outV * w.cosP;
+          }
+        }
+        if (!hitWall) break;
+      }
+    }
+
     // Step 4: Water/fence safety & zero-teleport guard
     if (obsPushed && !isSafePt(candX, candY) && isSafePt(prevX, prevY)) {
       candX = prevX;
@@ -3158,7 +3436,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (moveDist > maxWorldStep && moveDist > 1e-5) {
       candX = prevX + (moveDx / moveDist) * maxWorldStep;
       candY = prevY + (moveDy / moveDist) * maxWorldStep;
-      // Never let step-clamping pull a farmer back inside a raised bed!
+      // Never let step-clamping pull a farmer back inside a raised bed or solid wall/fence!
       if (raisedBeds.length > 0 && inAnyRaisedBed(candX, candY, -0.02)) {
         const rb2 = pushOutOfRaisedBeds(candX, candY, true);
         if (rb2.moved && Math.hypot(rb2.x - prevX, rb2.y - prevY) <= maxWorldStep + 0.08) {
@@ -3168,6 +3446,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           candX = prevX;
           candY = prevY;
         }
+      }
+      if (solidWalls.length > 0 && inAnySolidWall(candX, candY, -0.02) && !inAnySolidWall(prevX, prevY, -0.02)) {
+        candX = prevX;
+        candY = prevY;
       }
     }
 

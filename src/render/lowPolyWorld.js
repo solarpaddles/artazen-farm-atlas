@@ -15,7 +15,7 @@
 import { createRng } from '../core/prng.js';
 import { localToWorld } from '../core/geometry.js';
 import { ARTAZEN_FARMERS } from './farmers.js?v=44';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=6';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=7';
 
 const TAU = Math.PI * 2;
 const PITCH_RAD = (28 * Math.PI) / 180;
@@ -3089,6 +3089,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const skating = st.state === 'skating';
+  const benchSittingTop = st.state === 'bench_relaxing' || st.state === 'bench_date';
+  const pettingPetTop = st.state === 'petting_pet';
   const wearsScarf = skating || season === 'winter' || weather === 'blizzard';
   const wearsRainGear = weather === 'rain' || weather === 'storm';
 
@@ -3130,6 +3132,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       variant,
       forceLantern,
       wearsScarf,
+      sitting: benchSittingTop,
+      pettingPet: pettingPetTop,
     });
   }
 
@@ -3181,11 +3185,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const steppedInPoop = st.state === 'stepped_in_poop';
   const iceDrilling = st.state === 'ice_drilling';
   const iceFishing = st.state === 'ice_fishing';
+  const makingWine = st.state === 'making_wine';
+  const sharingWine = st.state === 'sharing_wine';
+  const sharingSunleaf = st.state === 'sharing_sunleaf';
   const harvesting =
     st.state === 'harvesting' ||
     st.state === 'barn_chores' ||
     st.state === 'feeding_chickens' ||
     st.state === 'tending_animals' ||
+    makingWine ||
     iceDrilling ||
     st.state === 'checking_wheel';
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
@@ -3248,13 +3256,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
 
   const faces = [];
   const skateRoll = skating ? (st.skateLean ?? 0) * 1.1 : 0;
-  const pelvisY = benchSitting ? 7.4 : pettingPet ? 8.0 : 9.5;
+  const pelvisY = benchSitting ? 6.8 : pettingPet ? 8.0 : 9.5;
   const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRX(skateRoll)));
   const pelvis = matMul(root, matMul(matT(0, pelvisY, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
   const torsoLean = benchSitting
-    ? 0.10 + Math.sin(timeSec * 1.1) * 0.03
+    ? 0.16 + Math.sin(timeSec * 1.1) * 0.03
     : kissing
     ? -0.26 - Math.sin(timeSec * 2.4) * 0.04
     : heartbrokenShock
@@ -3336,15 +3344,28 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hairLight, hairDark, skin, hat, hatAcc);
   }
 
-  // Arms (+ glowing Dusk Lantern, OR harvest basket, OR s'mores roasting stick, OR warming hands by the campfire, OR dancing!)
+  // Arms (+ glowing Dusk Lantern, OR harvest basket, OR wine goblet / Sunleaf sprig, OR s'mores stick, OR dancing!)
   let flameCam = null;
   for (const side of [-1, 1]) {
     const holdsSmores = campfireSmores && side === 1;
-    const holdsLantern = carriesLantern && !holdsSmores && !campfireWarm && side === 1;
-    const holdsBasket = !carriesLantern && !holdsSmores && !campfireWarm && (opts.showProp || !!st.carryingGood) && side === 1;
+    const holdsWineCup = sharingWine && side === 1;
+    const holdsSunleaf = sharingSunleaf && side === 1;
+    const holdsLantern = carriesLantern && !holdsSmores && !holdsWineCup && !holdsSunleaf && !campfireWarm && side === 1;
+    const holdsBasket =
+      !carriesLantern &&
+      !holdsSmores &&
+      !holdsWineCup &&
+      !holdsSunleaf &&
+      !campfireWarm &&
+      (opts.showProp || !!st.carryingGood) &&
+      side === 1;
     const swing =
       holdsSmores
         ? 1.18 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 4) * 0.08
+        : holdsWineCup
+        ? 1.52 + Math.sin(timeSec * 3.8 + (farmerObj.phase || 0) * 3) * 0.16
+        : holdsSunleaf
+        ? 1.32 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 3) * 0.14
         : campfireWarm
         ? 1.12 + Math.sin(timeSec * 4.2 + side * 1.4) * 0.10
         : dancing && !holdsLantern && !holdsBasket
@@ -3368,7 +3389,20 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matMul(matRX(armRoll), matRZ(swing))));
     pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 3.0, 3.7, 3.0, shirt);
     pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
-    if (holdsSmores) {
+    if (holdsWineCup) {
+      // Gleaming ruby Estate Wine goblet raised in a festive toast!
+      const cupM = matMul(armM, matMul(matT(0.4, -6.4, 0), matRZ(-swing)));
+      pushBox(faces, matMul(cupM, matT(0, -0.3, 0)), 1.5, 0.55, 1.5, [224, 198, 132]);
+      pushBox(faces, matMul(cupM, matT(0, 0.7, 0)), 0.65, 1.4, 0.65, [228, 214, 182]);
+      pushBox(faces, matMul(cupM, matT(0, 2.2, 0)), 2.2, 2.2, 2.2, [142, 34, 72]);
+      pushBox(faces, matMul(cupM, matT(0, 3.0, 0)), 1.9, 0.5, 1.9, [186, 52, 92]);
+    } else if (holdsSunleaf) {
+      // Cozy glowing emerald Greenhouse Sunleaf botanical jar & herbal sprig!
+      const jarM = matMul(armM, matMul(matT(0.4, -6.3, 0), matRZ(-swing)));
+      pushBox(faces, matMul(jarM, matT(0, 0.6, 0)), 2.1, 2.2, 2.1, [104, 196, 128]);
+      pushBox(faces, matMul(jarM, matT(0, 1.9, 0)), 1.5, 0.65, 1.5, [196, 148, 86]);
+      pushBox(faces, matMul(jarM, matT(0.2, 2.7, 0)), 1.6, 1.3, 1.6, [66, 174, 92], { emissive: 0.28 });
+    } else if (holdsSmores) {
       // Wooden roasting stick extending out toward the fire + plump golden-toasted marshmallow!
       const stickM = matMul(armM, matMul(matT(0.4, -6.5, 0), matRZ(-0.22)));
       pushBox(faces, matMul(stickM, matT(0, -5.2, 0)), 0.72, 10.6, 0.72, [132, 86, 48]);
@@ -3384,7 +3418,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       const bskM = matMul(armM, matMul(matT(0.3, -6.9, 0.2), matRZ(-swing)));
       pushBox(faces, matMul(bskM, matT(0, -0.5, 0)), 0.7, 1.3, 3.0, [148, 102, 54]);
       pushBox(faces, matMul(bskM, matT(0, -2.4, 0)), 3.3, 2.5, 3.7, [182, 130, 70], { botX: 0.82, botZ: 0.84 });
-      if (st.carryingGood === 'honey') {
+      if (st.carryingGood === 'wine' || farmerObj.crateKind === 'wine') {
+        // Two gleaming dark-burgundy Estate Wine bottles with golden foil necks!
+        pushBox(faces, matMul(bskM, matT(0.25, -0.5, -0.78)), 1.35, 2.5, 1.35, [96, 26, 54]);
+        pushBox(faces, matMul(bskM, matT(0.25, 1.0, -0.78)), 0.72, 1.15, 0.72, [218, 174, 72]);
+        pushBox(faces, matMul(bskM, matT(-0.25, -0.5, 0.78)), 1.35, 2.5, 1.35, [62, 74, 46]);
+        pushBox(faces, matMul(bskM, matT(-0.25, 1.0, 0.78)), 0.72, 1.15, 0.72, [218, 174, 72]);
+      } else if (st.carryingGood === 'honey') {
         // Golden amber honey jars with cream lids!
         pushBox(faces, matMul(bskM, matT(0.2, -0.8, -0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
         pushBox(faces, matMul(bskM, matT(-0.2, -0.8, 0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
@@ -3428,7 +3468,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const side = li ? 1 : -1;
     const ph = t + li * Math.PI;
     const hipSwing = benchSitting
-      ? 1.32
+      ? 1.48
       : pettingPet
       ? 0.30
       : skating
@@ -3437,7 +3477,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ? Math.sin(ph) * 0.44
       : 0;
     const kneeBend = benchSitting
-      ? -1.28 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.11
+      ? -1.42 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.09
       : pettingPet
       ? -0.36
       : skating
@@ -3474,30 +3514,53 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       );
     }
   }
-  ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
-  ctx.beginPath();
-  ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);
-  ctx.fill();
+  if (!benchSitting) {
+    ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);
+    ctx.fill();
+  }
   flushFaces(ctx, faces, sx, sy, u, lighting, {
     edged: true,
     edgeAlpha: 0.54,
     lanternCamPos: flameCam,
     lanternStrength: lightStrength * flamePower,
   });
-  // Joyful floating music notes (Farm Square dancing), hearts (Square/Campfire romance), or warm fire icons!
-  if (squareRomance || dancing || campfireSmores || campfireWarm || campfireChat) {
+  // Joyful floating music notes (Farm Square dancing), hearts (Square/Campfire romance), wine/Sunleaf sharing, or warm fire icons!
+  if (squareRomance || dancing || campfireSmores || campfireWarm || campfireChat || sharingWine || sharingSunleaf || makingWine) {
     const p = (timeSec * 0.78 + (farmerObj.phase || 0) * 1.7) % 1;
     const ny = sy - u * (24 + p * 8.5);
     const nx = sx + Math.sin(p * Math.PI * 2 + (farmerObj.phase || 0)) * u * 2.4;
     const a = Math.sin(p * Math.PI) * 0.92;
+    if (sharingSunleaf) {
+      // Soft cozy rising pale-mint botanical wisps!
+      for (let w = 0; w < 2; w++) {
+        const wp = (timeSec * 0.55 + w * 0.5 + (farmerObj.phase || 0)) % 1;
+        const wx = sx + Math.sin(wp * Math.PI * 2.2 + w * 2) * u * 2.8;
+        const wy = sy - u * (19 + wp * 11.5);
+        const wa = Math.sin(wp * Math.PI) * 0.42;
+        if (wa > 0.04) {
+          ctx.fillStyle = `rgba(210, 246, 224, ${wa.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(wx, wy, u * (1.8 + wp * 1.6), 0, TAU);
+          ctx.fill();
+        }
+      }
+    }
     if (a > 0.06) {
       ctx.globalAlpha = a;
       ctx.font = `${Math.max(10, Math.round(scale * 0.46))}px ui-sans-serif, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = squareRomance ? '#f06292' : '#ffcf5c';
+      ctx.fillStyle = squareRomance ? '#f06292' : sharingWine || makingWine ? '#b83260' : sharingSunleaf ? '#46b868' : '#ffcf5c';
       const glyph = squareRomance
         ? '💕'
+        : sharingWine
+        ? '🍷'
+        : makingWine
+        ? '🍇'
+        : sharingSunleaf
+        ? '🌿'
         : campfireSmores
         ? '🔥'
         : campfireChat
@@ -4664,8 +4727,15 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   const darkEye = [28, 22, 18];
   const boot = [74, 48, 32];
   const blush = [232, 134, 136];
-  const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.4) : 0;
-  const leanPitch = pettingDog ? -0.22 : dancing ? Math.sin(danceT * 0.5) * 0.14 : 0;
+  const sitDrop = sitting ? (st.picnicking ? -5.8 : -3.9) : 0;
+  const leanPitch =
+    pettingDog && !st.steppedInPoop
+      ? -0.22
+      : sitting && !st.picnicking
+      ? 0.14
+      : dancing
+      ? Math.sin(danceT * 0.5) * 0.14
+      : 0;
   const danceSpinYaw = dancing ? Math.sin(danceT * 0.5) * 0.45 : 0;
   const root = matMul(matT(0, bob + sitDrop, 0), matMul(matRY(-(headingRad + danceSpinYaw)), matRZ(leanPitch)));
 
@@ -4786,10 +4856,12 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   }
 
   ctx.save();
-  ctx.fillStyle = pal?.ao || 'rgba(18, 32, 20, 0.22)';
-  ctx.beginPath();
-  ctx.ellipse(sx, sy + u * 0.4, u * 5.2, u * 5.2 * SIN_P * 0.72, 0, 0, TAU);
-  ctx.fill();
+  if (!(sitting && !st.picnicking)) {
+    ctx.fillStyle = pal?.ao || 'rgba(18, 32, 20, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + u * 0.4, u * 5.2, u * 5.2 * SIN_P * 0.72, 0, 0, TAU);
+    ctx.fill();
+  }
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
 
   // Cheerful browsing sparkle while admiring Farm Stand wares!
@@ -4831,8 +4903,8 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       ctx.fillText(glyph, nx, ny);
       ctx.globalAlpha = 1;
     }
-  } else if (pettingDog) {
-    // Floating happy heart while petting a farm dog!
+  } else if (pettingDog && !st.steppedInPoop) {
+    // Floating happy heart while petting a live farm dog/cat (NEVER after stepping in poop!)
     const p = (timeSec * 0.85 + (st.slot || 0) * 0.35) % 1;
     const hy = sy - u * (23 + p * 7.5);
     const hx = sx + Math.sin(p * Math.PI * 2) * u * 1.8;

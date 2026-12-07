@@ -240,6 +240,16 @@ export const ASSETS = {
     connections: {},
     spriteUrl: null,
   },
+  barrel_wine: {
+    id: 'barrel_wine',
+    kind: 'prop',
+    label: 'Oak Wine Barrels',
+    footprint: { w: 2.15, d: 1.15 },
+    height: 1.12,
+    groundAnchor: [0.5, 0.84],
+    connections: {},
+    spriteUrl: null,
+  },
   tree_apple: {
     id: 'tree_apple',
     kind: 'tree',

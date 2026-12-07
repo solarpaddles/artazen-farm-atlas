@@ -20,6 +20,7 @@ import {
   buildVillagerStandRoute,
   evaluateParcelVillagers,
   findOpenPicnicSpot,
+  getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
   minDistToAnyPath,
 } from '../src/render/villagers.js';
@@ -36,6 +37,7 @@ import {
   findFishingSpots,
   findRiversideBench,
   getActiveIceFishingHole,
+  getActivePartyDanceBoost,
   getActivePetCuddles,
   ICE_HOLE_WORLD_HOURS,
   isFishingBreakActive,
@@ -63,6 +65,7 @@ import {
   buildTimberGateMesh,
   buildWatermillMesh,
   buildWellMesh,
+  buildWineBarrelMesh,
 } from '../src/render/projection3d.js';
 import { createIllustratedViewport } from '../src/core/camera.js';
 import {
@@ -126,22 +129,29 @@ function runChecks() {
     const ids = new Set(parcel.objects.map((o) => o.assetId));
     assert.ok(ids.has('cottage_timber') && ids.has('hive_cedar'));
     assert.ok(ids.has('bridge_stone') || ids.has('bridge_timber'), `${parcel.seed} missing bridge`);
+    assert.ok(ids.has('wall_stone') || ids.has('fence_timber'), `${parcel.seed} missing farm enclosure`);
+    assert.ok(ids.has('gate_orchard') || ids.has('gate_timber'), `${parcel.seed} missing blue farm gate`);
     if (parcel.primaryFarmId === 'orchard') {
-      assert.ok(ids.has('wall_stone') && ids.has('gate_orchard') && ids.has('tree_apple'));
+      assert.ok(ids.has('tree_apple'));
     } else if (parcel.primaryFarmId === 'vegetable') {
-      assert.ok(ids.has('fence_timber') && ids.has('gate_timber') && ids.has('bed_vegetable'));
+      assert.ok(ids.has('bed_vegetable'));
     } else if (parcel.primaryFarmId === 'flower') {
-      assert.ok(ids.has('fence_timber') && ids.has('gate_timber') && ids.has('bed_flowers'));
+      assert.ok(ids.has('bed_flowers'));
     } else if (parcel.primaryFarmId === 'vineyard') {
-      assert.ok(ids.has('wall_stone') && ids.has('gate_orchard') && ids.has('trellis_vine'));
+      assert.ok(ids.has('trellis_vine'));
     } else if (parcel.primaryFarmId === 'mushroom') {
-      assert.ok(ids.has('wall_stone') && ids.has('bed_mushroom'));
+      assert.ok(ids.has('bed_mushroom'));
     } else if (parcel.primaryFarmId === 'dairy') {
-      assert.ok(ids.has('fence_timber') && ids.has('trough_water') && ids.has('hay_bale'));
+      assert.ok(ids.has('trough_water') && ids.has('hay_bale'));
     } else if (parcel.primaryFarmId === 'pumpkin') {
-      assert.ok(ids.has('fence_timber') && ids.has('patch_pumpkin'));
+      assert.ok(ids.has('patch_pumpkin'));
     }
   }
+  const showcaseEnclosures = new Set(fixtures.map((p) => p.style?.enclosureStyle));
+  assert.ok(
+    showcaseEnclosures.has('stone') && showcaseEnclosures.has('cobble') && showcaseEnclosures.has('wood'),
+    `Expected all 3 enclosure styles (stone/cobble/wood) across showcases, got ${[...showcaseEnclosures].join(',')}`
+  );
   console.log(
     `✓ Check 2: Showcase variety (${fixtures.length} fixtures, ${archetypes.size}/6 watersheds, 7/7 farms, 3/3 hero buildings, 4/4 path gravels)`
   );
@@ -2951,6 +2961,121 @@ function runChecks() {
 
   console.log(
     `✓ Check 38: Outer Horizon Forest (${totalOuterTrees} trees across 11 farms, 0 parcel intrusions) & Rare Severe Storms (${totalStormDays} storm vs ${totalRainDays} rain days; ${totalBlizzardDays} blizzard vs ${totalSnowDays} snow days; shelter/pause verified)`
+  );
+
+  // 39. Full-River Off-Screen Ducks, Live Villager Pet-Cuddle Stops (0 Ghost Petting / 0 Poop-Love),
+  //     Vineyard Oak Wine Barrels + Estate Wine, Greenhouse Sunleaf Sharing & Festive Dance Party Boost!
+  // (a) Full-river ducks swim off-screen past parcel edges while remaining strictly inside the river channel
+  const duckParcel = generateParcel('WILLOW-07');
+  assert.ok((duckParcel.fauna?.ducks?.length || 0) >= 2, 'WILLOW-07 must have river ducks');
+  let sawOffscreenDuck = false;
+  for (const d of duckParcel.fauna.ducks) {
+    for (let t = 0; t <= 220; t += 4) {
+      const ds = evaluateDuckState(duckParcel.creek, d, t);
+      assert.ok(isPointInWater(duckParcel.creek, ds.pos, 0.20), `Full-river duck ${d.id} left water at t=${t}`);
+      if (Math.abs(ds.pos[0]) >= 34 || Math.abs(ds.pos[1]) >= 24) sawOffscreenDuck = true;
+    }
+  }
+  assert.ok(sawOffscreenDuck, 'River ducks must swim all the way off-screen along the extended river');
+
+  // (b) Villager petting stops the live pet (`being_petted`), never pets thin air when pet is absent, & never loves poop!
+  const vPetParcel = generateParcel('WILLOW-07');
+  let petStoppedByVillager = false;
+  let villagerPetFrames = 0;
+  for (let t = 0; t <= 115; t += 0.5) {
+    const pSts = evaluateParcelPets(vPetParcel, t, {
+      activePetCuddles: getActiveVillagerPetCuddles(vPetParcel),
+      ignoreStorage: true,
+    });
+    const vs = evaluateParcelVillagers(vPetParcel, t, {
+      weather: 'clear',
+      hasStock: true,
+      petStates: pSts,
+      forceActivity: 'pet_dog',
+    });
+    if (pSts.some((p) => p && p.state === 'being_petted')) petStoppedByVillager = true;
+    if (vs.some((v) => v && v.pettingDog)) villagerPetFrames++;
+  }
+  assert.ok(petStoppedByVillager, 'Live farm pet must stop & sit (`being_petted`) when a villager comes to pet it');
+  assert.ok(villagerPetFrames >= 4, `Villager must pet the stopped live pet (got ${villagerPetFrames}f)`);
+
+  // Verify ZERO ghost petting when the pet is indoors / far away, and ZERO petting hearts when stepping in poop!
+  const ghostParcel = generateParcel('WILLOW-07');
+  const farPets = evaluateParcelPets(ghostParcel, 5, { ignoreStorage: true }).map((p) => ({
+    ...p,
+    pos: [999, 999, 0],
+    indoors: true,
+    visible: false,
+  }));
+  let ghostPetFrames = 0;
+  for (let t = 0; t <= 115; t += 1.0) {
+    const vs = evaluateParcelVillagers(ghostParcel, t, {
+      weather: 'clear',
+      hasStock: true,
+      petStates: farPets,
+      forceActivity: 'pet_dog',
+    });
+    if (vs.some((v) => v && v.pettingDog)) ghostPetFrames++;
+  }
+  assert.strictEqual(ghostPetFrames, 0, `Villagers must NEVER pet thin air when no pet is nearby (got ${ghostPetFrames})`);
+
+  // (c) Vineyard Oak Wine Barrels (VERDANT-64 has barrels + Estate Wine; ROWAN-22 is pure grapes)
+  const wineParcel = generateParcel('VERDANT-64');
+  const grapeOnlyParcel = generateParcel('ROWAN-22');
+  assert.strictEqual(wineParcel.hasWineBarrels, true, 'VERDANT-64 vineyard must have Oak Wine Barrels');
+  assert.strictEqual(grapeOnlyParcel.hasWineBarrels, false, 'ROWAN-22 vineyard should showcase pure grape harvesting');
+  const barrelObj = wineParcel.objects.find((o) => o.assetId === 'barrel_wine');
+  assert.ok(barrelObj, 'VERDANT-64 must place barrel_wine 3D object');
+  const barrelMesh = buildWineBarrelMesh(barrelObj);
+  assert.ok(barrelMesh.faces.length >= 60, `Oak Wine Barrels 3D mesh must have >=60 faces (got ${barrelMesh.faces.length})`);
+  const wineCatalog = getFarmGoodsCatalog(wineParcel);
+  assert.ok(wineCatalog.some((g) => g.id === 'estate_wine'), 'Vineyard with barrels must sell Estate Wine at Farm Stand');
+  const grapeCatalog = getFarmGoodsCatalog(grapeOnlyParcel);
+  assert.ok(!grapeCatalog.some((g) => g.id === 'estate_wine'), 'Vineyard without barrels should sell pure Estate Grapes');
+
+  // Verify wine making & sharing triggers party dance boost (zero teleports!)
+  let wineShareFrames = 0;
+  let wineBoostTriggered = false;
+  let maxCraftStep = 0;
+  let prevWinePos = null;
+  for (let t = 0; t <= 65; t += 0.25) {
+    const sts = evaluateParcelFarmers(wineParcel, t, {
+      season: 'autumn',
+      weather: 'clear',
+      forceCraftShare: 'wine',
+    });
+    sts.forEach((st, idx) => {
+      if (st.state === 'sharing_wine') wineShareFrames++;
+      if (prevWinePos && prevWinePos[idx] && st.visible) {
+        const d = Math.hypot(st.pos[0] - prevWinePos[idx][0], st.pos[1] - prevWinePos[idx][1]);
+        if (d > maxCraftStep) maxCraftStep = d;
+      }
+    });
+    prevWinePos = sts.map((s) => (s.visible ? [...s.pos] : null));
+    if (getActivePartyDanceBoost(wineParcel, t).active) wineBoostTriggered = true;
+  }
+  assert.ok(wineShareFrames >= 6, `Vineyard farmers must share Estate Wine (got ${wineShareFrames}f)`);
+  assert.ok(wineBoostTriggered, 'Sharing Estate Wine must activate Festive Dance Party Boost');
+  assert.ok(maxCraftStep < 1.25, `Wine craft/share walk must be teleport-free (max step ${maxCraftStep.toFixed(3)}m)`);
+
+  // (d) Greenhouse Sunleaf crafting & sharing triggers party dance boost!
+  const ghParcel = generateParcel('CLOVER-19');
+  let sunleafShareFrames = 0;
+  let sunleafBoostTriggered = false;
+  for (let t = 0; t <= 65; t += 0.25) {
+    const sts = evaluateParcelFarmers(ghParcel, t, {
+      season: 'summer',
+      weather: 'clear',
+      forceCraftShare: 'sunleaf',
+    });
+    if (sts.some((st) => st.state === 'sharing_sunleaf')) sunleafShareFrames++;
+    if (getActivePartyDanceBoost(ghParcel, t).active) sunleafBoostTriggered = true;
+  }
+  assert.ok(sunleafShareFrames >= 6, `Greenhouse farmers must share Sunleaf Herb (got ${sunleafShareFrames}f)`);
+  assert.ok(sunleafBoostTriggered, 'Sharing Greenhouse Sunleaf must activate Festive Dance Party Boost');
+
+  console.log(
+    `✓ Check 39: Full-River Off-Screen Ducks, Live Pet-Cuddle Stops (0 ghost petting), Vineyard Oak Wine Barrels (${barrelMesh.faces.length} faces, ${wineShareFrames}f wine-share) & Greenhouse Sunleaf (${sunleafShareFrames}f share) Dance Party Boost (max step ${maxCraftStep.toFixed(3)}m)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

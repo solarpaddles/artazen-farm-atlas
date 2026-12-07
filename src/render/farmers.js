@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=51';
+import { evaluateLivestockState } from './fauna.js?v=52';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -23,6 +23,7 @@ const SOLID_COW_AVOID_BUILDINGS = new Set([
 ]);
 const SOLID_PROP_RADII = {
   crate_apples: 1.32,
+  barrel_wine: 1.05,
   trough_water: 1.24,
   hay_bale: 1.40,
   well_stone: 1.38,
@@ -712,6 +713,22 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
         leg.barnAnimalKind || 'hay',
         Boolean(options.tendInsideBarn)
       );
+    }
+    if (leg.wineChore) {
+      return {
+        ...s,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'making_wine',
+        harvestKind: 'wine',
+        visible: true,
+        opacity: 1,
+        dwellProgress: t / dwellHome,
+        cycleIdx,
+        workPhase: worksStand ? 'gathering' : 'harvesting',
+        carryingGood: null,
+      };
     }
     if (leg.harvestAt === 'home' || worksStand) {
       return evalInteriorHarvestDwell(
@@ -1496,14 +1513,14 @@ export function findRiversideBench(parcel) {
   const sideStepPt = localToWorld(origin, h, [1.72, -0.78, 0]);
   const frontCornerPt = localToWorld(origin, h, [1.70, 0.90, 0]);
   const frontSeatPt = localToWorld(origin, h, [0.0, 0.90, 0]);
-  const seatPt = localToWorld(origin, h, [0.0, 0.13, 0.02]);
+  const seatPt = localToWorld(origin, h, [0.0, 0.02, 0.02]);
   // Roomy side-by-side couple bench seats on the 2.12m cedar bench (left enters via -X, right enters via +X!)
   const sideStepLeftPt = localToWorld(origin, h, [-1.72, -0.78, 0]);
   const frontCornerLeftPt = localToWorld(origin, h, [-1.70, 0.90, 0]);
   const frontSeatLeftPt = localToWorld(origin, h, [-0.45, 0.90, 0]);
-  const seatLeftPt = localToWorld(origin, h, [-0.45, 0.13, 0.02]);
+  const seatLeftPt = localToWorld(origin, h, [-0.45, 0.02, 0.02]);
   const frontSeatRightPt = localToWorld(origin, h, [0.45, 0.90, 0]);
-  const seatRightPt = localToWorld(origin, h, [0.45, 0.13, 0.02]);
+  const seatRightPt = localToWorld(origin, h, [0.45, 0.02, 0.02]);
   const fwdX = -Math.sin(h);
   const fwdY = Math.cos(h);
   const screenDx = 0.866 * fwdX - 0.5 * fwdY;
@@ -1891,6 +1908,17 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
 }
 
 /**
+ * Returns whether farmers on this parcel recently shared Vineyard Estate Wine or Greenhouse Sunleaf,
+ * boosting Town Square dance-party enthusiasm for both farmers and visiting villagers!
+ */
+export function getActivePartyDanceBoost(parcel, timeSec = 0) {
+  const sim = farmerSimCache.get(parcel);
+  if (!sim || !sim.partyBoostUntil) return { active: false, kind: null };
+  const active = timeSec < sim.partyBoostUntil && timeSec >= sim.partyBoostUntil - 120;
+  return { active, kind: active ? sim.partyKind || 'wine' : null };
+}
+
+/**
  * Returns active farmer-to-pet cuddle states on a parcel so `evaluateParcelPets`
  * can smoothly pause the pet and let it turn joyfully toward the farmer!
  */
@@ -2181,6 +2209,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       bedStates: farmers.map(() => ({ phase: 'sleeping' })),
       squareDetour: null,
       nextSquareAt: timeSec + 125.0,
+      craftShareDetour: null,
+      nextCraftShareAt: timeSec + 22.0,
+      partyBoostUntil: 0,
+      partyKind: null,
       campfireDetour: null,
       nextCampfireAt: timeSec + 5.0,
       iceHole: null,
@@ -2403,6 +2435,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       cowLag: farmers.map(() => 0),
       squareDetour: null,
       nextSquareAt: timeSec + 125.0,
+      craftShareDetour: null,
+      nextCraftShareAt: timeSec + 22.0,
+      partyBoostUntil: 0,
+      partyKind: null,
       campfireDetour: null,
       nextCampfireAt: timeSec + 5.0,
       iceHole: sim?.iceHole ? { ...sim.iceHole, activeFisher: false } : null,
@@ -2503,6 +2539,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (sd.farmerIdx === idx) return !(sd.phase === 'from_square' && sd.dist <= 0);
     if (sd.partner && sd.partner.farmerIdx === idx) {
       return !(sd.partner.phase === 'from_square' && sd.partner.dist <= 0);
+    }
+    if (Array.isArray(sd.extras)) {
+      return sd.extras.some((ex) => ex.farmerIdx === idx && !(ex.phase === 'from_square' && ex.dist <= 0));
+    }
+    return false;
+  };
+  const isOnCraftShareDetour = (idx) => {
+    const cs = sim.craftShareDetour;
+    if (!cs) return false;
+    if (cs.host.farmerIdx === idx) return !(cs.host.phase === 'from_share' && cs.host.dist <= 0);
+    if (cs.guest && cs.guest.farmerIdx === idx) {
+      return !(cs.guest.phase === 'from_share' && cs.guest.dist <= 0);
     }
     return false;
   };
@@ -2758,10 +2806,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   // ==================== 1b. FARM SQUARE DANCING & ROMANTIC MOMENTS (ZERO-TELEPORT!) ====================
   // Only on farms with a Farm Square (`parcel.farmSquare`):
   //   - When a villager starts dancing in the square (`options.squareDanceActive`), nearby farmers eagerly join!
+  //   - After sharing Vineyard Wine or Greenhouse Sunleaf (`partyBoostActive`), farmers are MUCH more likely
+  //     to throw a festive multi-farmer Dance Party in the Town Square!
   //   - Romantic farmer pairs/crushes can also share sweet slow-dance moments right in the square!
   const farmSquare = parcel.farmSquare || null;
   const squareAllowed = Boolean(
     farmSquare && !skatingActive && weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard'
+  );
+  const partyBoostActive = Boolean(
+    (sim.partyBoostUntil && timeSec < sim.partyBoostUntil && timeSec >= sim.partyBoostUntil - 120) ||
+      options.forcePartyDance
   );
   const squareDanceActive = Boolean(options.squareDanceActive);
   const occupiedSquareSpots = new Set(Array.isArray(options.occupiedSquareSpots) ? options.occupiedSquareSpots : []);
@@ -2800,16 +2854,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     };
     const pDone = stepActor(sd);
     const bDone = sd.partner ? stepActor(sd.partner) : true;
-    if (pDone && bDone) {
+    const exDone = Array.isArray(sd.extras) ? sd.extras.every((ex) => stepActor(ex)) : true;
+    if (pDone && bDone && exDone) {
       sim.squareDetour = null;
-      sim.nextSquareAt = timeSec + 46.0;
-      sim.nextSquareJoinAt = timeSec + 14.0;
+      sim.nextSquareAt = timeSec + (partyBoostActive ? 14.0 : 46.0);
+      sim.nextSquareJoinAt = timeSec + (partyBoostActive ? 6.0 : 14.0);
     }
   } else if (
     squareAllowed &&
     farmSquare.danceSpots?.length >= 2 &&
     (options.forceSquareDance ||
       options.forceSquareRomance ||
+      (partyBoostActive && timeSec >= (sim.nextSquareJoinAt ?? 0)) ||
       (squareDanceActive && timeSec >= (sim.nextSquareJoinAt ?? 0)) ||
       timeSec >= sim.nextSquareAt)
   ) {
@@ -2821,6 +2877,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         skaterMap.has(i) ||
         isFisher(i) ||
         isOnBenchDetour(i) ||
+        isOnCraftShareDetour(i) ||
         isOnCampfireDetour(i) ||
         isOnIceFishDetour(i) ||
         sim.petCuddles[i] ||
@@ -2832,10 +2889,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
+      const curRealPos = sim.actualPos[i] || st.pos;
       if (
         !options.forceSquareDance &&
         !options.forceSquareRomance &&
-        (st.carryingGood || isInsideEnclosedFarm(st.pos) || farmers[i].role === 'barn_chore' || farmers[i].role === 'watermill_chore' || farmers[i].barnChore)
+        (st.carryingGood ||
+          isInsideEnclosedFarm(st.pos) ||
+          isInsideEnclosedFarm(curRealPos) ||
+          (sim.cowLag?.[i] || 0) > 0.35 ||
+          farmers[i].role === 'barn_chore' ||
+          farmers[i].role === 'watermill_chore' ||
+          farmers[i].barnChore)
       ) {
         continue;
       }
@@ -2859,12 +2923,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         .filter((idx) => !occupiedSquareSpots.has(idx));
       const spotPool = freeSpotIdxs.length > 0 ? freeSpotIdxs : [0, 1];
 
-      // Decide between romantic couple slow-dance OR joining/starting a cheerful square dance!
+      // Decide between romantic couple slow-dance OR joining/starting a cheerful square dance party!
       let partnerIdx = -1;
       let mode = 'dance';
       if (options.forceSquareRomance && eligible.length >= 2) {
         partnerIdx = eligible[1].idx;
         mode = 'romance';
+      } else if ((partyBoostActive || squareDanceActive || options.forceSquareDance) && eligible.length >= 2 && spotPool.length >= 2) {
+        // Festive Wine/Sunleaf dance party or villager dance -> whole crew jumps onto the Town Square!
+        partnerIdx = eligible[1].idx;
+        mode = 'dance';
       } else if (!squareDanceActive && !options.forceSquareDance && eligible.length >= 2) {
         const candidateIds = eligible.slice(1).map((e) => farmers[e.idx].id);
         const matchId = relGraph?.findBenchDatePartner(farmers[eligible[0].idx].id, candidateIds) || null;
@@ -2872,15 +2940,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           partnerIdx = farmers.findIndex((f) => f.id === matchId);
           mode = 'romance';
         }
-      } else if ((squareDanceActive || options.forceSquareDance) && eligible.length >= 2 && spotPool.length >= 2) {
-        // When a villager starts dancing (or Test Mode previews Town Square Dance), up to 2 farmers joyfully join in!
-        partnerIdx = eligible[1].idx;
-        mode = 'dance';
       }
 
       const buildSqRoute = (fIdx, targetSpotIdx) => {
         const targetPos = farmSquare.danceSpots[targetSpotIdx];
-        const pts = buildDryRouteBetween(parcel, cur[fIdx].pos, targetPos);
+        const startPos = sim.actualPos[fIdx] || cur[fIdx].pos;
+        const pts = buildDryRouteBetween(parcel, startPos, targetPos);
         let totalDist = 0;
         for (let k = 0; k < pts.length - 1; k++) {
           totalDist += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
@@ -2888,6 +2953,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         return { pts, totalDist, spotIdx: targetSpotIdx, spotPos: targetPos };
       };
 
+      const dwellBase = mode === 'romance' ? 10.5 : partyBoostActive ? 16.5 : 12.0;
       const rA = buildSqRoute(eligible[0].idx, spotPool[0]);
       const partnerObj =
         partnerIdx >= 0 && spotPool.length >= 2
@@ -2902,13 +2968,39 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
                 phase: 'to_square',
                 dist: 0,
                 dwellTimer: 0,
-                dwellDur: mode === 'romance' ? 10.5 : 12.0,
+                dwellDur: dwellBase,
               };
             })()
           : null;
 
+      // During a Wine/Sunleaf Festive Dance Party, invite extra outdoor crewmates onto the dance floor too!
+      const extras = [];
+      if (mode === 'dance' && partyBoostActive && eligible.length >= 3) {
+        const usedIdxs = new Set([eligible[0].idx, partnerIdx]);
+        let nextSlot = 2;
+        for (const cand of eligible) {
+          if (usedIdxs.has(cand.idx) || nextSlot >= spotPool.length) continue;
+          const rEx = buildSqRoute(cand.idx, spotPool[nextSlot]);
+          extras.push({
+            farmerIdx: cand.idx,
+            pts: rEx.pts,
+            totalDist: rEx.totalDist,
+            spotIdx: rEx.spotIdx,
+            spotPos: rEx.spotPos,
+            phase: 'to_square',
+            dist: 0,
+            dwellTimer: 0,
+            dwellDur: dwellBase,
+          });
+          usedIdxs.add(cand.idx);
+          nextSlot++;
+          if (extras.length >= 2) break;
+        }
+      }
+
       sim.squareDetour = {
         mode,
+        partyBoost: partyBoostActive,
         farmerIdx: eligible[0].idx,
         pts: rA.pts,
         totalDist: rA.totalDist,
@@ -2917,9 +3009,242 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         phase: 'to_square',
         dist: 0,
         dwellTimer: 0,
-        dwellDur: mode === 'romance' ? 10.5 : 12.0,
+        dwellDur: dwellBase,
         partner: partnerObj,
+        extras,
       };
+    }
+  }
+
+  // ==================== 1b-2. VINEYARD WINE & GREENHOUSE SUNLEAF CRAFTING & SHARING (ZERO-TELEPORT!) ====================
+  // On vineyards with Oak Wine Barrels, farmers sometimes pour & share Estate Wine together!
+  // On farms with a Greenhouse / Conservatory, farmers sometimes craft & share Sunleaf Herb together!
+  // Sharing wine or Sunleaf lifts moods AND boosts Town Square dance-party enthusiasm!
+  const hasBarrelsHere = Boolean(parcel.hasWineBarrels && parcel.wineBarrelWorkPt);
+  const greenhouseObj = (parcel.objects || []).find(
+    (o) => o.assetId === 'greenhouse_glass' || o.assetId === 'greenhouse_large'
+  );
+  const hasGreenhouseHere = Boolean(greenhouseObj?.position);
+  const craftShareAllowed = Boolean(
+    (hasBarrelsHere || hasGreenhouseHere) &&
+      !skatingActive &&
+      weather !== 'rain' &&
+      weather !== 'snow' &&
+      weather !== 'storm' &&
+      weather !== 'blizzard'
+  );
+
+  if (sim.craftShareDetour) {
+    const cs = sim.craftShareDetour;
+    const csSpeed = options.forceCraftShare ? 1.85 : 1.28;
+    const h = cs.host;
+    const g = cs.guest;
+
+    if (h.phase === 'to_craft') {
+      if (!craftShareAllowed) {
+        h.phase = 'from_share';
+      } else if ((sim.cowLag?.[h.farmerIdx] || 0) <= 0.7) {
+        h.dist += csSpeed * dt;
+        if (h.dist >= h.craftTotalDist) {
+          h.dist = h.craftTotalDist;
+          h.phase = 'crafting';
+          h.timer = 0;
+        }
+      }
+    } else if (h.phase === 'crafting') {
+      h.timer += dt;
+      if (!craftShareAllowed) {
+        h.phase = 'from_share';
+      } else if (h.timer >= h.craftDur) {
+        h.phase = 'sharing';
+        h.timer = 0;
+      }
+    } else if (h.phase === 'sharing') {
+      h.timer += dt;
+      if (h.timer >= 2.2 && !cs.boosted) {
+        cs.boosted = true;
+        sim.partyBoostUntil = Math.max(sim.partyBoostUntil || 0, timeSec + 72.0);
+        sim.partyKind = cs.kind;
+        sim.nextSquareAt = Math.min(sim.nextSquareAt || timeSec + 6, timeSec + 5.0);
+        sim.nextSquareJoinAt = Math.min(sim.nextSquareJoinAt || timeSec + 4, timeSec + 3.5);
+      }
+      if (!craftShareAllowed || h.timer >= cs.shareDur) {
+        h.phase = 'from_share';
+      }
+    } else if (h.phase === 'from_share') {
+      if ((sim.cowLag?.[h.farmerIdx] || 0) <= 0.7) {
+        h.dist = Math.max(0, h.dist - csSpeed * dt);
+      }
+    }
+
+    if (g) {
+      if (g.phase === 'to_share') {
+        if (!craftShareAllowed || h.phase === 'from_share') {
+          g.phase = 'from_share';
+        } else if ((sim.cowLag?.[g.farmerIdx] || 0) <= 0.7) {
+          g.dist += csSpeed * dt;
+          if (g.dist >= g.totalDist) {
+            g.dist = g.totalDist;
+            g.phase = 'sharing';
+          }
+        }
+      } else if (g.phase === 'sharing') {
+        if (!craftShareAllowed || h.phase === 'from_share') {
+          g.phase = 'from_share';
+        }
+      } else if (g.phase === 'from_share') {
+        if ((sim.cowLag?.[g.farmerIdx] || 0) <= 0.7) {
+          g.dist = Math.max(0, g.dist - csSpeed * dt);
+        }
+      }
+    }
+
+    const hostDone = h.phase === 'from_share' && h.dist <= 0;
+    const guestDone = !g || (g.phase === 'from_share' && g.dist <= 0);
+    if (hostDone && guestDone) {
+      sim.craftShareDetour = null;
+      sim.nextCraftShareAt = timeSec + 56.0;
+    }
+  } else if (
+    craftShareAllowed &&
+    !sim.squareDetour &&
+    (options.forceCraftShare || timeSec >= (sim.nextCraftShareAt ?? 22.0))
+  ) {
+    const wantKind =
+      options.forceCraftShare === 'wine'
+        ? hasBarrelsHere
+          ? 'wine'
+          : null
+        : options.forceCraftShare === 'sunleaf'
+        ? hasGreenhouseHere
+          ? 'sunleaf'
+          : null
+        : hasBarrelsHere && hasGreenhouseHere
+        ? Math.floor(timeSec / 60) % 2 === 0
+          ? 'wine'
+          : 'sunleaf'
+        : hasBarrelsHere
+        ? 'wine'
+        : 'sunleaf';
+
+    if (wantKind) {
+      let craftPt = null;
+      let guestPt = null;
+      if (wantKind === 'wine' && parcel.wineBarrelWorkPt) {
+        craftPt = [parcel.wineBarrelWorkPt[0], parcel.wineBarrelWorkPt[1]];
+        const bPos = parcel.wineBarrelPos || craftPt;
+        const dx = craftPt[0] - bPos[0];
+        const dy = craftPt[1] - bPos[1];
+        const len = Math.hypot(dx, dy) || 1;
+        // Guest stands politely beside host near the barrels to toast!
+        const sideX = -dy / len;
+        const sideY = dx / len;
+        guestPt = [craftPt[0] + sideX * 1.22, craftPt[1] + sideY * 1.22];
+        if (isPointInWater(parcel.creek, guestPt, 0.8)) {
+          guestPt = [craftPt[0] - sideX * 1.22, craftPt[1] - sideY * 1.22];
+        }
+      } else if (wantKind === 'sunleaf' && greenhouseObj?.position) {
+        const gh = greenhouseObj.heading || 0;
+        const fwdX = -Math.sin(gh);
+        const fwdY = Math.cos(gh);
+        const sideX = Math.cos(gh);
+        const sideY = Math.sin(gh);
+        const distOut = greenhouseObj.assetId === 'greenhouse_large' ? 3.55 : 2.95;
+        craftPt = [greenhouseObj.position[0] + fwdX * distOut, greenhouseObj.position[1] + fwdY * distOut];
+        guestPt = [craftPt[0] + sideX * 1.25, craftPt[1] + sideY * 1.25];
+        if (isPointInWater(parcel.creek, guestPt, 0.8)) {
+          guestPt = [craftPt[0] - sideX * 1.25, craftPt[1] - sideY * 1.25];
+        }
+      }
+
+      if (craftPt && !isPointInWater(parcel.creek, craftPt, 0.65) && !isInsideEnclosedFarm(craftPt)) {
+        const elig = [];
+        for (let i = 0; i < farmers.length; i++) {
+          const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+          if (
+            skaterMap.has(i) ||
+            isFisher(i) ||
+            isOnBenchDetour(i) ||
+            isOnSquareDetour(i) ||
+            isOnCampfireDetour(i) ||
+            isOnIceFishDetour(i) ||
+            sim.petCuddles[i] ||
+            inSocial ||
+            sim.heartbreakShock?.[i] ||
+            sim.poopMad?.[i]
+          ) {
+            continue;
+          }
+          const st = cur[i];
+          if (!st || !st.visible || st.isBridge) continue;
+          const curRealPos = sim.actualPos[i] || st.pos;
+          if (
+            !options.forceCraftShare &&
+            (st.carryingGood ||
+              isInsideEnclosedFarm(st.pos) ||
+              isInsideEnclosedFarm(curRealPos) ||
+              (sim.cowLag?.[i] || 0) > 0.35 ||
+              farmers[i].role === 'barn_chore' ||
+              farmers[i].role === 'watermill_chore' ||
+              farmers[i].barnChore)
+          ) {
+            continue;
+          }
+          if (!options.forceCraftShare && st.state !== 'walking' && st.state !== 'tending') continue;
+          const dToCraft = Math.hypot(curRealPos[0] - craftPt[0], curRealPos[1] - craftPt[1]);
+          if (!options.forceCraftShare && dToCraft > 18.0) continue;
+          elig.push({ idx: i, dist: dToCraft });
+        }
+        elig.sort((a, b) => a.dist - b.dist);
+
+        if (elig.length > 0) {
+          const buildRoute = (fIdx, target) => {
+            const startPos = sim.actualPos[fIdx] || cur[fIdx].pos;
+            const pts = buildDryRouteBetween(parcel, startPos, target);
+            let totalDist = 0;
+            for (let k = 0; k < pts.length - 1; k++) {
+              totalDist += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+            }
+            return { pts, totalDist };
+          };
+          const hostIdx = elig[0].idx;
+          const rH = buildRoute(hostIdx, craftPt);
+          let guestObj = null;
+          if (
+            elig.length >= 2 &&
+            guestPt &&
+            !isPointInWater(parcel.creek, guestPt, 0.65) &&
+            !isInsideEnclosedFarm(guestPt)
+          ) {
+            const gIdx = elig[1].idx;
+            const rG = buildRoute(gIdx, guestPt);
+            guestObj = {
+              farmerIdx: gIdx,
+              pts: rG.pts,
+              totalDist: rG.totalDist,
+              spotPos: guestPt,
+              phase: 'to_share',
+              dist: 0,
+            };
+          }
+          sim.craftShareDetour = {
+            kind: wantKind,
+            boosted: false,
+            shareDur: 6.4,
+            host: {
+              farmerIdx: hostIdx,
+              pts: rH.pts,
+              craftTotalDist: rH.totalDist,
+              spotPos: craftPt,
+              phase: 'to_craft',
+              dist: 0,
+              timer: 0,
+              craftDur: 3.0,
+            },
+            guest: guestObj,
+          };
+        }
+      }
     }
   }
 
@@ -3129,6 +3454,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isFisher(i) ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
+        isOnCraftShareDetour(i) ||
         isOnCampfireDetour(i) ||
         isOnIceFishDetour(i) ||
         sim.petCuddles[i] ||
@@ -3255,6 +3581,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.heartbreakShock?.[i] ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
+        isOnCraftShareDetour(i) ||
         isOnCampfireDetour(i) ||
         isOnIceFishDetour(i)
       ) {
@@ -3592,6 +3919,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.heartbreakShock[i] ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
+        isOnCraftShareDetour(i) ||
         isOnCampfireDetour(i) ||
         isOnIceFishDetour(i)
       ) {
@@ -3661,6 +3989,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.petCuddles[i] ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
+        isOnCraftShareDetour(i) ||
         isOnCampfireDetour(i) ||
         isOnIceFishDetour(i) ||
         inSocial ||
@@ -3897,10 +4226,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (isOnSquareDetour(i)) {
       const sd = sim.squareDetour;
       const isPartner = Boolean(sd.partner && sd.partner.farmerIdx === i);
-      const actor = isPartner ? sd.partner : sd;
+      const extraActor = Array.isArray(sd.extras) ? sd.extras.find((ex) => ex.farmerIdx === i) : null;
+      const actor = extraActor || (isPartner ? sd.partner : sd);
       if (actor.phase === 'in_square') {
         const lookTarget =
-          sd.partner && sd.mode === 'romance'
+          sd.partner && sd.mode === 'romance' && !extraActor
             ? (isPartner ? sd.spotPos : sd.partner.spotPos)
             : parcel.farmSquare.center;
         const dx = lookTarget[0] - actor.spotPos[0];
@@ -3910,7 +4240,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const uy = dy / dLen;
         const screenDx = 0.866 * ux - 0.5 * uy;
         const screenToward = 0.5 * ux + 0.866 * uy;
-        const isRomance = sd.mode === 'romance';
+        const isRomance = sd.mode === 'romance' && !extraActor;
         return {
           pos: [actor.spotPos[0], actor.spotPos[1], 0],
           facing: screenDx >= -0.02 ? 1 : -1,
@@ -3923,6 +4253,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           speed: 0,
           state: isRomance ? 'square_romance' : 'dancing',
           dancing: true,
+          partyDance: Boolean(sd.partyBoost),
           romanticMoment: isRomance,
           squareSpotIdx: actor.spotIdx,
           happyGlow: 1.0,
@@ -3939,6 +4270,77 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         speed: 1.32,
         state: 'walking',
         squareSpotIdx: actor.spotIdx,
+        visible: true,
+        opacity: 1,
+      };
+    }
+
+    // Active Vineyard Wine / Greenhouse Sunleaf Crafting & Sharing state!
+    if (isOnCraftShareDetour(i)) {
+      const cs = sim.craftShareDetour;
+      const isHost = cs.host.farmerIdx === i;
+      const actor = isHost ? cs.host : cs.guest;
+      if (actor.phase === 'crafting') {
+        const target = cs.kind === 'wine' ? parcel.wineBarrelPos || actor.spotPos : actor.spotPos;
+        const dx = target[0] - actor.spotPos[0];
+        const dy = target[1] - actor.spotPos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.58,
+          profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: cs.kind === 'wine' ? 'making_wine' : 'harvesting',
+          harvestKind: cs.kind,
+          craftKind: cs.kind,
+          happyGlow: 0.85,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      if (actor.phase === 'sharing') {
+        const otherPos = isHost ? cs.guest?.spotPos : cs.host.spotPos;
+        const dx = otherPos ? otherPos[0] - actor.spotPos[0] : 0.6;
+        const dy = otherPos ? otherPos[1] - actor.spotPos[1] : 0.8;
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.58,
+          profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: cs.kind === 'wine' ? 'sharing_wine' : 'sharing_sunleaf',
+          craftKind: cs.kind,
+          happyGlow: 1.0,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = actor.phase === 'to_craft' || actor.phase === 'to_share';
+      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.4 + i * 1.7,
+        strideAmp: 0.86,
+        speed: 1.28,
+        state: 'walking',
         visible: true,
         opacity: 1,
       };

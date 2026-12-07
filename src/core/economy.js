@@ -145,6 +145,26 @@ export const BONUS_GOODS = {
     crateKind: 'flowers',
     color: '#d96ba0',
   },
+  winery: {
+    id: 'estate_wine',
+    name: 'Estate Wine',
+    shortName: 'Wine',
+    icon: '🍷',
+    unit: 'bottle',
+    basePrice: 18,
+    crateKind: 'wine',
+    color: '#882448',
+  },
+  sunleaf: {
+    id: 'sunleaf_herb',
+    name: 'Sunleaf Herb',
+    shortName: 'Sunleaf',
+    icon: '🌿',
+    unit: 'jar',
+    basePrice: 16,
+    crateKind: 'sunleaf',
+    color: '#3ea35c',
+  },
   barn: {
     id: 'pasture_eggs',
     name: 'Pasture Eggs & Hay',
@@ -592,6 +612,9 @@ export function getFarmGoodsCatalog(parcel) {
     });
   } else if (parcel.primaryFarmId === 'orchard' || parcel.primaryFarmId === 'pumpkin') {
     goods.push({ ...BONUS_GOODS.cider, role: 'bonus' });
+  }
+  if (parcel.primaryFarmId === 'vineyard' && parcel.hasWineBarrels) {
+    goods.push({ ...BONUS_GOODS.winery, role: 'wine' });
   }
   if (parcel.pond || parcel.creek) {
     goods.push({ ...FISH_GOOD, role: 'fish' });

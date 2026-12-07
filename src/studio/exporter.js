@@ -1,6 +1,6 @@
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=141';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=147';
 import { renderOverheadPlan } from '../render/planRenderer.js?v=2';
-import { renderAssetWorkbench } from './workbench.js?v=76';
+import { renderAssetWorkbench } from './workbench.js?v=79';
 import { extractParcelTraits } from './traits.js?v=35';
 
 function triggerDownload(canvas, filename) {

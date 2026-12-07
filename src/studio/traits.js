@@ -113,8 +113,12 @@ export function extractParcelTraits(
     primaryYield = `${counts.vegBeds} raised beds`;
     primaryShort = `Vegetables · ${counts.vegBeds} beds`;
   } else if (parcel.primaryFarmId === 'vineyard') {
-    primaryYield = `${counts.vineRows} vine trellises`;
-    primaryShort = `Vineyard · ${counts.vineRows} rows`;
+    primaryYield = parcel.hasWineBarrels
+      ? `${counts.vineRows} vine trellises + Oak Wine Barrels`
+      : `${counts.vineRows} vine trellises`;
+    primaryShort = parcel.hasWineBarrels
+      ? `Winery · ${counts.vineRows} rows`
+      : `Vineyard · ${counts.vineRows} rows`;
   } else if (parcel.primaryFarmId === 'mushroom') {
     primaryYield = `${counts.mushroomBeds} mushroom beds`;
     primaryShort = `Mushrooms · ${counts.mushroomBeds} beds`;

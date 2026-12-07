@@ -26,11 +26,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=18';
+} from './core/economy.js?v=19';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=50';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=141';
+import { generateParcel } from './generator/parcel.js?v=52';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=147';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -44,9 +44,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=83';
-import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=51';
-import { evaluateParcelVillagers, getActiveVillagerPicnics } from './render/villagers.js?v=10';
+} from './render/farmers.js?v=84';
+import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=52';
+import { evaluateParcelVillagers, getActiveVillagerPetCuddles, getActiveVillagerPicnics } from './render/villagers.js?v=11';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=38';
@@ -67,7 +67,7 @@ import {
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=76';
+} from './studio/workbench.js?v=79';
 import {
   exportClean4K,
   exportCollectorPrint4K,
@@ -1586,9 +1586,17 @@ function renderAlmanacRolloverAndWallet() {
             : st?.state === 'skating'
             ? '⛸ Skating'
             : st?.state === 'dancing'
-            ? '💃 Square Dance'
+            ? (st?.partyDance ? '🎉 Dance Party!' : '💃 Square Dance')
             : st?.state === 'square_romance'
             ? '💞 Slow-Dancing'
+            : st?.state === 'making_wine'
+            ? '🍷 Pressing Wine'
+            : st?.state === 'sharing_wine'
+            ? '🍷 Sharing Wine'
+            : st?.state === 'sharing_sunleaf'
+            ? '🌿 Sharing Sunleaf'
+            : st?.carryingGood === 'wine'
+            ? '🍷 Wine to Stand'
             : st?.state === 'campfire_smores'
             ? '🔥 Roasting S\'mores'
             : st?.state === 'campfire_warm'
@@ -1886,8 +1894,12 @@ function getLiveFarmerStatesNow() {
     lighting,
     tempC: tempInfo?.tempC,
   });
+  const rawFC1 = getActivePetCuddles(currentParcel);
   const petStates = evaluateParcelPets(currentParcel, tSec, {
-    activePetCuddles: getActivePetCuddles(currentParcel),
+    activePetCuddles: [
+      ...(rawFC1 instanceof Map ? rawFC1.values() : Array.isArray(rawFC1) ? rawFC1 : []),
+      ...(getActiveVillagerPetCuddles(currentParcel) || []),
+    ],
     nightSleep,
     worldHours: currentWorldHours,
   });
@@ -2603,8 +2615,12 @@ function stepFarmEconomy(timeSec) {
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
+  const rawFC2 = getActivePetCuddles(currentParcel);
   const petStates = evaluateParcelPets(currentParcel, timeSec, {
-    activePetCuddles: getActivePetCuddles(currentParcel),
+    activePetCuddles: [
+      ...(rawFC2 instanceof Map ? rawFC2.values() : Array.isArray(rawFC2) ? rawFC2 : []),
+      ...(getActiveVillagerPetCuddles(currentParcel) || []),
+    ],
     nightSleep,
     worldHours: currentWorldHours,
   });

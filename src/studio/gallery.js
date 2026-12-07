@@ -11,8 +11,8 @@ import {
 } from '../core/almanac.js?v=33';
 import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=18';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=50';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=141';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=52';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=147';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 

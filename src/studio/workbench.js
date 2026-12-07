@@ -9,6 +9,7 @@ import {
   buildCartMesh,
   buildCottageMesh,
   buildCrateMesh,
+  buildWineBarrelMesh,
   buildDockMesh,
   buildFarmstandMesh,
   buildGateMesh,
@@ -27,7 +28,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from '../render/projection3d.js?v=42';
+} from '../render/projection3d.js?v=45';
 import { drawBedCrops } from '../render/crops.js?v=25';
 import {
   drawCat,
@@ -40,19 +41,19 @@ import {
   drawPig,
   drawRabbit,
   drawSheep,
-} from '../render/fauna.js?v=51';
-import { drawFarmer } from '../render/farmers.js?v=83';
+} from '../render/fauna.js?v=52';
+import { drawFarmer } from '../render/farmers.js?v=84';
 import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from '../render/floraLowPoly3D.js?v=5';
+import { drawFloraLowPoly3D } from '../render/floraLowPoly3D.js?v=7';
 import {
   drawLowPolyBedCrops,
   drawLowPolyTree,
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=45';
+} from '../render/lowPolyWorld.js?v=46';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -81,9 +82,9 @@ export const WORKBENCH_GROUPS = [
       { id: 'bridge_stone', name: 'Arched Stone Bridge', rotatable: true, defaultZoom: 0.9, variants: ['7.5m Span'] },
       { id: 'bridge_timber', name: 'Cedar Footbridge', rotatable: true, defaultZoom: 0.9, variants: ['7.5m Span'] },
       { id: 'hive_cedar', name: 'Cedar Beehive', rotatable: true, defaultZoom: 1.7, variants: ['Standard'] },
-      { id: 'gate_orchard', name: 'Orchard Stone Gate', rotatable: true, defaultZoom: 1.4, variants: ['Slate Blue'] },
-      { id: 'gate_timber', name: 'Cedar Farm Gate', rotatable: true, defaultZoom: 1.4, variants: ['Slate Blue'] },
-      { id: 'wall_stone', name: 'Dry-Stone Wall', rotatable: true, defaultZoom: 1.5, variants: ['Course A', 'Course B', 'Course C'] },
+      { id: 'gate_orchard', name: 'Orchard Stone Gate', rotatable: true, defaultZoom: 1.4, variants: ['Dressed Stone · Blue', 'Cobblestone · Blue'] },
+      { id: 'gate_timber', name: 'Cedar Farm Gate', rotatable: true, defaultZoom: 1.4, variants: ['Wooden Fence · Blue'] },
+      { id: 'wall_stone', name: 'Stone / Cobble Wall', rotatable: true, defaultZoom: 1.5, variants: ['Dressed Stone', 'Cobblestone'] },
       { id: 'fence_timber', name: 'Split-Rail Fence', rotatable: true, defaultZoom: 1.5, variants: ['Cedar'] },
     ],
   },
@@ -107,6 +108,7 @@ export const WORKBENCH_GROUPS = [
       { id: 'trough_water', name: 'Water Trough', rotatable: true, defaultZoom: 1.55, variants: ['Cedar Basin'] },
       { id: 'hay_bale', name: 'Stacked Hay Bales', rotatable: true, defaultZoom: 1.55, variants: ['Golden Straw'] },
       { id: 'crate_apples', name: 'Harvest Crate', rotatable: true, defaultZoom: 1.85, variants: ['Apples', 'Vegetables', 'Cut Flowers', 'Vine Grapes', 'Mushrooms', 'Milk Churns', 'Pumpkins'] },
+      { id: 'barrel_wine', name: 'Oak Wine Barrels', rotatable: true, defaultZoom: 1.65, variants: ['Estate Vintage'] },
     ],
   },
   {
@@ -275,13 +277,17 @@ function buildSpecimenObject(assetId, heading, variant) {
     base.depth = 1.0;
   } else if (assetId === 'wall_stone') {
     base.width = 3.2;
-    base.depth = 0.72;
+    base.depth = variant % 2 === 1 ? 0.74 : 0.72;
+    base.wallStyle = variant % 2 === 1 ? 'cobble' : 'stone';
   } else if (assetId === 'fence_timber') {
     base.width = 3.4;
     base.depth = 0.42;
   } else if (assetId === 'gate_orchard' || assetId === 'gate_timber') {
     base.width = 2.8;
     base.depth = def.footprint.d;
+    if (assetId === 'gate_orchard') {
+      base.wallStyle = variant % 2 === 1 ? 'cobble' : 'stone';
+    }
   } else if (assetId === 'crate_apples') {
     base.crateKind = ['apples', 'produce', 'flowers', 'grapes', 'mushrooms', 'milk', 'pumpkins'][variant % 7];
   } else if (assetId === 'cart_wooden') {
@@ -307,6 +313,7 @@ function buildStructureMesh(obj) {
   if (obj.assetId === 'hay_bale') return buildHayBaleMesh(obj);
   if (obj.assetId === 'trellis_vine') return buildTrellisVineMesh(obj);
   if (obj.assetId === 'crate_apples') return buildCrateMesh(obj);
+  if (obj.assetId === 'barrel_wine') return buildWineBarrelMesh(obj);
   if (obj.assetId === 'bridge_stone') return buildBridgeMesh(obj);
   if (obj.assetId === 'bridge_timber') return buildTimberBridgeMesh(obj);
   if (obj.assetId === 'well_stone') return buildWellMesh(obj);

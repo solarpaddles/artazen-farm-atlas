@@ -317,6 +317,10 @@ export function renderOverheadPlan(canvas, parcel, options = {}) {
       ctx.fillStyle = '#d45a3d';
       ctx.strokeStyle = '#4f2419';
       ctx.lineWidth = 1;
+    } else if (obj.assetId === 'barrel_wine') {
+      ctx.fillStyle = '#8b4e34';
+      ctx.strokeStyle = '#3b1c26';
+      ctx.lineWidth = 1.2;
     } else {
       ctx.fillStyle = 'rgba(116, 130, 121, 0.5)';
       ctx.strokeStyle = '#3a4a44';

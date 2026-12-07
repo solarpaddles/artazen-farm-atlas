@@ -214,7 +214,24 @@ function pickTitle(seed, rng) {
   return `${rng.pick(NAME_FIRST)} ${rng.pick(NAME_SECOND)}`;
 }
 
+const ENCLOSURE_STYLES = ['stone', 'cobble', 'wood'];
+const SHOWCASE_ENCLOSURE_STYLES = {
+  'WILLOW-07': 'stone',
+  'CLOVER-19': 'wood',
+  'POPPY-08': 'cobble',
+  'MAPLE-31': 'cobble',
+  'AMBER-12': 'wood',
+  'LILY-44': 'stone',
+  'MOREL-52': 'cobble',
+  'VERDANT-64': 'wood',
+  'HARVEST-95': 'cobble',
+  'CINDER-88': 'stone',
+  'BROOK-77': 'wood',
+};
+
 function pickStyle(seed, archetype, primaryFarmId, rng) {
+  const encRng = createRng(`${seed}:enclosure`);
+  const enclosureStyle = SHOWCASE_ENCLOSURE_STYLES[seed] || encRng.pick(ENCLOSURE_STYLES);
   const preset = SHOWCASE_SEEDS[seed];
   if (preset) {
     return {
@@ -224,6 +241,7 @@ function pickStyle(seed, archetype, primaryFarmId, rng) {
       heroBuilding: preset.heroBuilding,
       barnStyle: preset.barnStyle || 'red',
       pathStyle: preset.pathStyle || 'warm-sand',
+      enclosureStyle,
       farmAngle: preset.farmAngle,
       groveMotif: preset.groveMotif,
     };
@@ -244,6 +262,7 @@ function pickStyle(seed, archetype, primaryFarmId, rng) {
     heroBuilding: rng.pick(buildingPool),
     barnStyle: rng.pick(BARN_STYLES),
     pathStyle: rng.pick(PATH_STYLES),
+    enclosureStyle,
     farmAngle: rng.chance(0.25) ? 0 : rng.range(-0.15, 0.15),
     groveMotif: rng.pick(GROVE_MOTIFS),
   };
@@ -375,7 +394,7 @@ function buildCreek(archetype, terrainRng) {
  * Generates perimeter enclosure segments + matching gate & harvest crate
  * in rotated local farm coordinates (`farmBox.heading`).
  */
-function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects) {
+function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyle = 'stone') {
   const { center, w, d, heading = 0 } = farmBox;
   const hw = w * 0.5;
   const hd = d * 0.5;
@@ -387,9 +406,13 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects) {
   const cSW = toWorld(-hw, hd);
 
   const enc = recipe.enclosure;
+  const isWood = enclosureStyle === 'wood';
+  const wallAsset = isWood ? 'fence_timber' : 'wall_stone';
+  const gateAsset = isWood ? 'gate_timber' : 'gate_orchard';
+  const wallStyle = enclosureStyle === 'cobble' ? 'cobble' : isWood ? 'wood' : 'stone';
   const gateSpan = enc.gateWidth ?? 2.8;
-  const segStep = enc.segmentStep ?? 1.9;
-  const wallDepth = enc.wallDepth ?? 0.72;
+  const segStep = isWood ? 2.0 : enc.segmentStep ?? 1.9;
+  const wallDepth = isWood ? 0.45 : enclosureStyle === 'cobble' ? 0.74 : 0.72;
   let gatePos;
   let gateHeading;
   let gateOutside;
@@ -407,7 +430,8 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects) {
       const t = (i + 0.5) / count;
       objects.push({
         id: `wall_${tag}_${i}`,
-        assetId: enc.wallAsset,
+        assetId: wallAsset,
+        wallStyle,
         position: [lerp(a[0], b[0], t), lerp(a[1], b[1], t)],
         heading: yaw,
         width: segLen + 0.12,
@@ -460,7 +484,8 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects) {
 
   const gateObj = {
     id: 'primary_gate',
-    assetId: enc.gateAsset,
+    assetId: gateAsset,
+    wallStyle,
     position: gatePos,
     heading: gateHeading,
     width: gateSpan,
@@ -568,6 +593,9 @@ function mirrorParcelAcrossX(parcel) {
       obj.heading = -obj.heading;
     }
   }
+
+  if (parcel.wineBarrelPos) parcel.wineBarrelPos = mirrorPt(parcel.wineBarrelPos);
+  if (parcel.wineBarrelWorkPt) parcel.wineBarrelWorkPt = mirrorPt(parcel.wineBarrelWorkPt);
 
   // 6. Fireflies
   for (const f of parcel.fireflies) {
@@ -933,11 +961,15 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     farmBox,
     gateSide,
     primaryRecipe,
-    objects
+    objects,
+    style.enclosureStyle
   );
   const toFarmWorld = (u, v) => localToWorld2D(farmBox.center, farmBox.heading, [u, v]);
 
   let patternSummary;
+  let hasWineBarrels = false;
+  let wineBarrelPos = null;
+  let wineBarrelWorkPt = null;
   if (primaryRecipe.farmId === 'orchard') {
     const treeRows = 3;
     const treeCols = farmBox.w > 16.5 ? 4 : 3;
@@ -1012,6 +1044,53 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       }
     }
     patternSummary = { type: 'vine-trellis', rows: vineRows, cols: vineCols };
+    // Some vineyards also have Oak Wine Barrels so farmers can press Estate Wine (to sell OR share & dance!)
+    const barrelRng = createRng(`${seed}:vineyard-barrels`);
+    const wantBarrels =
+      seed === 'VERDANT-64' ? true : seed === 'ROWAN-22' ? false : barrelRng() < 0.62;
+    if (wantBarrels) {
+      const hwB = farmBox.w * 0.5;
+      const hdB = farmBox.d * 0.5;
+      const candLocal =
+        gateSide === 'south'
+          ? [
+              [hwB * 0.30 - 2.75, hdB + 1.15, hwB * 0.30 - 2.75, hdB + 2.35, farmBox.heading],
+              [-hwB * 0.45, hdB + 1.15, -hwB * 0.45, hdB + 2.35, farmBox.heading],
+            ]
+          : gateSide === 'north'
+          ? [
+              [hwB * 0.25 + 2.75, -hdB - 1.15, hwB * 0.25 + 2.75, -hdB - 2.35, farmBox.heading + Math.PI],
+              [-hwB * 0.42, -hdB - 1.15, -hwB * 0.42, -hdB - 2.35, farmBox.heading + Math.PI],
+            ]
+          : [
+              [hwB + 1.15, hdB * 0.24 + 2.75, hwB + 2.35, hdB * 0.24 + 2.75, farmBox.heading - Math.PI * 0.5],
+              [hwB + 1.15, -hdB * 0.45, hwB + 2.35, -hdB * 0.45, farmBox.heading - Math.PI * 0.5],
+            ];
+      for (const [bu, bv, wu, wv, bHead] of candLocal) {
+        const bp = toFarmWorld(bu, bv);
+        const wp = toFarmWorld(wu, wv);
+        if (
+          pointInBounds(bp, bounds, 2.2) &&
+          !isPointInWater(creek, bp, 1.45) &&
+          !isPointInWater(creek, wp, 1.15)
+        ) {
+          hasWineBarrels = true;
+          wineBarrelPos = bp;
+          wineBarrelWorkPt = wp;
+          objects.push({
+            id: 'vineyard_barrels',
+            assetId: 'barrel_wine',
+            position: bp,
+            heading: bHead,
+            width: 2.15,
+            depth: 1.15,
+            scale: 1,
+            variant: 0,
+          });
+          break;
+        }
+      }
+    }
   } else if (primaryRecipe.farmId === 'mushroom') {
     const bedRows = 2;
     const bedCols = 3;
@@ -2097,7 +2176,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     cottageDoor,
     ...objects
       .filter((o) =>
-        ['well_stone', 'cart_wooden', 'farmstand_timber', 'dock_creek', 'crate_apples'].includes(o.assetId)
+        ['well_stone', 'cart_wooden', 'farmstand_timber', 'dock_creek', 'crate_apples', 'barrel_wine'].includes(o.assetId)
       )
       .map((o) => o.position),
   ];
@@ -2535,20 +2614,21 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const ducks = [];
   if (waterfowlKind !== 'quiet') {
     const count = archetype === 'pond-meadow' ? 3 : 2;
+    // Spread starting phases so one waterfowl is gliding across the visible river on load
+    // while companions cruise smoothly in from / out past the off-screen river edges!
+    const startPhases = count === 3 ? [0.46, 1.38, 0.16] : [0.44, 1.32];
     for (let i = 0; i < count; i++) {
-      const reach = waterReaches[i % waterReaches.length];
-      const span = Math.max(0.02, reach[1] - reach[0]);
-      const subA = reach[0] + span * (i === 0 ? 0.12 : 0.30);
-      const subB = Math.min(reach[1], subA + Math.max(0.025, span * 0.56));
+      const basePhase = startPhases[i % startPhases.length] + faunaRng.range(-0.08, 0.08);
       if (waterfowlKind === 'geese') {
         ducks.push({
           id: `goose_w_${i}`,
           assetId: 'goose_white',
-          tMin: subA,
-          tMax: Math.max(subA + 0.015, subB),
-          laneOffset: faunaRng.range(-0.30, 0.30),
-          speed: faunaRng.range(0.11, 0.17),
-          phase: faunaRng.range(0, Math.PI * 2),
+          tMin: 0.015,
+          tMax: 0.985,
+          fullRiver: true,
+          laneOffset: faunaRng.range(-0.28, 0.28),
+          speed: faunaRng.range(0.0070, 0.0098),
+          phase: ((basePhase % 2) + 2) % 2,
           variant: i % 2,
           ducklings: 0,
         });
@@ -2556,11 +2636,12 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         ducks.push({
           id: `duck_${i}`,
           assetId: 'duck_mallard',
-          tMin: subA,
-          tMax: Math.max(subA + 0.015, subB),
-          laneOffset: faunaRng.range(-0.34, 0.34),
-          speed: faunaRng.range(0.14, 0.22),
-          phase: faunaRng.range(0, Math.PI * 2),
+          tMin: 0.015,
+          tMax: 0.985,
+          fullRiver: true,
+          laneOffset: faunaRng.range(-0.32, 0.32),
+          speed: faunaRng.range(0.0082, 0.0116),
+          phase: ((basePhase % 2) + 2) % 2,
           // Rich natural plumage variety: 0=Emerald Mallard, 1=Full White, 2=Full Black, 3=Tawny Hen
           variant: (Math.floor(faunaRng.range(0, 4)) + i) % 4,
           ducklings: i === 1 ? 2 : 0,
@@ -3469,6 +3550,17 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         dwellHome: 10.5,
       });
       if (tpl) standPool.push(tpl);
+      // 1b. Vineyard Oak Wine Barrels -> press harvested grapes into Estate Wine -> Farm Stand!
+      if (hasWineBarrels && wineBarrelWorkPt) {
+        const winePts = [wineBarrelWorkPt, ...cropBase];
+        const wineTpl = makeStandTemplate('winery', winePts, {
+          standGoodRole: 'wine',
+          crateKind: 'wine',
+          wineChore: true,
+          dwellHome: 8.8,
+        });
+        if (wineTpl) standPool.push(wineTpl);
+      }
     }
     // 2. Beehives / Apiary -> Farm Stand
     const beeBase = buildStandDeliveryRoute(apiaryAccess);
@@ -4161,9 +4253,14 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       heroBuilding: heroBuildingPlaced,
       barnStyle: style.barnStyle,
       pathStyle: style.pathStyle,
+      enclosureStyle: style.enclosureStyle,
+      hasWineBarrels,
       groveMotif: style.groveMotif,
       farmAngleDeg: Math.round((farmBox.heading * 180) / Math.PI),
     },
+    hasWineBarrels,
+    wineBarrelPos,
+    wineBarrelWorkPt,
     landmarks,
     attempt,
     bounds,

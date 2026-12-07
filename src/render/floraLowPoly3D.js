@@ -210,6 +210,8 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     variant = 0,
     forceLantern = false,
     wearsScarf = false,
+    sitting = false,
+    pettingPet = false,
   } = opts;
 
   // Variant 2 shifts Flora's outfit to her warm Harvest Festival palette (cranberry-plum bandana, honey blouse, pine-teal overalls)!
@@ -239,15 +241,30 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   const amp = walking ? (bouncy ? 1.25 : 1.0) : 0;
   const breath = Math.sin(timeSec * 2.2);
 
+  const petWave = pettingPet ? Math.sin(timeSec * 7.8) : 0;
   // --- Karim Maaloul's *Run Bunny Run* Parameterized Phase Offsets! ---
-  const bodyBob = walking
+  const bodyBob = sitting
+    ? Math.sin(timeSec * 1.45) * 0.18
+    : pettingPet
+    ? -0.45 + Math.sin(timeSec * 3.9) * 0.24
+    : walking
     ? Math.abs(Math.sin(t)) * (bouncy ? 2.1 : 1.35)
     : breath * 0.22;
-  const bodyTilt = walking
+  const bodyTilt = sitting
+    ? 0.16 + Math.sin(timeSec * 1.1) * 0.025
+    : pettingPet
+    ? -0.38 - Math.max(0, petWave) * 0.08
+    : walking
     ? -0.08 * amp - Math.sin(t * 2 - Math.PI * 0.5) * (bouncy ? 0.09 : 0.045)
     : breath * 0.012;
-  const hipTwist = walking ? Math.cos(t) * (bouncy ? 0.22 : 0.16) : 0;
-  const shoulderTwist = walking ? -Math.cos(t) * (bouncy ? 0.26 : 0.19) : 0;
+  const hipTwist = sitting || pettingPet ? 0 : walking ? Math.cos(t) * (bouncy ? 0.22 : 0.16) : 0;
+  const shoulderTwist = sitting
+    ? Math.sin(timeSec * 0.72) * 0.12
+    : pettingPet
+    ? petWave * 0.12
+    : walking
+    ? -Math.cos(t) * (bouncy ? 0.26 : 0.19)
+    : 0;
 
   // Head lags gently vertically while counter-rotating torso twist so gaze stays steady (no left/right head shake!)
   const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * (bouncy ? 0.58 : 0.34) : breath * 0.16;
@@ -276,10 +293,11 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   const faces = [];
   const rootMat = matMul(matTranslate(0, bodyBob, 0), matRotY(-heading));
 
-  // 1. Pelvis + Hips (at y = 9.5 above ground)
+  // 1. Pelvis + Hips (at y = 9.5 standing, lowered cleanly to y = 6.8 when seated on a bench!)
+  const pelvisY = sitting ? 6.8 : pettingPet ? 8.1 : 9.5;
   const pelvisMat = matMul(
     rootMat,
-    matMul(matTranslate(0, 9.5, 0), matMul(matRotY(hipTwist), matRotZ(bodyTilt * 0.5)))
+    matMul(matTranslate(0, pelvisY, 0), matMul(matRotY(hipTwist), matRotZ(bodyTilt * 0.5)))
   );
   // Chunky tapered sage-olive overalls shorts/hips block
   pushBox(faces, matMul(pelvisMat, matTranslate(0, 0.8, 0)), 5.8, 3.6, 7.6, C.overall, {
@@ -498,7 +516,11 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
   let flameCamPos = null;
   for (const side of [-1, 1]) {
     const isCarryArm = side === 1; // Right arm (+Z) carries her brass lantern or woven herb basket!
-    const swing = isCarryArm
+    const swing = sitting
+      ? (isCarryArm ? 0.46 : 0.36) + Math.sin(timeSec * 1.4 + side) * 0.03
+      : pettingPet && side === 1
+      ? 0.92 + petWave * 0.24
+      : isCarryArm
       ? 0.42 + (walking ? Math.cos(t) * 0.14 : Math.sin(timeSec * 1.8) * 0.03)
       : walking
       ? -Math.cos(t) * (bouncy ? 0.65 : 0.48)
@@ -507,7 +529,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       torsoMat,
       matMul(
         matTranslate(0.1, 4.4, side * 4.55),
-        matMul(matRotZ(swing), matRotX(side * (isCarryArm ? 0.22 : 0.12)))
+        matMul(matRotZ(swing), matRotX(side * (sitting ? 0.08 : isCarryArm ? 0.22 : 0.12)))
       )
     );
     // Puffed cream rolled sleeve block
@@ -518,7 +540,15 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       botScaleZ: 1.12,
     });
     // Forearm + hand (bends gently forward at elbow!)
-    const elbowBend = isCarryArm ? 0.34 : walking ? Math.max(0, Math.cos(t)) * 0.35 + 0.12 : 0.1;
+    const elbowBend = sitting
+      ? 0.48
+      : pettingPet && side === 1
+      ? 0.26
+      : isCarryArm
+      ? 0.34
+      : walking
+      ? Math.max(0, Math.cos(t)) * 0.35 + 0.12
+      : 0.1;
     const faMat = matMul(shMat, matMul(matTranslate(0, -3.5, 0), matRotZ(elbowBend)));
     pushBox(faces, matMul(faMat, matTranslate(0, -1.8, 0)), 1.9, 3.6, 1.9, C.skin, {
       botScaleX: 0.85,
@@ -558,15 +588,29 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
     }
   }
 
-  // 5. Two-Segment Articulated Legs + Laced Boots (*Run Bunny Run* bouncy ankle pitch!)
+  // 5. Two-Segment Articulated Legs + Laced Boots (*Run Bunny Run* bouncy ankle pitch + seated bench bend!)
   for (let li = 0; li < 2; li++) {
     const side = li ? 1 : -1;
     const phase = t + li * Math.PI;
-    const hipSwing = walking ? Math.sin(phase) * (bouncy ? 0.62 : 0.46) : 0;
-    const kneeBend = walking
+    const hipSwing = sitting
+      ? 1.48
+      : pettingPet
+      ? 0.30
+      : walking
+      ? Math.sin(phase) * (bouncy ? 0.62 : 0.46)
+      : 0;
+    const kneeBend = sitting
+      ? -1.42 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.09
+      : pettingPet
+      ? -0.36
+      : walking
       ? -Math.max(0, Math.cos(phase - 0.25)) * (bouncy ? 0.88 : 0.62) - 0.08
       : -0.04;
-    const anklePitch = walking ? Math.cos(phase + 0.35) * (bouncy ? 0.34 : 0.2) : 0;
+    const anklePitch = sitting
+      ? 0.08
+      : walking
+      ? Math.cos(phase + 0.35) * (bouncy ? 0.34 : 0.2)
+      : 0;
 
     const hipMat = matMul(
       pelvisMat,
@@ -686,10 +730,12 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       (isNight ? 0.52 : 0.3) * lightStrength * flamePower
     );
   }
-  ctx.fillStyle = 'rgba(20, 30, 38, 0.32)';
-  ctx.beginPath();
-  ctx.ellipse(sx, sy + u * 0.4, u * 5.6, u * 5.6 * SIN_P * 0.72, 0, 0, TAU);
-  ctx.fill();
+  if (!sitting) {
+    ctx.fillStyle = 'rgba(20, 30, 38, 0.32)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + u * 0.4, u * 5.6, u * 5.6 * SIN_P * 0.72, 0, 0, TAU);
+    ctx.fill();
+  }
 
   // --- Draw Flat-Shaded 3D Facets! ---
   ctx.lineJoin = 'round';

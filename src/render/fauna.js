@@ -31,9 +31,35 @@ export function evaluateDuckState(creek, duck, timeSec) {
     return { pos: [0, 0], vel: [1, 0], phase: duck.phase || 0 };
   }
 
-  const ping = 0.5 - 0.5 * Math.cos(timeSec * duck.speed + duck.phase);
-  const t = Math.max(0.02, Math.min(0.98, duck.tMin + (duck.tMax - duck.tMin) * ping));
-  const dt = 0.0025 * (Math.sin(timeSec * duck.speed + duck.phase) >= 0 ? 1 : -1);
+  const span = Math.max(0.02, (duck.tMax ?? 0.985) - (duck.tMin ?? 0.015));
+  const useFullRiver = Boolean(duck.fullRiver) || span > 0.55;
+  let t;
+  let dt;
+  if (useFullRiver) {
+    // Steady, calm full-river cruise from off-screen to off-screen with gentle off-screen turnarounds!
+    const cyc = (((timeSec * duck.speed + (duck.phase || 0)) % 2) + 2) % 2;
+    const forward = cyc < 1.0;
+    const rawU = forward ? cyc : 2.0 - cyc;
+    // Soft ease only in the outer 4% far off-screen so on-screen swimming stays smooth & steady
+    const easeEdge = (u) => {
+      if (u < 0.04) {
+        const k = u / 0.04;
+        return 0.04 * (0.5 * k * k);
+      }
+      if (u > 0.96) {
+        const k = (1 - u) / 0.04;
+        return 1 - 0.04 * (0.5 * k * k);
+      }
+      return u;
+    };
+    const ping = easeEdge(rawU);
+    t = Math.max(0.012, Math.min(0.988, (duck.tMin ?? 0.015) + span * ping));
+    dt = 0.0025 * (forward ? 1 : -1);
+  } else {
+    const ping = 0.5 - 0.5 * Math.cos(timeSec * duck.speed + duck.phase);
+    t = Math.max(0.02, Math.min(0.98, duck.tMin + span * ping));
+    dt = 0.0025 * (Math.sin(timeSec * duck.speed + duck.phase) >= 0 ? 1 : -1);
+  }
   const tNext = Math.max(0.01, Math.min(0.99, t + dt));
 
   const sampleAt = (u) => {
@@ -47,7 +73,7 @@ export function evaluateDuckState(creek, duck, timeSec) {
     const cy = lerp(s0.y, s1.y, frac);
     const hw = lerp(s0.halfWidth, s1.halfWidth, frac);
     // Gentle sinusoidal meander across the safe middle third of the channel
-    const sway = Math.sin(timeSec * duck.speed * 1.6 + duck.phase * 2.1) * 0.14;
+    const sway = Math.sin(timeSec * 0.28 + (duck.phase || 0) * 3.1) * 0.14;
     const off = (duck.laneOffset + sway) * Math.max(0.4, hw - 0.9);
     if (creek.orientation === 'ew') {
       return [cx, cy + off];

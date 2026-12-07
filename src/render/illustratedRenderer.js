@@ -28,6 +28,7 @@ import {
   buildCartMesh,
   buildCottageMesh,
   buildCrateMesh,
+  buildWineBarrelMesh,
   buildDockMesh,
   buildFarmstandMesh,
   buildGateMesh,
@@ -46,7 +47,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=42';
+} from './projection3d.js?v=45';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -66,7 +67,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=51';
+} from './fauna.js?v=52';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -76,14 +77,15 @@ import {
   evaluateParcelFarmers,
   getActiveIceFishingHole,
   getActivePetCuddles,
+  getActivePartyDanceBoost,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=83';
+} from './farmers.js?v=84';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=6';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=7';
 import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
@@ -99,12 +101,13 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=45';
+} from './lowPolyWorld.js?v=46';
 import {
   evaluateParcelVillagers,
+  getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=10';
+} from './villagers.js?v=11';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -208,6 +211,7 @@ function getRawStructures(parcel) {
     else if (obj.assetId === 'hay_bale') raw = buildHayBaleMesh(obj);
     else if (obj.assetId === 'trellis_vine') raw = buildTrellisVineMesh(obj);
     else if (obj.assetId === 'crate_apples') raw = buildCrateMesh(obj);
+    else if (obj.assetId === 'barrel_wine') raw = buildWineBarrelMesh(obj);
     else if (obj.assetId === 'bridge_stone') {
       raw = buildBridgeMesh(obj, 'base');
       cached.set(`${obj.id}__front`, buildBridgeMesh(obj, 'front'));
@@ -505,6 +509,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       for (const bird of parcel.fauna.ducks) {
         const dState = evaluateDuckState(parcel.creek, bird, renderTimeSec);
         const [sx, sy] = vp.project([dState.pos[0], dState.pos[1], -0.26]);
+        if (sx < -160 || sx > cssW + 160 || sy < -160 || sy > cssH + 160) continue;
         const vLen = Math.hypot(dState.vel[0], dState.vel[1]) || 1;
         const ux = dState.vel[0] / vLen;
         const uy = dState.vel[1] / vLen;
@@ -761,8 +766,13 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       depth: cameraDepth([lst.pos[0], lst.pos[1], 0]),
     });
   });
+  const rawFCuddles = getActivePetCuddles(parcel);
+  const mergedPetCuddles = [
+    ...(rawFCuddles instanceof Map ? rawFCuddles.values() : Array.isArray(rawFCuddles) ? rawFCuddles : []),
+    ...(getActiveVillagerPetCuddles(parcel) || []),
+  ];
   const petStates = evaluateParcelPets(parcel, renderTimeSec, {
-    activePetCuddles: getActivePetCuddles(parcel),
+    activePetCuddles: mergedPetCuddles,
     nightSleep,
     worldHours,
   });
@@ -904,6 +914,32 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       meshes.set(gateObj.id, finalizeMesh(rawGate, vp));
     }
   }
+  const benchDockObj = (parcel.objects || []).find((o) => o.assetId === 'dock_creek');
+  const benchHasFrontBackrest = Boolean(benchDockObj && meshes.has(`${benchDockObj.id}__front`));
+  const resolveBenchPersonDepth = (pos, rawDepth, isSitting, isBenchTransition) => {
+    if (!benchDockObj?.position) return rawDepth;
+    const baseBenchDepth = cameraDepth([benchDockObj.position[0], benchDockObj.position[1], 0]);
+    if (isSitting) {
+      const relSeat = Math.max(-0.16, Math.min(0.16, (cameraDepth([pos[0], pos[1], 0]) - baseBenchDepth) * 0.15));
+      return baseBenchDepth + 0.25 + relSeat;
+    }
+    if (isBenchTransition) {
+      const dx = pos[0] - benchDockObj.position[0];
+      const dy = pos[1] - benchDockObj.position[1];
+      const bh = benchDockObj.heading ?? 0;
+      const c = Math.cos(-bh);
+      const s = Math.sin(-bh);
+      const lx = dx * c - dy * s;
+      const ly = dx * s + dy * c;
+      if (Math.abs(lx) <= 1.42 && ly >= -0.22 && ly <= 1.28) {
+        if (benchHasFrontBackrest) {
+          return Math.max(baseBenchDepth + 0.18, Math.min(baseBenchDepth + 0.44, rawDepth));
+        }
+        return Math.max(rawDepth, baseBenchDepth + 0.24);
+      }
+    }
+    return rawDepth;
+  };
   (parcel.farmers || []).forEach((fObj, idx) => {
     const st = farmerStates[idx];
     if (!st) return;
@@ -924,12 +960,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     let fDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
-    if ((st.state === 'bench_relaxing' || st.state === 'bench_date') && st.benchDockPos) {
-      const baseBenchDepth = cameraDepth([st.benchDockPos[0], st.benchDockPos[1], 0]);
-      // Keep BOTH seated partners cleanly ON TOP OF the bench seat & IN FRONT OF rear backrest,
-      // strictly BEHIND any camera-near backrest (+0.55), while sorting naturally relative to each other!
-      const relSeat = Math.max(-0.16, Math.min(0.16, (cameraDepth([st.pos[0], st.pos[1], 0]) - baseBenchDepth) * 0.15));
-      fDepth = baseBenchDepth + 0.25 + relSeat;
+    if (st.benchDockPos) {
+      const isSit = st.state === 'bench_relaxing' || st.state === 'bench_date';
+      const isTrans = st.benchPhase === 'walk_to_bench' || st.benchPhase === 'walk_from_bench';
+      fDepth = resolveBenchPersonDepth(st.pos, fDepth, isSit, isTrans);
     }
     drawables.push({
       kind: 'farmer',
@@ -941,6 +975,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
 
   // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand & enjoying farm activities
   // (sitting on bench, fishing, petting dogs, or picnicking on open grass!)
+  const partyBoost = getActivePartyDanceBoost(parcel, renderTimeSec);
   const villagers = evaluateParcelVillagers(parcel, renderTimeSec, {
     nightSleep,
     weather,
@@ -948,17 +983,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     farmerStates,
     petStates,
     petPoops: activePoops,
+    squareDanceBoost: partyBoost.active,
     forceActivity: options.forceVisitorActivity || null,
   });
-  const benchDockObj = (parcel.objects || []).find((o) => o.assetId === 'dock_creek');
   for (const vst of villagers) {
     const [vx, vy] = vp.project(vst.pos);
     if (!inScreen(vx, vy, objMargin)) continue;
     let vDepth = vst.isBridge
       ? bridgeDeckSlotDepth(vst.pos)
       : cameraDepth([vst.pos[0], vst.pos[1], vst.pos[2]]);
-    if (vst.phase === 'sitting_bench' && benchDockObj?.position) {
-      vDepth = cameraDepth([benchDockObj.position[0], benchDockObj.position[1], 0]) + 0.25;
+    if (vst.activity === 'bench' && benchDockObj?.position) {
+      const isSit = vst.phase === 'sitting_bench';
+      const isTrans = vst.phase === 'walking_to_activity' || vst.phase === 'walking_from_activity';
+      vDepth = resolveBenchPersonDepth(vst.pos, vDepth, isSit, isTrans);
     }
     if (vst.picnicking && vst.picnicPos) {
       drawables.push({

@@ -147,14 +147,37 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
     : 0.80 + 0.28 * sunAmt + 0.08 * Math.max(0, normal[2]);
 
   const roofPal = (palette.roofStyles && palette.roofStyles[roofStyle]) || palette.roof;
+  const gateBluePal = (palette.roofStyles && palette.roofStyles.slate) || palette.roof;
   const barnPal = (palette.barnStyles && palette.barnStyles[barnStyle]) || palette.wood;
   const matColors =
-    material === 'roof' || material === 'gate'
+    material === 'gate'
+      ? gateBluePal
+      : material === 'roof'
       ? roofPal
       : material === 'barn-wall'
       ? barnPal
       : material === 'stone'
       ? palette.stone
+      : material === 'stone-cap'
+      ? (night
+          ? ['#192d35', '#55727a', '#7c969c', '#a2b8bc']
+          : ['#2a3d39', '#829188', '#b2bdb2', '#dde3d8'])
+      : material === 'cobble-mortar'
+      ? (night
+          ? ['#15252c', '#33484e', '#455c62', '#5b7278']
+          : ['#2a3532', '#525c57', '#67706a', '#7c847e'])
+      : material === 'cobble-light'
+      ? (night
+          ? ['#192d35', '#5a737a', '#7d959b', '#a0b5b9']
+          : ['#2f3c38', '#869088', '#b4bbb1', '#d9ded4'])
+      : material === 'cobble-warm'
+      ? (night
+          ? ['#202c32', '#546468', '#748283', '#96a2a0']
+          : ['#3b332c', '#8c7e6d', '#b5a590', '#d4c7b4'])
+      : material === 'cobble-dark'
+      ? (night
+          ? ['#16262d', '#3e555c', '#587176', '#768d90']
+          : ['#283532', '#606d66', '#838e85', '#a6b0a6'])
       : material === 'soil'
       ? palette.soil
       : material === 'fence'
@@ -175,6 +198,18 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
       ? [palette.ink, '#c9ba9b', '#ede2c8', '#faf3e1']
       : material === 'lantern-glass'
       ? [palette.ink, '#e8b948', night ? '#fff3a8' : '#fae078', '#fffce0']
+      : material === 'barrel-oak'
+      ? (night
+          ? ['#1c1614', '#573c2a', '#75513a', '#91684c']
+          : ['#352014', '#865432', '#ad7246', '#c98e5e'])
+      : material === 'iron-hoop'
+      ? (night
+          ? ['#10151a', '#242d34', '#38434c', '#4c5964']
+          : ['#1b1f22', '#394046', '#505860', '#69727a'])
+      : material === 'wine-ruby'
+      ? (night
+          ? ['#1c0b14', '#4c182c', '#6c243f', '#8a3454']
+          : ['#310e1c', '#6e1e3a', '#962c4f', '#b84268'])
       : material === 'firewood'
       ? palette.wood
       : palette.wood;
@@ -1154,8 +1189,42 @@ export function buildWallMesh(obj) {
   const mesh = createMesh(obj.position, obj.heading, obj.id);
   const w = obj.width ?? 1.9;
   const d = obj.depth ?? 0.72;
-  const h = 0.92 + ((obj.variant ?? 0) % 2) * 0.08;
-  addBox(mesh, -w * 0.5, -d * 0.5, 0, w, d, h, 'stone');
+  const isCobble = obj.wallStyle === 'cobble';
+
+  if (isCobble) {
+    // True 3D Low-Poly Stacked Fieldstone Cobblestone Wall!
+    // Recessed mortar spine wrapped in 3 staggered courses of chunky multi-tone 3D cobble stones.
+    const rng = createRng(`${obj.id}:cobble`);
+    const coreH = 0.88;
+    addBox(mesh, -w * 0.5, -d * 0.42, 0, w, d * 0.84, coreH, 'cobble-mortar');
+    const cobbleMats = ['cobble-light', 'cobble-warm', 'stone', 'cobble-dark'];
+    const courses = [
+      { z0: 0.0, h: 0.31, count: Math.max(2, Math.round(w / 0.62)) },
+      { z0: 0.30, h: 0.30, count: Math.max(2, Math.round(w / 0.56)) },
+      { z0: 0.59, h: 0.32, count: Math.max(2, Math.round(w / 0.52)) },
+    ];
+    courses.forEach((course, ci) => {
+      const step = w / course.count;
+      const offset = (ci % 2) * step * 0.24;
+      for (let i = 0; i < course.count; i++) {
+        const x0 = -w * 0.5 + i * step + (i === 0 ? 0 : offset * 0.18) + rng.range(-0.02, 0.02);
+        const bw = Math.min(w * 0.5 - x0, step * rng.range(0.84, 0.96));
+        if (bw < 0.22) continue;
+        const depthRelief = d * rng.range(0.92, 1.12);
+        const yOff = rng.range(-0.035, 0.035);
+        const bh = course.h * rng.range(0.90, 1.08);
+        const mat = cobbleMats[(i * 3 + ci * 2 + (obj.variant ?? 0)) % cobbleMats.length];
+        addBox(mesh, x0, -depthRelief * 0.5 + yOff, course.z0, bw, depthRelief, bh, mat);
+      }
+    });
+    return mesh;
+  }
+
+  // Dressed Architectural Hewn Stone Wall: base plinth + smooth stone body + overhanging coping capstone!
+  const h = 0.88 + ((obj.variant ?? 0) % 2) * 0.06;
+  addBox(mesh, -w * 0.5, -d * 0.54, 0, w, d * 1.08, 0.15, 'cobble-dark');
+  addBox(mesh, -w * 0.5, -d * 0.5, 0.14, w, d, h - 0.14, 'stone');
+  addBox(mesh, -w * 0.5, -d * 0.57, h - 0.01, w, d * 1.14, 0.13, 'stone-cap');
   return mesh;
 }
 
@@ -1163,9 +1232,11 @@ export function buildTimberFenceMesh(obj) {
   const mesh = createMesh(obj.position, obj.heading, obj.id);
   const w = obj.width ?? 2.05;
   const hw = w * 0.5;
-  // End cedar fence posts
+  // End cedar fence posts with crisp beveled post caps
   addBox(mesh, -hw - 0.1, -0.14, 0, 0.22, 0.28, 1.02, 'fence');
+  addBox(mesh, -hw - 0.12, -0.16, 1.00, 0.26, 0.32, 0.07, 'beam');
   addBox(mesh, hw - 0.12, -0.14, 0, 0.22, 0.28, 1.02, 'fence');
+  addBox(mesh, hw - 0.14, -0.16, 1.00, 0.26, 0.32, 0.07, 'beam');
   // Two horizontal split cedar rails
   addBox(mesh, -hw, -0.07, 0.30, w, 0.14, 0.16, 'fence');
   addBox(mesh, -hw, -0.07, 0.70, w, 0.14, 0.16, 'fence');
@@ -1256,9 +1327,32 @@ export function buildGateMesh(obj, openAmt = 0, swingSign = -1) {
   const mesh = createMesh(obj.position, obj.heading, obj.id);
   const span = obj.width ?? 2.8;
   const half = span * 0.5;
-  // Two sturdy stone gateposts (stationary!)
-  addBox(mesh, -half - 0.35, -0.42, 0, 0.7, 0.84, 1.32, 'stone');
-  addBox(mesh, half - 0.35, -0.42, 0, 0.7, 0.84, 1.32, 'stone');
+  const isCobble = obj.wallStyle === 'cobble';
+
+  if (isCobble) {
+    // Rustic 3D stacked cobblestone gate piers flanking the signature blue door!
+    const pierMats = ['cobble-warm', 'cobble-light', 'cobble-dark', 'stone'];
+    for (const px of [-half - 0.36, half - 0.36]) {
+      addBox(mesh, px + 0.04, -0.38, 0, 0.64, 0.76, 1.24, 'cobble-mortar');
+      for (let tier = 0; tier < 4; tier++) {
+        const z0 = tier * 0.30;
+        const jx = (tier % 2 === 0 ? -0.03 : 0.03);
+        addBox(mesh, px + jx, -0.44, z0, 0.40, 0.46, 0.28, pierMats[(tier + 0) % 4]);
+        addBox(mesh, px + 0.34 - jx * 0.5, -0.42, z0, 0.38, 0.44, 0.28, pierMats[(tier + 1) % 4]);
+        addBox(mesh, px + 0.02, -0.02, z0, 0.38, 0.46, 0.28, pierMats[(tier + 2) % 4]);
+        addBox(mesh, px + 0.34, 0.0, z0, 0.38, 0.44, 0.28, pierMats[(tier + 3) % 4]);
+      }
+      // Flagstone pier capstone
+      addBox(mesh, px - 0.05, -0.47, 1.21, 0.82, 0.94, 0.14, 'cobble-warm');
+    }
+  } else {
+    // Two sturdy dressed stone gateposts with overhanging coping caps (stationary!)
+    for (const px of [-half - 0.35, half - 0.35]) {
+      addBox(mesh, px - 0.03, -0.45, 0, 0.76, 0.90, 0.16, 'cobble-dark');
+      addBox(mesh, px, -0.42, 0.15, 0.70, 0.84, 1.12, 'stone');
+      addBox(mesh, px - 0.06, -0.48, 1.26, 0.82, 0.96, 0.14, 'stone-cap');
+    }
+  }
 
   // Double-swing arched slate-blue wooden picket leaves pivoting cleanly on left & right hinges!
   const count = 7;
@@ -1288,6 +1382,136 @@ export function buildGateMesh(obj, openAmt = 0, swingSign = -1) {
       addSwungBox(mesh, hingeR, 0, -swing, 0.01, -0.08, 0.08, 0.09, 0.16, archH, 'gate');
     }
   }
+  return mesh;
+}
+
+export function buildWineBarrelMesh(obj) {
+  const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id);
+  const segs = 8;
+
+  // Helper: faceted 3D octagonal barrel along vertical Z axis (upright fermentation cask)
+  const addUprightCask = (cx, cy, z0, h, rEnd, rMid) => {
+    const zBands = [
+      { z: z0, r: rEnd },
+      { z: z0 + h * 0.24, r: rMid * 0.96 },
+      { z: z0 + h * 0.50, r: rMid },
+      { z: z0 + h * 0.76, r: rMid * 0.96 },
+      { z: z0 + h, r: rEnd },
+    ];
+    for (let bi = 0; bi < zBands.length - 1; bi++) {
+      const b0 = zBands[bi];
+      const b1 = zBands[bi + 1];
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
+        const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
+        const p0 = [cx + Math.cos(a0) * b0.r, cy + Math.sin(a0) * b0.r, b0.z];
+        const p1 = [cx + Math.cos(a1) * b0.r, cy + Math.sin(a1) * b0.r, b0.z];
+        const p2 = [cx + Math.cos(a1) * b1.r, cy + Math.sin(a1) * b1.r, b1.z];
+        const p3 = [cx + Math.cos(a0) * b1.r, cy + Math.sin(a0) * b1.r, b1.z];
+        addFace(mesh, [p0, p1, p2, p3], 'barrel-oak');
+      }
+    }
+    // Forged-iron barrel hoops at lower & upper stave bands
+    for (const hz of [z0 + h * 0.22, z0 + h * 0.76]) {
+      const hr = rMid * 1.015;
+      const hh = 0.085;
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
+        const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
+        addFace(
+          mesh,
+          [
+            [cx + Math.cos(a0) * hr, cy + Math.sin(a0) * hr, hz - hh * 0.5],
+            [cx + Math.cos(a1) * hr, cy + Math.sin(a1) * hr, hz - hh * 0.5],
+            [cx + Math.cos(a1) * hr, cy + Math.sin(a1) * hr, hz + hh * 0.5],
+            [cx + Math.cos(a0) * hr, cy + Math.sin(a0) * hr, hz + hh * 0.5],
+          ],
+          'iron-hoop'
+        );
+      }
+    }
+    // Recessed oak rim + deep-ruby fermenting wine pool inside!
+    const topPts = [];
+    const winePts = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2 + Math.PI / segs;
+      topPts.push([cx + Math.cos(a) * rEnd, cy + Math.sin(a) * rEnd, z0 + h]);
+      winePts.push([cx + Math.cos(a) * (rEnd * 0.76), cy + Math.sin(a) * (rEnd * 0.76), z0 + h + 0.025]);
+    }
+    addFace(mesh, topPts, 'beam');
+    addFace(mesh, winePts, 'wine-ruby');
+  };
+
+  // Helper: horizontal aging wine cask resting on a sturdy timber cradle (facing +Y spigot!)
+  const addHorizontalCask = (cx, cy, cz, len, rEnd, rMid) => {
+    addBox(mesh, cx - rMid * 0.92, cy - len * 0.36, 0, rMid * 1.84, 0.14, cz - rEnd * 0.55, 'beam');
+    addBox(mesh, cx - rMid * 0.92, cy + len * 0.22, 0, rMid * 1.84, 0.14, cz - rEnd * 0.55, 'beam');
+    const yBands = [
+      { y: cy - len * 0.5, r: rEnd },
+      { y: cy - len * 0.22, r: rMid * 0.96 },
+      { y: cy, r: rMid },
+      { y: cy + len * 0.22, r: rMid * 0.96 },
+      { y: cy + len * 0.5, r: rEnd },
+    ];
+    for (let bi = 0; bi < yBands.length - 1; bi++) {
+      const b0 = yBands[bi];
+      const b1 = yBands[bi + 1];
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
+        const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
+        const p0 = [cx + Math.cos(a0) * b0.r, b0.y, cz + Math.sin(a0) * b0.r];
+        const p1 = [cx + Math.cos(a1) * b0.r, b0.y, cz + Math.sin(a1) * b0.r];
+        const p2 = [cx + Math.cos(a1) * b1.r, b1.y, cz + Math.sin(a1) * b1.r];
+        const p3 = [cx + Math.cos(a0) * b1.r, b1.y, cz + Math.sin(a0) * b1.r];
+        addFace(mesh, [p0, p3, p2, p1], 'barrel-oak');
+      }
+    }
+    for (const hy of [cy - len * 0.28, cy + len * 0.28]) {
+      const hr = rMid * 1.015;
+      const hw = 0.085;
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
+        const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
+        addFace(
+          mesh,
+          [
+            [cx + Math.cos(a0) * hr, hy - hw * 0.5, cz + Math.sin(a0) * hr],
+            [cx + Math.cos(a0) * hr, hy + hw * 0.5, cz + Math.sin(a0) * hr],
+            [cx + Math.cos(a1) * hr, hy + hw * 0.5, cz + Math.sin(a1) * hr],
+            [cx + Math.cos(a1) * hr, hy - hw * 0.5, cz + Math.sin(a1) * hr],
+          ],
+          'iron-hoop'
+        );
+      }
+    }
+    const frontHead = [];
+    const backHead = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2 + Math.PI / segs;
+      frontHead.push([cx + Math.cos(a) * rEnd, cy + len * 0.5, cz + Math.sin(a) * rEnd]);
+      backHead.unshift([cx + Math.cos(a) * rEnd, cy - len * 0.5, cz + Math.sin(a) * rEnd]);
+    }
+    addFace(mesh, frontHead, 'beam');
+    addFace(mesh, backHead, 'beam');
+    // Brass spigot tap + ruby cork bung on top
+    addBox(mesh, cx - 0.05, cy + len * 0.5, cz - 0.16, 0.10, 0.18, 0.10, 'lantern-glass');
+    addBox(mesh, cx - 0.06, cy - 0.06, cz + rMid - 0.02, 0.12, 0.12, 0.08, 'wine-ruby');
+  };
+
+  // Left: Upright open fermentation oak barrel with purple grape bunches beside it!
+  addUprightCask(-0.54, -0.02, 0, 1.02, 0.36, 0.44);
+  // Right: Cradled horizontal aging oak wine cask with brass tap!
+  addHorizontalCask(0.46, 0.02, 0.56, 0.98, 0.34, 0.42);
+  // Standing estate wine bottle tucked beside the cradle!
+  addBox(mesh, 0.96, 0.18, 0, 0.14, 0.14, 0.34, 'wine-ruby');
+  addBox(mesh, 0.99, 0.21, 0.34, 0.08, 0.08, 0.14, 'wine-ruby');
+  addBox(mesh, 0.99, 0.21, 0.47, 0.08, 0.08, 0.06, 'lantern-glass');
+
+  // Plump fresh harvest grapes perched right on the fermentation cask rim!
+  mesh.cargoItems.push(
+    { kind: 'grape_bunch', pt: mesh.put(-0.62, 0.12, 1.08), r: 0.14, variant: 0 },
+    { kind: 'grape_bunch', pt: mesh.put(-0.42, -0.10, 1.07), r: 0.13, variant: 1 }
+  );
   return mesh;
 }
 

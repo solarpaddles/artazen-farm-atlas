@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=83';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=84';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -170,10 +170,20 @@ export const VILLAGER_CAST = [
 
 const villagerRouteCache = new WeakMap();
 const picnicSpotCache = new WeakMap();
-const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute, petPos, standPt }>
+const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute, petId, petPos, standPt }>
+const villagerPetCuddlesByParcel = new WeakMap(); // parcel -> Array<{ petId, farmerPos, farmerName, phase, progress }>
+const villagerPoopMadCache = new WeakMap(); // parcel -> Map<visitKey, madUntilSec>
 const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
 const visitSquarePlanCache = new WeakMap(); // parcel -> Map<visitKey, { activity, spotIdx }>
 const treeObsCache = new WeakMap();
+
+/**
+ * Returns active villager-to-pet cuddle holds on a parcel so `evaluateParcelPets`
+ * immediately stops the pet, sits it happily facing the villager, and prevents ghost petting!
+ */
+export function getActiveVillagerPetCuddles(parcel) {
+  return villagerPetCuddlesByParcel.get(parcel) || [];
+}
 
 const TREE_ASSET_RADII = {
   tree_oak: 1.05,
@@ -669,32 +679,74 @@ function sampleRoute(route, dist, forward) {
   };
 }
 
-function getStableDogTarget(parcel, petStates) {
-  // Prefer a live awake dog (or cat) on open dry land!
+function pickSafePetStandPt(parcel, petPos, browsePt, activePoops = []) {
+  const px = petPos[0];
+  const py = petPos[1];
+  const bdx = (browsePt?.[0] ?? px + 1) - px;
+  const bdy = (browsePt?.[1] ?? py + 0.5) - py;
+  const baseAng = Math.atan2(bdy, bdx);
+  const dirs = [0, 0.55, -0.55, 1.15, -1.15, 2.0, -2.0, Math.PI];
+  for (const dAng of dirs) {
+    const a = baseAng + dAng;
+    const cand = [px + Math.cos(a) * 1.05, py + Math.sin(a) * 1.05];
+    if (isPointInWater(parcel.creek, cand, 0.75)) continue;
+    if (isPointInPond(parcel, cand[0], cand[1], 0.75)) continue;
+    const nearPoop =
+      Array.isArray(activePoops) &&
+      activePoops.some((pp) => pp?.pos && Math.hypot(cand[0] - pp.pos[0], cand[1] - pp.pos[1]) < 1.55);
+    if (nearPoop) continue;
+    return cand;
+  }
+  return [px + Math.cos(baseAng) * 0.95, py + Math.sin(baseAng) * 0.95];
+}
+
+function getStableDogTarget(parcel, petStates, browsePt = null, activePoops = []) {
+  // Prefer the closest live awake outdoor dog (or cat) on open dry land — never pooping or indoors!
   if (Array.isArray(petStates) && petStates.length > 0) {
-    const liveDog =
-      petStates.find((p) => p && !p.indoors && p.visible !== false && p.pet?.assetId === 'dog_farm' && p.pos) ||
-      petStates.find((p) => p && !p.indoors && p.visible !== false && p.pos);
-    if (liveDog) {
-      const standPt = [liveDog.pos[0] + 0.85, liveDog.pos[1] + 0.55];
-      if (!isPointInWater(parcel.creek, standPt, 0.7) && !isPointInPond(parcel, standPt[0], standPt[1], 0.7)) {
-        return { standPt, petPos: [liveDog.pos[0], liveDog.pos[1], 0] };
+    const candidates = petStates.filter(
+      (p) =>
+        p &&
+        !p.indoors &&
+        p.visible !== false &&
+        p.state !== 'pooping' &&
+        !p.isBridge &&
+        p.pos &&
+        !isPointInWater(parcel.creek, p.pos, 0.45) &&
+        !isPointInPond(parcel, p.pos[0], p.pos[1], 0.45)
+    );
+    const dogsOnly = candidates.filter((p) => (p.pet?.assetId || '') === 'dog_farm');
+    const pool = dogsOnly.length > 0 ? dogsOnly : candidates;
+    if (pool.length > 0) {
+      let best = pool[0];
+      if (browsePt) {
+        let bestD = Infinity;
+        for (const p of pool) {
+          const d = Math.hypot(p.pos[0] - browsePt[0], p.pos[1] - browsePt[1]);
+          if (d < bestD) {
+            bestD = d;
+            best = p;
+          }
+        }
       }
-      return { standPt: [liveDog.pos[0], liveDog.pos[1]], petPos: [liveDog.pos[0], liveDog.pos[1], 0] };
+      const petId = best.petId || best.pet?.id || null;
+      const standPt = pickSafePetStandPt(parcel, best.pos, browsePt, activePoops);
+      return { petId, standPt, petPos: [best.pos[0], best.pos[1], 0] };
     }
   }
   const dogs = (parcel?.fauna?.pets || []).filter((p) => p.assetId === 'dog_farm' || p.assetId === 'cat_farm');
   const first = dogs.find((d) => d.assetId === 'dog_farm') || dogs[0];
   if (first?.position) {
+    const standPt = pickSafePetStandPt(parcel, first.position, browsePt, activePoops);
     return {
-      standPt: [first.position[0] + 0.8, first.position[1] + 0.45],
+      petId: first.id || null,
+      standPt,
       petPos: [first.position[0], first.position[1], 0],
     };
   }
   return null;
 }
 
-function getLockedDogPlan(parcel, route, visitKey, petStates) {
+function getLockedDogPlan(parcel, route, visitKey, petStates, activePoops = []) {
   let byVisit = dogVisitRouteCache.get(parcel);
   if (!byVisit) {
     byVisit = new Map();
@@ -703,13 +755,15 @@ function getLockedDogPlan(parcel, route, visitKey, petStates) {
   if (byVisit.has(visitKey)) return byVisit.get(visitKey);
   if (byVisit.size > 24) byVisit.clear();
 
-  const target = getStableDogTarget(parcel, petStates);
+  const target = getStableDogTarget(parcel, petStates, route.browsePt, activePoops);
   if (!target) {
     byVisit.set(visitKey, null);
     return null;
   }
   const subRoute = buildDrySubRoute(parcel, route.browsePt, target.standPt);
-  const plan = subRoute ? { subRoute, petPos: target.petPos, standPt: target.standPt } : null;
+  const plan = subRoute
+    ? { subRoute, petId: target.petId, petPos: target.petPos, standPt: target.standPt }
+    : null;
   byVisit.set(visitKey, plan);
   return plan;
 }
@@ -734,13 +788,27 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     petStates = null,
     forceActivity = null,
   } = options;
-  if (nightSleep) return [];
+  if (nightSleep) {
+    villagerPetCuddlesByParcel.set(parcel, []);
+    return [];
+  }
   const route = buildVillagerStandRoute(parcel);
-  if (!route || route.totalDist < 2) return [];
+  if (!route || route.totalDist < 2) {
+    villagerPetCuddlesByParcel.set(parcel, []);
+    return [];
+  }
 
   const rng = createRng(`${parcel.seed}:villager-slots`);
   const slotCount = 2;
   const out = [];
+  const activePetCuddles = [];
+  const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
+  let poopMadByVisit = villagerPoopMadCache.get(parcel);
+  if (!poopMadByVisit) {
+    poopMadByVisit = new Map();
+    villagerPoopMadCache.set(parcel, poopMadByVisit);
+  }
+  if (poopMadByVisit.size > 32) poopMadByVisit.clear();
   const rainOrSnow = weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard';
   const hasAnyPets = (parcel?.fauna?.pets?.length || 0) > 0;
 
@@ -946,17 +1014,21 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         picnicRadius: route.picnicSpot.radius,
       };
     } else if (activity === 'pet_dog') {
-      const dogPlan = getLockedDogPlan(parcel, route, visitKey, petStates);
-      if (dogPlan && dogPlan.subRoute) {
-        subRoute = dogPlan.subRoute;
-        actDwell = 7.5;
-        actFacingDir = worldDirToScreen(
-          dogPlan.petPos[0] - dogPlan.standPt[0],
-          dogPlan.petPos[1] - dogPlan.standPt[1]
-        );
-        extraMeta = { petPos: dogPlan.petPos };
-      } else {
-        activity = 'shop';
+      // Wait until the villager finishes shopping at the Farm Stand (`t >= legInSec + browseDur`)
+      // before locking onto the live pet's exact position so the pet is actually right there when they arrive!
+      if (t >= legInSec + browseDur) {
+        const dogPlan = getLockedDogPlan(parcel, route, visitKey, petStates, activePoops);
+        if (dogPlan && dogPlan.subRoute) {
+          subRoute = dogPlan.subRoute;
+          actDwell = 7.5;
+          actFacingDir = worldDirToScreen(
+            dogPlan.petPos[0] - dogPlan.standPt[0],
+            dogPlan.petPos[1] - dogPlan.standPt[1]
+          );
+          extraMeta = { petId: dogPlan.petId, petPos: dogPlan.petPos };
+        } else {
+          activity = 'shop';
+        }
       }
     } else {
       activity = 'shop';
@@ -1020,8 +1092,50 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         sitting = true;
         picnicking = true;
       } else if (activity === 'pet_dog') {
-        phase = 'petting_dog';
-        pettingDog = true;
+        // Verify a real outdoor pet is actually right here before showing petting hearts!
+        let livePet = null;
+        if (Array.isArray(petStates) && petStates.length > 0) {
+          const matched = extraMeta.petId
+            ? petStates.find(
+                (p) =>
+                  p &&
+                  !p.indoors &&
+                  p.visible !== false &&
+                  p.pos &&
+                  (p.petId === extraMeta.petId || p.pet?.id === extraMeta.petId)
+              )
+            : null;
+          if (matched && Math.hypot(matched.pos[0] - sampled.pos[0], matched.pos[1] - sampled.pos[1]) <= 2.6) {
+            livePet = matched;
+          } else {
+            // Check if any other outdoor pet is right beside them
+            livePet =
+              petStates.find(
+                (p) =>
+                  p &&
+                  !p.indoors &&
+                  p.visible !== false &&
+                  p.pos &&
+                  Math.hypot(p.pos[0] - sampled.pos[0], p.pos[1] - sampled.pos[1]) <= 2.4
+              ) || null;
+          }
+          if (livePet) {
+            phase = 'petting_dog';
+            pettingDog = true;
+            dir = worldDirToScreen(livePet.pos[0] - sampled.pos[0], livePet.pos[1] - sampled.pos[1]);
+            extraMeta = {
+              petId: livePet.petId || livePet.pet?.id || extraMeta.petId,
+              petPos: [livePet.pos[0], livePet.pos[1], 0],
+            };
+          } else {
+            // Pet wandered off or went indoors -> calmly stand idle instead of petting thin air!
+            phase = 'browsing';
+            pettingDog = false;
+          }
+        } else {
+          phase = 'petting_dog';
+          pettingDog = true;
+        }
       } else if (activity === 'square_dance') {
         phase = 'dancing';
         dancing = true;
@@ -1040,27 +1154,54 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       purchaseReady = true;
     }
 
+    // Check if villager just stepped right onto a fresh dog/cat poop pile -> stay mad for ~4s (never love poop!)
+    let steppedInPoop = false;
+    if (!sitting && !fishing && !sampled.isBridge && activePoops.length > 0) {
+      for (const pp of activePoops) {
+        if (!pp || !pp.pos) continue;
+        if (Math.hypot(sampled.pos[0] - pp.pos[0], sampled.pos[1] - pp.pos[1]) <= 1.05) {
+          steppedInPoop = true;
+          poopMadByVisit.set(visitKey, timeSec + 4.2);
+          break;
+        }
+      }
+    }
+    if (!steppedInPoop) {
+      const madUntil = poopMadByVisit.get(visitKey);
+      if (typeof madUntil === 'number' && timeSec < madUntil && timeSec >= madUntil - 6.0) {
+        steppedInPoop = true;
+      }
+    }
+    if (steppedInPoop && pettingDog) {
+      // Never float love hearts right after stepping in poop!
+      pettingDog = false;
+      phase = 'browsing';
+    }
+
+    // Signal `evaluateParcelPets` to stop, sit & happily face this villager while approaching OR petting!
+    if (
+      activity === 'pet_dog' &&
+      extraMeta.petId &&
+      !steppedInPoop &&
+      (phase === 'walking_to_activity' || (phase === 'petting_dog' && pettingDog))
+    ) {
+      activePetCuddles.push({
+        petId: extraMeta.petId,
+        farmerPos: [sampled.pos[0], sampled.pos[1]],
+        farmerName: villager.name,
+        phase: pettingDog ? 'petting' : 'to_pet',
+        progress: pettingDog ? Math.max(0, Math.min(1, (t - tSubGoEnd) / Math.max(0.1, actDwell))) : 0,
+      });
+    }
+
     // Cheerfully wave hello whenever passing near an outdoor farmer along the lane or stand!
     let waving = false;
-    if (!sitting && !fishing && !pettingDog && Array.isArray(farmerStates) && farmerStates.length > 0) {
+    if (!sitting && !fishing && !pettingDog && !steppedInPoop && Array.isArray(farmerStates) && farmerStates.length > 0) {
       for (const fst of farmerStates) {
         if (!fst || !fst.visible || fst.indoors) continue;
         const df = Math.hypot(fst.pos[0] - sampled.pos[0], fst.pos[1] - sampled.pos[1]);
         if (df <= 3.35) {
           waving = true;
-          break;
-        }
-      }
-    }
-
-    // Check if villager just stepped right onto a fresh dog/cat poop pile -> instant mad reaction!
-    const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
-    let steppedInPoop = false;
-    if (walking && !sampled.isBridge && activePoops.length > 0) {
-      for (const pp of activePoops) {
-        if (!pp || !pp.pos) continue;
-        if (Math.hypot(sampled.pos[0] - pp.pos[0], sampled.pos[1] - pp.pos[1]) <= 1.05) {
-          steppedInPoop = true;
           break;
         }
       }
@@ -1144,6 +1285,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     }
   }
 
+  villagerPetCuddlesByParcel.set(parcel, activePetCuddles);
   return out;
 }
 

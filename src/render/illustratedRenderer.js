@@ -45,7 +45,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=36';
+} from './projection3d.js?v=37';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=62';
+} from './farmers.js?v=65';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -660,8 +660,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     let fDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
-    if (st.state === 'bench_relaxing' && st.benchDockPos) {
-      fDepth = cameraDepth([st.benchDockPos[0], st.benchDockPos[1], 0]) + 0.25;
+    if ((st.state === 'bench_relaxing' || st.state === 'bench_date') && st.benchDockPos) {
+      const baseBenchDepth = cameraDepth([st.benchDockPos[0], st.benchDockPos[1], 0]);
+      // Keep BOTH seated partners cleanly ON TOP OF the bench seat & IN FRONT OF rear backrest,
+      // strictly BEHIND any camera-near backrest (+0.55), while sorting naturally relative to each other!
+      const relSeat = Math.max(-0.16, Math.min(0.16, (cameraDepth([st.pos[0], st.pos[1], 0]) - baseBenchDepth) * 0.15));
+      fDepth = baseBenchDepth + 0.25 + relSeat;
     }
     drawables.push({
       kind: 'farmer',
@@ -755,7 +759,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         } else if (
           st.state === 'petting_pet' ||
           st.state === 'bench_relaxing' ||
-          st.state === 'bench_date' ||
+          (st.state === 'bench_date' && st.benchDateLead !== false) ||
           st.state === 'chatting' ||
           st.state === 'flirting' ||
           st.state === 'kissing' ||

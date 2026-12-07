@@ -29,7 +29,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=2';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=42';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=105';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=108';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -41,7 +41,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=62';
+} from './render/farmers.js?v=65';
 import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=44';
 import { evaluateParcelVillagers } from './render/villagers.js?v=2';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
@@ -1002,8 +1002,13 @@ function getHeroFarmerTarget(timeSec) {
     skatingActive,
     fishingActive,
     forceFishing,
+    forceBench,
+    forceCoupleBench,
+    forceDrama,
+    weather,
     nightSleep,
     crewProfiles: crewProfile.crew,
+    relationshipGraph,
   });
   // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
@@ -1354,6 +1359,7 @@ function renderAlmanacRolloverAndWallet() {
       forceBench,
       forceCoupleBench,
       forceDrama,
+      weather,
       nightSleep,
       crewProfiles: crewProfile.crew,
       relationshipGraph,
@@ -1596,12 +1602,15 @@ function getLiveFarmerStatesNow() {
     fishingActive: fishingNow,
     forceFishing,
     forceBench,
+    forceCoupleBench,
+    forceDrama,
     forcePetCuddle,
     weather,
     nightSleep,
     crewProfiles: crewProfile.crew,
     barnContext,
     petStates,
+    relationshipGraph,
   });
 }
 
@@ -3167,6 +3176,7 @@ if (elBtnTestPayday) {
       forceBench,
       forceCoupleBench,
       forceDrama,
+      weather,
       nightSleep,
       crewProfiles: crewProfile.crew,
       relationshipGraph,

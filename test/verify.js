@@ -1522,23 +1522,35 @@ function runChecks() {
   assert.ok(!relReconciled.betrayed && relReconciled.affinity >= 15, `Expected apology/reconciliation to clear heartbreak (aff=${relReconciled.affinity}, betrayed=${relReconciled.betrayed})`);
   assert.ok(rg.log.some((e) => e.kind === 'reconcile'), 'Gossip log must record reconciliation milestone');
 
-  // Verify Couple Bench Date (both partners sit side-by-side on cedar bench with zero teleports!)
+  // Verify Couple Bench Date (both partners sit side-by-side on 2.12m cedar bench & separate cleanly when leaving!)
   let benchDateFrames = 0;
   let benchDateDone = null;
+  let minLeaveSep = Infinity;
+  let leaveOverlapChecked = false;
   let prevCoupleSts = null;
   const dateParcel = fixtures.find((p) => (p.farmers || []).length >= 3 && p.objects.some((o) => o.assetId === 'dock_creek'));
   assert.ok(dateParcel, 'Need a showcase parcel with >=3 farmers & cedar bench for couple bench test');
   const dateRg = createFarmRelationshipGraph(dateParcel, { ignoreStorage: true });
-  for (let t = 0; t <= 65; t += 0.15) {
+  for (let t = 0; t <= 85; t += 0.15) {
+    // Hold couple bench forced until both sit & complete date, then release to test staggered departure!
     const sts = evaluateParcelFarmers(dateParcel, t, {
       weather: 'clear',
-      forceCoupleBench: true,
+      forceCoupleBench: !benchDateDone,
       relationshipGraph: dateRg,
     });
     const sittingTogether = sts.filter((s) => s.state === 'bench_date').length;
     if (sittingTogether === 2) benchDateFrames++;
     for (const s of sts) {
       if (s.benchDateCompleted) benchDateDone = s.benchDateCompleted;
+    }
+    if (benchDateDone) {
+      const sA = sts[benchDateDone.idxA];
+      const sB = sts[benchDateDone.idxB];
+      if (sA?.benchPhase === 'walk_from_bench' && sB?.benchPhase === 'walk_from_bench') {
+        const sep = Math.hypot(sA.pos[0] - sB.pos[0], sA.pos[1] - sB.pos[1]);
+        if (sep < minLeaveSep) minLeaveSep = sep;
+        leaveOverlapChecked = true;
+      }
     }
     sts.forEach((st, idx) => {
       if (st.visible && prevCoupleSts?.[idx]?.visible) {
@@ -1550,6 +1562,7 @@ function runChecks() {
   }
   assert.ok(benchDateFrames > 20, `Expected both partners sitting side-by-side in bench_date state, got ${benchDateFrames} frames`);
   assert.ok(benchDateDone, 'Couple bench date must emit benchDateCompleted milestone');
+  assert.ok(!leaveOverlapChecked || minLeaveSep > 0.85, `Couple walked on top of each other leaving bench (min sep=${minLeaveSep.toFixed(2)}m)`);
   const dateRel = dateRg.recordBenchDate({
     farmerA: dateParcel.farmers[benchDateDone.idxA],
     farmerB: dateParcel.farmers[benchDateDone.idxB],

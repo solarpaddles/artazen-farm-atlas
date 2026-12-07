@@ -1168,20 +1168,22 @@ export function findRiversideBench(parcel) {
   if (!dock || !dock.position) return null;
   const origin = dock.position;
   const h = dock.heading ?? 0;
-  // Standalone cedar park bench sitting directly on the ground (local +Y faces creek; -Y is behind backrest!)
+  // Standalone 2-seater cedar park bench sitting directly on the ground (local +Y faces creek; -Y is behind backrest!)
   // Farmers ALWAYS walk cleanly behind & wide around the side/front of the bench — zero corner clipping!
-  const approachPt = localToWorld(origin, h, [0, -1.48, 0]);
-  const sideStepPt = localToWorld(origin, h, [1.58, -0.74, 0]);
-  const frontCornerPt = localToWorld(origin, h, [1.56, 0.88, 0]);
-  const frontSeatPt = localToWorld(origin, h, [0.0, 0.88, 0]);
+  const approachPt = localToWorld(origin, h, [0, -1.55, 0]);
+  const approachLeftPt = localToWorld(origin, h, [-1.18, -1.58, 0]);
+  const approachRightPt = localToWorld(origin, h, [1.18, -1.58, 0]);
+  const sideStepPt = localToWorld(origin, h, [1.72, -0.78, 0]);
+  const frontCornerPt = localToWorld(origin, h, [1.70, 0.90, 0]);
+  const frontSeatPt = localToWorld(origin, h, [0.0, 0.90, 0]);
   const seatPt = localToWorld(origin, h, [0.0, 0.13, 0.02]);
-  // Side-by-side couple bench seats on the 1.84m cedar bench (left enters via -X, right enters via +X!)
-  const sideStepLeftPt = localToWorld(origin, h, [-1.58, -0.74, 0]);
-  const frontCornerLeftPt = localToWorld(origin, h, [-1.56, 0.88, 0]);
-  const frontSeatLeftPt = localToWorld(origin, h, [-0.36, 0.88, 0]);
-  const seatLeftPt = localToWorld(origin, h, [-0.36, 0.13, 0.02]);
-  const frontSeatRightPt = localToWorld(origin, h, [0.36, 0.88, 0]);
-  const seatRightPt = localToWorld(origin, h, [0.36, 0.13, 0.02]);
+  // Roomy side-by-side couple bench seats on the 2.12m cedar bench (left enters via -X, right enters via +X!)
+  const sideStepLeftPt = localToWorld(origin, h, [-1.72, -0.78, 0]);
+  const frontCornerLeftPt = localToWorld(origin, h, [-1.70, 0.90, 0]);
+  const frontSeatLeftPt = localToWorld(origin, h, [-0.45, 0.90, 0]);
+  const seatLeftPt = localToWorld(origin, h, [-0.45, 0.13, 0.02]);
+  const frontSeatRightPt = localToWorld(origin, h, [0.45, 0.90, 0]);
+  const seatRightPt = localToWorld(origin, h, [0.45, 0.13, 0.02]);
   const fwdX = -Math.sin(h);
   const fwdY = Math.cos(h);
   const screenDx = 0.866 * fwdX - 0.5 * fwdY;
@@ -1191,6 +1193,8 @@ export function findRiversideBench(parcel) {
     origin,
     heading: h,
     approachPt: [approachPt[0], approachPt[1], 0, 0],
+    approachLeftPt: [approachLeftPt[0], approachLeftPt[1], 0, 0],
+    approachRightPt: [approachRightPt[0], approachRightPt[1], 0, 0],
     deckEntryPts: [
       [sideStepPt[0], sideStepPt[1], 0, 0],
       [frontCornerPt[0], frontCornerPt[1], 0, 0],
@@ -1689,7 +1693,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             idxB: bp.farmerIdx,
           };
         }
-        if (!benchAllowed || bd.phase === 'from_bench' || (!forceSit && bp.sitTimer >= bd.sitDur)) {
+        // Stagger partner's departure by ~1.7s after primary stands up so they NEVER walk on top of each other!
+        if (bd.phase === 'from_bench') {
+          bp.leaveWait = (bp.leaveWait || 0) + dt;
+        }
+        const staggeredLeave = bd.phase === 'from_bench' && (bp.leaveWait || 0) >= 1.75;
+        if (!benchAllowed || staggeredLeave || (!forceSit && bp.sitTimer >= bd.sitDur + 1.75)) {
           bp.phase = 'from_bench';
         }
       } else if (bp.phase === 'from_bench') {
@@ -1699,6 +1708,52 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     const primaryDone = bd.phase === 'from_bench' && bd.dist <= 0;
     const partnerDone = !bd.partner || (bd.partner.phase === 'from_bench' && bd.partner.dist <= 0);
+
+    // Dynamic partner join: if a solo farmer is heading to/sitting on the bench and their partner (or any eligible mate under forceCoupleBench) becomes free, join them!
+    if (!bd.partner && bd.phase !== 'from_bench' && benchAllowed && farmers.length >= 2) {
+      const avail = [];
+      for (let i = 0; i < farmers.length; i++) {
+        if (i === bd.farmerIdx) continue;
+        const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+        if (skaterMap.has(i) || i === fisherIdx || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+        const st = cur[i];
+        if (!st || !st.visible || st.isBridge) continue;
+        if (!options.forceCoupleBench && st.carryingGood) continue;
+        if (st.state !== 'walking' && st.state !== 'tending') continue;
+        avail.push(i);
+      }
+      if (avail.length > 0) {
+        const matchId = relGraph?.findBenchDatePartner(farmers[bd.farmerIdx].id, avail.map((idx) => farmers[idx].id)) || null;
+        const joinIdx = matchId ? farmers.findIndex((f) => f.id === matchId) : options.forceCoupleBench ? avail[0] : -1;
+        if (joinIdx >= 0) {
+          // Shift primary gently onto left seat (only if still walking to bench, or keep centered-left smoothly)
+          if (bd.phase === 'to_bench') bd.seatPt = bench.seatLeftPt;
+          const landB = buildDryRouteBetween(parcel, cur[joinIdx].pos, bench.approachRightPt || bench.approachPt);
+          let approachDistB = 0;
+          for (let k = 0; k < landB.length - 1; k++) {
+            approachDistB += Math.hypot(landB[k + 1][0] - landB[k][0], landB[k + 1][1] - landB[k][1]);
+          }
+          const fullPtsB = [...landB, ...bench.deckEntryRightPts];
+          let totalDistB = 0;
+          for (let k = 0; k < fullPtsB.length - 1; k++) {
+            totalDistB += Math.hypot(fullPtsB[k + 1][0] - fullPtsB[k][0], fullPtsB[k + 1][1] - fullPtsB[k][1]);
+          }
+          bd.partner = {
+            farmerIdx: joinIdx,
+            pts: fullPtsB,
+            approachDist: approachDistB,
+            totalDist: totalDistB,
+            phase: 'to_bench',
+            dist: 0,
+            sitTimer: 0,
+            leaveWait: 0,
+            countedRelax: false,
+            seatPt: bench.seatRightPt,
+          };
+        }
+      }
+    }
+
     if (primaryDone && partnerDone) {
       sim.benchDetour = null;
       sim.nextBenchAt = timeSec + 34;
@@ -1733,8 +1788,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
       }
 
-      const buildBenchRoute = (fIdx, entryPts) => {
-        const landRoute = buildDryRouteBetween(parcel, cur[fIdx].pos, bench.approachPt);
+      const buildBenchRoute = (fIdx, entryPts, approachTarget) => {
+        const landRoute = buildDryRouteBetween(parcel, cur[fIdx].pos, approachTarget || bench.approachPt);
         let approachDist = 0;
         for (let k = 0; k < landRoute.length - 1; k++) {
           approachDist += Math.hypot(landRoute[k + 1][0] - landRoute[k][0], landRoute[k + 1][1] - landRoute[k][1]);
@@ -1748,10 +1803,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       };
 
       const isCouple = partnerIdx >= 0;
-      const rA = buildBenchRoute(best.idx, isCouple ? bench.deckEntryLeftPts : bench.deckEntryPts);
+      if (options.forceCoupleBench && !isCouple) {
+        // Wait for at least 2 eligible farmers before starting a forced Couple Bench Date!
+      } else {
+      const rA = buildBenchRoute(
+        best.idx,
+        isCouple ? bench.deckEntryLeftPts : bench.deckEntryPts,
+        isCouple ? bench.approachLeftPt : bench.approachPt
+      );
       const partnerObj = isCouple
         ? (() => {
-            const rB = buildBenchRoute(partnerIdx, bench.deckEntryRightPts);
+            const rB = buildBenchRoute(partnerIdx, bench.deckEntryRightPts, bench.approachRightPt);
             return {
               farmerIdx: partnerIdx,
               pts: rB.fullPts,
@@ -1760,6 +1822,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
               phase: 'to_bench',
               dist: 0,
               sitTimer: 0,
+              leaveWait: 0,
               countedRelax: false,
               seatPt: bench.seatRightPt,
             };
@@ -1781,6 +1844,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         countedDate: false,
         partner: partnerObj,
       };
+      }
     }
   }
 
@@ -2207,6 +2271,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           speed: 0,
           state: bothSitting ? 'bench_date' : 'bench_relaxing',
           benchPhase: 'sitting',
+          benchDateLead: !isPartner,
           benchPartnerPos: bothSitting && otherSeat ? [...otherSeat] : null,
           benchRelaxCycle: sim.benchRelaxCount[i] || 0,
           benchDateCompleted: !isPartner ? completedBenchDate : null,

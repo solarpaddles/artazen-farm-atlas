@@ -1563,20 +1563,20 @@ export function buildDockMesh(obj, part = 'all') {
     part === 'all' || (part === 'front' ? backIsFront : !backIsFront);
 
   if (includeBase) {
-    // Sturdy cedar legs & side frames grounded cleanly at z = 0
-    addBox(mesh, -0.82, -0.26, 0.0, 0.14, 0.56, 0.42, 'beam');
-    addBox(mesh, 0.68, -0.26, 0.0, 0.14, 0.56, 0.42, 'beam');
+    // Sturdy cedar legs & side frames grounded cleanly at z = 0 (roomy 2.12m 2-seater park bench!)
+    addBox(mesh, -0.96, -0.26, 0.0, 0.14, 0.56, 0.42, 'beam');
+    addBox(mesh, 0.82, -0.26, 0.0, 0.14, 0.56, 0.42, 'beam');
     // Beveled cedar seat plank
-    addBox(mesh, -0.92, -0.24, 0.38, 1.84, 0.56, 0.12, 'fence');
+    addBox(mesh, -1.06, -0.24, 0.38, 2.12, 0.56, 0.12, 'fence');
     // Cozy low cedar armrests on left & right ends
-    addBox(mesh, -0.92, -0.24, 0.50, 0.14, 0.54, 0.14, 'beam');
-    addBox(mesh, 0.78, -0.24, 0.50, 0.14, 0.54, 0.14, 'beam');
+    addBox(mesh, -1.06, -0.24, 0.50, 0.14, 0.54, 0.14, 'beam');
+    addBox(mesh, 0.92, -0.24, 0.50, 0.14, 0.54, 0.14, 'beam');
   }
   if (includeBackrest) {
     // Solid cedar backrest slats + rear backrest posts
-    addBox(mesh, -0.82, -0.32, 0.42, 0.14, 0.12, 0.56, 'beam');
-    addBox(mesh, 0.68, -0.32, 0.42, 0.14, 0.12, 0.56, 'beam');
-    addBox(mesh, -0.92, -0.34, 0.52, 1.84, 0.12, 0.46, 'fence');
+    addBox(mesh, -0.96, -0.32, 0.42, 0.14, 0.12, 0.56, 'beam');
+    addBox(mesh, 0.82, -0.32, 0.42, 0.14, 0.12, 0.56, 'beam');
+    addBox(mesh, -1.06, -0.34, 0.52, 2.12, 0.12, 0.46, 'fence');
   }
   return mesh;
 }

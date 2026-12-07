@@ -7,7 +7,20 @@
  */
 
 import { lerp, localToWorld } from '../core/geometry.js';
-import { isPointInPond } from '../generator/validate.js';
+import { isPointInPond, isPointInWater } from '../generator/validate.js';
+import { evaluateLivestockState } from './fauna.js?v=44';
+
+const SOLID_COW_AVOID_BUILDINGS = new Set([
+  'cottage_stone',
+  'cottage_timber',
+  'barn_timber',
+  'greenhouse_glass',
+  'greenhouse_large',
+  'watermill_stone',
+  'farmstand_wood',
+]);
+const COW_CLEAR_R = 1.56; // Guaranteed body clearance around dairy cows (half-length ~0.85m + farmer ~0.40m + buffer)
+const COW_STEER_R = 2.75; // Early smooth anticipation radius so farmers gracefully arc around grazing cows
 
 /**
  * Returns true when farmers should be tucked inside the farmhouse cottage sleeping
@@ -1562,8 +1575,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       socialCooldownUntil: farmers.map(() => timeSec + 4.0),
       heartbreakShock: farmers.map(() => null),
       socialSeq: 0,
+      cowSideChoice: farmers.map(() => new Map()),
+      actualPos: farmers.map(() => null),
+      cowLag: farmers.map(() => 0),
     };
     farmerSimCache.set(parcel, sim);
+  }
+  if (!sim.actualPos) {
+    sim.cowSideChoice = farmers.map(() => new Map());
+    sim.actualPos = farmers.map(() => null);
+    sim.cowLag = farmers.map(() => 0);
   }
 
   const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
@@ -1638,11 +1659,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const bd = sim.benchDetour;
     const benchSpeed = 1.28;
     const forceSit = Boolean(options.forceBench || options.forceCoupleBench);
-    // Advance primary farmer
+    // Advance primary farmer (pausing gently while curving around a grazing cow!)
+    const bdLag = sim.cowLag?.[bd.farmerIdx] || 0;
     if (bd.phase === 'to_bench') {
       if (!benchAllowed) {
         bd.phase = 'from_bench';
-      } else {
+      } else if (bdLag <= 0.65) {
         bd.dist += benchSpeed * dt;
         if (bd.dist >= bd.totalDist) {
           bd.dist = bd.totalDist;
@@ -1661,16 +1683,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         bd.phase = 'from_bench';
       }
     } else if (bd.phase === 'from_bench') {
-      bd.dist = Math.max(0, bd.dist - benchSpeed * dt);
+      if (bdLag <= 0.65) {
+        bd.dist = Math.max(0, bd.dist - benchSpeed * dt);
+      }
     }
 
     // Advance optional romantic couple partner sitting right beside them on the cedar bench!
     if (bd.partner) {
       const bp = bd.partner;
+      const bpLag = sim.cowLag?.[bp.farmerIdx] || 0;
       if (bp.phase === 'to_bench') {
         if (!benchAllowed || bd.phase === 'from_bench') {
           bp.phase = 'from_bench';
-        } else {
+        } else if (bpLag <= 0.65) {
           bp.dist += benchSpeed * dt;
           if (bp.dist >= bp.totalDist) {
             bp.dist = bp.totalDist;
@@ -1702,7 +1727,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           bp.phase = 'from_bench';
         }
       } else if (bp.phase === 'from_bench') {
-        bp.dist = Math.max(0, bp.dist - benchSpeed * dt);
+        if (bpLag <= 0.65) {
+          bp.dist = Math.max(0, bp.dist - benchSpeed * dt);
+        }
       }
     }
 
@@ -2171,12 +2198,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.heartbreakShock[i]
     );
     sim.yielding[i] = !onDetour && nextYielding[i];
-    if (!onDetour && !nextYielding[i]) {
+    if (!onDetour && !nextYielding[i] && (sim.cowLag?.[i] || 0) <= 0.7) {
       sim.localTimes[i] += dt;
     }
   }
 
-  return farmers.map((f, i) => {
+  const rawStates = farmers.map((f, i) => {
     if (skaterMap.has(i)) {
       return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
     }
@@ -2399,6 +2426,450 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       return { ...st, socialCompleted: completedSocial };
     }
     return st;
+  });
+
+  // ==================== 4. LIVE DAIRY COW AVOIDANCE (PERIMETER CIRCLE-SLIDE, WATER-SAFE, ZERO-TELEPORT) ====================
+  const livestockList = parcel.fauna?.livestock || [];
+  const activeCows = [];
+  if (livestockList.length > 0) {
+    const cowBarnShelter = Boolean(
+      barnContext ? barnContext.barnShelter : weather === 'rain' || weather === 'snow' || nightSleep
+    );
+    for (let li = 0; li < livestockList.length; li++) {
+      const aObj = livestockList[li];
+      if (aObj.assetId !== 'cow_dairy') continue;
+      const lst =
+        barnContext?.states?.[li] ||
+        evaluateLivestockState(aObj, parcel, timeSec, li, { barnShelter: cowBarnShelter });
+      if (!lst || lst.visible === false || (lst.opacity ?? 1) <= 0.01 || lst.inBarn) continue;
+      activeCows.push({
+        id: aObj.id || `cow_${li}`,
+        x: lst.pos[0],
+        y: lst.pos[1],
+      });
+    }
+  }
+  const anyCowLag = sim.cowLag.some((l) => l > 0.002);
+  if (activeCows.length === 0 && !anyCowLag) {
+    for (let i = 0; i < rawStates.length; i++) {
+      const s = rawStates[i];
+      sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
+      sim.cowLag[i] = 0;
+    }
+    return rawStates;
+  }
+
+  const halfW = (parcel.width || 64) * 0.5 - 1.2;
+  const halfH = (parcel.height || 42) * 0.5 - 1.2;
+  const solidBuildings = (parcel.objects || []).filter((o) => SOLID_COW_AVOID_BUILDINGS.has(o.assetId));
+
+  return rawStates.map((st, i) => {
+    const skipAvoid =
+      !st ||
+      !st.visible ||
+      (st.opacity ?? 1) <= 0.05 ||
+      st.isBridge ||
+      st.state === 'indoors' ||
+      st.state === 'sleeping' ||
+      st.state === 'inside_barn' ||
+      st.state === 'skating' ||
+      st.state === 'bench_relaxing' ||
+      st.state === 'bench_date' ||
+      st.state === 'fishing';
+
+    if (skipAvoid) {
+      if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) {
+        sim.actualPos[i] = null;
+        sim.cowLag[i] = 0;
+      } else if (st.pos) {
+        sim.actualPos[i] = [st.pos[0], st.pos[1]];
+        sim.cowLag[i] = 0;
+      }
+      return st;
+    }
+
+    const nomX = st.pos[0];
+    const nomY = st.pos[1];
+    const isSafePt = (px, py) => {
+      if (Math.abs(px) > halfW || Math.abs(py) > halfH) return false;
+      if (parcel.creek && isPointInWater(parcel.creek, [px, py], 0.34)) return false;
+      if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [px, py], 0.38)) {
+        return false;
+      }
+      for (const bld of solidBuildings) {
+        const dNom = Math.hypot(nomX - bld.position[0], nomY - bld.position[1]);
+        const minR = Math.min(2.1, Math.max(0.8, dNom - 0.05));
+        if (Math.hypot(px - bld.position[0], py - bld.position[1]) < minR) return false;
+      }
+      return true;
+    };
+
+    const minOtherCowDist = (px, py, skipId) => {
+      let best = Infinity;
+      for (const oc of activeCows) {
+        if (oc.id === skipId) continue;
+        const dd = Math.hypot(px - oc.x, py - oc.y);
+        if (dd < best) best = dd;
+      }
+      return best;
+    };
+
+    const sideMap = sim.cowSideChoice[i];
+    for (const c of activeCows) {
+      if (Math.hypot(nomX - c.x, nomY - c.y) > COW_STEER_R + 1.2) {
+        sideMap.delete(c.id);
+      }
+    }
+
+    const getCommittedSide = (c, refX, refY, dirX, dirY) => {
+      if (sideMap.has(c.id)) return sideMap.get(c.id);
+      const lx = -dirY;
+      const ly = dirX;
+      const relX = refX - c.x;
+      const relY = refY - c.y;
+      const curLat = relX * lx + relY * ly;
+      const probeR = COW_CLEAR_R + 0.25;
+      const pL = [c.x + lx * probeR, c.y + ly * probeR];
+      const pR = [c.x - lx * probeR, c.y - ly * probeR];
+      const safeL = isSafePt(pL[0], pL[1]);
+      const safeR = isSafePt(pR[0], pR[1]);
+      let side = curLat >= 0 ? 1 : -1;
+      if (safeL && !safeR) {
+        side = 1;
+      } else if (safeR && !safeL) {
+        side = -1;
+      } else {
+        const clrL = minOtherCowDist(pL[0], pL[1], c.id);
+        const clrR = minOtherCowDist(pR[0], pR[1], c.id);
+        if (clrL < COW_CLEAR_R && clrR >= COW_CLEAR_R) side = -1;
+        else if (clrR < COW_CLEAR_R && clrL >= COW_CLEAR_R) side = 1;
+      }
+      sideMap.set(c.id, side);
+      return side;
+    };
+
+    // Helper: project a point strictly outside every active cow circle onto safe dry ground
+    const projectPointClear = (px, py) => {
+      let x = px;
+      let y = py;
+      for (let iter = 0; iter < 4; iter++) {
+        let hit = false;
+        for (const c of activeCows) {
+          const dx = x - c.x;
+          const dy = y - c.y;
+          const d = Math.hypot(dx, dy);
+          if (d < COW_CLEAR_R) {
+            hit = true;
+            const ang0 = d > 0.05 ? Math.atan2(dy, dx) : 0;
+            const rOut = COW_CLEAR_R + 0.02;
+            const cx = c.x + Math.cos(ang0) * rOut;
+            const cy = c.y + Math.sin(ang0) * rOut;
+            if (isSafePt(cx, cy) && minOtherCowDist(cx, cy, c.id) >= COW_CLEAR_R - 0.04) {
+              x = cx;
+              y = cy;
+            } else {
+              let bestPt = null;
+              let bestScore = -Infinity;
+              for (let k = 0; k < 20; k++) {
+                const ang = ang0 + (k * Math.PI * 2) / 20;
+                const qx = c.x + Math.cos(ang) * rOut;
+                const qy = c.y + Math.sin(ang) * rOut;
+                if (!isSafePt(qx, qy)) continue;
+                const otherD = Math.min(3.5, minOtherCowDist(qx, qy, c.id));
+                const shiftD = Math.hypot(qx - x, qy - y);
+                const score = (otherD >= COW_CLEAR_R ? 12 : otherD * 4) - shiftD;
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestPt = [qx, qy];
+                }
+              }
+              if (bestPt) {
+                x = bestPt[0];
+                y = bestPt[1];
+              } else {
+                x = cx;
+                y = cy;
+              }
+            }
+          }
+        }
+        if (!hit) break;
+      }
+      return [x, y];
+    };
+
+    // Frame 0 / fresh spawn: start immediately on the nearest cow-clear dry point
+    if (!sim.actualPos[i]) {
+      const initPt = projectPointClear(nomX, nomY);
+      sim.actualPos[i] = initPt;
+      if (Math.hypot(initPt[0] - nomX, initPt[1] - nomY) < 1e-4) return st;
+      return { ...st, pos: [initPt[0], initPt[1], st.pos[2] || 0] };
+    }
+
+    // Zero-dt idempotency when evaluated multiple times on the same animation frame
+    if (dt <= 1e-6) {
+      const ap = sim.actualPos[i];
+      if (Math.hypot(ap[0] - nomX, ap[1] - nomY) < 1e-4) return st;
+      return { ...st, pos: [ap[0], ap[1], st.pos[2] || 0] };
+    }
+
+    let prevX = sim.actualPos[i][0];
+    let prevY = sim.actualPos[i][1];
+
+    // Step 1: Advance smoothly from actual previous position toward nominal route goal
+    const toX = nomX - prevX;
+    const toY = nomY - prevY;
+    const toLen = Math.hypot(toX, toY);
+    let dirX = toLen > 0.02 ? toX / toLen : 1;
+    let dirY = toLen > 0.02 ? toY / toLen : 0;
+    if (toLen <= 0.02 && ahead[i] && cur[i]) {
+      const adx = ahead[i].pos[0] - cur[i].pos[0];
+      const ady = ahead[i].pos[1] - cur[i].pos[1];
+      const al = Math.hypot(adx, ady);
+      if (al > 0.04) {
+        dirX = adx / al;
+        dirY = ady / al;
+      }
+    }
+
+    const baseSpd = Math.max(1.95, (st.speed || 1.15) * 1.75);
+    const stepBudget = Math.min(0.32, baseSpd * dt);
+    let candX = toLen <= stepBudget ? nomX : prevX + dirX * stepBudget;
+    let candY = toLen <= stepBudget ? nomY : prevY + dirY * stepBudget;
+
+    // Step 2: Early tangential anticipation when approaching a cow ahead along our lane
+    if (toLen > 0.03) {
+      for (const c of activeCows) {
+        const rx = prevX - c.x;
+        const ry = prevY - c.y;
+        const dPrev = Math.hypot(rx, ry);
+        if (dPrev >= COW_CLEAR_R && dPrev < COW_STEER_R) {
+          const toCowX = c.x - prevX;
+          const toCowY = c.y - prevY;
+          const fwd = toCowX * dirX + toCowY * dirY;
+          const lat = Math.abs(toCowX * -dirY + toCowY * dirX);
+          if (fwd > 0.1 && lat < COW_CLEAR_R + 0.3) {
+            const side = getCommittedSide(c, prevX, prevY, dirX, dirY);
+            const w = (COW_STEER_R - dPrev) / (COW_STEER_R - COW_CLEAR_R);
+            const nudge = w * stepBudget * 0.78;
+            const nx = candX + side * -dirY * nudge;
+            const ny = candY + side * dirX * nudge;
+            if (isSafePt(nx, ny)) {
+              candX = nx;
+              candY = ny;
+            }
+          }
+        }
+      }
+    }
+
+    // Step 3: Perimeter Circle-Slide & Multi-Cow Pinch Escape — slides cleanly AROUND every cow!
+    let cowPushed = false;
+    for (let iter = 0; iter < 5; iter++) {
+      // First detect if farmer is pinched inside 2+ overlapping cow circles at once
+      const overlapping = [];
+      for (const c of activeCows) {
+        const dx = candX - c.x;
+        const dy = candY - c.y;
+        const d = Math.hypot(dx, dy);
+        if (d < COW_CLEAR_R) overlapping.push({ c, dx, dy, d });
+      }
+      if (overlapping.length === 0) break;
+      cowPushed = true;
+
+      if (overlapping.length >= 2) {
+        // Multi-cow pinch: push cleanly out along the combined outward normal of the overlapping cows!
+        let sumX = 0;
+        let sumY = 0;
+        let maxPen = 0;
+        for (const ov of overlapping) {
+          const pen = COW_CLEAR_R + 0.03 - ov.d;
+          if (pen > maxPen) maxPen = pen;
+          if (ov.d > 0.04) {
+            sumX += (ov.dx / ov.d) * pen;
+            sumY += (ov.dy / ov.d) * pen;
+          }
+        }
+        let sLen = Math.hypot(sumX, sumY);
+        if (sLen < 0.02) {
+          // Exactly between two cows — exit perpendicular to the line joining them!
+          const ax = overlapping[1].c.x - overlapping[0].c.x;
+          const ay = overlapping[1].c.y - overlapping[0].c.y;
+          const al = Math.hypot(ax, ay) || 1;
+          const p1x = -ay / al;
+          const p1y = ax / al;
+          const sign = p1x * dirX + p1y * dirY >= 0 ? 1 : -1;
+          sumX = p1x * sign;
+          sumY = p1y * sign;
+          sLen = 1;
+        }
+        const pushStep = Math.min(0.42, Math.max(maxPen, 0.22));
+        const exX = candX + (sumX / sLen) * pushStep;
+        const exY = candY + (sumY / sLen) * pushStep;
+        if (isSafePt(exX, exY)) {
+          candX = exX;
+          candY = exY;
+          continue;
+        }
+      }
+
+      for (const ov of overlapping) {
+        const { c } = ov;
+        const dx = candX - c.x;
+        const dy = candY - c.y;
+        const d = Math.hypot(dx, dy);
+        if (d < COW_CLEAR_R) {
+          const rOut = COW_CLEAR_R + 0.02;
+          let radX = dx;
+          let radY = dy;
+          let radLen = d;
+          if (radLen < 0.08) {
+            radX = prevX - c.x;
+            radY = prevY - c.y;
+            radLen = Math.hypot(radX, radY);
+          }
+          if (radLen < 0.08) {
+            radX = -dirY;
+            radY = dirX;
+            radLen = 1;
+          }
+          radX /= radLen;
+          radY /= radLen;
+
+          const goalIntoCow = toLen > 0.05 && dirX * radX + dirY * radY < 0.35;
+          let outX = c.x + radX * rOut;
+          let outY = c.y + radY * rOut;
+
+          if (goalIntoCow) {
+            let side = getCommittedSide(c, prevX, prevY, dirX, dirY);
+            const t1x = -radY;
+            const t1y = radX;
+            const t2x = radY;
+            const t2y = -radX;
+            const sideVecX = side * -dirY;
+            const sideVecY = side * dirX;
+            const dot1 = t1x * (dirX + sideVecX * 0.45) + t1y * (dirY + sideVecY * 0.45);
+            const dot2 = t2x * (dirX + sideVecX * 0.45) + t2y * (dirY + sideVecY * 0.45);
+            const tanX = dot1 >= dot2 ? t1x : t2x;
+            const tanY = dot1 >= dot2 ? t1y : t2y;
+
+            const slideArc = Math.min(stepBudget * 0.95, 0.24);
+            let sx = outX + tanX * slideArc;
+            let sy = outY + tanY * slideArc;
+            const sdx = sx - c.x;
+            const sdy = sy - c.y;
+            const sd = Math.hypot(sdx, sdy) || 1;
+            sx = c.x + (sdx / sd) * rOut;
+            sy = c.y + (sdy / sd) * rOut;
+
+            if (isSafePt(sx, sy) && minOtherCowDist(sx, sy, c.id) >= COW_CLEAR_R - 0.08) {
+              outX = sx;
+              outY = sy;
+            } else {
+              side = -side;
+              sideMap.set(c.id, side);
+              const fx2 = outX - tanX * slideArc;
+              const fy2 = outY - tanY * slideArc;
+              const fdx = fx2 - c.x;
+              const fdy = fy2 - c.y;
+              const fd = Math.hypot(fdx, fdy) || 1;
+              const altX = c.x + (fdx / fd) * rOut;
+              const altY = c.y + (fdy / fd) * rOut;
+              if (isSafePt(altX, altY)) {
+                outX = altX;
+                outY = altY;
+              }
+            }
+          }
+
+          if (!isSafePt(outX, outY)) {
+            const ang0 = Math.atan2(outY - c.y, outX - c.x);
+            let bestPt = null;
+            let bestScore = -Infinity;
+            for (let k = 0; k < 20; k++) {
+              const ang = ang0 + (k * Math.PI * 2) / 20;
+              const qx = c.x + Math.cos(ang) * rOut;
+              const qy = c.y + Math.sin(ang) * rOut;
+              if (!isSafePt(qx, qy)) continue;
+              const otherD = Math.min(3.5, minOtherCowDist(qx, qy, c.id));
+              const shiftD = Math.hypot(qx - prevX, qy - prevY);
+              const score = (otherD >= COW_CLEAR_R ? 12 : otherD * 4) - shiftD;
+              if (score > bestScore) {
+                bestScore = score;
+                bestPt = [qx, qy];
+              }
+            }
+            if (bestPt) {
+              outX = bestPt[0];
+              outY = bestPt[1];
+            }
+          }
+
+          candX = outX;
+          candY = outY;
+        }
+      }
+    }
+
+    // Step 4: Water-safety & teleport guard
+    // Only block cow-pushed moves from stepping into water/buildings; never freeze normal dry return to nominal!
+    if (cowPushed && !isSafePt(candX, candY) && isSafePt(prevX, prevY)) {
+      candX = prevX;
+      candY = prevY;
+    }
+    const moveDx = candX - prevX;
+    const moveDy = candY - prevY;
+    const moveDist = Math.hypot(moveDx, moveDy);
+    const maxWorldStep = 4.4 * dt; // <= 0.44m per 0.1s tick (strictly zero-teleport!)
+    if (moveDist > maxWorldStep && moveDist > 1e-5) {
+      candX = prevX + (moveDx / moveDist) * maxWorldStep;
+      candY = prevY + (moveDy / moveDist) * maxWorldStep;
+    }
+
+    // Track remaining lag behind nominal route so the route clock pauses cleanly while curving around cows!
+    const lagDist = Math.hypot(candX - nomX, candY - nomY);
+    sim.cowLag[i] = lagDist;
+
+    // Natural visual facing & stepping animation while arcing around or sidestepping a cow
+    let facing = st.facing;
+    let backView = st.backView;
+    let profileAmt = st.profileAmt;
+    let screenHeading = st.screenHeading;
+    let strideAmp = st.strideAmp;
+    let walkCycle = st.walkCycle;
+
+    const finalDx = candX - prevX;
+    const finalDy = candY - prevY;
+    const finalMove = Math.hypot(finalDx, finalDy);
+    const finalSpd = finalMove / dt;
+    if (lagDist > 0.16 && finalSpd > 0.14) {
+      const mux = finalDx / finalMove;
+      const muy = finalDy / finalMove;
+      const sDx = 0.866 * mux - 0.5 * muy;
+      const sTow = 0.5 * mux + 0.866 * muy;
+      facing = sDx >= -0.02 ? 1 : -1;
+      backView = sTow < -0.58;
+      profileAmt = Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55));
+      screenHeading = Math.atan2(sTow, sDx);
+      if (!strideAmp || strideAmp < 0.18) {
+        strideAmp = Math.min(0.76, finalSpd * 0.45);
+        walkCycle = timeSec * 6.6 + (farmers[i].phase || 0) * 11;
+      }
+    }
+
+    sim.actualPos[i] = [candX, candY];
+
+    if (lagDist < 1e-4) return st;
+    return {
+      ...st,
+      pos: [candX, candY, st.pos[2] || 0],
+      facing,
+      backView,
+      profileAmt,
+      screenHeading,
+      strideAmp,
+      walkCycle,
+    };
   });
 }
 

@@ -8,10 +8,10 @@ import {
   generateFarmAlmanac,
   getFarmNowMoment,
 } from '../core/almanac.js?v=29';
-import { getSavedYearRollNonce } from '../core/economy.js?v=13';
+import { getSavedYearRollNonce } from '../core/economy.js?v=14';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=43';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=118';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=119';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 

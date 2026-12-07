@@ -2001,12 +2001,115 @@ export function getPetSleepShelter(parcel, pet, idx = 0) {
   const prefersBarn =
     Boolean(barn) && (pet?.assetId === 'cat_farm' || (idx % 2 === 1 && (parcel?.fauna?.pets?.length || 0) >= 2));
   if (prefersBarn && barn?.position) {
-    return { kind: 'barn', pos: barn.position };
+    const doorPt =
+      resolveConnection2D(barn, 'approach') ||
+      resolveConnection2D(barn, 'doorway') ||
+      barn.position;
+    return { kind: 'barn', pos: barn.position, doorPt: [doorPt[0], doorPt[1], 0] };
   }
   if (cottage?.position) {
-    return { kind: 'cottage', pos: cottage.position };
+    const doorPt =
+      resolveConnection2D(cottage, 'doorway') ||
+      resolveConnection2D(cottage, 'approach') ||
+      cottage.position;
+    return { kind: 'cottage', pos: cottage.position, doorPt: [doorPt[0], doorPt[1], 0] };
   }
-  return { kind: 'cottage', pos: pet?.position || [0, 0] };
+  const p = pet?.position || [0, 0];
+  return { kind: 'cottage', pos: p, doorPt: [p[0], p[1], 0] };
+}
+
+/** Builds a dry, bridge-crossing route for a pet walking home to the Cottage or Timber Barn at dusk (or back out at dawn). */
+function buildPetBedRoute(parcel, startPt, targetPt) {
+  const a = [startPt[0], startPt[1], startPt[2] || 0, 0];
+  const b = [targetPt[0], targetPt[1], targetPt[2] || 0, 0];
+  const pts = [a];
+  const bridge = parcel?.bridge;
+  const creek = parcel?.creek;
+
+  const pushPondSafe = (fromPt, toPt) => {
+    const pond = parcel?.pond;
+    if (pond && pond.center) {
+      const mx = (fromPt[0] + toPt[0]) * 0.5;
+      const my = (fromPt[1] + toPt[1]) * 0.5;
+      if (isPointInPond(pond, [mx, my], 0.9)) {
+        const dx = toPt[0] - fromPt[0];
+        const dy = toPt[1] - fromPt[1];
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const pad = Math.max(pond.rx || 3.8, pond.ry || 3.2) + 1.35;
+        const c1 = [pond.center[0] + nx * pad, pond.center[1] + ny * pad, 0, 0];
+        const c2 = [pond.center[0] - nx * pad, pond.center[1] - ny * pad, 0, 0];
+        const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
+        const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
+        pts.push(d1 <= d2 ? c1 : c2);
+      }
+    }
+    pts.push(toPt);
+  };
+
+  if (bridge && creek) {
+    const isEW = creek.orientation === 'ew';
+    const bPos = bridge.position || [0, 0];
+    const sideA = isEW ? a[1] - bPos[1] : a[0] - bPos[0];
+    const sideB = isEW ? b[1] - bPos[1] : b[0] - bPos[0];
+    if (sideA * sideB < -0.5 && bridge.landingWest && bridge.landingEast) {
+      const wL = bridge.landingWest;
+      const eL = bridge.landingEast;
+      const dAW = Math.hypot(a[0] - wL[0], a[1] - wL[1]);
+      const dAE = Math.hypot(a[0] - eL[0], a[1] - eL[1]);
+      const firstL = dAW <= dAE ? wL : eL;
+      const secondL = dAW <= dAE ? eL : wL;
+      const midDeck = [(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1];
+      pushPondSafe(a, [firstL[0], firstL[1], 0, 0]);
+      pts.push(midDeck);
+      pts.push([secondL[0], secondL[1], 0, 0]);
+      pushPondSafe([secondL[0], secondL[1], 0, 0], b);
+      return pts;
+    }
+  }
+  pushPondSafe(a, b);
+  return pts;
+}
+
+function measureRouteDist(pts) {
+  let tot = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    tot += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  }
+  return tot;
+}
+
+function samplePetBedRoute(pts, distTarget) {
+  let rem = Math.max(0, distTarget);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (rem <= d || i === pts.length - 2) {
+      const f = d > 1e-4 ? Math.max(0, Math.min(1, rem / d)) : 1;
+      const x = lerp(a[0], b[0], f);
+      const y = lerp(a[1], b[1], f);
+      const z = lerp(a[2] || 0, b[2] || 0, f);
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const screenDx = 0.866 * ux - 0.5 * uy;
+      const screenToward = 0.5 * ux + 0.866 * uy;
+      return {
+        pos: [x, y, z],
+        facing: screenDx >= -0.02 ? 1 : -1,
+        view: screenToward > 0.62 ? 'front' : screenToward < -0.62 ? 'back' : 'side',
+        headingRad: Math.atan2(screenToward, screenDx),
+        isBridge: Boolean(a[3] || b[3] || z > 0.14),
+      };
+    }
+    rem -= d;
+  }
+  const last = pts[pts.length - 1];
+  return { pos: [last[0], last[1], last[2] || 0], facing: 1, view: 'side', headingRad: 0, isBridge: false };
 }
 
 export const POOP_LIFETIME_HOURS = 6.0;
@@ -2159,10 +2262,128 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
   const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : timeSec / 360;
   // Always keep active poops pruned to their 6-hour in-game lifetime (even at night!)
   const activePoops = getParcelPetPoops(parcel, worldHours, options);
+  const nightSleep = Boolean(options.nightSleep);
 
-  if (options.nightSleep) {
-    return pets.map((pet, idx) => {
-      const shelter = getPetSleepShelter(parcel, pet, idx);
+  let sim = petSimCache.get(parcel);
+  const isFreshOrJump =
+    !sim ||
+    sim.localTimes.length !== pets.length ||
+    timeSec < sim.lastTime - 0.05 ||
+    timeSec - sim.lastTime > 1.5;
+
+  if (isFreshOrJump) {
+    sim = {
+      lastTime: timeSec,
+      localTimes: pets.map(() => timeSec),
+      happyUntil: pets.map(() => -1),
+      nextPoopAt: pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28)),
+      poopAct: pets.map(() => null),
+      lastPos: pets.map((p) => (p.position ? [p.position[0], p.position[1], 0] : null)),
+      bedStates: pets.map((pet, idx) =>
+        nightSleep ? { phase: 'sleeping', shelter: getPetSleepShelter(parcel, pet, idx) } : null
+      ),
+    };
+    petSimCache.set(parcel, sim);
+  }
+  if (!sim.nextPoopAt) {
+    sim.nextPoopAt = pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28));
+    sim.poopAct = pets.map(() => null);
+  }
+  if (!sim.bedStates) {
+    sim.bedStates = pets.map((pet, idx) =>
+      nightSleep ? { phase: 'sleeping', shelter: getPetSleepShelter(parcel, pet, idx) } : null
+    );
+  }
+  if (!sim.lastPos) {
+    sim.lastPos = pets.map((p) => (p.position ? [p.position[0], p.position[1], 0] : null));
+  }
+  const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
+  sim.lastTime = timeSec;
+
+  const cuddles = options.activePetCuddles || null;
+  const cuddleByPetId = new Map();
+  if (cuddles instanceof Map) {
+    for (const [k, v] of cuddles.entries()) cuddleByPetId.set(k, v);
+  } else if (Array.isArray(cuddles)) {
+    for (const c of cuddles) {
+      if (c?.petId) cuddleByPetId.set(c.petId, c);
+    }
+  }
+
+  return pets.map((pet, idx) => {
+    const shelter = getPetSleepShelter(parcel, pet, idx);
+    let bs = sim.bedStates[idx];
+
+    // Smooth dusk bedtime walk-home (trots to Farmhouse Cottage or Timber Barn doorway, fades inside, curls up asleep!)
+    if (nightSleep) {
+      sim.poopAct[idx] = null;
+      if (!bs) {
+        const startPt = sim.lastPos[idx] || evaluatePetState(pet, sim.localTimes[idx]).pos;
+        const route = buildPetBedRoute(parcel, startPt, shelter.doorPt);
+        const totalDist = measureRouteDist(route);
+        bs =
+          totalDist < 0.4
+            ? { phase: 'entering', shelter, fadeT: 0, route, totalDist, dist: totalDist }
+            : { phase: 'to_bed', shelter, fadeT: 0, route, totalDist, dist: 0 };
+        sim.bedStates[idx] = bs;
+      } else if (bs.phase === 'exiting' || bs.phase === 'from_bed') {
+        // Dusk returned mid-morning-exit: smoothly turn back toward the shelter door
+        const curPt =
+          bs.phase === 'from_bed' && bs.route
+            ? samplePetBedRoute(bs.route, bs.dist).pos
+            : shelter.doorPt;
+        const route = buildPetBedRoute(parcel, curPt, shelter.doorPt);
+        const totalDist = measureRouteDist(route);
+        bs = { phase: 'to_bed', shelter, fadeT: 0, route, totalDist, dist: 0 };
+        sim.bedStates[idx] = bs;
+      }
+
+      if (bs.phase === 'to_bed') {
+        bs.dist = Math.min(bs.totalDist, bs.dist + 1.65 * dt);
+        const samp = samplePetBedRoute(bs.route, bs.dist);
+        sim.lastPos[idx] = samp.pos;
+        if (bs.dist >= bs.totalDist - 0.02) {
+          bs.phase = 'entering';
+          bs.fadeT = 0;
+        }
+        return {
+          ...samp,
+          walkCycle: timeSec * 7.2 + idx * 1.9,
+          strideAmp: 0.92,
+          state: 'walking',
+          goingToBed: true,
+          sleepShelter: shelter.kind,
+          visible: true,
+          opacity: 1,
+          happyGlow: 0,
+          petId: pet.id,
+        };
+      }
+      if (bs.phase === 'entering') {
+        bs.fadeT += dt;
+        const op = Math.max(0, 1 - bs.fadeT / 0.65);
+        sim.lastPos[idx] = shelter.doorPt;
+        if (bs.fadeT >= 0.65) {
+          bs.phase = 'sleeping';
+        }
+        return {
+          pos: [shelter.doorPt[0], shelter.doorPt[1], 0],
+          facing: pet.facing || 1,
+          view: 'side',
+          headingRad: null,
+          walkCycle: timeSec * 4.2,
+          strideAmp: 0.4,
+          state: 'walking',
+          goingToBed: true,
+          sleepShelter: shelter.kind,
+          visible: op > 0.02,
+          opacity: op,
+          isBridge: false,
+          happyGlow: 0,
+          petId: pet.id,
+        };
+      }
+      // Cozily asleep inside the Farmhouse Cottage or Timber Barn!
       return {
         pos: [shelter.pos[0], shelter.pos[1], 0],
         facing: pet.facing || 1,
@@ -2179,43 +2400,65 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
         happyGlow: 0,
         petId: pet.id,
       };
-    });
-  }
-
-  let sim = petSimCache.get(parcel);
-  if (
-    !sim ||
-    sim.localTimes.length !== pets.length ||
-    timeSec < sim.lastTime - 0.05 ||
-    timeSec - sim.lastTime > 1.5
-  ) {
-    sim = {
-      lastTime: timeSec,
-      localTimes: pets.map(() => timeSec),
-      happyUntil: pets.map(() => -1),
-      nextPoopAt: pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28)),
-      poopAct: pets.map(() => null),
-    };
-    petSimCache.set(parcel, sim);
-  }
-  if (!sim.nextPoopAt) {
-    sim.nextPoopAt = pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28));
-    sim.poopAct = pets.map(() => null);
-  }
-  const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
-  sim.lastTime = timeSec;
-
-  const cuddles = options.activePetCuddles || null;
-  const cuddleByPetId = new Map();
-  if (cuddles instanceof Map) {
-    for (const [k, v] of cuddles.entries()) cuddleByPetId.set(k, v);
-  } else if (Array.isArray(cuddles)) {
-    for (const c of cuddles) {
-      if (c?.petId) cuddleByPetId.set(c.petId, c);
     }
-  }
 
-  return pets.map((pet, idx) => {
+    // Smooth dawn wake-up walk-out from the Cottage / Barn doorway back to daytime roaming!
+    if (bs) {
+      const daytimeTarget = evaluatePetState(pet, sim.localTimes[idx]).pos;
+      if (bs.phase === 'sleeping' || bs.phase === 'entering') {
+        const route = buildPetBedRoute(parcel, shelter.doorPt, daytimeTarget);
+        bs = { phase: 'exiting', shelter, fadeT: 0, route, totalDist: measureRouteDist(route), dist: 0 };
+        sim.bedStates[idx] = bs;
+      } else if (bs.phase === 'to_bed') {
+        const curPt = bs.route ? samplePetBedRoute(bs.route, bs.dist).pos : shelter.doorPt;
+        const route = buildPetBedRoute(parcel, curPt, daytimeTarget);
+        bs = { phase: 'from_bed', shelter, fadeT: 0, route, totalDist: measureRouteDist(route), dist: 0 };
+        sim.bedStates[idx] = bs;
+      }
+
+      if (bs.phase === 'exiting') {
+        bs.fadeT += dt;
+        const op = Math.min(1, bs.fadeT / 0.65);
+        sim.lastPos[idx] = shelter.doorPt;
+        if (bs.fadeT >= 0.65) {
+          bs.phase = 'from_bed';
+          bs.dist = 0;
+        }
+        return {
+          pos: [shelter.doorPt[0], shelter.doorPt[1], 0],
+          facing: pet.facing || 1,
+          view: 'side',
+          headingRad: null,
+          walkCycle: timeSec * 4.5,
+          strideAmp: 0.45,
+          state: 'walking',
+          visible: true,
+          opacity: Math.max(0.05, op),
+          isBridge: false,
+          happyGlow: 0,
+          petId: pet.id,
+        };
+      }
+      if (bs.phase === 'from_bed') {
+        bs.dist = Math.min(bs.totalDist, bs.dist + 1.65 * dt);
+        const samp = samplePetBedRoute(bs.route, bs.dist);
+        sim.lastPos[idx] = samp.pos;
+        if (bs.dist >= bs.totalDist - 0.05) {
+          sim.bedStates[idx] = null;
+        }
+        return {
+          ...samp,
+          walkCycle: timeSec * 7.0 + idx * 1.9,
+          strideAmp: 0.92,
+          state: 'walking',
+          visible: true,
+          opacity: 1,
+          happyGlow: 0,
+          petId: pet.id,
+        };
+      }
+    }
+
     const cuddle = cuddleByPetId.get(pet.id) || null;
     let act = sim.poopAct[idx];
     if (cuddle) {
@@ -2228,6 +2471,7 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
     }
 
     const st = evaluatePetState(pet, sim.localTimes[idx]);
+    sim.lastPos[idx] = st.pos;
     const happyRem = Math.max(0, sim.happyUntil[idx] - timeSec);
     const happyGlow = cuddle ? 1.0 : Math.min(1, happyRem / 26);
 

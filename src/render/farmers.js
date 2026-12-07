@@ -7,8 +7,9 @@
  */
 
 import { lerp, localToWorld } from '../core/geometry.js';
+import { resolveConnection2D } from '../catalog/assets.js?v=33';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { evaluateLivestockState } from './fauna.js?v=46';
+import { evaluateLivestockState } from './fauna.js?v=47';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -1833,19 +1834,121 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
  * When `options.skatingActive` is true on a frozen pond, 1–2 farmers lace up skates!
  * When `options.fishingActive` is true in warm seasons, a farmer taking a break fishes by the water!
  */
+/** Deterministic chance a farmer spots & sidesteps a fresh pet poop pile instead of stepping in it! */
+export function doesFarmerSpotPoop(farmer, profile, poopId) {
+  const key = `${farmer?.id || 'f'}:${poopId || 'p'}`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const u = ((h >>> 0) % 10000) / 10000;
+  const pid = profile?.personality?.id || '';
+  const chance =
+    pid === 'diligent' || pid === 'tinkerer'
+      ? 0.58
+      : pid === 'laid_back' || pid === 'angler'
+      ? 0.16
+      : 0.36;
+  return u < chance;
+}
+
+function measureBedRoute(pts) {
+  let tot = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    tot += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  }
+  return tot;
+}
+
+function sampleBedRoute(pts, distTarget) {
+  let rem = Math.max(0, distTarget);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (rem <= d || i === pts.length - 2) {
+      const f = d > 1e-4 ? Math.max(0, Math.min(1, rem / d)) : 1;
+      const x = lerp(a[0], b[0], f);
+      const y = lerp(a[1], b[1], f);
+      const z = lerp(a[2] || 0, b[2] || 0, f);
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const screenDx = 0.866 * ux - 0.5 * uy;
+      const screenToward = 0.5 * ux + 0.866 * uy;
+      return {
+        pos: [x, y, z],
+        facing: screenDx >= -0.02 ? 1 : -1,
+        backView: screenToward < -0.58,
+        profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
+        screenHeading: Math.atan2(screenToward, screenDx),
+        isBridge: Boolean(a[3] || b[3] || z > 0.14),
+      };
+    }
+    rem -= d;
+  }
+  const last = pts[pts.length - 1];
+  return {
+    pos: [last[0], last[1], last[2] || 0],
+    facing: 1,
+    backView: false,
+    profileAmt: 0.5,
+    screenHeading: 0,
+    isBridge: false,
+  };
+}
+
 export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const farmers = parcel.farmers || [];
   if (farmers.length === 0) return [];
 
   const crewProfiles = options.crewProfiles || null;
   const nightSleep = Boolean(options.nightSleep);
-  const cottagePos =
-    parcel.objects?.find((o) => o.id === 'cottage_main')?.position ||
-    farmers[0]?.home ||
-    [0, 0];
+  const cottageObj = parcel.objects?.find((o) => o.id === 'cottage_main') || null;
+  const cottagePos = cottageObj?.position || farmers[0]?.home || [0, 0];
+  const cottageDoor =
+    (cottageObj && (resolveConnection2D(cottageObj, 'doorway') || resolveConnection2D(cottageObj, 'approach'))) ||
+    cottagePos;
 
-  // Nighttime sleep: every farmer tucks cozily inside the farmhouse cottage until dawn!
-  if (nightSleep) {
+  let sim = farmerSimCache.get(parcel);
+  const isFreshOrJump =
+    !sim ||
+    sim.localTimes.length !== farmers.length ||
+    timeSec < sim.lastTime - 0.05 ||
+    timeSec - sim.lastTime > 1.5;
+
+  // Fresh load / direct jump into night: immediately tuck every farmer cozily asleep inside the Farmhouse Cottage!
+  if (isFreshOrJump && nightSleep) {
+    sim = {
+      lastTime: timeSec,
+      localTimes: farmers.map(() => timeSec),
+      yielding: farmers.map(() => false),
+      barnInsideMode: farmers.map(() => false),
+      barnModeCycle: farmers.map(() => -999),
+      benchDetour: null,
+      nextBenchAt: timeSec + 6.5,
+      benchRelaxCount: farmers.map(() => 0),
+      petCuddles: farmers.map(() => null),
+      petCooldownUntil: farmers.map(() => timeSec + 2.5),
+      petTargetCooldown: new Map(),
+      cuddleSeq: 0,
+      socialPair: null,
+      socialCooldownUntil: farmers.map(() => timeSec + 5.0),
+      heartbreakShock: farmers.map(() => null),
+      poopMad: farmers.map(() => null),
+      poopDodgeToast: farmers.map(() => null),
+      steppedPoopIds: farmers.map(() => new Set()),
+      dodgedPoopIds: farmers.map(() => new Set()),
+      socialSeq: 0,
+      cowSideChoice: farmers.map(() => new Map()),
+      actualPos: farmers.map(() => null),
+      cowLag: farmers.map(() => 0),
+      bedStates: farmers.map(() => ({ phase: 'sleeping' })),
+    };
+    farmerSimCache.set(parcel, sim);
     return farmers.map((f) => ({
       pos: [cottagePos[0], cottagePos[1], 0],
       facing: f.facing || 1,
@@ -1863,6 +1966,107 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       opacity: 0,
       dwellProgress: 0.5,
     }));
+  }
+
+  // Smooth continuous dusk bedtime walk-home (farmers stroll back through the gate & over the bridge to the Cottage door!)
+  if (nightSleep && sim) {
+    const dtBed = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
+    sim.lastTime = timeSec;
+    if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
+    // Cancel active daytime detours cleanly as dusk arrives
+    sim.benchDetour = null;
+    sim.socialPair = null;
+    for (let i = 0; i < farmers.length; i++) {
+      sim.petCuddles[i] = null;
+      if (sim.poopMad) sim.poopMad[i] = null;
+    }
+
+    return farmers.map((f, i) => {
+      let bs = sim.bedStates[i];
+      if (!bs) {
+        const startPt = sim.actualPos?.[i] || null;
+        if (!startPt) {
+          bs = { phase: 'sleeping' };
+        } else {
+          const route = buildDryRouteBetween(parcel, startPt, cottageDoor);
+          const totalDist = measureBedRoute(route);
+          bs =
+            totalDist < 0.45
+              ? { phase: 'entering', fadeT: 0, route, totalDist, dist: totalDist }
+              : { phase: 'to_bed', fadeT: 0, route, totalDist, dist: 0 };
+        }
+        sim.bedStates[i] = bs;
+      } else if (bs.phase === 'exiting' || bs.phase === 'from_bed') {
+        const curPt = bs.phase === 'from_bed' && bs.route ? sampleBedRoute(bs.route, bs.dist).pos : cottageDoor;
+        const route = buildDryRouteBetween(parcel, curPt, cottageDoor);
+        bs = { phase: 'to_bed', fadeT: 0, route, totalDist: measureBedRoute(route), dist: 0 };
+        sim.bedStates[i] = bs;
+      }
+
+      if (bs.phase === 'to_bed') {
+        bs.dist = Math.min(bs.totalDist, bs.dist + 1.65 * dtBed);
+        const samp = sampleBedRoute(bs.route, bs.dist);
+        sim.actualPos[i] = [samp.pos[0], samp.pos[1]];
+        if (bs.dist >= bs.totalDist - 0.03) {
+          bs.phase = 'entering';
+          bs.fadeT = 0;
+        }
+        return {
+          ...samp,
+          walkCycle: timeSec * 6.8 + i * 1.4,
+          strideAmp: 0.92,
+          speed: 1.65,
+          state: 'walking',
+          goingToBed: true,
+          visible: true,
+          opacity: 1,
+          dwellProgress: 0,
+        };
+      }
+      if (bs.phase === 'entering') {
+        bs.fadeT += dtBed;
+        const op = Math.max(0, 1 - bs.fadeT / 0.65);
+        sim.actualPos[i] = [cottageDoor[0], cottageDoor[1]];
+        if (bs.fadeT >= 0.65) {
+          bs.phase = 'sleeping';
+          sim.actualPos[i] = null;
+        }
+        return {
+          pos: [cottageDoor[0], cottageDoor[1], 0],
+          facing: f.facing || 1,
+          backView: true,
+          profileAmt: 0.2,
+          screenHeading: -Math.PI * 0.5,
+          isBridge: false,
+          walkCycle: timeSec * 4.0,
+          strideAmp: 0.35,
+          speed: 0.4,
+          state: 'walking',
+          goingToBed: true,
+          visible: op > 0.02,
+          opacity: op,
+          dwellProgress: 0,
+        };
+      }
+      sim.actualPos[i] = null;
+      return {
+        pos: [cottagePos[0], cottagePos[1], 0],
+        facing: f.facing || 1,
+        backView: false,
+        profileAmt: 0.5,
+        screenHeading: 0,
+        isBridge: false,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'sleeping',
+        indoors: true,
+        indoorsReason: 'sleep',
+        visible: false,
+        opacity: 0,
+        dwellProgress: 0.5,
+      };
+    });
   }
 
   const skatingActive = Boolean(options.skatingActive && parcel.pond);
@@ -1903,9 +2107,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
-  let sim = farmerSimCache.get(parcel);
   // Reset cleanly on first frame, rewind, or one-shot static export jump
-  if (!sim || sim.localTimes.length !== farmers.length || timeSec < sim.lastTime - 0.05 || timeSec - sim.lastTime > 1.5) {
+  if (isFreshOrJump) {
     sim = {
       lastTime: timeSec,
       localTimes: farmers.map(() => timeSec),
@@ -1922,6 +2125,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       socialPair: null,
       socialCooldownUntil: farmers.map(() => timeSec + 4.0),
       heartbreakShock: farmers.map(() => null),
+      poopMad: farmers.map(() => null),
+      poopDodgeToast: farmers.map(() => null),
+      steppedPoopIds: farmers.map(() => new Set()),
+      dodgedPoopIds: farmers.map(() => new Set()),
+      bedStates: farmers.map(() => null),
       socialSeq: 0,
       cowSideChoice: farmers.map(() => new Map()),
       actualPos: farmers.map(() => null),
@@ -1929,6 +2137,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     };
     farmerSimCache.set(parcel, sim);
   }
+  if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
+  if (!sim.poopDodgeToast) sim.poopDodgeToast = farmers.map(() => null);
+  if (!sim.dodgedPoopIds) sim.dodgedPoopIds = farmers.map(() => new Set());
   if (!sim.actualPos) {
     sim.cowSideChoice = farmers.map(() => new Map());
     sim.actualPos = farmers.map(() => null);
@@ -2401,7 +2612,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   if (!sim.poopMad) sim.poopMad = farmers.map(() => null);
   if (!sim.steppedPoopIds) sim.steppedPoopIds = farmers.map(() => new Set());
 
-  // Advance active heartbreak shocks & stepped-in-poop tantrums!
+  // Advance active heartbreak shocks, stepped-in-poop tantrums, poop-dodge toasts & dawn wake-up walks!
+  const farmerPoopAvoids = farmers.map(() => []);
   for (let k = 0; k < farmers.length; k++) {
     const hb = sim.heartbreakShock[k];
     if (hb) {
@@ -2413,15 +2625,46 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       pm.timer += dt;
       if (pm.timer >= pm.dur) sim.poopMad[k] = null;
     }
+    const dtToast = sim.poopDodgeToast[k];
+    if (dtToast) {
+      dtToast.timer += dt;
+      if (dtToast.timer >= dtToast.dur) sim.poopDodgeToast[k] = null;
+    }
+    // Smooth dawn wake-up walk-out from Farmhouse Cottage door back to daytime routine!
+    const bs = sim.bedStates[k];
+    if (bs) {
+      const targetPt = cur[k]?.pos || cottageDoor;
+      if (bs.phase === 'sleeping' || bs.phase === 'entering') {
+        const route = buildDryRouteBetween(parcel, cottageDoor, targetPt);
+        sim.bedStates[k] = { phase: 'exiting', fadeT: 0, route, totalDist: measureBedRoute(route), dist: 0 };
+      } else if (bs.phase === 'to_bed') {
+        const curPt = bs.route ? sampleBedRoute(bs.route, bs.dist).pos : cottageDoor;
+        const route = buildDryRouteBetween(parcel, curPt, targetPt);
+        sim.bedStates[k] = { phase: 'from_bed', fadeT: 0, route, totalDist: measureBedRoute(route), dist: 0 };
+      } else if (bs.phase === 'exiting') {
+        bs.fadeT += dt;
+        if (bs.fadeT >= 0.65) {
+          bs.phase = 'from_bed';
+          bs.dist = 0;
+        }
+      } else if (bs.phase === 'from_bed') {
+        bs.dist = Math.min(bs.totalDist, bs.dist + 1.65 * dt);
+        if (bs.dist >= bs.totalDist - 0.05) {
+          sim.bedStates[k] = null;
+        }
+      }
+    }
   }
 
-  // Detect any walking farmer accidentally stepping right into a fresh dog/cat poop pile!
+  // Funny Poop Avoidance vs. Stepping: observant farmers spot & sidestep fresh piles ("👀 Phew!"),
+  // daydreamers march straight into them ("💢 Eww! 💩"), and anyone who ALREADY stepped in a pile remembers & avoids it!
   const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
   if (activePoops.length > 0 && !nightSleep) {
     for (let k = 0; k < farmers.length; k++) {
       if (
         skaterMap.has(k) ||
         k === fisherIdx ||
+        sim.bedStates[k] ||
         sim.poopMad[k] ||
         sim.heartbreakShock[k] ||
         sim.petCuddles[k] ||
@@ -2431,9 +2674,40 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       const fk = cur[k];
       if (!fk || !fk.visible || fk.isBridge || fk.state !== 'walking') continue;
+      const fx = sim.actualPos?.[k]?.[0] ?? fk.pos[0];
+      const fy = sim.actualPos?.[k]?.[1] ?? fk.pos[1];
       for (const pp of activePoops) {
-        if (!pp || !pp.pos || sim.steppedPoopIds[k].has(pp.id)) continue;
-        const dp = Math.hypot(fk.pos[0] - pp.pos[0], fk.pos[1] - pp.pos[1]);
+        if (!pp || !pp.pos) continue;
+        const alreadyStepped = sim.steppedPoopIds[k].has(pp.id);
+        const spottedFresh =
+          !alreadyStepped &&
+          (options.forcePoopDodge
+            ? true
+            : options.forcePoopStep
+            ? false
+            : doesFarmerSpotPoop(farmers[k], crewProfiles?.[k], pp.id));
+        const dp = Math.hypot(fx - pp.pos[0], fy - pp.pos[1]);
+
+        if (alreadyStepped || spottedFresh) {
+          // Sidestep cleanly around spotted or remembered poop piles!
+          if (dp < 3.4) {
+            farmerPoopAvoids[k].push({
+              id: `poop_avoid_${pp.id}`,
+              x: pp.pos[0],
+              y: pp.pos[1],
+              r: 1.02,
+              steerR: 2.15,
+              isCow: false,
+            });
+          }
+          if (spottedFresh && dp <= 1.85 && !sim.dodgedPoopIds[k].has(pp.id)) {
+            sim.dodgedPoopIds[k].add(pp.id);
+            sim.poopDodgeToast[k] = { timer: 0, dur: 1.65, poopId: pp.id };
+          }
+          continue;
+        }
+
+        // Oblivious / daydreaming farmer didn't spot it -> steps right in it & gets MAD!
         if (dp <= 0.92) {
           sim.steppedPoopIds[k].add(pp.id);
           if (sim.steppedPoopIds[k].size > 16) {
@@ -2443,7 +2717,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.poopMad[k] = {
             timer: 0,
             dur: 3.4,
-            pos: [...fk.pos],
+            pos: [fx, fy, fk.pos[2] || 0],
             facing: fk.facing || 1,
             backView: Boolean(fk.backView),
             profileAmt: fk.profileAmt ?? 0.5,
@@ -2589,7 +2863,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   for (let i = 0; i < farmers.length; i++) {
     const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
     const onDetour = Boolean(
-      sim.petCuddles[i] ||
+      sim.bedStates?.[i] ||
+        sim.petCuddles[i] ||
         isOnBenchDetour(i) ||
         inSocial ||
         sim.heartbreakShock[i] ||
@@ -2602,6 +2877,40 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   }
 
   const rawStates = farmers.map((f, i) => {
+    if (sim.bedStates?.[i]) {
+      const bs = sim.bedStates[i];
+      if (bs.phase === 'exiting') {
+        const op = Math.min(1, bs.fadeT / 0.65);
+        return {
+          pos: [cottageDoor[0], cottageDoor[1], 0],
+          facing: f.facing || 1,
+          backView: false,
+          profileAmt: 0.4,
+          screenHeading: 0,
+          isBridge: false,
+          walkCycle: timeSec * 4.5,
+          strideAmp: 0.4,
+          speed: 0.5,
+          state: 'walking',
+          visible: true,
+          opacity: Math.max(0.05, op),
+          dwellProgress: 0,
+        };
+      }
+      if (bs.phase === 'from_bed' && bs.route) {
+        const samp = sampleBedRoute(bs.route, bs.dist);
+        return {
+          ...samp,
+          walkCycle: timeSec * 6.8 + i * 1.4,
+          strideAmp: 0.92,
+          speed: 1.65,
+          state: 'walking',
+          visible: true,
+          opacity: 1,
+          dwellProgress: 0,
+        };
+      }
+    }
     if (skaterMap.has(i)) {
       return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
     }
@@ -2920,14 +3229,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const inAnySolidWall = (px, py, extraPad = 0) =>
     encInfo ? encInfo.pointHitsWall(px, py, extraPad) : false;
 
+  const anyPoopAvoid = farmerPoopAvoids.some((list) => list.length > 0);
   const anyCowLag = sim.cowLag.some((l) => l > 0.002);
-  if (activeObstacles.length === 0 && raisedBeds.length === 0 && solidWalls.length === 0 && !anyCowLag) {
+  if (
+    activeObstacles.length === 0 &&
+    raisedBeds.length === 0 &&
+    solidWalls.length === 0 &&
+    !anyPoopAvoid &&
+    !anyCowLag
+  ) {
     for (let i = 0; i < rawStates.length; i++) {
       const s = rawStates[i];
       sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
       sim.cowLag[i] = 0;
     }
-    return rawStates;
+    return rawStates.map((s, i) => (s && sim.poopDodgeToast?.[i] ? { ...s, poopDodged: true } : s));
   }
 
   const halfW = (parcel.width || 64) * 0.5 - 1.2;
@@ -3009,9 +3325,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       return true;
     };
 
+    const farmerObs =
+      farmerPoopAvoids[i].length > 0 ? [...activeObstacles, ...farmerPoopAvoids[i]] : activeObstacles;
+
     const minOtherObsMargin = (px, py, skipId) => {
       let best = Infinity;
-      for (const oc of activeObstacles) {
+      for (const oc of farmerObs) {
         if (oc.id === skipId) continue;
         const margin = Math.hypot(px - oc.x, py - oc.y) - oc.r;
         if (margin < best) best = margin;
@@ -3020,7 +3339,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     };
 
     const sideMap = sim.cowSideChoice[i];
-    for (const c of activeObstacles) {
+    for (const c of farmerObs) {
       if (Math.hypot(nomX - c.x, nomY - c.y) > c.steerR + 1.2) {
         sideMap.delete(c.id);
       }
@@ -3153,7 +3472,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             hit = true;
           }
         }
-        for (const c of activeObstacles) {
+        for (const c of farmerObs) {
           const dx = x - c.x;
           const dy = y - c.y;
           const d = Math.hypot(dx, dy);
@@ -3223,7 +3542,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     let nomBlockedByCow = false;
     let nomBlockedByAny = false;
     let prevClearOfAll = true;
-    for (const c of activeObstacles) {
+    for (const c of farmerObs) {
       if (Math.hypot(nomX - c.x, nomY - c.y) < c.r + 0.25) {
         nomBlockedByAny = true;
         if (c.isCow) nomBlockedByCow = true;
@@ -3271,9 +3590,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     let candX = toLen <= stepBudget ? goalX : prevX + dirX * stepBudget;
     let candY = toLen <= stepBudget ? goalY : prevY + dirY * stepBudget;
 
-    // Step 2: Early tangential anticipation when walking toward a cow or crate ahead along our lane
+    // Step 2: Early tangential anticipation when walking toward a cow, crate, or spotted poop ahead along our lane
     if (!isStationaryWork && toLen > 0.04) {
-      for (const c of activeObstacles) {
+      for (const c of farmerObs) {
         const rx = prevX - c.x;
         const ry = prevY - c.y;
         const dPrev = Math.hypot(rx, ry);
@@ -3297,11 +3616,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Step 3: Perimeter Circle-Slide & Multi-Obstacle Pinch Escape — slides cleanly AROUND every cow & crate!
+    // Step 3: Perimeter Circle-Slide & Multi-Obstacle Pinch Escape — slides cleanly AROUND every cow, crate & spotted poop!
     let obsPushed = false;
     for (let iter = 0; iter < 5; iter++) {
       const overlapping = [];
-      for (const c of activeObstacles) {
+      for (const c of farmerObs) {
         const dx = candX - c.x;
         const dy = candY - c.y;
         const d = Math.hypot(dx, dy);
@@ -3555,8 +3874,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
 
     sim.actualPos[i] = [candX, candY];
+    const poopDodged = Boolean(sim.poopDodgeToast?.[i]);
 
-    if (lagDist < 1e-4) return st;
+    if (lagDist < 1e-4) return poopDodged ? { ...st, poopDodged: true } : st;
     return {
       ...st,
       pos: [candX, candY, st.pos[2] || 0],
@@ -3566,6 +3886,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       screenHeading,
       strideAmp,
       walkCycle,
+      poopDodged,
     };
   });
 }

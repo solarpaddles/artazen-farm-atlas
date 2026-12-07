@@ -63,7 +63,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=46';
+} from './fauna.js?v=47';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -75,7 +75,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=71';
+} from './farmers.js?v=72';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -92,7 +92,7 @@ import {
   drawLowPolyCreature,
   drawLowPolyFarmer,
   drawLowPolyVillager,
-} from './lowPolyWorld.js?v=33';
+} from './lowPolyWorld.js?v=34';
 import { evaluateParcelVillagers } from './villagers.js?v=3';
 
 /**
@@ -927,6 +927,39 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             crateKind: st.crateKind || f.crateKind,
             lowPoly3D: true,
           });
+        } else if (st.poopDodged && !isExport) {
+          // Funny brief sidestep relief pill when an alert farmer spots & dodges a fresh pet poop!
+          const bob = Math.sin(renderTimeSec * 9.0) * vp.scale * 0.04;
+          const bx = sx;
+          const by = sy - vp.scale * 1.48 + bob;
+          const fontSize = Math.max(9.0, Math.min(11.5, vp.scale * 0.3));
+          ctx.save();
+          ctx.font = `700 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+          const lbl = '👀 Phew!';
+          const bw = ctx.measureText(lbl).width + 10;
+          const bh = fontSize + 6;
+          ctx.fillStyle = 'rgba(244, 252, 240, 0.95)';
+          ctx.strokeStyle = 'rgba(66, 134, 72, 0.85)';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.roundRect(bx - bw * 0.5, by - bh * 0.5, bw, bh, bh * 0.5);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#255c2e';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, bx, by + 0.5);
+          ctx.restore();
+        } else if (st.goingToBed && (st.opacity ?? 1) > 0.45 && !isExport) {
+          // Subtle drifting crescent moon above farmers walking home at dusk
+          const bob = Math.sin(renderTimeSec * 3.2 + (f.phase || 0) * 5) * vp.scale * 0.04;
+          ctx.save();
+          ctx.font = `${Math.max(10, Math.min(13, vp.scale * 0.34)).toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.globalAlpha = 0.88 * (st.opacity ?? 1);
+          ctx.fillText('🌙', sx, sy - vp.scale * 1.52 + bob);
+          ctx.restore();
         }
         if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {
           emissiveLights.push(res.flame);
@@ -1043,6 +1076,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         phase: pet.phase,
         night,
       };
+      const petAlpha = st.opacity ?? 1;
+      if (petAlpha < 0.99) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, petAlpha));
+      }
       if (lowPoly3D) {
         drawLowPolyCreature(ctx, sx, sy, vp.scale, pal, pet.assetId, { ...opts, lighting });
         // Lingering subtle happy heart above a recently petted cat or dog!
@@ -1056,7 +1094,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             const s = u * 0.92;
             ctx.save();
             ctx.translate(hx, hy);
-            ctx.globalAlpha = a;
+            ctx.globalAlpha = a * petAlpha;
             ctx.fillStyle = '#ff84a8';
             ctx.strokeStyle = pal.ink || '#1d2b20';
             ctx.lineWidth = Math.max(0.5, u * 0.25);
@@ -1075,6 +1113,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         }
       } else if (pet.assetId === 'dog_farm') drawDog(ctx, sx, sy, vp.scale, pal, opts);
       else if (pet.assetId === 'cat_farm') drawCat(ctx, sx, sy, vp.scale, pal, opts);
+      if (petAlpha < 0.99) {
+        ctx.restore();
+      }
       continue;
     }
     if (item.kind === 'fauna') {

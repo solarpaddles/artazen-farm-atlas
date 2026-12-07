@@ -2036,7 +2036,7 @@ function runChecks() {
   const activeMadPoops = getParcelPetPoops(madParcel, startH + 0.1, { ignoreStorage: true });
   let farmerGotMad = false;
   for (let t = 2.1; t <= 4.0; t += 0.1) {
-    const sts = evaluateParcelFarmers(madParcel, t, { weather: 'clear', petPoops: activeMadPoops });
+    const sts = evaluateParcelFarmers(madParcel, t, { weather: 'clear', petPoops: activeMadPoops, forcePoopStep: true });
     if (sts[walkingIdx]?.state === 'stepped_in_poop') {
       farmerGotMad = true;
       break;
@@ -2063,6 +2063,92 @@ function runChecks() {
   assert.ok(villagerGotMad, 'Visiting villager walking over pet poop must react mad (`steppedInPoop`)');
   console.log(
     `✓ Check 30: Dogs & Cats Poop (dog=${dogPoops.length}, cat=${catPoops.length}), 6h In-Game Persistence (5.9h present -> 6.1h gone) & Angry Farmer + Villager Reactions`
+  );
+
+  // Check 31: Poop Mood Penalty, Smart Poop Dodging & Smooth Dusk Walk-Home / Dawn Walk-Out (Farmers + Pets!)
+  const moodParcel = generateParcel('WILLOW-07');
+  const mf0 = moodParcel.farmers[0];
+  const baseMood = evaluateFarmerDailyMood(moodParcel, mf0, { year: 2026, dayOfYear: 145, weather: 'clear' });
+  const poopMood = evaluateFarmerDailyMood(moodParcel, mf0, {
+    year: 2026,
+    dayOfYear: 145,
+    weather: 'clear',
+    poopPenaltyIds: new Set([mf0.id]),
+  });
+  assert.ok(
+    poopMood.happiness < baseMood.happiness,
+    `Stepping in poop must drop farmer happiness (${baseMood.happiness} -> ${poopMood.happiness})`
+  );
+  assert.ok(
+    poopMood.happinessDrivers.some((d) => d.label === 'Stepped in pet poop' && d.delta === -14),
+    'Poop mood penalty must appear in happinessDrivers (-14)'
+  );
+
+  // Verify smart poop dodging (observant farmer spots & sidesteps with `poopDodged: true`, never stepping in it!)
+  const dodgeParcel = generateParcel('WILLOW-07');
+  const d0 = evaluateParcelFarmers(dodgeParcel, 1.0, { weather: 'clear' });
+  const dIdx = d0.findIndex((s) => s.visible && !s.isBridge && s.state === 'walking');
+  const d1 = evaluateParcelFarmers(dodgeParcel, 2.0, { weather: 'clear' });
+  const dodgePoop = [{ id: 'dodge_p1', pos: [...d1[dIdx].pos], petKind: 'dog_farm' }];
+  let sawPoopDodge = false;
+  let accidentallyStepped = false;
+  for (let t = 2.1; t <= 4.5; t += 0.1) {
+    const sts = evaluateParcelFarmers(dodgeParcel, t, {
+      weather: 'clear',
+      petPoops: dodgePoop,
+      forcePoopDodge: true,
+    });
+    if (sts[dIdx]?.poopDodged) sawPoopDodge = true;
+    if (sts[dIdx]?.state === 'stepped_in_poop') accidentallyStepped = true;
+  }
+  assert.ok(sawPoopDodge && !accidentallyStepped, 'Observant farmer must spot & dodge poop (`poopDodged: true`) without stepping in it');
+
+  // Verify smooth Dusk Walk-Home & Dawn Walk-Out for BOTH Farmers and Pets (ZERO teleports!)
+  const duskParcel = generateParcel('WILLOW-07');
+  let sawFarmerWalkHome = false;
+  let sawFarmerSleep = false;
+  let sawFarmerWakeWalk = false;
+  let sawPetWalkHome = false;
+  let sawPetSleep = false;
+  let sawPetWakeWalk = false;
+  let maxDuskFarmerStep = 0;
+  let maxDuskPetStep = 0;
+  let prevFPos = [];
+  let prevPPos = [];
+  // Run 2s daytime -> 35s dusk/night walk-home -> 12s dawn wake-up!
+  for (let t = 0; t <= 49; t += 0.1) {
+    const isNightNow = t >= 2.0 && t < 37.0;
+    const pSts = evaluateParcelPets(duskParcel, t, { nightSleep: isNightNow, ignoreStorage: true });
+    const fSts = evaluateParcelFarmers(duskParcel, t, { weather: 'clear', nightSleep: isNightNow, petStates: pSts });
+    for (let i = 0; i < fSts.length; i++) {
+      const st = fSts[i];
+      if (isNightNow && st.goingToBed && st.visible) sawFarmerWalkHome = true;
+      if (isNightNow && st.state === 'sleeping' && !st.visible) sawFarmerSleep = true;
+      if (t >= 37.5 && st.visible && st.state === 'walking') sawFarmerWakeWalk = true;
+      if (st.visible && prevFPos[i]) {
+        const step = Math.hypot(st.pos[0] - prevFPos[i][0], st.pos[1] - prevFPos[i][1]);
+        if (step > maxDuskFarmerStep) maxDuskFarmerStep = step;
+        assert.ok(step < 0.65, `Farmer ${i} teleported during dusk/dawn transition (${step.toFixed(2)}m at t=${t.toFixed(1)})`);
+      }
+      prevFPos[i] = st.visible ? st.pos : null;
+    }
+    for (let i = 0; i < pSts.length; i++) {
+      const st = pSts[i];
+      if (isNightNow && st.goingToBed && st.visible) sawPetWalkHome = true;
+      if (isNightNow && st.state === 'sleeping' && !st.visible) sawPetSleep = true;
+      if (t >= 37.5 && st.visible && st.state === 'walking') sawPetWakeWalk = true;
+      if (st.visible && prevPPos[i]) {
+        const step = Math.hypot(st.pos[0] - prevPPos[i][0], st.pos[1] - prevPPos[i][1]);
+        if (step > maxDuskPetStep) maxDuskPetStep = step;
+        assert.ok(step < 0.65, `Pet ${i} teleported during dusk/dawn transition (${step.toFixed(2)}m at t=${t.toFixed(1)})`);
+      }
+      prevPPos[i] = st.visible ? st.pos : null;
+    }
+  }
+  assert.ok(sawFarmerWalkHome && sawFarmerSleep && sawFarmerWakeWalk, 'Farmers must smoothly walk home at dusk, sleep, and walk out at dawn');
+  assert.ok(sawPetWalkHome && sawPetSleep && sawPetWakeWalk, 'Pets must smoothly trot home to shelter at dusk, sleep, and walk out at dawn');
+  console.log(
+    `✓ Check 31: Poop Mood Hit (${baseMood.happiness}→${poopMood.happiness}), Smart Poop Dodging (👀 Phew!) & Smooth Dusk/Dawn Walk-Home (farmer max ${maxDuskFarmerStep.toFixed(3)}m, pet max ${maxDuskPetStep.toFixed(3)}m)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

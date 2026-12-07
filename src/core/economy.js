@@ -391,6 +391,7 @@ export function evaluateFarmerDailyMood(
     benchRelaxBoostIds = null,
     loveBoostIds = null,
     heartbreakPenaltyIds = null,
+    poopPenaltyIds = null,
     relationshipGraph = null,
   } = {}
 ) {
@@ -473,6 +474,12 @@ export function evaluateFarmerDailyMood(
   const hasBenchBoost = Boolean(farmer?.id && benchRelaxBoostIds?.has?.(farmer.id));
   const hasLoveBoost = Boolean(farmer?.id && loveBoostIds?.has?.(farmer.id));
   const hasHeartbreak = Boolean(farmer?.id && heartbreakPenaltyIds?.has?.(farmer.id));
+  const hasPoopMishap = Boolean(farmer?.id && poopPenaltyIds?.has?.(farmer.id));
+  if (hasPoopMishap) {
+    score -= 0.14;
+    cozyBadge = '💩 Poop Shoe';
+    happinessDrivers.push({ icon: '💩', label: 'Stepped in pet poop', delta: -14 });
+  }
   if (hasHeartbreak) {
     score -= 0.28;
     cozyBadge = '💔 Heartbroken';
@@ -480,7 +487,7 @@ export function evaluateFarmerDailyMood(
   } else {
     if (hasLoveBoost) {
       score += 0.22;
-      cozyBadge = '💕 In Love';
+      if (!hasPoopMishap) cozyBadge = '💕 In Love';
       happinessDrivers.push({ icon: '💕', label: 'Romantic moment', delta: 22 });
     }
     if (hasPetBoost) {

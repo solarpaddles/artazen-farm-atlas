@@ -25,11 +25,11 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=13';
+} from './core/economy.js?v=14';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=3';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=118';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=119';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -41,8 +41,8 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=71';
-import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=46';
+} from './render/farmers.js?v=72';
+import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=47';
 import { evaluateParcelVillagers } from './render/villagers.js?v=3';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -353,6 +353,8 @@ let currentParcel = null;
 let relationshipGraph = null;
 const farmerLoveBoostUntil = new Map();
 const farmerHeartbreakUntil = new Map();
+const farmerPoopPenaltyUntil = new Map();
+const lastPoopStepSeen = new Map();
 let lastSocialSeqSeen = -1;
 let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
@@ -968,7 +970,12 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     if (exp > nowSec) heartbreakPenaltyIds.add(fid);
     else farmerHeartbreakUntil.delete(fid);
   }
-  return { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds };
+  const poopPenaltyIds = new Set();
+  for (const [fid, exp] of farmerPoopPenaltyUntil.entries()) {
+    if (exp > nowSec) poopPenaltyIds.add(fid);
+    else farmerPoopPenaltyUntil.delete(fid);
+  }
+  return { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds, poopPenaltyIds };
 }
 
 function getCurrentCrewProfile() {
@@ -976,7 +983,8 @@ function getCurrentCrewProfile() {
   const dayIdx = currentAlmanac ? Math.max(0, Math.min(364, almanacState.dayOfYear - 1)) : 0;
   const dayInfo = currentAlmanac?.days?.[dayIdx] || null;
   const effectiveEv = activeEvent || dayInfo?.cropEvent || dayInfo?.event || null;
-  const { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds } = getActiveBoostSets();
+  const { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds, poopPenaltyIds } =
+    getActiveBoostSets();
   return evaluateParcelCrewProfile(currentParcel, {
     year: almanacState.year,
     dayOfYear: almanacState.dayOfYear,
@@ -988,6 +996,7 @@ function getCurrentCrewProfile() {
     benchRelaxBoostIds,
     loveBoostIds,
     heartbreakPenaltyIds,
+    poopPenaltyIds,
     relationshipGraph,
   });
 }
@@ -2108,6 +2117,8 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   farmerBenchBoostUntil.clear();
   farmerLoveBoostUntil.clear();
   farmerHeartbreakUntil.clear();
+  farmerPoopPenaltyUntil.clear();
+  lastPoopStepSeen.clear();
   lastPetCuddleSeen.clear();
   lastBenchRelaxSeen.clear();
   lastSocialSeqSeen = -1;
@@ -2448,6 +2459,24 @@ function stepFarmEconomy(timeSec) {
           worldPos: [st.pos[0], st.pos[1], 3.2],
           bg: 'rgba(238, 249, 255, 0.96)',
           color: '#225d7a',
+          kind: 'cozy',
+        });
+        economyRuntime.version += 1;
+      }
+    }
+
+    // 1e-poop. Stepping in pet poop drops the farmer's daily happiness & mood for ~3 real minutes!
+    if (st && st.state === 'stepped_in_poop' && st.steppedPoopId) {
+      const prevPoop = lastPoopStepSeen.get(f.id);
+      if (prevPoop !== st.steppedPoopId) {
+        lastPoopStepSeen.set(f.id, st.steppedPoopId);
+        farmerPoopPenaltyUntil.set(f.id, timeSec + 180);
+        economyRuntime.popups.push({
+          text: '💩 Stepped in poop (-14)',
+          bornAt: timeSec,
+          worldPos: [st.pos[0], st.pos[1], 3.4],
+          bg: 'rgba(255, 240, 238, 0.96)',
+          color: '#a31c2a',
           kind: 'cozy',
         });
         economyRuntime.version += 1;

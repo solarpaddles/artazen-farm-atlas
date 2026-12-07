@@ -1308,9 +1308,9 @@ export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = '
         pushBox(faces, matMul(m, matT(1.3, 2.5, 1.1)), 1.1, 1.1, 1.1, [224, 58, 46]);
         pushBox(faces, matMul(m, matT(-1.1, 3.2, 0.8)), 1.0, 1.0, 1.0, [224, 58, 46]);
       } else {
-        // Faceted leafy cabbages
-        pushCrystal(faces, matMul(m, matT(0, 1.9, 0)), 3.0, 2.2, 3.0, [98, 166, 84]);
-        pushCrystal(faces, matMul(m, matT(0, 2.5, 0)), 2.0, 1.5, 2.0, [146, 206, 118]);
+        // Grounded faceted leafy cabbages nestled snugly on the bed soil
+        pushBushDome(faces, matMul(m, matT(0, 0.05, 0)), 2.85, 2.15, 2.85, [92, 162, 80]);
+        pushBushDome(faces, matMul(m, matT(0, 0.55, 0)), 1.85, 1.85, 1.85, [148, 208, 118]);
       }
     } else if (obj.assetId === 'bed_flowers') {
       const stem = [76, 138, 62];
@@ -1335,10 +1335,26 @@ export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = '
       }
     } else if (obj.assetId === 'patch_pumpkin') {
       if (variant === 1) {
-        // Faceted blueberry brambles
-        pushCrystal(faces, matMul(m, matT(0, 2.1, 0)), 3.2, 2.4, 3.2, [68, 126, 58]);
-        pushBox(faces, matMul(m, matT(1.3, 2.6, 1.2)), 1.0, 1.0, 1.0, [74, 108, 198]);
-        pushBox(faces, matMul(m, matT(-1.2, 2.9, 1.0)), 1.0, 1.0, 1.0, [94, 132, 222]);
+        // Grounded leafy blueberry brambles with delicate nestled wild blueberries
+        pushBushDome(faces, matMul(m, matT(0, 0.05, 0)), 2.95, 2.65, 2.85, [62, 118, 56]);
+        pushBushDome(faces, matMul(m, matT(-1.45, 0.02, 0.75)), 1.95, 1.95, 1.85, [76, 136, 64]);
+        const berries = [
+          [1.25, 2.45, 1.1],
+          [-1.25, 2.15, 1.2],
+          [0.2, 2.8, -0.4],
+          [1.65, 1.85, -0.5],
+          [-0.6, 2.2, 1.95],
+        ];
+        berries.forEach(([bx, by, bz], bi) => {
+          pushCrystal(
+            faces,
+            matMul(m, matT(bx, by, bz)),
+            0.46,
+            0.44,
+            0.46,
+            bi % 2 === 0 ? [70, 108, 204] : [98, 138, 228]
+          );
+        });
       } else {
         // Chunky heirloom pumpkins!
         const pCol = rng.chance(0.25) ? [232, 184, 72] : [234, 122, 36];
@@ -1451,12 +1467,20 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
   const yaw = rng() * TAU;
 
   if (obj.assetId === 'rock_mossy') {
-    const stone = hexToRgb(pal.stone?.[2] || '#8e969c');
-    const moss = hexToRgb(pal.pine?.[1] || '#4e7c48');
+    // Grounded cluster of faceted river boulders sitting squarely on y=0 with draped soft moss!
+    const stoneDark = hexToRgb(pal.stone?.[1] || '#737c84');
+    const stoneMid = hexToRgb(pal.stone?.[2] || '#8e969c');
+    const stoneLight = hexToRgb(pal.stone?.[3] || '#a7b0b5');
+    const moss = pal.snowy ? [232, 242, 248] : hexToRgb(pal.pine?.[1] || '#54884c');
+    const mossHi = pal.snowy ? [244, 250, 254] : hexToRgb(pal.willow?.[2] || '#7ab058');
     const m = matRY(yaw);
-    pushCrystal(faces, matMul(m, matT(0, 2.2, 0)), 4.6, 3.2, 3.8, stone);
-    pushCrystal(faces, matMul(m, matT(2.6, 1.5, 1.4)), 2.8, 2.1, 2.6, stone);
-    pushBox(faces, matMul(m, matT(-0.3, 4.1, 0.2)), 4.0, 1.2, 3.4, moss, { topX: 0.72, topZ: 0.72 });
+    // Main grounded boulder + flanking smaller stones
+    pushBushDome(faces, matMul(m, matT(0, 0, 0)), 4.0, 3.4, 3.4, stoneMid);
+    pushBushDome(faces, matMul(m, matT(2.55, 0, 1.15)), 2.45, 2.05, 2.2, stoneDark);
+    pushBushDome(faces, matMul(m, matT(-2.25, 0, -0.9)), 2.1, 1.7, 1.95, stoneLight);
+    // Cozy curved moss cushions hugging the upper shoulder (never a floating flat square!)
+    pushBushDome(faces, matMul(m, matT(-0.35, 2.15, 0.25)), 2.65, 1.55, 2.25, moss);
+    pushBushDome(faces, matMul(m, matT(0.9, 2.35, -0.35)), 1.55, 1.05, 1.45, mossHi);
   } else if (obj.assetId === 'shrub_meadow') {
     // Grounded, lush multi-puff low-poly garden berry bush sitting squarely on y=0!
     // Matches the seasonal tree foliage palette (rich warm terracotta/amber in Autumn,

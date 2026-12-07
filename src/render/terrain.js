@@ -36,14 +36,24 @@ function hexToRgba(hex, alpha) {
 
 export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = false, season = 'summer', lowPoly3D = false) {
   const pathStyle = parcel.style?.pathStyle || 'warm-sand';
-  const key = `${parcel.seed}:${parcel.attempt}:${cssW}x${cssH}:${dpr}:${lighting}:${season}:${pathStyle}:${pixelArt ? 'px5' : 't8'}:${lowPoly3D ? 'lp' : ''}`;
+  const key = `${parcel.seed}:${parcel.attempt}:${cssW}x${cssH}:${dpr}:${lighting}:${season}:${pathStyle}:${pixelArt ? 'px6' : 't9'}:${lowPoly3D ? 'lp' : ''}`;
   if (groundCache.has(key)) return groundCache.get(key);
 
+  // Overscan margin so 1× drag & vertical/horizontal scroll panning NEVER exposes a hard ground color seam!
+  const padX = Math.round(cssW * 0.25);
+  const padY = Math.round(cssH * 0.28);
+  const fullW = cssW + padX * 2;
+  const fullH = cssH + padY * 2;
+
   const off = document.createElement('canvas');
-  off.width = Math.round(cssW * dpr);
-  off.height = Math.round(cssH * dpr);
+  off.width = Math.round(fullW * dpr);
+  off.height = Math.round(fullH * dpr);
+  off.__padX = padX;
+  off.__padY = padY;
+  off.__fullW = fullW;
+  off.__fullH = fullH;
   const ctx = off.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, padX * dpr, padY * dpr);
 
   const pal = getSeasonalPalette(lighting, season);
   const vp = createIllustratedViewport(parcel.bounds, cssW, cssH);
@@ -88,12 +98,12 @@ export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = fa
     const meadowAccent = pxTurf.accent;
 
     ctx.fillStyle = baseMeadow;
-    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.fillRect(-padX, -padY, fullW, fullH);
 
     // Organic Stardew-style pixel grass turf clusters, autumn fallen leaves, or winter snowdrifts!
-    for (let i = 0; i < 1150; i++) {
-      const wx = rng.range(-39, 39);
-      const wy = rng.range(-27, 27);
+    for (let i = 0; i < 1450; i++) {
+      const wx = rng.range(-48, 48);
+      const wy = rng.range(-36, 36);
       const [sx, sy] = vp.projectGround([wx, wy]);
       const roll = rng();
       if (season === 'winter') {
@@ -153,13 +163,13 @@ export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = fa
       }
     }
   } else {
-    // 1. Fresh sunlit base meadow gradient
-    const bg = ctx.createLinearGradient(0, 0, cssW, cssH);
+    // 1. Fresh sunlit base meadow gradient (extends seamlessly across full overscan margin!)
+    const bg = ctx.createLinearGradient(-padX, -padY, cssW + padX, cssH + padY);
     bg.addColorStop(0, pal.meadowTop);
     bg.addColorStop(0.52, pal.meadowMid);
     bg.addColorStop(1, pal.meadowDeep);
     ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.fillRect(-padX, -padY, fullW, fullH);
 
     // Subtle sunlit warm pool across the central clearing (fades cleanly to own RGB!)
     const clearingGlow = ctx.createRadialGradient(
@@ -168,17 +178,17 @@ export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = fa
       cssH * 0.05,
       cssW * 0.5,
       cssH * 0.5,
-      cssW * 0.55
+      cssW * 0.62
     );
     clearingGlow.addColorStop(0, hexToRgba(pal.meadowSun, lighting === 'moonlit' ? 0.14 : 0.28));
     clearingGlow.addColorStop(1, hexToRgba(pal.meadowSun, 0));
     ctx.fillStyle = clearingGlow;
-    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.fillRect(-padX, -padY, fullW, fullH);
 
     // 2. Calm, velvety dappled sunlit & clover pools (zero dark halo!)
-    for (let i = 0; i < 20; i++) {
-      const wx = rng.range(-38, 38);
-      const wy = rng.range(-26, 26);
+    for (let i = 0; i < 24; i++) {
+      const wx = rng.range(-48, 48);
+      const wy = rng.range(-34, 34);
       const [sx, sy] = vp.projectGround([wx, wy]);
       const rx = rng.range(5.5, 13.5) * vp.scale;
       const ry = rx * 0.54;
@@ -197,7 +207,7 @@ export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = fa
     const pat = ctx.createPattern(getPaperGrainCanvas(), 'repeat');
     if (pat) {
       ctx.fillStyle = pat;
-      ctx.fillRect(0, 0, cssW, cssH);
+      ctx.fillRect(-padX, -padY, fullW, fullH);
     }
   }
 

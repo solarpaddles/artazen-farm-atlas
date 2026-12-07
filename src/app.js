@@ -29,8 +29,8 @@ import {
 } from './core/economy.js?v=17';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=47';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=129';
+import { generateParcel } from './generator/parcel.js?v=49';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=131';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -882,8 +882,8 @@ function clampCameraPan(zoom, panU, panV) {
   // Allow smooth drag & vertical/horizontal scroll panning across the full parcel even at 1× zoom!
   const halfVisibleU = cssW / (2 * baseVp.baseScale * zoom);
   const halfVisibleV = cssH / (2 * baseVp.baseScale * zoom);
-  const maxPanU = Math.max(0, baseVp.spanU * 0.50 - halfVisibleU + 1.8);
-  const maxPanV = Math.max(0, baseVp.spanV * 0.50 - halfVisibleV + 1.8);
+  const maxPanU = Math.max(0, baseVp.spanU * 0.52 - halfVisibleU + 2.8);
+  const maxPanV = Math.max(0, baseVp.spanV * 0.54 - halfVisibleV + 3.6);
   return {
     panU: Math.max(-maxPanU, Math.min(maxPanU, panU)),
     panV: Math.max(-maxPanV, Math.min(maxPanV, panV)),
@@ -3740,23 +3740,13 @@ canvasIllustrated.addEventListener(
     if (!currentParcel) return;
     e.preventDefault();
     camState.followFarmer = false;
-    // Trackpad pinch-to-zoom (ctrlKey) or Cmd/Shift+wheel -> smooth zoom;
-    // regular two-finger / mouse scroll up/down/left/right -> smooth pan across the farm!
-    if (e.ctrlKey || e.metaKey || e.shiftKey) {
-      if (Math.abs(e.deltaY) < 0.5) return;
-      const clampedDelta = Math.max(-90, Math.min(90, e.deltaY));
-      const factor = Math.exp(-clampedDelta * 0.0045);
-      const nextZoom = camState.targetZoom * factor;
-      if (nextZoom <= 1.02) {
-        camState.targetZoom = 1;
-        const c = clampCameraPan(1, camState.targetPanU, camState.targetPanV);
-        camState.targetPanU = c.panU;
-        camState.targetPanV = c.panV;
-        updateCamUI();
-      } else {
-        setCameraZoom(nextZoom, e.clientX, e.clientY);
-      }
-    } else {
+    // Shift+scroll (or mostly-horizontal two-finger swipe without pinch) -> smooth pan;
+    // regular mouse wheel / trackpad vertical scroll / pinch -> smooth zoom right toward cursor!
+    const isPanWheel =
+      !e.ctrlKey &&
+      !e.metaKey &&
+      (e.shiftKey || (Math.abs(e.deltaX) > 2 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15));
+    if (isPanWheel) {
       const cssW = canvasIllustrated.clientWidth || 1200;
       const cssH = canvasIllustrated.clientHeight || 675;
       const curVp = createIllustratedViewport(
@@ -3774,6 +3764,20 @@ canvasIllustrated.addEventListener(
       );
       camState.targetPanU = c.panU;
       camState.targetPanV = c.panV;
+    } else {
+      if (Math.abs(e.deltaY) < 0.5) return;
+      const clampedDelta = Math.max(-90, Math.min(90, e.deltaY));
+      const factor = Math.exp(-clampedDelta * (e.ctrlKey ? 0.0055 : 0.0034));
+      const nextZoom = camState.targetZoom * factor;
+      if (nextZoom <= 1.02) {
+        camState.targetZoom = 1;
+        const c = clampCameraPan(1, camState.targetPanU, camState.targetPanV);
+        camState.targetPanU = c.panU;
+        camState.targetPanV = c.panV;
+        updateCamUI();
+      } else {
+        setCameraZoom(nextZoom, e.clientX, e.clientY);
+      }
     }
   },
   { passive: false }

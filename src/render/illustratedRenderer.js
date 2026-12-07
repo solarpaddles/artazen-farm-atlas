@@ -1,9 +1,9 @@
 import { cameraDepth, createIllustratedViewport } from '../core/camera.js';
 import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
-import { getTerrainLayer } from './terrain.js?v=22';
+import { getTerrainLayer } from './terrain.js?v=23';
 import { renderCreekWater, renderMeadowPond } from './water.js?v=37';
-import { renderAtmosphere } from './atmosphere.js?v=29';
+import { renderAtmosphere } from './atmosphere.js?v=30';
 import {
   collectEventDrawables,
   getActiveCampfirePos,
@@ -97,7 +97,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=39';
+} from './lowPolyWorld.js?v=40';
 import {
   evaluateParcelVillagers,
   getActiveSquareDancers,
@@ -410,22 +410,33 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     ? Math.min(3.5, Math.max(2, Math.ceil(clampedZoom)))
     : Math.min(Math.max(dpr, 2), 2.5);
   const ground = getTerrainLayer(parcel, cssW, cssH, terrainDpr, lighting, pixelArt, season, lowPoly3D);
+  const gPadX = ground.__padX || 0;
+  const gPadY = ground.__padY || 0;
+  const gFullW = ground.__fullW || cssW;
+  const gFullH = ground.__fullH || cssH;
   if (pixelArt) ctx.imageSmoothingEnabled = false;
   if (clampedZoom === 1 && panU === 0 && panV === 0) {
-    ctx.drawImage(ground, 0, 0, cssW, cssH);
+    const scaleX = ground.width / gFullW;
+    const scaleY = ground.height / gFullH;
+    ctx.drawImage(ground, gPadX * scaleX, gPadY * scaleY, cssW * scaleX, cssH * scaleY, 0, 0, cssW, cssH);
   } else {
-    ctx.fillStyle = pal.meadowDeep;
+    // Seamless matching meadow backdrop (zero darker-color edge band even at extreme zoom/pan!)
+    const fb = ctx.createLinearGradient(0, 0, cssW, cssH);
+    fb.addColorStop(0, pal.meadowTop);
+    fb.addColorStop(0.52, pal.meadowMid);
+    fb.addColorStop(1, pal.meadowDeep);
+    ctx.fillStyle = fb;
     ctx.fillRect(0, 0, cssW, cssH);
-    const dx = vp.originX - baseVp.originX * clampedZoom;
-    const dy = vp.originY - baseVp.originY * clampedZoom;
-    const scaleX = ground.width / cssW;
-    const scaleY = ground.height / cssH;
-    // Compute exact visible intersection in ground-CSS coordinates [0..cssW, 0..cssH],
+    const dx = vp.originX - baseVp.originX * clampedZoom - gPadX * clampedZoom;
+    const dy = vp.originY - baseVp.originY * clampedZoom - gPadY * clampedZoom;
+    const scaleX = ground.width / gFullW;
+    const scaleY = ground.height / gFullH;
+    // Compute exact visible intersection in ground-CSS coordinates [0..gFullW, 0..gFullH],
     // clamped strictly inside backing bitmap bounds so Safari/WebKit never drops a frame on 1e-13 overshoot.
     const visLeft = Math.max(0, -dx / clampedZoom);
     const visTop = Math.max(0, -dy / clampedZoom);
-    const visRight = Math.min(cssW, (cssW - dx) / clampedZoom);
-    const visBottom = Math.min(cssH, (cssH - dy) / clampedZoom);
+    const visRight = Math.min(gFullW, (cssW - dx) / clampedZoom);
+    const visBottom = Math.min(gFullH, (cssH - dy) / clampedZoom);
     const sx = Math.max(0, Math.min(ground.width - 1, visLeft * scaleX));
     const sy = Math.max(0, Math.min(ground.height - 1, visTop * scaleY));
     const sw = Math.max(0, Math.min(ground.width - sx, (visRight - visLeft) * scaleX));
@@ -954,7 +965,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         dancingActive: item.dancingActive,
       });
       if (night && res?.lightPos) {
-        emissiveLights.push({ x: res.lightPos[0], y: res.lightPos[1], r: vp.scale * 2.4, color: 'rgba(255, 218, 128, 0.34)' });
+        emissiveLights.push([res.lightPos[0], res.lightPos[1]]);
       }
       continue;
     }

@@ -176,6 +176,29 @@ function pushBushDome(faces, mat, rx, h, rz, color) {
   }
 }
 
+/** Grounded 5-sided low-poly river boulder (wide flat base embedded at y=-0.16, clean chiseled bevels, zero floating underside!) */
+function pushGroundedRock(faces, mat, rx, h, rz, color, skewX = 0, skewZ = 0, sides = 5) {
+  const N = sides;
+  const bot = [];
+  const top = [];
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU + 0.35;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    // Subtle organic facet asymmetry so stones feel hand-chiseled, never mechanical
+    const jBot = 0.94 + 0.12 * Math.sin(i * 2.1 + 0.5);
+    const jTop = 0.52 + 0.10 * Math.cos(i * 2.3 + 0.4);
+    bot.push(xfPt(mat, [ca * rx * jBot, -0.16, sa * rz * jBot]));
+    top.push(xfPt(mat, [ca * rx * jTop + skewX, h, sa * rz * jTop + skewZ]));
+  }
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N;
+    pushFace(faces, [bot[i], top[i], top[j], bot[j]], color);
+  }
+  // Clean single flat chiseled top polygon (zero spiderweb lines!)
+  pushFace(faces, top, color);
+}
+
 function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
   const {
     edged = true,
@@ -277,9 +300,9 @@ function getTerrainTriGrid(parcel) {
   let cached = terrainGridCache.get(parcel);
   if (cached) return cached;
   const rng = createRng(`${parcel.seed}:lp-terrain2`);
-  // Cover full isometric viewport margin around parcel bounds (centered around [0, 0])
-  const minX = -46, maxX = 46;
-  const minY = -32, maxY = 32;
+  // Cover full isometric viewport + generous pan/scroll overscan margin (centered around [0, 0])
+  const minX = -60, maxX = 60;
+  const minY = -44, maxY = 44;
   const stepX = 4.6;
   const stepY = 4.4;
   const cols = Math.ceil((maxX - minX) / stepX);
@@ -351,9 +374,9 @@ function getTerrainTriGrid(parcel) {
     }
     return false;
   };
-  for (let i = 0; i < 240; i++) {
-    const wx = rng.range(-34, 34);
-    const wy = rng.range(-22, 22);
+  for (let i = 0; i < 310; i++) {
+    const wx = rng.range(-44, 44);
+    const wy = rng.range(-32, 32);
     if (nearPath(wx, wy) || nearCreek(wx, wy)) continue;
     tufts.push({
       pos: [wx, wy],
@@ -1607,20 +1630,53 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
   const yaw = rng() * TAU;
 
   if (obj.assetId === 'rock_mossy') {
-    // Grounded cluster of faceted river boulders sitting squarely on y=0 with draped soft moss!
+    // Clean, firmly grounded Low-Poly riverbank stones rooted into the turf (wide base, chiseled flat top).
+    // Only ~38% carry a clean subtle sage-moss shoulder drape; ~62% are crisp bare river stone!
     const stoneDark = hexToRgb(pal.stone?.[1] || '#737c84');
     const stoneMid = hexToRgb(pal.stone?.[2] || '#8e969c');
     const stoneLight = hexToRgb(pal.stone?.[3] || '#a7b0b5');
-    const moss = pal.snowy ? [232, 242, 248] : hexToRgb(pal.pine?.[1] || '#54884c');
-    const mossHi = pal.snowy ? [244, 250, 254] : hexToRgb(pal.willow?.[2] || '#7ab058');
+    // Calm, understated sage-moss tone (or fresh snow cap in winter)
+    const mossCol = pal.snowy ? [236, 244, 250] : [104, 142, 82];
+    const grassBlade = pal.snowy ? [216, 232, 242] : hexToRgb(pal.meadowSun || '#92bc5c');
+    const style = Math.floor(rng() * 3);
+    const hasMoss = pal.snowy ? rng() < 0.68 : rng() < 0.38;
     const m = matRY(yaw);
-    // Main grounded boulder + flanking smaller stones
-    pushBushDome(faces, matMul(m, matT(0, 0, 0)), 4.0, 3.4, 3.4, stoneMid);
-    pushBushDome(faces, matMul(m, matT(2.55, 0, 1.15)), 2.45, 2.05, 2.2, stoneDark);
-    pushBushDome(faces, matMul(m, matT(-2.25, 0, -0.9)), 2.1, 1.7, 1.95, stoneLight);
-    // Cozy curved moss cushions hugging the upper shoulder (never a floating flat square!)
-    pushBushDome(faces, matMul(m, matT(-0.35, 2.15, 0.25)), 2.65, 1.55, 2.25, moss);
-    pushBushDome(faces, matMul(m, matT(0.9, 2.35, -0.35)), 1.55, 1.05, 1.45, mossHi);
+
+    // Subtle soft grounded soil/turf shadow tucked right underneath the stone footprint
+    ctx.save();
+    ctx.fillStyle = lighting === 'moonlit' ? 'rgba(12, 22, 26, 0.24)' : 'rgba(34, 52, 24, 0.20)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + u * 0.45, u * 4.35, u * 2.15, 0.08, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+
+    if (style === 0) {
+      // Wide river-worn flat-topped boulder + 1 small nestled companion pebble
+      pushGroundedRock(faces, matMul(m, matT(0, 0, 0)), 3.65, 2.15, 3.05, stoneMid, 0.32, -0.18, 5);
+      pushGroundedRock(faces, matMul(m, matT(2.55, 0, 0.95)), 1.75, 1.05, 1.55, stoneDark, -0.15, 0.1, 5);
+      if (hasMoss) {
+        // Clean, sleek low-profile moss drape hugging one upper shoulder (never a blocky geodesic hat!)
+        pushGroundedRock(faces, matMul(m, matT(-0.45, 1.78, 0.15)), 2.15, 0.44, 1.75, mossCol, 0.2, -0.1, 5);
+      }
+    } else if (style === 1) {
+      // Crisp chiseled riverbank granite stone + smaller flanking stone
+      pushGroundedRock(faces, matMul(m, matT(-0.15, 0, 0)), 3.2, 2.65, 2.75, stoneLight, -0.35, 0.2, 5);
+      pushGroundedRock(faces, matMul(m, matT(-2.15, 0, -0.85)), 1.65, 1.15, 1.55, stoneMid, 0.18, -0.12, 5);
+      if (hasMoss) {
+        pushGroundedRock(faces, matMul(m, matT(-0.4, 2.32, 0.2)), 1.75, 0.38, 1.45, mossCol, -0.12, 0.08, 5);
+      }
+    } else {
+      // Low twin meadow stones woven smoothly into the bank grass
+      pushGroundedRock(faces, matMul(m, matT(-0.85, 0, -0.25)), 2.95, 1.75, 2.45, stoneMid, 0.22, 0.12, 5);
+      pushGroundedRock(faces, matMul(m, matT(1.85, 0, 0.65)), 2.25, 1.35, 1.95, stoneLight, -0.2, -0.1, 5);
+      if (hasMoss) {
+        pushGroundedRock(faces, matMul(m, matT(-0.7, 1.48, -0.15)), 1.65, 0.34, 1.35, mossCol, 0.1, 0.06, 5);
+      }
+    }
+
+    // Two tiny nestled turf grass blades hugging the rock base so it feels truly woven into the bank!
+    pushPyramid(faces, matMul(m, matT(-2.5, 0, 1.4)), 0.72, 1.35, 0.45, grassBlade, -0.22, 0.15);
+    pushPyramid(faces, matMul(m, matT(2.2, 0, -1.3)), 0.65, 1.15, 0.42, grassBlade, 0.18, -0.12);
   } else if (obj.assetId === 'shrub_meadow') {
     // Grounded, lush multi-puff low-poly garden berry bush sitting squarely on y=0!
     // Matches the seasonal tree foliage palette (rich warm terracotta/amber in Autumn,

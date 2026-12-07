@@ -1283,18 +1283,24 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     ];
     primaryHub = courtyardHub;
     throughEastHub = bridgeEnd;
-    // Keep incoming west_entry cleanly separated from cottage_spur so all 4 lanes radiate
-    // out of ONE crisp joining point (courtyardHub) without acute-angle ribbon overlap!
-    const westEntryMidY =
-      cottageApproach[1] >= courtyardHub[1]
-        ? Math.max(bounds.minY + 4.0, courtyardHub[1] - 1.35)
-        : Math.min(bounds.maxY - 4.0, courtyardHub[1] + 1.35);
+    // Keep incoming west_entry cleanly separated from BOTH the timber/stone farm enclosure
+    // and the cottage/greenhouse so all 4 lanes radiate out of ONE crisp joining point (courtyardHub)
+    // with generous grassy breathing room (zero fence or lane overlap!).
+    const farmMaxY = farmAreas[0]?.outline?.length
+      ? Math.max(...farmAreas[0].outline.map((pt) => pt[1]))
+      : courtyardHub[1] - 3.0;
+    const westEntryMidY = Math.min(
+      Math.max(bounds.minY + 4.5, farmMaxY + 4.4),
+      Math.min(bounds.maxY - 5.5, (cottageApproach[1] + courtyardHub[1]) * 0.5 + 1.8)
+    );
+    const westEntryBendX = lerp(bounds.minX, courtyardHub[0], 0.50);
+    const westEntryBendY = Math.max(farmMaxY + 3.8, lerp(westEntryMidY, courtyardHub[1], 0.35));
     addPath(
       'west_entry',
       [
         [bounds.minX - 24, westEntryMidY],
         [bounds.minX - 6, westEntryMidY],
-        [lerp(bounds.minX, courtyardHub[0], 0.48), lerp(westEntryMidY, courtyardHub[1], 0.55)],
+        [westEntryBendX, westEntryBendY],
         courtyardHub,
         [lerp(courtyardHub[0], bridgeStart[0], 0.55), lerp(courtyardHub[1], bridgeStart[1], 0.55)],
         bridgeStart,
@@ -2054,8 +2060,9 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       shoreAngles.forEach((sa, sIdx) => {
         const th = sa + pondRng.range(-0.28, 0.28);
         const wob = 1 + 0.08 * Math.sin(2 * th + p1) + 0.05 * Math.cos(3 * th + p2);
-        const lx = Math.cos(th) * (rx * wob + 0.42);
-        const ly = Math.sin(th) * (ry * wob + 0.36);
+        const isRock = sIdx >= 3;
+        const lx = Math.cos(th) * (rx * wob + (isRock ? 0.78 : 0.42));
+        const ly = Math.sin(th) * (ry * wob + (isRock ? 0.68 : 0.36));
         const sp = [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
         if (!pointInBounds(sp, bounds, 1.4) || nearAnyPath(sp, 1.5)) return;
         if (sIdx < 3) {
@@ -2133,37 +2140,41 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     }
   });
 
-  // 2. Creek bank mossy boulders & reed tufts (driven by bank contour, clear of bridge & watermill wheel!)
+  // 2. Creek bank river boulders & reed tufts (woven solidly onto the grassy bank shoulder, never hovering over water!)
   const placedMill = objects.find((o) => o.assetId === 'watermill_stone');
+  const placedBankRocks = [];
   for (const side of [-1, 1]) {
-    const count = creek.orientation === 'ew' ? 13 : 11;
+    const count = creek.orientation === 'ew' ? 12 : 10;
     for (let i = 0; i < count; i++) {
       let pt;
       let reedPt;
       if (creek.orientation === 'ew') {
-        const x = -30 + i * 5.0 + propRng.range(-1.2, 1.2);
+        const x = -28 + i * 5.2 + propRng.range(-1.1, 1.1);
         const row = creekAtX(creek, x);
         const bankY = side < 0 ? row.topY : row.bottomY;
-        pt = [x, bankY + side * propRng.range(-0.15, 0.7)];
-        reedPt = [x, bankY + side * propRng.range(0.1, 0.8)];
+        // Firmly rooted into the grassy embankment (0.58–1.20m back from water drop-off!)
+        pt = [x, bankY + side * propRng.range(0.58, 1.20)];
+        reedPt = [x, bankY + side * propRng.range(0.28, 0.92)];
       } else {
-        const y = -22 + i * 4.3 + propRng.range(-1.1, 1.1);
+        const y = -20 + i * 4.5 + propRng.range(-1.0, 1.0);
         const row = creekAtY(creek, y);
         const bankX = side < 0 ? row.leftX : row.rightX;
-        pt = [bankX + side * propRng.range(-0.15, 0.7), y];
-        reedPt = [bankX + side * propRng.range(0.1, 0.8), y];
+        pt = [bankX + side * propRng.range(0.58, 1.20), y];
+        reedPt = [bankX + side * propRng.range(0.28, 0.92), y];
       }
-      if (dist2(pt, bridgeStart) < 3.6 || dist2(pt, bridgeEnd) < 3.6) continue;
+      if (dist2(pt, bridgeStart) < 3.9 || dist2(pt, bridgeEnd) < 3.9) continue;
       if (placedMill && dist2(pt, placedMill.position) < 5.0) continue;
-      if (nearAnyPath(pt, 1.8) || inProtected(pt)) continue;
+      if (nearAnyPath(pt, 2.0) || inProtected(pt)) continue;
 
-      if (propRng.chance(0.60)) {
+      const tooCloseToRock = placedBankRocks.some((r) => dist2(pt, r) < 3.5);
+      if (!tooCloseToRock && propRng.chance(0.46)) {
+        placedBankRocks.push(pt);
         objects.push({
           id: `rock_${side > 0 ? 'e' : 'w'}_${i}`,
           assetId: 'rock_mossy',
           position: pt,
           heading: propRng.range(0, Math.PI * 2),
-          scale: propRng.range(0.75, 1.25),
+          scale: propRng.range(0.72, 1.12),
           variant: i % 3,
         });
       } else {
@@ -2172,7 +2183,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           assetId: 'reeds_cluster',
           position: reedPt,
           heading: 0,
-          scale: propRng.range(0.85, 1.2),
+          scale: propRng.range(0.85, 1.18),
           variant: i % 2,
         });
       }
@@ -2344,14 +2355,14 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     const dy = b[1] - a[1];
     const len = Math.hypot(dx, dy) || 1;
     const side = propRng.chance(0.5) ? 1 : -1;
-    const off = propRng.range(2.75, 4.15);
+    const off = propRng.range(3.55, 4.95);
     const pt = [a[0] + (-dy / len) * off * side, a[1] + (dx / len) * off * side];
     if (!pointInBounds(pt, bounds, 2.2)) continue;
     if (isPointInWater(creek, pt, 2.6)) continue;
     if (pond && isPointInPond({ pond }, pt[0], pt[1], 3.8)) continue;
     if (nearSpecialSpot(pt)) continue;
     if (inTreeProtected(pt)) continue;
-    if (nearAnyPath(pt, 2.55)) continue;
+    if (nearAnyPath(pt, 3.35)) continue;
     if (crowdsSightline(pt, 3.8)) continue;
     if (tooCloseToTree(pt, 4.6)) continue;
     if (dist2(pt, bridgeStart) < 4.8 || dist2(pt, bridgeEnd) < 4.8) continue;
@@ -2373,7 +2384,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     if (pond && isPointInPond({ pond }, pt[0], pt[1], 3.8)) continue;
     if (nearSpecialSpot(pt)) continue;
     if (inTreeProtected(pt)) continue;
-    if (nearAnyPath(pt, 2.75)) continue;
+    if (nearAnyPath(pt, 3.35)) continue;
     if (crowdsSightline(pt, 4.2)) continue;
     if (tooCloseToTree(pt, 4.5)) continue;
     if (dist2(pt, bridgeStart) < 5.2 || dist2(pt, bridgeEnd) < 5.2) continue;

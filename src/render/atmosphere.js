@@ -329,7 +329,10 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
   if (pal.emissiveStrength > 0) {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    for (const [lx, ly] of emissiveLights) {
+    for (const item of emissiveLights) {
+      const lx = Array.isArray(item) ? item[0] : item?.x;
+      const ly = Array.isArray(item) ? item[1] : item?.y;
+      if (!Number.isFinite(lx) || !Number.isFinite(ly)) continue;
       const radius = lighting === 'moonlit' ? 34 : 22;
       const g = ctx.createRadialGradient(lx, ly, 1.5, lx, ly, radius);
       g.addColorStop(0, `rgba(255, 218, 136, ${0.30 * pal.emissiveStrength})`);

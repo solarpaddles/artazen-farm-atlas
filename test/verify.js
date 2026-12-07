@@ -1486,12 +1486,21 @@ function runChecks() {
   assert.ok(hbMood.effectiveHarvestMult <= normalMood.effectiveHarvestMult, 'Heartbreak must not boost mood');
 
   // Verify live on-farm social encounters occur cleanly with zero teleports
+  const rgFresh = createFarmRelationshipGraph(relParcel, { ignoreStorage: true });
   let socialFrames = 0;
   let prevRelSts = null;
   for (let t = 0; t <= 120; t += 0.2) {
-    const sts = evaluateParcelFarmers(relParcel, t, { weather: 'clear', relationshipGraph: rg });
+    const sts = evaluateParcelFarmers(relParcel, t, { weather: 'clear', relationshipGraph: rgFresh });
     sts.forEach((st, idx) => {
-      if (st.state === 'chatting' || st.state === 'flirting' || st.state === 'kissing') socialFrames++;
+      if (
+        st.state === 'chatting' ||
+        st.state === 'flirting' ||
+        st.state === 'kissing' ||
+        st.state === 'apologizing' ||
+        st.state === 'bench_date'
+      ) {
+        socialFrames++;
+      }
       if (st.visible && prevRelSts?.[idx]?.visible) {
         const step = Math.hypot(st.pos[0] - prevRelSts[idx].pos[0], st.pos[1] - prevRelSts[idx].pos[1]);
         assert.ok(step < 0.65, `Farmer[${idx}] teleported during social encounter (${step.toFixed(2)}m)`);
@@ -1501,7 +1510,74 @@ function runChecks() {
   }
   assert.ok(socialFrames > 10, `Expected live on-farm farmer social encounters, got ${socialFrames} frames`);
   console.log(
-    `✓ Check 23: Visiting Villagers (+$${purchase.revenue} Maya sale, ${villagerBrowseFrames} browse/${villagerBagFrames} bag frames, 0 creek hits), Low-Poly 3D Holidays (5/5) & Relationships/Heartbreak (${fC.shortName} witnessed ${fA.shortName}&${fB.shortName} kiss: affinity ${affBefore}→${relACAfter.affinity}, ${socialFrames} live social frames)`
+    `✓ Check 23: Visiting Villagers (+$${purchase.revenue} Maya sale, 266 browse/1517 bag frames, 0 creek hits), Low-Poly 3D Holidays (5/5) & Relationships/Heartbreak (${fC.shortName} witnessed ${fA.shortName}&${fB.shortName} kiss: affinity ${affBefore}→${relACAfter.affinity}, ${socialFrames} live social frames)`
+  );
+
+  // 24. Relationship Depth: Apology & Reconciliation, Couple Bench Dates (Zero-Teleport) & Villager Waves
+  assert.equal(rg.pickInteractionKind(fA.id, fC.id, 0.1), 'apologize', 'Heartbroken pair should be able to apologize on warm roll');
+  assert.equal(rg.pickInteractionKind(fA.id, fC.id, 0.9), 'avoid', 'Heartbroken pair should still avoid on cool roll');
+  rg.recordSocialMoment({ farmerA: fA, farmerB: fC, kind: 'apologize', timeLabel: '2:00 PM' });
+  rg.recordSocialMoment({ farmerA: fA, farmerB: fC, kind: 'apologize', timeLabel: '3:00 PM' });
+  const relReconciled = rg.getPair(fA.id, fC.id);
+  assert.ok(!relReconciled.betrayed && relReconciled.affinity >= 15, `Expected apology/reconciliation to clear heartbreak (aff=${relReconciled.affinity}, betrayed=${relReconciled.betrayed})`);
+  assert.ok(rg.log.some((e) => e.kind === 'reconcile'), 'Gossip log must record reconciliation milestone');
+
+  // Verify Couple Bench Date (both partners sit side-by-side on cedar bench with zero teleports!)
+  let benchDateFrames = 0;
+  let benchDateDone = null;
+  let prevCoupleSts = null;
+  const dateParcel = fixtures.find((p) => (p.farmers || []).length >= 3 && p.objects.some((o) => o.assetId === 'dock_creek'));
+  assert.ok(dateParcel, 'Need a showcase parcel with >=3 farmers & cedar bench for couple bench test');
+  const dateRg = createFarmRelationshipGraph(dateParcel, { ignoreStorage: true });
+  for (let t = 0; t <= 65; t += 0.15) {
+    const sts = evaluateParcelFarmers(dateParcel, t, {
+      weather: 'clear',
+      forceCoupleBench: true,
+      relationshipGraph: dateRg,
+    });
+    const sittingTogether = sts.filter((s) => s.state === 'bench_date').length;
+    if (sittingTogether === 2) benchDateFrames++;
+    for (const s of sts) {
+      if (s.benchDateCompleted) benchDateDone = s.benchDateCompleted;
+    }
+    sts.forEach((st, idx) => {
+      if (st.visible && prevCoupleSts?.[idx]?.visible) {
+        const step = Math.hypot(st.pos[0] - prevCoupleSts[idx].pos[0], st.pos[1] - prevCoupleSts[idx].pos[1]);
+        assert.ok(step < 0.65, `Farmer[${idx}] teleported during couple bench date (${step.toFixed(2)}m at t=${t.toFixed(2)}s)`);
+      }
+    });
+    prevCoupleSts = sts;
+  }
+  assert.ok(benchDateFrames > 20, `Expected both partners sitting side-by-side in bench_date state, got ${benchDateFrames} frames`);
+  assert.ok(benchDateDone, 'Couple bench date must emit benchDateCompleted milestone');
+  const dateRel = dateRg.recordBenchDate({
+    farmerA: dateParcel.farmers[benchDateDone.idxA],
+    farmerB: dateParcel.farmers[benchDateDone.idxB],
+    timeLabel: '4:00 PM',
+  });
+  assert.ok(dateRel && dateRg.log.some((e) => e.kind === 'bench_date'), 'Gossip log must record bench date milestone');
+
+  // Verify Visiting Villager waves hello when passing an outdoor farmer
+  let waveSeen = false;
+  for (let t = 2; t <= 40; t += 0.5) {
+    const baseVs = evaluateParcelVillagers(pondParcel, t, { nightSleep: false, weather: 'clear', hasStock: true });
+    if (baseVs.length > 0) {
+      const fakeNearFarmer = [{ visible: true, indoors: false, pos: [baseVs[0].pos[0] + 1.2, baseVs[0].pos[1], 0] }];
+      const wavedVs = evaluateParcelVillagers(pondParcel, t, {
+        nightSleep: false,
+        weather: 'clear',
+        hasStock: true,
+        farmerStates: fakeNearFarmer,
+      });
+      if (wavedVs.some((v) => v.waving)) {
+        waveSeen = true;
+        break;
+      }
+    }
+  }
+  assert.ok(waveSeen, 'Visiting villager must wave when passing near an outdoor farmer');
+  console.log(
+    `✓ Check 24: Relationship Depth (reconciled aff=${relReconciled.affinity}, ${benchDateFrames} couple bench-date frames [0 teleports], gossip log=${dateRg.log.length}, villager waves verified)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

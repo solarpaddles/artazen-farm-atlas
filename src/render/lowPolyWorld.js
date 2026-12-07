@@ -2377,11 +2377,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
 
-  const benchSitting = st.state === 'bench_relaxing';
+  const benchSitting = st.state === 'bench_relaxing' || st.state === 'bench_date';
   const pettingPet = st.state === 'petting_pet';
   const kissing = st.state === 'kissing';
   const flirting = st.state === 'flirting';
-  const chatting = st.state === 'chatting';
+  const chatting = st.state === 'chatting' || st.state === 'apologizing';
   const heartbrokenShock = st.state === 'heartbroken_shock';
   const harvesting =
     st.state === 'harvesting' ||
@@ -3770,12 +3770,15 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
     });
   }
 
-  // Arms + shopping bag (right arm) + umbrella in rain (left arm)
+  // Arms + shopping bag (right arm) + umbrella in rain (left arm) + cheerful wave to farmers!
   for (const side of [-1, 1]) {
     const holdBag = side === 1 && st.carryingBag;
     const holdUmb = side === -1 && st.hasUmbrella;
+    const waveFreeArm = Boolean(st.waving) && !holdUmb && !holdBag && (side === -1 || st.hasUmbrella);
     const swing = holdUmb
       ? 1.15
+      : waveFreeArm
+      ? 2.45 + Math.sin(timeSec * 12.0 + (st.slot || 0) * 2.0) * 0.35
       : holdBag
       ? 0.25
       : walking
@@ -3829,6 +3832,29 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       ctx.fill();
       ctx.stroke();
     }
+  } else if (st.waving) {
+    // Friendly waving bubble when greeting a nearby farmer on the road!
+    const bobW = Math.sin(timeSec * 6.0 + (st.slot || 0) * 2) * u * 1.1;
+    const bx = sx + (st.facing || 1) * u * 3.0;
+    const by = sy - u * 27.0 + bobW;
+    ctx.globalAlpha = 0.96;
+    ctx.fillStyle = '#fffdf4';
+    ctx.strokeStyle = pal?.ink || '#1d2b20';
+    ctx.lineWidth = Math.max(0.7, u * 0.36);
+    ctx.beginPath();
+    ctx.roundRect(bx - u * 3.8, by - u * 2.8, u * 7.6, u * 4.8, u * 2.0);
+    ctx.fill();
+    ctx.stroke();
+    // Friendly golden greeting star inside bubble
+    ctx.fillStyle = '#f0a832';
+    const r = u * 1.35;
+    ctx.beginPath();
+    ctx.moveTo(bx, by - u * 0.4 - r);
+    ctx.lineTo(bx + r * 0.85, by - u * 0.4);
+    ctx.lineTo(bx, by - u * 0.4 + r);
+    ctx.lineTo(bx - r * 0.85, by - u * 0.4);
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.restore();
 }

@@ -26,10 +26,10 @@ import {
   incrementYearRollNonce,
   isPaydayDay,
 } from './core/economy.js?v=11';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=1';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=2';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=42';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=104';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=105';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -41,9 +41,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=61';
+} from './render/farmers.js?v=62';
 import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=44';
-import { evaluateParcelVillagers } from './render/villagers.js?v=1';
+import { evaluateParcelVillagers } from './render/villagers.js?v=2';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -179,8 +179,13 @@ const elWalletProjSub = document.getElementById('wallet-proj-sub');
 const elWalletGoodsList = document.getElementById('wallet-goods-list');
 const elWalletLogList = document.getElementById('wallet-log-list');
 const elWalletCrewList = document.getElementById('wallet-crew-list');
+const elFarmGossipPills = document.getElementById('farm-gossip-pills');
+const elFarmGossipList = document.getElementById('farm-gossip-list');
 const elBtnWalletShuffleMoods = document.getElementById('btn-wallet-shuffle-moods');
 const elBtnTestPayday = document.getElementById('btn-test-payday');
+const elBtnTestCoupleBench = document.getElementById('btn-test-couple-bench');
+const elBtnTestKiss = document.getElementById('btn-test-kiss');
+const elBtnTestHeartbreak = document.getElementById('btn-test-heartbreak');
 const elWalletModPill = document.getElementById('wallet-mod-pill');
 const elBtnWalletFocusStand = document.getElementById('btn-wallet-focus-stand');
 const elBtnAlmToday = document.getElementById('btn-alm-today');
@@ -267,6 +272,8 @@ function getLightingFadeState(nowMs = performance.now()) {
 let forceSkating = false;
 let forceFishing = false;
 let forceBench = false;
+let forceCoupleBench = false;
+let forceDrama = null;
 let forcePetCuddle = false;
 let moodNonce = 0;
 let floraTrial = null;
@@ -347,6 +354,7 @@ let relationshipGraph = null;
 const farmerLoveBoostUntil = new Map();
 const farmerHeartbreakUntil = new Map();
 let lastSocialSeqSeen = -1;
+let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
 // Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
 // pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
@@ -1343,8 +1351,12 @@ function renderAlmanacRolloverAndWallet() {
       skatingActive: skatingNow,
       fishingActive: fishingNow,
       forceFishing,
+      forceBench,
+      forceCoupleBench,
+      forceDrama,
       nightSleep,
       crewProfiles: crewProfile.crew,
+      relationshipGraph,
     });
     if (elFarmersCrewTitle) {
       const n = crewProfile.crew.length;
@@ -1388,10 +1400,14 @@ function renderAlmanacRolloverAndWallet() {
             ? '💕 Kissing'
             : st?.state === 'flirting'
             ? '✨ Flirting'
+            : st?.state === 'apologizing'
+            ? '🕊️ Making Up'
             : st?.state === 'chatting'
             ? '💬 Chatting'
             : st?.state === 'heartbroken_shock'
             ? '💔 Heartbroken'
+            : st?.state === 'bench_date'
+            ? '🪑💕 Bench Date'
             : st?.state === 'bench_relaxing'
             ? '🪑 Relaxing'
             : st?.state === 'petting_pet'
@@ -1463,6 +1479,41 @@ function renderAlmanacRolloverAndWallet() {
         `;
       })
       .join('');
+
+    // Render live Farm Relationships & Gossip Feed!
+    if (elFarmGossipPills && elFarmGossipList) {
+      if (!relationshipGraph || (currentParcel.farmers?.length || 0) < 2) {
+        elFarmGossipPills.innerHTML = '';
+        elFarmGossipList.innerHTML =
+          '<div class="farm-gossip-empty">Solo steward farm — visiting townsfolk still stop by the Farm Stand to chat &amp; wave!</div>';
+      } else {
+        const sum = relationshipGraph.getRelationshipSummary();
+        const pills = [];
+        if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💕 ${sum.couples} Couple${sum.couples > 1 ? 's' : ''}</span>`);
+        if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">✨ ${sum.crushes} Crush${sum.crushes > 1 ? 'es' : ''}</span>`);
+        if (sum.friends > 0) pills.push(`<span class="gossip-pill">🤝 ${sum.friends} Friend${sum.friends > 1 ? 's' : ''}</span>`);
+        if (sum.heartbroken > 0) pills.push(`<span class="gossip-pill is-drama">💔 ${sum.heartbroken} Heartbroken</span>`);
+        if (!pills.length) pills.push('<span class="gossip-pill">👋 Getting to know each other</span>');
+        elFarmGossipPills.innerHTML = pills.join('');
+
+        const entries = (relationshipGraph.log || []).slice(0, 12);
+        if (!entries.length) {
+          elFarmGossipList.innerHTML =
+            '<div class="farm-gossip-empty">Watch the crew cross paths — chats, flirts, kisses, bench dates &amp; heartbreaks appear here live!</div>';
+        } else {
+          elFarmGossipList.innerHTML = entries
+            .map(
+              (ev) => `
+              <div class="farm-gossip-row is-${ev.kind || 'chat'}">
+                <span>${ev.icon || '💬'} ${ev.text}</span>
+                ${ev.time ? `<span class="farm-gossip-time">${ev.time}</span>` : ''}
+              </div>
+            `
+            )
+            .join('');
+        }
+      }
+    }
   }
   renderSelectedFarmerCard();
   lastRenderedWalletVersion = economyRuntime.version;
@@ -1473,8 +1524,20 @@ function getFarmerActivityLabel(st) {
     ? '💤 Sleeping'
     : st?.state === 'indoors'
     ? '🏠 In House'
+    : st?.state === 'bench_date'
+    ? '🪑💕 Bench Date'
     : st?.state === 'bench_relaxing'
     ? '🪑 Relaxing by Creek'
+    : st?.state === 'apologizing'
+    ? '🕊️ Making Up'
+    : st?.state === 'kissing'
+    ? '💕 Kissing'
+    : st?.state === 'flirting'
+    ? '✨ Flirting'
+    : st?.state === 'chatting'
+    ? '💬 Chatting'
+    : st?.state === 'heartbroken_shock'
+    ? '💔 Heartbroken'
     : st?.benchPhase === 'walk_to_bench'
     ? '🪑 To Bench'
     : st?.state === 'petting_pet'
@@ -1945,6 +2008,8 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceSkating = false;
   forceFishing = false;
   forceBench = false;
+  forceCoupleBench = false;
+  forceDrama = null;
   forcePetCuddle = false;
   farmerPetBoostUntil.clear();
   farmerBenchBoostUntil.clear();
@@ -1953,6 +2018,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   lastPetCuddleSeen.clear();
   lastBenchRelaxSeen.clear();
   lastSocialSeqSeen = -1;
+  lastBenchDateSeqSeen = -1;
   selectedFarmerIdx = -1;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
@@ -2145,6 +2211,8 @@ function stepFarmEconomy(timeSec) {
     fishingActive,
     forceFishing,
     forceBench,
+    forceCoupleBench,
+    forceDrama,
     forcePetCuddle,
     weather,
     nightSleep,
@@ -2267,10 +2335,11 @@ function stepFarmEconomy(timeSec) {
       }
     }
 
-    // 1f. Farmer-to-Farmer Social Moments (Chatting, Flirting, Kissing & Witnessed-Kiss Heartbreak!)
+    // 1f. Farmer-to-Farmer Social Moments (Chatting, Flirting, Kissing, Apologies & Witnessed-Kiss Heartbreak!)
     if (st?.socialCompleted && relationshipGraph && st.socialCompleted.seq !== lastSocialSeqSeen) {
       const sc = st.socialCompleted;
       lastSocialSeqSeen = sc.seq;
+      if (forceDrama) forceDrama = null;
       const fA = currentParcel.farmers[sc.idxA];
       const fB = currentParcel.farmers[sc.idxB];
       const witnessFarmers = (sc.witnessIdxs || []).map((wi) => currentParcel.farmers[wi]).filter(Boolean);
@@ -2292,6 +2361,20 @@ function stepFarmEconomy(timeSec) {
           color: '#b82458',
           kind: 'cozy',
         });
+      } else if (sc.kind === 'apologize') {
+        const reconciled = res.rel && !res.rel.betrayed;
+        if (reconciled) {
+          farmerHeartbreakUntil.delete(fA.id);
+          farmerHeartbreakUntil.delete(fB.id);
+        }
+        economyRuntime.popups.push({
+          text: reconciled ? `🌈 ${fA.shortName} & ${fB.shortName} made up!` : `🕊️ ${fA.shortName} apologized`,
+          bornAt: timeSec,
+          worldPos: [sc.midpoint[0], sc.midpoint[1], 3.3],
+          bg: 'rgba(235, 250, 238, 0.96)',
+          color: '#22663a',
+          kind: 'cozy',
+        });
       }
       for (const b of res.betrayals || []) {
         farmerHeartbreakUntil.set(b.witnessId, timeSec + 140);
@@ -2305,6 +2388,34 @@ function stepFarmEconomy(timeSec) {
         });
       }
       economyRuntime.version += 1;
+    }
+
+    // 1g. Cozy Couple Bench Date completion!
+    if (st?.benchDateCompleted && relationshipGraph && st.benchDateCompleted.seq !== lastBenchDateSeqSeen) {
+      const bd = st.benchDateCompleted;
+      lastBenchDateSeqSeen = bd.seq;
+      const fA = currentParcel.farmers[bd.idxA];
+      const fB = currentParcel.farmers[bd.idxB];
+      if (fA && fB) {
+        relationshipGraph.recordBenchDate({
+          farmerA: fA,
+          farmerB: fB,
+          timeLabel: formatHour12(almanacState.hour),
+        });
+        farmerLoveBoostUntil.set(fA.id, timeSec + 120);
+        farmerLoveBoostUntil.set(fB.id, timeSec + 120);
+        const benchObj = findRiversideBench(currentParcel);
+        const bPos = benchObj?.origin || st.pos;
+        economyRuntime.popups.push({
+          text: `🪑💕 ${fA.shortName} & ${fB.shortName}`,
+          bornAt: timeSec,
+          worldPos: [bPos[0], bPos[1], 3.4],
+          bg: 'rgba(255, 238, 245, 0.96)',
+          color: '#b82458',
+          kind: 'cozy',
+        });
+        economyRuntime.version += 1;
+      }
     }
   });
 
@@ -2409,6 +2520,8 @@ function drawIllustratedFrame() {
     forceSkating,
     forceFishing,
     forceBench,
+    forceCoupleBench,
+    forceDrama,
     forcePetCuddle,
     crewProfiles: crewProfile.crew,
     relationshipGraph,
@@ -2884,6 +2997,109 @@ if (elBtnTestNewYear) {
     previewNewYearsRollover();
   });
 }
+if (elBtnTestCoupleBench) {
+  elBtnTestCoupleBench.addEventListener('click', () => {
+    if (!currentParcel || (currentParcel.farmers?.length || 0) < 2) {
+      showToast('Need at least 2 farmers on this parcel for a Couple Bench Date!');
+      return;
+    }
+    forceSkating = false;
+    forceFishing = false;
+    forceBench = false;
+    forceCoupleBench = !forceCoupleBench;
+    elBtnTestCoupleBench.setAttribute('aria-pressed', String(forceCoupleBench));
+    elBtnTestCoupleBench.classList.toggle('is-active', forceCoupleBench);
+    if (forceCoupleBench) {
+      transitionLightingTo('day', { animate: true });
+      weather = 'clear';
+      showToast('🪑💕 Couple walking to the cedar bench together!');
+    }
+    drawIllustratedFrame();
+  });
+}
+function triggerDramaPreview(mode) {
+  if (!currentParcel || !relationshipGraph) return;
+  const crew = currentParcel.farmers || [];
+  if (crew.length < 2) {
+    showToast('Need at least 2 farmers on this parcel for relationship moments!');
+    return;
+  }
+  if (mode === 'heartbreak' && crew.length < 3) {
+    showToast('Heartbreak drama needs 3+ farmers on a parcel (try Daisy Pasture or Alder Meadow)!');
+    return;
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  transitionLightingTo('day', { animate: true });
+  const timeLabel = formatHour12(almanacState.hour);
+  if (mode === 'heartbreak') {
+    // Ensure A & C are actively dating, then trigger A & B kissing so C catches them!
+    const [fA, fB, fC] = crew;
+    const relAC = relationshipGraph.getPair(fA.id, fC.id);
+    if (relAC && relAC.stage !== 'dating' && relAC.stage !== 'partners') {
+      relAC.affinity = Math.max(relAC.affinity, 62);
+      relAC.romance = Math.max(relAC.romance, 65);
+      relAC.betrayed = false;
+      relAC.stage = 'dating';
+    }
+    forceDrama = 'heartbreak';
+    // Also record an immediate live witness moment if farmers are currently far apart so Gossip & badges react right away!
+    const res = relationshipGraph.recordSocialMoment({
+      farmerA: fA,
+      farmerB: fB,
+      kind: 'kiss',
+      witnessFarmers: [fC],
+      timeLabel,
+    });
+    if (res.betrayals.length > 0 && economyRuntime) {
+      const b = res.betrayals[0];
+      farmerHeartbreakUntil.set(b.witnessId, getWorldTimeSec() + 140);
+      economyRuntime.popups.push({
+        text: `💔 ${b.witnessName} saw ${b.cheaterName} kiss ${b.otherName}!`,
+        bornAt: getWorldTimeSec(),
+        worldPos: [fC.home?.[0] || 0, fC.home?.[1] || 0, 3.6],
+        bg: 'rgba(255, 226, 230, 0.98)',
+        color: '#9e1c2b',
+        kind: 'cozy',
+      });
+      economyRuntime.version += 1;
+    }
+    renderWalletPanel();
+    showToast(`💔 ${fC.shortName} caught ${fA.shortName} kissing ${fB.shortName}! Check the Farmers Gossip feed.`);
+  } else {
+    const [fA, fB] = crew;
+    const relAB = relationshipGraph.getPair(fA.id, fB.id);
+    if (relAB) {
+      relAB.affinity = Math.max(relAB.affinity, 55);
+      relAB.romance = Math.max(relAB.romance, 58);
+      relAB.betrayed = false;
+      relAB.stage = 'dating';
+    }
+    forceDrama = 'kiss';
+    relationshipGraph.recordSocialMoment({
+      farmerA: fA,
+      farmerB: fB,
+      kind: 'kiss',
+      witnessFarmers: [],
+      timeLabel,
+    });
+    farmerLoveBoostUntil.set(fA.id, getWorldTimeSec() + 110);
+    farmerLoveBoostUntil.set(fB.id, getWorldTimeSec() + 110);
+    if (economyRuntime) economyRuntime.version += 1;
+    renderWalletPanel();
+    showToast(`💋 ${fA.shortName} & ${fB.shortName} shared a sweet kiss!`);
+  }
+  drawIllustratedFrame();
+}
+if (elBtnTestKiss) {
+  elBtnTestKiss.addEventListener('click', () => triggerDramaPreview('kiss'));
+}
+if (elBtnTestHeartbreak) {
+  elBtnTestHeartbreak.addEventListener('click', () => triggerDramaPreview('heartbreak'));
+}
+
 if (elBtnAlmTabCal) {
   elBtnAlmTabCal.addEventListener('click', () => setAlmanacTab('calendar'));
 }
@@ -2948,8 +3164,12 @@ if (elBtnTestPayday) {
       skatingActive: skatingNow,
       fishingActive: fishingNow,
       forceFishing,
+      forceBench,
+      forceCoupleBench,
+      forceDrama,
       nightSleep,
       crewProfiles: crewProfile.crew,
+      relationshipGraph,
     });
     const standPos = currentParcel.farmstand?.position || [0, 0];
     const farmerPositions = liveStates.map((s) => (s?.pos ? [s.pos[0], s.pos[1]] : standPos));
@@ -3451,6 +3671,17 @@ window.__ATLAS__ = {
     drawIllustratedFrame();
     return (currentParcel?.fauna?.pets || []).length;
   },
+  previewCoupleBenchDate: () => {
+    forceSkating = false;
+    forceFishing = false;
+    forceBench = false;
+    forceCoupleBench = true;
+    transitionLightingTo('day', { animate: true });
+    weather = 'clear';
+    drawIllustratedFrame();
+    return Boolean(findRiversideBench(currentParcel));
+  },
+  previewRelationshipDrama: triggerDramaPreview,
   shuffleCrewMoods,
   triggerFishCatchNow,
   getCrewProfile: getCurrentCrewProfile,

@@ -9,7 +9,7 @@ import {
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=41';
+} from './events.js?v=42';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=61';
+} from './farmers.js?v=62';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -89,8 +89,8 @@ import {
   drawLowPolyCreature,
   drawLowPolyFarmer,
   drawLowPolyVillager,
-} from './lowPolyWorld.js?v=28';
-import { evaluateParcelVillagers } from './villagers.js?v=1';
+} from './lowPolyWorld.js?v=29';
+import { evaluateParcelVillagers } from './villagers.js?v=2';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -630,6 +630,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     fishingActive,
     forceFishing,
     forceBench,
+    forceCoupleBench: Boolean(options.forceCoupleBench),
+    forceDrama: options.forceDrama || null,
     forcePetCuddle,
     weather,
     nightSleep,
@@ -669,11 +671,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   });
 
-  // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand!
+  // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand (waving to nearby farmers!)
   const villagers = evaluateParcelVillagers(parcel, renderTimeSec, {
     nightSleep,
     weather,
     hasStock: options.standHasStock !== false,
+    farmerStates,
   });
   for (const vst of villagers) {
     const [vx, vy] = vp.project(vst.pos);
@@ -752,9 +755,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         } else if (
           st.state === 'petting_pet' ||
           st.state === 'bench_relaxing' ||
+          st.state === 'bench_date' ||
           st.state === 'chatting' ||
           st.state === 'flirting' ||
           st.state === 'kissing' ||
+          st.state === 'apologizing' ||
           st.state === 'heartbroken_shock'
         ) {
           drawFarmerCozyEmote(ctx, sx, sy, vp.scale, pal, {
@@ -764,7 +769,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             phase: f.phase,
             opacity: st.opacity,
             petScreenPos: st.pettingPos ? vp.project(st.pettingPos) : null,
-            partnerScreenPos: st.socialPartnerPos ? vp.project(st.socialPartnerPos) : null,
+            partnerScreenPos: st.socialPartnerPos
+              ? vp.project(st.socialPartnerPos)
+              : st.benchPartnerPos
+              ? vp.project(st.benchPartnerPos)
+              : null,
           });
         } else if (
           st.state === 'harvesting' ||

@@ -145,13 +145,80 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
     /**
      * Picks the natural social interaction type when two farmers meet on the farm!
      */
-    pickInteractionKind(idA, idB) {
+    pickInteractionKind(idA, idB, roll = Math.random()) {
       const rel = this.getPair(idA, idB);
       if (!rel) return 'chat';
-      if (rel.affinity <= -18) return 'avoid';
+      if (rel.betrayed || rel.stage === 'heartbroken' || rel.affinity < 0) {
+        // Real emotional distance after heartbreak, with a gentle chance to apologize & begin healing!
+        const forgiveChance = rel.affinity <= -45 ? 0.28 : 0.48;
+        return roll < forgiveChance ? 'apologize' : 'avoid';
+      }
       if (rel.stage === 'dating' || rel.stage === 'partners' || rel.romance >= 45) return 'kiss';
       if (rel.affinity >= 28) return 'flirt';
       return 'chat';
+    },
+
+    /**
+     * Finds the best available romantic partner/crush among `candidateIds` for a cozy cedar bench date!
+     */
+    findBenchDatePartner(farmerId, candidateIds = []) {
+      let bestId = null;
+      let bestScore = -1;
+      for (const cid of candidateIds) {
+        if (!cid || cid === farmerId) continue;
+        const rel = this.getPair(farmerId, cid);
+        if (!rel || rel.betrayed || rel.affinity < 12) continue;
+        if (rel.stage === 'partners' || rel.stage === 'dating' || rel.stage === 'flirting' || (rel.romance || 0) >= 18) {
+          const score = (rel.romance || 0) * 1.5 + (rel.affinity || 0);
+          if (score > bestScore) {
+            bestScore = score;
+            bestId = cid;
+          }
+        }
+      }
+      return bestId;
+    },
+
+    /**
+     * Records a cozy couple bench date beside the creek!
+     */
+    recordBenchDate({ farmerA, farmerB, timeLabel = '' }) {
+      const rel = this.getPair(farmerA.id, farmerB.id);
+      if (!rel) return null;
+      const nameA = farmerA.shortName || farmerA.name || 'Farmer';
+      const nameB = farmerB.shortName || farmerB.name || 'Farmer';
+      rel.affinity = Math.min(100, rel.affinity + 10);
+      rel.romance = Math.min(100, rel.romance + 12);
+      rel.chatCount += 1;
+      if (rel.betrayed && rel.affinity >= 15) rel.betrayed = false;
+      rel.stage = computeRelationshipStage(rel);
+      this.log.unshift({
+        icon: '🪑💕',
+        text: `${nameA} & ${nameB} shared a cozy bench date by the creek`,
+        time: timeLabel,
+        kind: 'bench_date',
+      });
+      if (this.log.length > 20) this.log.length = 20;
+      this.version += 1;
+      if (this.persist) saveRelationshipGraph(this.seed, this);
+      return rel;
+    },
+
+    /**
+     * Returns high-level counts across all crew pairs for the Farm Gossip header!
+     */
+    getRelationshipSummary() {
+      let couples = 0;
+      let crushes = 0;
+      let friends = 0;
+      let heartbroken = 0;
+      for (const rel of Object.values(this.pairs)) {
+        if (rel.stage === 'partners' || rel.stage === 'dating') couples++;
+        else if (rel.stage === 'flirting') crushes++;
+        else if (rel.stage === 'friends' || rel.stage === 'close_friends') friends++;
+        else if (rel.stage === 'heartbroken' || rel.stage === 'rivals' || rel.stage === 'strained') heartbroken++;
+      }
+      return { couples, crushes, friends, heartbroken, totalPairs: Object.keys(this.pairs).length };
     },
 
     /**
@@ -200,6 +267,28 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           time: timeLabel,
           kind: 'flirt',
         });
+      } else if (kind === 'apologize') {
+        const wasBetrayed = Boolean(rel.betrayed);
+        rel.affinity = Math.min(100, rel.affinity + 20);
+        if (rel.betrayalCount > 0) rel.romance = Math.min(100, rel.romance + 6);
+        rel.chatCount += 1;
+        const reconciled = wasBetrayed && rel.affinity >= 15;
+        if (reconciled) {
+          rel.betrayed = false;
+          this.log.unshift({
+            icon: '🌈',
+            text: `${nameA} & ${nameB} forgave each other & reconciled!`,
+            time: timeLabel,
+            kind: 'reconcile',
+          });
+        } else {
+          this.log.unshift({
+            icon: '🕊️',
+            text: `${nameA} apologized to ${nameB} — mending trust`,
+            time: timeLabel,
+            kind: 'apologize',
+          });
+        }
       } else if (kind === 'kiss') {
         rel.affinity = Math.min(100, rel.affinity + 12);
         rel.romance = Math.min(100, rel.romance + 18);
@@ -268,7 +357,7 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         }
       }
 
-      if (this.log.length > 14) this.log.length = 14;
+      if (this.log.length > 20) this.log.length = 20;
       this.version += 1;
       if (this.persist) saveRelationshipGraph(this.seed, this);
       return { rel, betrayals };

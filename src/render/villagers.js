@@ -311,7 +311,7 @@ function sampleRoute(route, dist, forward) {
  * browsing & buying fresh goods at the Farm Stand, and walking back off-screen with a shopping bag!
  */
 export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
-  const { nightSleep = false, weather = 'clear', hasStock = true } = options;
+  const { nightSleep = false, weather = 'clear', hasStock = true, farmerStates = null } = options;
   if (nightSleep) return [];
   const route = buildVillagerStandRoute(parcel);
   if (!route || route.totalDist < 2) return [];
@@ -371,6 +371,18 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
 
     const sampled = sampleRoute(route, dist, forward);
     const dir = walking ? { facing: sampled.facing, screenHeading: sampled.screenHeading } : route.browseDir;
+    // Cheerfully wave hello whenever passing near an outdoor farmer along the lane or stand!
+    let waving = false;
+    if (Array.isArray(farmerStates) && farmerStates.length > 0) {
+      for (const fst of farmerStates) {
+        if (!fst || !fst.visible || fst.indoors) continue;
+        const df = Math.hypot(fst.pos[0] - sampled.pos[0], fst.pos[1] - sampled.pos[1]);
+        if (df <= 3.35) {
+          waving = true;
+          break;
+        }
+      }
+    }
     out.push({
       slot,
       visitKey,
@@ -385,6 +397,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       walkCycle: walking ? timeSec * 5.8 + slot * 3.1 : 0,
       carryingBag,
       purchaseReady,
+      waving,
       hasUmbrella: weather === 'rain',
       standPos: route.standPos,
     });

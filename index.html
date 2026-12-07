@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=52" />
+  <link rel="stylesheet" href="css/atlas.css?v=53" />
 </head>
 <body>
   <header class="topbar">
@@ -149,6 +149,13 @@
             </div>
           </div>
           <div id="wallet-crew-list" class="wallet-crew-list is-full"></div>
+          <div id="farm-gossip-box" class="farm-gossip-box">
+            <div class="farm-gossip-head">
+              <span class="farm-gossip-title">💌 Farm Relationships &amp; Gossip</span>
+              <div id="farm-gossip-pills" class="farm-gossip-pills"></div>
+            </div>
+            <div id="farm-gossip-list" class="farm-gossip-list"></div>
+          </div>
         </div>
 
         <!-- TAB 3: FARM ECONOMY & STAND (Art-Holder Facing) -->
@@ -287,6 +294,18 @@
               <span>💸 Run Biweekly Payday</span>
               <span class="mt-sub">Pay crew from wallet</span>
             </button>
+            <button type="button" class="test-card-btn" id="btn-test-couple-bench" aria-pressed="false">
+              <span>🪑💕 Couple Bench Date</span>
+              <span class="mt-sub">Sit together by creek</span>
+            </button>
+            <button type="button" class="test-card-btn" id="btn-test-kiss">
+              <span>💋 Preview Romance</span>
+              <span class="mt-sub">Trigger sweet kiss</span>
+            </button>
+            <button type="button" class="test-card-btn" id="btn-test-heartbreak">
+              <span>💔 Preview Heartbreak</span>
+              <span class="mt-sub">Witnessed-kiss drama</span>
+            </button>
           </div>
 
           <div class="test-views-row">
@@ -418,6 +437,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=128"></script>
+  <script type="module" src="src/app.js?v=129"></script>
 </body>
 </html>

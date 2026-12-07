@@ -23,7 +23,7 @@ import {
   drawLowPolyTreeHolidayLights,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=28';
+} from './lowPolyWorld.js?v=29';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.

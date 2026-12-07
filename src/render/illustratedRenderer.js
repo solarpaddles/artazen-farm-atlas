@@ -61,7 +61,7 @@ import {
   evaluateParcelPets,
   evaluatePetState,
   renderWaterFauna,
-} from './fauna.js?v=44';
+} from './fauna.js?v=45';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -73,7 +73,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=68';
+} from './farmers.js?v=69';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -89,7 +89,7 @@ import {
   drawLowPolyCreature,
   drawLowPolyFarmer,
   drawLowPolyVillager,
-} from './lowPolyWorld.js?v=29';
+} from './lowPolyWorld.js?v=31';
 import { evaluateParcelVillagers } from './villagers.js?v=2';
 
 /**
@@ -607,9 +607,18 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   });
   const petStates = evaluateParcelPets(parcel, renderTimeSec, {
     activePetCuddles: getActivePetCuddles(parcel),
+    nightSleep,
   });
+  const cottageSleepingPets = [];
+  const barnSleepingPets = [];
   (parcel.fauna?.pets || []).forEach((pet, pIdx) => {
     const st = petStates[pIdx] || evaluatePetState(pet, renderTimeSec);
+    if (st.state === 'sleeping' && st.indoors) {
+      const icon = pet.assetId === 'cat_farm' ? '🐱' : '🐶';
+      if (st.sleepShelter === 'barn') barnSleepingPets.push(icon);
+      else cottageSleepingPets.push(icon);
+    }
+    if (st.visible === false || (st.opacity ?? 1) <= 0.01) return;
     const [px, py] = vp.project(st.pos);
     if (!inScreen(px, py, flowerMargin)) return;
     const pDepth = st.isBridge
@@ -656,7 +665,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       if (d < minGateDist) minGateDist = d;
     }
     for (const pst of petStates) {
-      if (!pst || !pst.pos) continue;
+      if (!pst || !pst.pos || pst.visible === false || (pst.opacity ?? 1) <= 0.05) continue;
       const d = Math.hypot(pst.pos[0] - gx, pst.pos[1] - gy);
       if (d < minGateDist) minGateDist = d;
     }
@@ -1130,15 +1139,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   if (newYearsRollover) {
     renderNewYearsRolloverFireworks(ctx, vp, renderTimeSec);
   }
-  // Cozy world-anchored "Inside House" badge above the farmhouse cottage whenever farmers are resting or sleeping indoors!
-  if (indoorsFarmers.length > 0 && !isExport) {
+  // Cozy world-anchored "Inside House" badge above the farmhouse cottage whenever farmers or pets are resting/sleeping indoors!
+  if ((indoorsFarmers.length > 0 || cottageSleepingPets.length > 0) && !isExport) {
     const cottage = parcel.objects?.find((o) => o.id === 'cottage_main');
     if (cottage?.position) {
-      const allSleeping = indoorsFarmers.every((f) => f.sleeping);
+      const allSleeping =
+        (indoorsFarmers.length === 0 || indoorsFarmers.every((f) => f.sleeping)) &&
+        (indoorsFarmers.some((f) => f.sleeping) || cottageSleepingPets.length > 0);
       const bob = Math.sin(renderTimeSec * 2.1) * 2.2;
       const [hx, hy] = vp.project([cottage.position[0], cottage.position[1], 5.15]);
       const namesTxt = indoorsFarmers.map((f) => f.name).join(', ');
-      const label = allSleeping ? `🏠 💤 ${namesTxt}` : `🏠 ☕ ${namesTxt}`;
+      const petIcons = cottageSleepingPets.join('');
+      const bodyTxt = namesTxt && petIcons ? `${namesTxt} · ${petIcons}` : namesTxt || petIcons;
+      const label = allSleeping ? `🏠 💤 ${bodyTxt}` : `🏠 ☕ ${bodyTxt}`;
       const fontSize = Math.max(10.5, Math.min(13, vp.scale * 0.36));
 
       ctx.save();
@@ -1192,19 +1205,22 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       ctx.restore();
     }
   }
-  // Cozy world-anchored status pill above the Timber Barn when a farmer or sheltered animals are inside!
-  if ((barnFarmers.length > 0 || barnAnimals.shelteredCount > 0) && !isExport) {
+  // Cozy world-anchored status pill above the Timber Barn when a farmer, barn pets, or sheltered animals are inside!
+  if ((barnFarmers.length > 0 || barnAnimals.shelteredCount > 0 || barnSleepingPets.length > 0) && !isExport) {
     const barn = parcel.objects?.find((o) => o.assetId === 'barn_timber');
     if (barn?.position) {
       const bob = Math.sin(renderTimeSec * 2.0 + 1.1) * 2.0;
       const [hx, hy] = vp.project([barn.position[0], barn.position[1], 5.65]);
       const animalIcon = barnAnimals.shelteredHens > 0 ? '🐔' : '🐾';
+      const barnPetIcons = barnSleepingPets.join('');
+      const parts = [];
+      if (barnFarmers.length > 0) parts.push(`🌾 ${barnFarmers.join(', ')}`);
+      if (barnPetIcons) parts.push(`💤 ${barnPetIcons}`);
+      if (barnAnimals.shelteredCount > 0) parts.push(`${animalIcon} ${barnAnimals.shelteredCount}`);
       const label =
-        barnFarmers.length > 0 && barnAnimals.shelteredCount > 0
-          ? `🏚 ${barnFarmers.join(', ')} · ${animalIcon} ${barnAnimals.shelteredCount}`
-          : barnFarmers.length > 0
-          ? `🏚 🌾 ${barnFarmers.join(', ')}`
-          : `🏚 ${animalIcon} ${barnAnimals.shelteredCount} inside`;
+        parts.length === 1 && barnAnimals.shelteredCount > 0 && !barnPetIcons && barnFarmers.length === 0
+          ? `🏚 ${animalIcon} ${barnAnimals.shelteredCount} inside`
+          : `🏚 ${parts.join(' · ')}`;
       const fontSize = Math.max(10.2, Math.min(12.5, vp.scale * 0.34));
       ctx.save();
       ctx.font = `700 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
@@ -1229,6 +1245,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, hx, by + bh * 0.52);
+
+      // Gentle drifting Zzz letters rising above the Timber Barn when pets are curled up asleep inside at night!
+      if (barnSleepingPets.length > 0) {
+        for (let zi = 0; zi < 3; zi++) {
+          const zp = (renderTimeSec * 0.4 + zi * 0.33 + 0.18) % 1;
+          const zx = hx + bw * 0.34 + Math.sin(zp * Math.PI * 2 + zi) * 4.5 + zp * 7.5;
+          const zy = by - 3 - zp * 20;
+          ctx.globalAlpha = Math.sin(zp * Math.PI) * 0.88;
+          ctx.fillStyle = '#ffe99c';
+          ctx.font = `800 ${(8.8 + zi * 1.5).toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.fillText(zi === 2 ? 'Z' : 'z', zx, zy);
+        }
+      }
       ctx.restore();
     }
   }

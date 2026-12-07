@@ -8,7 +8,7 @@
 
 import { lerp, localToWorld } from '../core/geometry.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { evaluateLivestockState } from './fauna.js?v=44';
+import { evaluateLivestockState } from './fauna.js?v=45';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -2054,7 +2054,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let pi = 0; pi < petStates.length; pi++) {
         const pst = petStates[pi];
         const pDef = petDefs[pi];
-        if (!pst || !pDef || pst.isBridge) continue;
+        if (!pst || !pDef || pst.isBridge || pst.visible === false || pst.indoors) continue;
         const pid = pst.petId || pDef.id;
         if (claimedPetIds.has(pid)) continue;
         if (!options.forcePetCuddle && timeSec < (sim.petTargetCooldown.get(pid) || 0)) continue;

@@ -153,6 +153,29 @@ function pushCrystal(faces, mat, rx, ry, rz, color) {
   }
 }
 
+/** Grounded 6-sided low-poly foliage dome (flat bottom at y=0, plump mid-belly, soft beveled crown — unmistakable bush!) */
+function pushBushDome(faces, mat, rx, h, rz, color) {
+  const N = 6;
+  const bot = [];
+  const mid = [];
+  const top = [];
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU + 0.25;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    bot.push(xfPt(mat, [ca * rx * 0.84, 0, sa * rz * 0.84]));
+    mid.push(xfPt(mat, [ca * rx * 1.04, h * 0.54, sa * rz * 1.04]));
+    top.push(xfPt(mat, [ca * rx * 0.48, h, sa * rz * 0.48]));
+  }
+  const crown = xfPt(mat, [0, h * 1.08, 0]);
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N;
+    pushFace(faces, [bot[i], mid[i], mid[j], bot[j]], color);
+    pushFace(faces, [mid[i], top[i], top[j], mid[j]], color);
+    pushFace(faces, [top[i], crown, top[j]], color);
+  }
+}
+
 function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
   const {
     edged = true,
@@ -1435,17 +1458,49 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
     pushCrystal(faces, matMul(m, matT(2.6, 1.5, 1.4)), 2.8, 2.1, 2.6, stone);
     pushBox(faces, matMul(m, matT(-0.3, 4.1, 0.2)), 4.0, 1.2, 3.4, moss, { topX: 0.72, topZ: 0.72 });
   } else if (obj.assetId === 'shrub_meadow') {
-    const c0 = hexToRgb(pal.oak?.[0] || '#3e7336');
-    const c1 = hexToRgb(pal.oak?.[1] || '#5a9944');
-    const c2 = hexToRgb(pal.oak?.[2] || '#7dc05a');
+    // Grounded, lush multi-puff low-poly garden berry bush sitting squarely on y=0 (never floating pyramids or brown rocks!)
+    // Use true botanical shrub greens tailored by season so bushes ALWAYS read unmistakably as leafy shrubs
+    const pine0 = hexToRgb(pal.pine?.[0] || '#2f5d38');
+    const pine1 = hexToRgb(pal.pine?.[1] || '#427c44');
+    const pine2 = hexToRgb(pal.pine?.[2] || '#62a454');
+    const mixRgb = (a, b, t) => [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
+    const cDark = mixRgb(pine0, [58, 108, 52], 0.55);
+    const cMid = mixRgb(pine1, [86, 146, 68], 0.62);
+    const cBright = mixRgb(pine2, [122, 182, 88], 0.58);
+    const stemCol = [96, 68, 44];
     const m = matRY(yaw);
-    pushCrystal(faces, matMul(m, matT(0, 2.4, 0)), 4.0, 3.2, 3.8, c1);
-    pushCrystal(faces, matMul(m, matT(-2.5, 1.8, 1.2)), 2.9, 2.3, 2.8, c0);
-    pushCrystal(faces, matMul(m, matT(2.4, 2.0, -1.0)), 2.8, 2.4, 2.6, c2);
-    // Tiny bright berry/blossom cubes
-    const bloom = hexToRgb(pal.crops?.poppy?.[1] || '#f2c85b');
-    pushBox(faces, matMul(m, matT(1.1, 3.8, 1.4)), 1.0, 1.0, 1.0, bloom);
-    pushBox(faces, matMul(m, matT(-1.4, 3.1, 1.6)), 0.9, 0.9, 0.9, bloom);
+
+    // Subtle grounded woody stem tucked beneath the foliage puffs
+    pushBox(faces, matMul(m, matT(0, 0.35, 0)), 1.2, 0.7, 1.2, stemCol, { topX: 1.0, topZ: 1.0 });
+
+    // Four plump overlapping grounded leafy domes forming an unmistakable bushy silhouette
+    pushBushDome(faces, matMul(m, matT(0, 0.08, 0)), 3.25, 3.55, 3.05, cMid);
+    pushBushDome(faces, matMul(m, matT(-2.15, 0.04, 0.85)), 2.25, 2.55, 2.15, cDark);
+    pushBushDome(faces, matMul(m, matT(2.1, 0.05, -0.5)), 2.25, 2.75, 2.1, cBright);
+    pushBushDome(faces, matMul(m, matT(0.45, 0.04, 1.85)), 1.9, 2.2, 1.85, cBright);
+
+    // Delicate clustered wild berries / blossom buds perched visibly on the outer foliage surface
+    const berryColors = [
+      [234, 78, 96],  // bright wild rosehip / raspberry red
+      [248, 208, 84], // sunny buttercup gold
+      [244, 146, 178], // sweet meadow blossom pink
+    ];
+    const bloom = berryColors[(obj.variant ?? 0) % berryColors.length];
+    const budSpots = [
+      [1.35, 3.45, 1.25],
+      [-1.55, 2.85, 1.55],
+      [2.35, 2.8, 0.35],
+      [-0.25, 3.85, -0.45],
+      [0.65, 2.35, 2.75],
+      [-2.3, 2.4, 0.55],
+    ];
+    for (const [bx, by, bz] of budSpots) {
+      pushCrystal(faces, matMul(m, matT(bx, by, bz)), 0.48, 0.44, 0.48, bloom);
+    }
   } else if (obj.assetId === 'reeds_cluster') {
     const reedCol = hexToRgb(pal.willow?.[1] || '#6b9a4a');
     const tipCol = [110, 68, 38];

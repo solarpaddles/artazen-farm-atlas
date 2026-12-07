@@ -1897,6 +1897,47 @@ function runChecks() {
     `✓ Check 27: Organized Personalities/Traits, Asymmetric Feelings (${poppy.shortName} ${poppyBonds[0].mySpectrumPct}% vs ${wren.shortName} ${poppyBonds[0].theirSpectrumPct}%, 1-sided crush), Happiness Drivers & Slow-Burn Year-Long Pacing (45d: Fast ${fastPair.affinity} vs Guarded ${slowPair.affinity})`
   );
 
+  // Check 28: Pets sleep cozily inside either the Farmhouse Cottage or Timber Barn at night!
+  let cottageSleepPetsCount = 0;
+  let barnSleepPetsCount = 0;
+  let daytimePetsAwakeCount = 0;
+  for (const seed of Object.keys(SHOWCASE_SEEDS)) {
+    const p = generateParcel(seed);
+    const pets = p.fauna?.pets || [];
+    if (pets.length === 0) continue;
+    const hasBarn = Boolean(p.objects?.some((o) => o.assetId === 'barn_timber'));
+    const nightStates = evaluateParcelPets(p, 12.0, { nightSleep: true });
+    assert.equal(nightStates.length, pets.length, `${seed}: night pet count mismatch`);
+    for (let i = 0; i < pets.length; i++) {
+      const st = nightStates[i];
+      assert.equal(st.state, 'sleeping', `${seed}: pet ${pets[i].id} must sleep at night`);
+      assert.equal(st.indoors, true, `${seed}: pet ${pets[i].id} must be indoors at night`);
+      assert.equal(st.visible, false, `${seed}: sleeping pet ${pets[i].id} must be tucked inside`);
+      assert.ok(
+        st.sleepShelter === 'cottage' || st.sleepShelter === 'barn',
+        `${seed}: pet ${pets[i].id} must sleep in cottage or barn`
+      );
+      if (!hasBarn) {
+        assert.equal(st.sleepShelter, 'cottage', `${seed}: pet must sleep in cottage when farm has no barn`);
+      }
+      if (st.sleepShelter === 'barn') barnSleepPetsCount++;
+      else cottageSleepPetsCount++;
+    }
+    const dayStates = evaluateParcelPets(p, 12.0, { nightSleep: false });
+    for (let i = 0; i < pets.length; i++) {
+      const st = dayStates[i];
+      assert.notEqual(st.state, 'sleeping', `${seed}: pet ${pets[i].id} must wake up during daytime`);
+      assert.notEqual(st.visible, false, `${seed}: awake pet ${pets[i].id} must be visible outdoors`);
+      daytimePetsAwakeCount++;
+    }
+  }
+  assert.ok(cottageSleepPetsCount > 0, 'Expected pets sleeping in the Farmhouse Cottage at night');
+  assert.ok(barnSleepPetsCount > 0, 'Expected barn cats / pets sleeping in the Timber Barn at night');
+  assert.ok(daytimePetsAwakeCount > 0, 'Expected pets awake outdoors during the day');
+  console.log(
+    `✓ Check 28: Pets Sleep in Cottage or Timber Barn at Night (${cottageSleepPetsCount} in cottage, ${barnSleepPetsCount} in timber barn, ${daytimePetsAwakeCount} awake by day)`
+  );
+
   console.log('\nAll Artazen Farm Atlas verification checks passed!');
 }
 

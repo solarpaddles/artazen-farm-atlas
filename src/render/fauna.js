@@ -1989,9 +1989,56 @@ const petSimCache = new WeakMap();
  * smoothly right where it is, turns happily toward the farmer, and keeps an extra
  * happy tail-wag / purr glow for ~32s afterwards!
  */
+/**
+ * Picks each farm pet's cozy nighttime sleep shelter:
+ * - On farms with a Timber Barn, barn cats (and alternating extra pets) curl up inside the warm Timber Barn,
+ *   while house dogs & primary pets sleep cozily inside the Farmhouse Cottage!
+ * - On farms without a Timber Barn, every pet sleeps inside the Farmhouse Cottage.
+ */
+export function getPetSleepShelter(parcel, pet, idx = 0) {
+  const cottage = parcel?.objects?.find((o) => o.id === 'cottage_main') || null;
+  const barn = parcel?.objects?.find((o) => o.assetId === 'barn_timber') || null;
+  const prefersBarn =
+    Boolean(barn) && (pet?.assetId === 'cat_farm' || (idx % 2 === 1 && (parcel?.fauna?.pets?.length || 0) >= 2));
+  if (prefersBarn && barn?.position) {
+    return { kind: 'barn', pos: barn.position };
+  }
+  if (cottage?.position) {
+    return { kind: 'cottage', pos: cottage.position };
+  }
+  return { kind: 'cottage', pos: pet?.position || [0, 0] };
+}
+
+/**
+ * Stateful parcel-level pet evaluator — supports pausing & facing a farmer when being petted,
+ * happy tail-wag / purr glow for ~32s afterwards, and tucking pets cozily inside the Farmhouse Cottage
+ * or Timber Barn to sleep at night!
+ */
 export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
   const pets = parcel?.fauna?.pets || [];
   if (pets.length === 0) return [];
+
+  if (options.nightSleep) {
+    return pets.map((pet, idx) => {
+      const shelter = getPetSleepShelter(parcel, pet, idx);
+      return {
+        pos: [shelter.pos[0], shelter.pos[1], 0],
+        facing: pet.facing || 1,
+        view: 'side',
+        headingRad: null,
+        walkCycle: 0,
+        strideAmp: 0,
+        state: 'sleeping',
+        indoors: true,
+        sleepShelter: shelter.kind,
+        visible: false,
+        opacity: 0,
+        isBridge: false,
+        happyGlow: 0,
+        petId: pet.id,
+      };
+    });
+  }
 
   let sim = petSimCache.get(parcel);
   if (

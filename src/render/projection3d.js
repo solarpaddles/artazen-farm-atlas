@@ -1134,13 +1134,117 @@ export function buildGateMesh(obj) {
 
 export function buildCrateMesh(obj) {
   const mesh = createMesh(obj.position, obj.heading, obj.id);
-  mesh.crateKind = obj.crateKind || 'apples';
-  addBox(mesh, -0.58, -0.42, 0, 1.16, 0.84, 0.62, 'timber');
-  const rng = createRng(obj.id);
-  for (let i = 0; i < 8; i++) {
-    mesh.apples.push(
-      mesh.put(rng.range(-0.42, 0.42), rng.range(-0.28, 0.28), rng.range(0.62, 0.76))
-    );
+  const kind = obj.crateKind || 'apples';
+  mesh.crateKind = kind;
+
+  // Open-top handcrafted slatted cedar harvest crate (1.12 × 0.82 × 0.50m)
+  // Camera-near slats & posts are tagged `canopy-post-front` so nested cargo draws cleanly INSIDE the crate!
+  const originDepth = dot3(mesh.put(0, 0, 0.25), TOWARD_CAMERA);
+  const FRONT_DET = {
+    back: 'canopy-post-front',
+    right: 'canopy-post-front',
+    front: 'canopy-post-front',
+    left: 'canopy-post-front',
+    topDetail: 'canopy-post-front',
+  };
+  const detFor = (cx, cy) => (dot3(mesh.put(cx, cy, 0.25), TOWARD_CAMERA) > originDepth ? FRONT_DET : {});
+
+  // Recessed slatted plank floor + warm dark interior bed so goods sit inside an open box
+  addBox(mesh, -0.50, -0.35, 0.05, 1.00, 0.70, 0.11, 'timber', { top: 'soil' });
+
+  // Four sturdy cedar corner posts with subtle ground feet
+  const posts = [
+    [-0.56, -0.41],
+    [0.46, -0.41],
+    [-0.56, 0.31],
+    [0.46, 0.31],
+  ];
+  for (const [px, py] of posts) {
+    addBox(mesh, px, py, 0, 0.10, 0.10, 0.50, 'beam', detFor(px + 0.05, py + 0.05));
+  }
+
+  // Two horizontal slatted side rails + crisp top lip rim on all 4 sides (visible gap between slats!)
+  const slatZ = [
+    [0.12, 0.13, 'fence'],
+    [0.30, 0.13, 'fence'],
+    [0.45, 0.05, 'beam'],
+  ];
+  for (const [z0, zh, mat] of slatZ) {
+    // Back (-Y) & Front (+Y) long slats
+    addBox(mesh, -0.52, -0.40, z0, 1.04, 0.07, zh, mat, detFor(0, -0.37));
+    addBox(mesh, -0.52, 0.33, z0, 1.04, 0.07, zh, mat, detFor(0, 0.37));
+    // Left (-X) & Right (+X) end slats
+    addBox(mesh, -0.55, -0.34, z0, 0.07, 0.68, zh, mat, detFor(-0.52, 0));
+    addBox(mesh, 0.48, -0.34, z0, 0.07, 0.68, zh, mat, detFor(0.52, 0));
+  }
+
+  // Crisp, recognizable harvest cargo nested snugly INSIDE the open slatted crate!
+  const rng = createRng(`${obj.id}:${kind}`);
+  if (kind === 'milk') {
+    // Three gleaming tin dairy milk churns + stacked golden farmstead cheese wheel!
+    mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(-0.27, -0.10, 0.42), r: 0.185 });
+    mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(-0.22, 0.14, 0.42), r: 0.18 });
+    mesh.cargoItems.push({ kind: 'milk_churn', pt: mesh.put(0.05, -0.09, 0.42), r: 0.185 });
+    mesh.cargoItems.push({ kind: 'cheese_wheel', pt: mesh.put(0.24, 0.11, 0.36), r: 0.22 });
+  } else if (kind === 'pumpkins') {
+    mesh.cargoItems.push({ kind: 'pumpkin', pt: mesh.put(-0.24, -0.05, 0.44), r: 0.21, variant: 0 });
+    mesh.cargoItems.push({ kind: 'pumpkin', pt: mesh.put(0.18, 0.08, 0.45), r: 0.22, variant: 1 });
+    mesh.cargoItems.push({ kind: 'pumpkin', pt: mesh.put(0.02, -0.14, 0.42), r: 0.18, variant: 2 });
+  } else if (kind === 'flowers') {
+    const fPts = [
+      [-0.28, -0.10, 0.46, 0],
+      [0.0, -0.12, 0.49, 1],
+      [0.26, -0.08, 0.46, 2],
+      [-0.20, 0.12, 0.48, 3],
+      [0.12, 0.12, 0.50, 0],
+      [0.30, 0.10, 0.45, 1],
+    ];
+    for (const [fx, fy, fz, fv] of fPts) {
+      mesh.cargoItems.push({ kind: 'flower_bunch', pt: mesh.put(fx, fy, fz), r: 0.17, variant: fv });
+    }
+  } else if (kind === 'mushrooms') {
+    const mPts = [
+      [-0.26, -0.08, 0.44, 0],
+      [0.0, -0.12, 0.46, 1],
+      [0.24, -0.06, 0.44, 2],
+      [-0.14, 0.12, 0.45, 1],
+      [0.14, 0.12, 0.46, 0],
+    ];
+    for (const [mx, my, mz, mv] of mPts) {
+      mesh.cargoItems.push({ kind: 'mushroom', pt: mesh.put(mx, my, mz), r: 0.165, variant: mv });
+    }
+  } else if (kind === 'grapes') {
+    const gPts = [
+      [-0.26, -0.10, 0.44, 0],
+      [0.02, -0.10, 0.46, 1],
+      [0.26, -0.06, 0.44, 0],
+      [-0.16, 0.11, 0.46, 1],
+      [0.14, 0.12, 0.45, 0],
+    ];
+    for (const [gx, gy, gz, gv] of gPts) {
+      mesh.cargoItems.push({ kind: 'grape_bunch', pt: mesh.put(gx, gy, gz), r: 0.16, variant: gv });
+    }
+  } else if (kind === 'produce') {
+    const pPts = [
+      [-0.25, -0.08, 0.44, 0],
+      [0.04, -0.10, 0.45, 1],
+      [0.26, -0.05, 0.44, 2],
+      [-0.12, 0.12, 0.45, 1],
+      [0.16, 0.11, 0.44, 0],
+    ];
+    for (const [px, py, pz, pv] of pPts) {
+      mesh.cargoItems.push({ kind: 'produce', pt: mesh.put(px, py, pz), r: 0.17, variant: pv });
+    }
+  } else {
+    // Orchard apples heaped inside the slatted cedar crate!
+    for (let i = 0; i < 7; i++) {
+      mesh.cargoItems.push({
+        kind: 'apple',
+        pt: mesh.put(rng.range(-0.34, 0.34), rng.range(-0.20, 0.20), rng.range(0.42, 0.50)),
+        r: 0.145,
+        variant: i % 3,
+      });
+    }
   }
   return mesh;
 }
@@ -2600,10 +2704,36 @@ function drawCargoItem(ctx, item, viewport, palette, lowPoly = false) {
       // Cute square green stem block on top!
       drawIsoCube(ctx, 0, -r * 0.75, r * 0.28, r * 0.16, r * 0.46, '#3b6633', lw * 0.9);
     } else if (item.kind === 'milk_churn') {
-      // Crisp blocky square tin dairy churn + square lid cap!
+      // Crisp blocky square tin dairy churn + cream lid + metallic top handle!
       drawIsoCube(ctx, 0, r * 0.35, r * 0.78, r * 0.44, r * 1.48, '#d4e0e6', lw);
       drawIsoCube(ctx, 0, -r * 1.12, r * 0.62, r * 0.35, r * 0.34, '#fff9e6', lw);
       drawIsoCube(ctx, 0, -r * 1.46, r * 0.24, r * 0.14, r * 0.22, '#9eb4bf', lw * 0.9);
+    } else if (item.kind === 'cheese_wheel') {
+      // Warm golden artisan farmstead cheese wheel with pale cream wax top!
+      drawIsoCube(ctx, 0, r * 0.38, r * 1.05, r * 0.60, r * 0.64, '#ecc048', lw);
+      drawIsoCube(ctx, 0, -r * 0.24, r * 0.96, r * 0.54, r * 0.16, '#fae8a6', lw * 0.85);
+    } else if (item.kind === 'grape_bunch') {
+      const gCols = [palette.crops.grape[1], palette.crops.grape[2]];
+      const col = gCols[(item.variant || 0) % gCols.length];
+      drawIsoCube(ctx, -r * 0.26, r * 0.36, r * 0.58, r * 0.34, r * 0.58, col, lw);
+      drawIsoCube(ctx, r * 0.28, r * 0.32, r * 0.58, r * 0.34, r * 0.58, col, lw);
+      drawIsoCube(ctx, 0, -r * 0.14, r * 0.66, r * 0.38, r * 0.54, col, lw);
+      drawIsoCube(ctx, 0, -r * 0.68, r * 0.42, r * 0.24, r * 0.22, '#4d8a3c', lw * 0.85);
+    } else if (item.kind === 'produce') {
+      const v = (item.variant || 0) % 3;
+      if (v === 0) {
+        // Crisp leafy garden cabbage
+        drawIsoCube(ctx, 0, r * 0.36, r * 0.96, r * 0.56, r * 0.86, palette.crops.cabbage[1], lw);
+        drawIsoCube(ctx, 0, -r * 0.48, r * 0.66, r * 0.38, r * 0.22, '#a7d688', lw * 0.85);
+      } else if (v === 1) {
+        // Bright heirloom carrot + green leafy top
+        drawIsoCube(ctx, 0, r * 0.38, r * 0.72, r * 0.42, r * 0.92, palette.crops.carrotOrange, lw);
+        drawIsoCube(ctx, 0, -r * 0.54, r * 0.46, r * 0.26, r * 0.38, '#4d9242', lw * 0.85);
+      } else {
+        // Golden harvest squash
+        drawIsoCube(ctx, 0, r * 0.38, r * 0.92, r * 0.52, r * 0.84, '#e89d38', lw);
+        drawIsoCube(ctx, 0, -r * 0.46, r * 0.26, r * 0.15, r * 0.28, '#4a7536', lw * 0.85);
+      }
     } else if (item.kind === 'honey_jar') {
       // Blocky golden square glass honey jar + square cream cloth cap!
       drawIsoCube(ctx, 0, r * 0.32, r * 0.80, r * 0.46, r * 1.18, '#ebb038', lw);

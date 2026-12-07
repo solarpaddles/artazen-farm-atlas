@@ -1593,15 +1593,18 @@ function runChecks() {
     `✓ Check 24: Relationship Depth (reconciled aff=${relReconciled.affinity}, ${benchDateFrames} couple bench-date frames [0 teleports], gossip log=${dateRg.log.length}, villager waves verified)`
   );
 
-  // Check 25: Live Dairy Cow Avoidance (farmers smoothly curve around grazing cows, zero body overlaps & zero teleports!)
+  // Check 25: Live Dairy Cow, Slatted Harvest Crate & Fence Avoidance (glitch-free harvesting, 0 overlaps & 0 teleports!)
   let cowFarmsChecked = 0;
   let minFarmerCowDist = Infinity;
+  let minFarmerCrateDist = Infinity;
   let cowOverlapFrames = 0;
+  let crateOverlapFrames = 0;
   let maxCowSteerStep = 0;
   for (const parcel of fixtures) {
     const cows = (parcel.fauna?.livestock || []).filter((a) => a.assetId === 'cow_dairy');
-    if (cows.length === 0) continue;
-    cowFarmsChecked++;
+    const crates = (parcel.objects || []).filter((o) => o.assetId === 'crate_apples');
+    if (cows.length > 0) cowFarmsChecked++;
+    if (cows.length === 0 && crates.length === 0) continue;
     let prevSts = null;
     for (let t = 0; t <= 120; t += 0.1) {
       const ba = evaluateParcelBarnAnimals(parcel, t, {});
@@ -1614,13 +1617,18 @@ function runChecks() {
           const stp = Math.hypot(f.pos[0] - prevSts[fi].pos[0], f.pos[1] - prevSts[fi].pos[1]);
           if (stp > maxCowSteerStep) maxCowSteerStep = stp;
         }
+        for (const cr of crates) {
+          const dc = Math.hypot(f.pos[0] - cr.position[0], f.pos[1] - cr.position[1]);
+          if (dc < minFarmerCrateDist) minFarmerCrateDist = dc;
+          if (dc < 1.1) crateOverlapFrames++;
+        }
         for (let li = 0; li < livestock.length; li++) {
           if (livestock[li].assetId !== 'cow_dairy') continue;
           const c = ba.states[li];
           if (!c.visible || (c.opacity ?? 1) < 0.35) continue;
           const d = Math.hypot(f.pos[0] - c.pos[0], f.pos[1] - c.pos[1]);
           if (d < minFarmerCowDist) minFarmerCowDist = d;
-          if (d < 1.35) cowOverlapFrames++;
+          if (d < 1.55) cowOverlapFrames++;
         }
       }
       prevSts = sts;
@@ -1628,10 +1636,12 @@ function runChecks() {
   }
   assert.ok(cowFarmsChecked >= 2, `Expected >=2 showcase farms with dairy cows (saw ${cowFarmsChecked})`);
   assert.equal(cowOverlapFrames, 0, `Farmers walked through dairy cows on ${cowOverlapFrames} frames (min=${minFarmerCowDist.toFixed(2)}m)`);
-  assert.ok(minFarmerCowDist >= 1.45, `Minimum farmer-to-cow clearance must be >= 1.45m (got ${minFarmerCowDist.toFixed(2)}m)`);
-  assert.ok(maxCowSteerStep < 0.6, `Cow avoidance step must stay teleport-free (<0.6m/0.1s, got ${maxCowSteerStep.toFixed(3)}m)`);
+  assert.equal(crateOverlapFrames, 0, `Farmers walked through harvest crates on ${crateOverlapFrames} frames (min=${minFarmerCrateDist.toFixed(2)}m)`);
+  assert.ok(minFarmerCowDist >= 1.65, `Minimum farmer-to-cow clearance must be >= 1.65m (got ${minFarmerCowDist.toFixed(2)}m)`);
+  assert.ok(minFarmerCrateDist >= 1.15, `Minimum farmer-to-crate clearance must be >= 1.15m (got ${minFarmerCrateDist.toFixed(2)}m)`);
+  assert.ok(maxCowSteerStep < 0.6, `Cow/crate avoidance step must stay teleport-free (<0.6m/0.1s, got ${maxCowSteerStep.toFixed(3)}m)`);
   console.log(
-    `✓ Check 25: Live Dairy Cow Avoidance (${cowFarmsChecked} cow farms, 0 overlaps, min clearance ${minFarmerCowDist.toFixed(2)}m, max step ${maxCowSteerStep.toFixed(3)}m/0.1s)`
+    `✓ Check 25: Live Dairy Cow & Crate Avoidance (${cowFarmsChecked} cow farms, 0 cow/crate overlaps, min cow ${minFarmerCowDist.toFixed(2)}m, min crate ${minFarmerCrateDist.toFixed(2)}m, max step ${maxCowSteerStep.toFixed(3)}m/0.1s)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

@@ -17,10 +17,18 @@ const SOLID_COW_AVOID_BUILDINGS = new Set([
   'greenhouse_glass',
   'greenhouse_large',
   'watermill_stone',
+  'farmstand_timber',
   'farmstand_wood',
 ]);
-const COW_CLEAR_R = 1.56; // Guaranteed body clearance around dairy cows (half-length ~0.85m + farmer ~0.40m + buffer)
-const COW_STEER_R = 2.75; // Early smooth anticipation radius so farmers gracefully arc around grazing cows
+const SOLID_PROP_RADII = {
+  crate_apples: 1.32,
+  trough_water: 1.24,
+  hay_bale: 1.40,
+  well_stone: 1.38,
+  cart_wooden: 1.42,
+};
+const COW_CLEAR_R = 1.84; // Generous clearance around dairy cows & extended grazing head in 3/4 view
+const COW_STEER_R = 3.15; // Early smooth anticipation radius so farmers gracefully arc around grazing cows
 
 /**
  * Returns true when farmers should be tucked inside the farmhouse cottage sleeping
@@ -2428,9 +2436,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return st;
   });
 
-  // ==================== 4. LIVE DAIRY COW AVOIDANCE (PERIMETER CIRCLE-SLIDE, WATER-SAFE, ZERO-TELEPORT) ====================
+  // ==================== 4. LIVE COW, CRATE & FENCE AVOIDANCE (GLITCH-FREE, WATER-SAFE, ZERO-TELEPORT) ====================
   const livestockList = parcel.fauna?.livestock || [];
-  const activeCows = [];
+  const activeObstacles = [];
   if (livestockList.length > 0) {
     const cowBarnShelter = Boolean(
       barnContext ? barnContext.barnShelter : weather === 'rain' || weather === 'snow' || nightSleep
@@ -2442,15 +2450,32 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         barnContext?.states?.[li] ||
         evaluateLivestockState(aObj, parcel, timeSec, li, { barnShelter: cowBarnShelter });
       if (!lst || lst.visible === false || (lst.opacity ?? 1) <= 0.01 || lst.inBarn) continue;
-      activeCows.push({
+      activeObstacles.push({
         id: aObj.id || `cow_${li}`,
         x: lst.pos[0],
         y: lst.pos[1],
+        r: COW_CLEAR_R,
+        steerR: COW_STEER_R,
+        isCow: true,
       });
     }
   }
+  // Solid farmyard props (slatted harvest crate beside the gate, water trough, hay bales, well, cart)
+  for (const obj of parcel.objects || []) {
+    const pr = SOLID_PROP_RADII[obj.assetId];
+    if (!pr || !obj.position) continue;
+    activeObstacles.push({
+      id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
+      x: obj.position[0],
+      y: obj.position[1],
+      r: pr,
+      steerR: pr + 0.85,
+      isCow: false,
+    });
+  }
+
   const anyCowLag = sim.cowLag.some((l) => l > 0.002);
-  if (activeCows.length === 0 && !anyCowLag) {
+  if (activeObstacles.length === 0 && !anyCowLag) {
     for (let i = 0; i < rawStates.length; i++) {
       const s = rawStates[i];
       sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
@@ -2462,6 +2487,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const halfW = (parcel.width || 64) * 0.5 - 1.2;
   const halfH = (parcel.height || 42) * 0.5 - 1.2;
   const solidBuildings = (parcel.objects || []).filter((o) => SOLID_COW_AVOID_BUILDINGS.has(o.assetId));
+  const fencedAreas = (parcel.farmAreas || []).filter(
+    (fa) => fa && fa.role === 'primary' && fa.center && fa.w && fa.d && fa.accessPoint
+  );
+  const inAreaLocal = (fa, px, py, inset = 0) => {
+    const dx = px - fa.center[0];
+    const dy = py - fa.center[1];
+    const ch = Math.cos(-(fa.heading || 0));
+    const sh = Math.sin(-(fa.heading || 0));
+    const u = dx * ch - dy * sh;
+    const v = dx * sh + dy * ch;
+    return Math.abs(u) <= fa.w * 0.5 - inset && Math.abs(v) <= fa.d * 0.5 - inset;
+  };
 
   return rawStates.map((st, i) => {
     const skipAvoid =
@@ -2490,6 +2527,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     const nomX = st.pos[0];
     const nomY = st.pos[1];
+    const nomAreaFlags = fencedAreas.map((fa) => ({
+      fa,
+      nomIn: inAreaLocal(fa, nomX, nomY, 0),
+      nearGate: Math.hypot(nomX - fa.accessPoint[0], nomY - fa.accessPoint[1]) < 1.85,
+    }));
+
     const isSafePt = (px, py) => {
       if (Math.abs(px) > halfW || Math.abs(py) > halfH) return false;
       if (parcel.creek && isPointInWater(parcel.creek, [px, py], 0.34)) return false;
@@ -2498,25 +2541,35 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       for (const bld of solidBuildings) {
         const dNom = Math.hypot(nomX - bld.position[0], nomY - bld.position[1]);
-        const minR = Math.min(2.1, Math.max(0.8, dNom - 0.05));
+        const minR = Math.min(2.05, Math.max(0.8, dNom - 0.05));
         if (Math.hypot(px - bld.position[0], py - bld.position[1]) < minR) return false;
+      }
+      // Respect fenced paddock & stone wall boundaries so cow avoidance NEVER pushes a farmer through a fence!
+      for (const { fa, nomIn, nearGate } of nomAreaFlags) {
+        const ptNearGate = Math.hypot(px - fa.accessPoint[0], py - fa.accessPoint[1]) < 1.38;
+        if (ptNearGate) continue;
+        if (!nearGate) {
+          const ptIn = inAreaLocal(fa, px, py, nomIn ? 0.38 : -0.25);
+          if (nomIn && !ptIn) return false;
+          if (!nomIn && ptIn) return false;
+        }
       }
       return true;
     };
 
-    const minOtherCowDist = (px, py, skipId) => {
+    const minOtherObsMargin = (px, py, skipId) => {
       let best = Infinity;
-      for (const oc of activeCows) {
+      for (const oc of activeObstacles) {
         if (oc.id === skipId) continue;
-        const dd = Math.hypot(px - oc.x, py - oc.y);
-        if (dd < best) best = dd;
+        const margin = Math.hypot(px - oc.x, py - oc.y) - oc.r;
+        if (margin < best) best = margin;
       }
       return best;
     };
 
     const sideMap = sim.cowSideChoice[i];
-    for (const c of activeCows) {
-      if (Math.hypot(nomX - c.x, nomY - c.y) > COW_STEER_R + 1.2) {
+    for (const c of activeObstacles) {
+      if (Math.hypot(nomX - c.x, nomY - c.y) > c.steerR + 1.2) {
         sideMap.delete(c.id);
       }
     }
@@ -2528,7 +2581,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       const relX = refX - c.x;
       const relY = refY - c.y;
       const curLat = relX * lx + relY * ly;
-      const probeR = COW_CLEAR_R + 0.25;
+      const probeR = c.r + 0.25;
       const pL = [c.x + lx * probeR, c.y + ly * probeR];
       const pR = [c.x - lx * probeR, c.y - ly * probeR];
       const safeL = isSafePt(pL[0], pL[1]);
@@ -2539,32 +2592,32 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       } else if (safeR && !safeL) {
         side = -1;
       } else {
-        const clrL = minOtherCowDist(pL[0], pL[1], c.id);
-        const clrR = minOtherCowDist(pR[0], pR[1], c.id);
-        if (clrL < COW_CLEAR_R && clrR >= COW_CLEAR_R) side = -1;
-        else if (clrR < COW_CLEAR_R && clrL >= COW_CLEAR_R) side = 1;
+        const clrL = minOtherObsMargin(pL[0], pL[1], c.id);
+        const clrR = minOtherObsMargin(pR[0], pR[1], c.id);
+        if (clrL < 0 && clrR >= 0) side = -1;
+        else if (clrR < 0 && clrL >= 0) side = 1;
       }
       sideMap.set(c.id, side);
       return side;
     };
 
-    // Helper: project a point strictly outside every active cow circle onto safe dry ground
+    // Helper: project a point strictly outside every active cow & solid prop onto safe dry ground
     const projectPointClear = (px, py) => {
       let x = px;
       let y = py;
-      for (let iter = 0; iter < 4; iter++) {
+      for (let iter = 0; iter < 5; iter++) {
         let hit = false;
-        for (const c of activeCows) {
+        for (const c of activeObstacles) {
           const dx = x - c.x;
           const dy = y - c.y;
           const d = Math.hypot(dx, dy);
-          if (d < COW_CLEAR_R) {
+          if (d < c.r) {
             hit = true;
             const ang0 = d > 0.05 ? Math.atan2(dy, dx) : 0;
-            const rOut = COW_CLEAR_R + 0.02;
+            const rOut = c.r + 0.02;
             const cx = c.x + Math.cos(ang0) * rOut;
             const cy = c.y + Math.sin(ang0) * rOut;
-            if (isSafePt(cx, cy) && minOtherCowDist(cx, cy, c.id) >= COW_CLEAR_R - 0.04) {
+            if (isSafePt(cx, cy) && minOtherObsMargin(cx, cy, c.id) >= -0.04) {
               x = cx;
               y = cy;
             } else {
@@ -2575,9 +2628,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
                 const qx = c.x + Math.cos(ang) * rOut;
                 const qy = c.y + Math.sin(ang) * rOut;
                 if (!isSafePt(qx, qy)) continue;
-                const otherD = Math.min(3.5, minOtherCowDist(qx, qy, c.id));
+                const otherM = Math.min(2.0, minOtherObsMargin(qx, qy, c.id));
                 const shiftD = Math.hypot(qx - x, qy - y);
-                const score = (otherD >= COW_CLEAR_R ? 12 : otherD * 4) - shiftD;
+                const score = (otherM >= 0 ? 12 : otherM * 6) - shiftD;
                 if (score > bestScore) {
                   bestScore = score;
                   bestPt = [qx, qy];
@@ -2598,11 +2651,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       return [x, y];
     };
 
-    // Frame 0 / fresh spawn: start immediately on the nearest cow-clear dry point
+    // Frame 0 / fresh spawn: start immediately on the nearest cow- & crate-clear dry point
     if (!sim.actualPos[i]) {
       const initPt = projectPointClear(nomX, nomY);
       sim.actualPos[i] = initPt;
-      if (Math.hypot(initPt[0] - nomX, initPt[1] - nomY) < 1e-4) return st;
+      sim.cowLag[i] = Math.hypot(initPt[0] - nomX, initPt[1] - nomY);
+      if (sim.cowLag[i] < 1e-4) return st;
       return { ...st, pos: [initPt[0], initPt[1], st.pos[2] || 0] };
     }
 
@@ -2613,12 +2667,42 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       return { ...st, pos: [ap[0], ap[1], st.pos[2] || 0] };
     }
 
-    let prevX = sim.actualPos[i][0];
-    let prevY = sim.actualPos[i][1];
+    const prevX = sim.actualPos[i][0];
+    const prevY = sim.actualPos[i][1];
+    const isStationaryWork = st.state !== 'walking' && (st.speed || 0) <= 0.05;
 
-    // Step 1: Advance smoothly from actual previous position toward nominal route goal
-    const toX = nomX - prevX;
-    const toY = nomY - prevY;
+    // Glitch-free harvesting/tending: if a cow wanders over a stationary farmer's nominal work spot
+    // while the farmer is ALREADY standing clear of every cow & prop, stand calmly still and keep working
+    // instead of pulling into the cow and bouncing back out!
+    let nomBlockedByCow = false;
+    let nomBlockedByAny = false;
+    let prevClearOfAll = true;
+    for (const c of activeObstacles) {
+      if (Math.hypot(nomX - c.x, nomY - c.y) < c.r + 0.25) {
+        nomBlockedByAny = true;
+        if (c.isCow) nomBlockedByCow = true;
+      }
+      if (Math.hypot(prevX - c.x, prevY - c.y) < c.r) {
+        prevClearOfAll = false;
+      }
+    }
+    if (isStationaryWork && nomBlockedByAny && prevClearOfAll && Math.hypot(prevX - nomX, prevY - nomY) < 3.4) {
+      sim.cowLag[i] = 0; // Don't freeze the harvest dwell timer — let them calmly finish harvesting!
+      return { ...st, pos: [prevX, prevY, st.pos[2] || 0] };
+    }
+
+    // Compute clean effective goal (if nominal lies inside an obstacle, aim for its safe rim instead of fighting Step 3)
+    let goalX = nomX;
+    let goalY = nomY;
+    if (nomBlockedByAny) {
+      const safeG = projectPointClear(nomX, nomY);
+      goalX = safeG[0];
+      goalY = safeG[1];
+    }
+
+    // Step 1: Advance smoothly from actual previous position toward goal
+    const toX = goalX - prevX;
+    const toY = goalY - prevY;
     const toLen = Math.hypot(toX, toY);
     let dirX = toLen > 0.02 ? toX / toLen : 1;
     let dirY = toLen > 0.02 ? toY / toLen : 0;
@@ -2634,23 +2718,23 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     const baseSpd = Math.max(1.95, (st.speed || 1.15) * 1.75);
     const stepBudget = Math.min(0.32, baseSpd * dt);
-    let candX = toLen <= stepBudget ? nomX : prevX + dirX * stepBudget;
-    let candY = toLen <= stepBudget ? nomY : prevY + dirY * stepBudget;
+    let candX = toLen <= stepBudget ? goalX : prevX + dirX * stepBudget;
+    let candY = toLen <= stepBudget ? goalY : prevY + dirY * stepBudget;
 
-    // Step 2: Early tangential anticipation when approaching a cow ahead along our lane
-    if (toLen > 0.03) {
-      for (const c of activeCows) {
+    // Step 2: Early tangential anticipation when walking toward a cow or crate ahead along our lane
+    if (!isStationaryWork && toLen > 0.04) {
+      for (const c of activeObstacles) {
         const rx = prevX - c.x;
         const ry = prevY - c.y;
         const dPrev = Math.hypot(rx, ry);
-        if (dPrev >= COW_CLEAR_R && dPrev < COW_STEER_R) {
-          const toCowX = c.x - prevX;
-          const toCowY = c.y - prevY;
-          const fwd = toCowX * dirX + toCowY * dirY;
-          const lat = Math.abs(toCowX * -dirY + toCowY * dirX);
-          if (fwd > 0.1 && lat < COW_CLEAR_R + 0.3) {
+        if (dPrev >= c.r && dPrev < c.steerR) {
+          const toObsX = c.x - prevX;
+          const toObsY = c.y - prevY;
+          const fwd = toObsX * dirX + toObsY * dirY;
+          const lat = Math.abs(toObsX * -dirY + toObsY * dirX);
+          if (fwd > 0.1 && lat < c.r + 0.3) {
             const side = getCommittedSide(c, prevX, prevY, dirX, dirY);
-            const w = (COW_STEER_R - dPrev) / (COW_STEER_R - COW_CLEAR_R);
+            const w = (c.steerR - dPrev) / Math.max(0.1, c.steerR - c.r);
             const nudge = w * stepBudget * 0.78;
             const nx = candX + side * -dirY * nudge;
             const ny = candY + side * dirX * nudge;
@@ -2663,27 +2747,25 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Step 3: Perimeter Circle-Slide & Multi-Cow Pinch Escape — slides cleanly AROUND every cow!
-    let cowPushed = false;
+    // Step 3: Perimeter Circle-Slide & Multi-Obstacle Pinch Escape — slides cleanly AROUND every cow & crate!
+    let obsPushed = false;
     for (let iter = 0; iter < 5; iter++) {
-      // First detect if farmer is pinched inside 2+ overlapping cow circles at once
       const overlapping = [];
-      for (const c of activeCows) {
+      for (const c of activeObstacles) {
         const dx = candX - c.x;
         const dy = candY - c.y;
         const d = Math.hypot(dx, dy);
-        if (d < COW_CLEAR_R) overlapping.push({ c, dx, dy, d });
+        if (d < c.r) overlapping.push({ c, dx, dy, d });
       }
       if (overlapping.length === 0) break;
-      cowPushed = true;
+      obsPushed = true;
 
       if (overlapping.length >= 2) {
-        // Multi-cow pinch: push cleanly out along the combined outward normal of the overlapping cows!
         let sumX = 0;
         let sumY = 0;
         let maxPen = 0;
         for (const ov of overlapping) {
-          const pen = COW_CLEAR_R + 0.03 - ov.d;
+          const pen = ov.c.r + 0.03 - ov.d;
           if (pen > maxPen) maxPen = pen;
           if (ov.d > 0.04) {
             sumX += (ov.dx / ov.d) * pen;
@@ -2692,7 +2774,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
         let sLen = Math.hypot(sumX, sumY);
         if (sLen < 0.02) {
-          // Exactly between two cows — exit perpendicular to the line joining them!
           const ax = overlapping[1].c.x - overlapping[0].c.x;
           const ay = overlapping[1].c.y - overlapping[0].c.y;
           const al = Math.hypot(ax, ay) || 1;
@@ -2718,8 +2799,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const dx = candX - c.x;
         const dy = candY - c.y;
         const d = Math.hypot(dx, dy);
-        if (d < COW_CLEAR_R) {
-          const rOut = COW_CLEAR_R + 0.02;
+        if (d < c.r) {
+          const rOut = c.r + 0.02;
           let radX = dx;
           let radY = dy;
           let radLen = d;
@@ -2736,11 +2817,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           radX /= radLen;
           radY /= radLen;
 
-          const goalIntoCow = toLen > 0.05 && dirX * radX + dirY * radY < 0.35;
+          const goalIntoObs = !isStationaryWork && toLen > 0.08 && dirX * radX + dirY * radY < 0.35;
           let outX = c.x + radX * rOut;
           let outY = c.y + radY * rOut;
 
-          if (goalIntoCow) {
+          if (goalIntoObs) {
             let side = getCommittedSide(c, prevX, prevY, dirX, dirY);
             const t1x = -radY;
             const t1y = radX;
@@ -2762,7 +2843,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             sx = c.x + (sdx / sd) * rOut;
             sy = c.y + (sdy / sd) * rOut;
 
-            if (isSafePt(sx, sy) && minOtherCowDist(sx, sy, c.id) >= COW_CLEAR_R - 0.08) {
+            if (isSafePt(sx, sy) && minOtherObsMargin(sx, sy, c.id) >= -0.08) {
               outX = sx;
               outY = sy;
             } else {
@@ -2791,9 +2872,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
               const qx = c.x + Math.cos(ang) * rOut;
               const qy = c.y + Math.sin(ang) * rOut;
               if (!isSafePt(qx, qy)) continue;
-              const otherD = Math.min(3.5, minOtherCowDist(qx, qy, c.id));
+              const otherM = Math.min(2.0, minOtherObsMargin(qx, qy, c.id));
               const shiftD = Math.hypot(qx - prevX, qy - prevY);
-              const score = (otherD >= COW_CLEAR_R ? 12 : otherD * 4) - shiftD;
+              const score = (otherM >= 0 ? 12 : otherM * 6) - shiftD;
               if (score > bestScore) {
                 bestScore = score;
                 bestPt = [qx, qy];
@@ -2811,9 +2892,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Step 4: Water-safety & teleport guard
-    // Only block cow-pushed moves from stepping into water/buildings; never freeze normal dry return to nominal!
-    if (cowPushed && !isSafePt(candX, candY) && isSafePt(prevX, prevY)) {
+    // Step 4: Water/fence safety & zero-teleport guard
+    if (obsPushed && !isSafePt(candX, candY) && isSafePt(prevX, prevY)) {
       candX = prevX;
       candY = prevY;
     }
@@ -2826,11 +2906,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       candY = prevY + (moveDy / moveDist) * maxWorldStep;
     }
 
-    // Track remaining lag behind nominal route so the route clock pauses cleanly while curving around cows!
+    // Track remaining lag behind nominal route (never freeze the route clock while nominal is still inside an obstacle!)
     const lagDist = Math.hypot(candX - nomX, candY - nomY);
-    sim.cowLag[i] = lagDist;
+    sim.cowLag[i] = nomBlockedByAny ? 0 : lagDist;
 
-    // Natural visual facing & stepping animation while arcing around or sidestepping a cow
+    // Natural visual facing & stepping animation only on meaningful movement (zero facing flicker!)
     let facing = st.facing;
     let backView = st.backView;
     let profileAmt = st.profileAmt;
@@ -2842,7 +2922,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const finalDy = candY - prevY;
     const finalMove = Math.hypot(finalDx, finalDy);
     const finalSpd = finalMove / dt;
-    if (lagDist > 0.16 && finalSpd > 0.14) {
+    if (lagDist > 0.18 && finalSpd > 0.35 && finalMove > 0.025) {
       const mux = finalDx / finalMove;
       const muy = finalDy / finalMove;
       const sDx = 0.866 * mux - 0.5 * muy;

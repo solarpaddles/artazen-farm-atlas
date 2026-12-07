@@ -8,7 +8,7 @@
 
 import { lerp, localToWorld } from '../core/geometry.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { evaluateLivestockState } from './fauna.js?v=45';
+import { evaluateLivestockState } from './fauna.js?v=46';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -2398,13 +2398,63 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   // ==================== 3. FARMER RELATIONSHIPS: CHAT, FLIRT, KISS, APOLOGY & WITNESSED HEARTBREAK ====================
   if (!sim.socialCooldownUntil) sim.socialCooldownUntil = farmers.map(() => timeSec + 4.0);
   if (!sim.heartbreakShock) sim.heartbreakShock = farmers.map(() => null);
+  if (!sim.poopMad) sim.poopMad = farmers.map(() => null);
+  if (!sim.steppedPoopIds) sim.steppedPoopIds = farmers.map(() => new Set());
 
-  // Advance active heartbreak shocks
+  // Advance active heartbreak shocks & stepped-in-poop tantrums!
   for (let k = 0; k < farmers.length; k++) {
     const hb = sim.heartbreakShock[k];
-    if (!hb) continue;
-    hb.timer += dt;
-    if (hb.timer >= hb.dur) sim.heartbreakShock[k] = null;
+    if (hb) {
+      hb.timer += dt;
+      if (hb.timer >= hb.dur) sim.heartbreakShock[k] = null;
+    }
+    const pm = sim.poopMad[k];
+    if (pm) {
+      pm.timer += dt;
+      if (pm.timer >= pm.dur) sim.poopMad[k] = null;
+    }
+  }
+
+  // Detect any walking farmer accidentally stepping right into a fresh dog/cat poop pile!
+  const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
+  if (activePoops.length > 0 && !nightSleep) {
+    for (let k = 0; k < farmers.length; k++) {
+      if (
+        skaterMap.has(k) ||
+        k === fisherIdx ||
+        sim.poopMad[k] ||
+        sim.heartbreakShock[k] ||
+        sim.petCuddles[k] ||
+        isOnBenchDetour(k)
+      ) {
+        continue;
+      }
+      const fk = cur[k];
+      if (!fk || !fk.visible || fk.isBridge || fk.state !== 'walking') continue;
+      for (const pp of activePoops) {
+        if (!pp || !pp.pos || sim.steppedPoopIds[k].has(pp.id)) continue;
+        const dp = Math.hypot(fk.pos[0] - pp.pos[0], fk.pos[1] - pp.pos[1]);
+        if (dp <= 0.92) {
+          sim.steppedPoopIds[k].add(pp.id);
+          if (sim.steppedPoopIds[k].size > 16) {
+            const first = sim.steppedPoopIds[k].values().next().value;
+            sim.steppedPoopIds[k].delete(first);
+          }
+          sim.poopMad[k] = {
+            timer: 0,
+            dur: 3.4,
+            pos: [...fk.pos],
+            facing: fk.facing || 1,
+            backView: Boolean(fk.backView),
+            profileAmt: fk.profileAmt ?? 0.5,
+            screenHeading: fk.screenHeading ?? 0,
+            poopId: pp.id,
+            petKind: pp.petKind || 'dog_farm',
+          };
+          break;
+        }
+      }
+    }
   }
 
   let completedSocial = null;
@@ -2542,7 +2592,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       sim.petCuddles[i] ||
         isOnBenchDetour(i) ||
         inSocial ||
-        sim.heartbreakShock[i]
+        sim.heartbreakShock[i] ||
+        sim.poopMad?.[i]
     );
     sim.yielding[i] = !onDetour && nextYielding[i];
     if (!onDetour && !nextYielding[i] && (sim.cowLag?.[i] || 0) <= 0.7) {
@@ -2560,6 +2611,25 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         breakShare: crewProfiles?.[i]?.breakShare ?? 0.55,
       });
       if (fState) return fState;
+    }
+    if (sim.poopMad?.[i]) {
+      const pm = sim.poopMad[i];
+      return {
+        pos: [...pm.pos],
+        facing: pm.facing,
+        backView: pm.backView,
+        profileAmt: pm.profileAmt,
+        screenHeading: pm.screenHeading,
+        isBridge: false,
+        walkCycle: 0,
+        strideAmp: 0,
+        speed: 0,
+        state: 'stepped_in_poop',
+        steppedPoopId: pm.poopId,
+        visible: true,
+        opacity: 1,
+        socialCompleted: i === 0 ? completedSocial : null,
+      };
     }
 
     // Active Heartbreak Shock state (witnessed a romantic partner kissing someone else!)
@@ -8318,6 +8388,45 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.stroke();
       ctx.restore();
     }
+  } else if (kind === 'stepped_in_poop') {
+    // Hilarious mad reaction when stepping in dog or cat poop: shaking angry pill + rising red steam puffs!
+    const shakeX = Math.sin(timeSec * 30) * u * 1.15;
+    const bounceY = Math.abs(Math.sin(timeSec * 12)) * u * 1.6;
+    const bx = sx + shakeX;
+    const by = sy - u * 28.0 - bounceY;
+    ctx.save();
+    ctx.globalAlpha = opacity * 0.98;
+    // Two little angry steam puffs popping off both sides of the farmer's head
+    for (let s = -1; s <= 1; s += 2) {
+      const p = (timeSec * 1.8 + (s > 0 ? 0.5 : 0)) % 1;
+      const px = sx + s * u * (5.2 + p * 3.8);
+      const py = sy - u * (21.0 + p * 6.5);
+      ctx.globalAlpha = Math.sin(p * Math.PI) * 0.85 * opacity;
+      ctx.fillStyle = '#ff6b6b';
+      ctx.beginPath();
+      ctx.arc(px, py, u * (1.2 + p * 0.7), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Crisp shaking crimson-bordered speech pill: "💢 Eww!"
+    ctx.globalAlpha = opacity * 0.98;
+    const fontSize = Math.max(9.5, Math.min(12.5, scale * 0.34));
+    ctx.font = `800 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+    const label = '💢 Eww! 💩';
+    const tw = ctx.measureText(label).width;
+    const bw = tw + 12;
+    const bh = fontSize + 7;
+    ctx.fillStyle = '#fff1f0';
+    ctx.strokeStyle = '#d62839';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(bx - bw * 0.5, by - bh * 0.5, bw, bh, bh * 0.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#9e1b29';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx, by + 0.5);
+    ctx.restore();
   } else if (kind === 'heartbroken_shock') {
     // Dramatic cracked crimson broken heart shaking above the heartbroken witness!
     const shake = Math.sin(timeSec * 24) * u * 1.0;

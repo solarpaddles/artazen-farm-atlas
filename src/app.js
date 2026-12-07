@@ -29,7 +29,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=3';
 import { getAsset } from './catalog/assets.js?v=33';
 import { generateParcel } from './generator/parcel.js?v=43';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=117';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=118';
 import {
   ARTAZEN_FARMERS,
   evaluateParcelFarmers,
@@ -41,9 +41,9 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=70';
-import { evaluateParcelBarnAnimals, evaluateParcelPets } from './render/fauna.js?v=45';
-import { evaluateParcelVillagers } from './render/villagers.js?v=2';
+} from './render/farmers.js?v=71';
+import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=46';
+import { evaluateParcelVillagers } from './render/villagers.js?v=3';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=36';
@@ -1665,10 +1665,14 @@ function getLiveFarmerStatesNow() {
     lighting,
     tempC: tempInfo?.tempC,
   });
+  const currentWorldHours =
+    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
   const petStates = evaluateParcelPets(currentParcel, tSec, {
     activePetCuddles: getActivePetCuddles(currentParcel),
     nightSleep,
+    worldHours: currentWorldHours,
   });
+  const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
   return evaluateParcelFarmers(currentParcel, tSec, {
     skatingActive: skatingNow,
     fishingActive: fishingNow,
@@ -1682,6 +1686,7 @@ function getLiveFarmerStatesNow() {
     crewProfiles: crewProfile.crew,
     barnContext,
     petStates,
+    petPoops,
     relationshipGraph,
   });
 }
@@ -2291,10 +2296,14 @@ function stepFarmEconomy(timeSec) {
   const fishingActive =
     !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
+  const currentWorldHours =
+    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
   const petStates = evaluateParcelPets(currentParcel, timeSec, {
     activePetCuddles: getActivePetCuddles(currentParcel),
     nightSleep,
+    worldHours: currentWorldHours,
   });
+  const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
     skatingActive,
     fishingActive,
@@ -2307,6 +2316,7 @@ function stepFarmEconomy(timeSec) {
     nightSleep,
     crewProfiles: crewProfile.crew,
     petStates,
+    petPoops,
     relationshipGraph,
   });
   const standPos = currentParcel.farmstand.position;
@@ -2626,6 +2636,7 @@ function drawIllustratedFrame() {
     phenology: activePhenology,
     activeEvent,
     timeSec,
+    worldHours: almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour,
     zoom: camState.zoom,
     panU: camState.panU,
     panV: camState.panV,

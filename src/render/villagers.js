@@ -383,6 +383,18 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         }
       }
     }
+    // Check if villager just stepped right onto a fresh dog/cat poop pile -> instant mad reaction!
+    const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
+    let steppedInPoop = false;
+    if (walking && !sampled.isBridge && activePoops.length > 0) {
+      for (const pp of activePoops) {
+        if (!pp || !pp.pos) continue;
+        if (Math.hypot(sampled.pos[0] - pp.pos[0], sampled.pos[1] - pp.pos[1]) <= 1.05) {
+          steppedInPoop = true;
+          break;
+        }
+      }
+    }
     out.push({
       slot,
       visitKey,
@@ -397,7 +409,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       walkCycle: walking ? timeSec * 5.8 + slot * 3.1 : 0,
       carryingBag,
       purchaseReady,
-      waving,
+      waving: steppedInPoop ? false : waving,
+      steppedInPoop,
       hasUmbrella: weather === 'rain',
       standPos: route.standPos,
     });

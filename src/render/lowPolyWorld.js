@@ -1570,6 +1570,64 @@ function phaseWindow(u, a, b, r = 0.06) {
   return smooth01((u - a) / r) * (1 - smooth01((u - (b - r)) / r));
 }
 
+/**
+ * Draws a cute low-poly 3D swirled pet poop pile on the grass with gentle olive stink curls!
+ */
+export function drawLowPolyPoop(ctx, sx, sy, scale, pal, opts = {}) {
+  const { size = 1.0, timeSec = 0, lighting = 'day', fade = 1.0 } = opts;
+  const u = scale * 0.056 * size;
+  const faces = [];
+
+  const cBase = [94, 58, 32];
+  const cMid = [116, 74, 42];
+  const cTop = [138, 90, 52];
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0.05, Math.min(1, fade));
+
+  // Soft grounded contact shadow
+  ctx.fillStyle = pal?.shadow || 'rgba(18, 28, 20, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.5, u * 4.4, u * 2.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Three stacked faceted swirled tiers resting squarely on y=0
+  pushBushDome(faces, matT(0, 0, 0), 3.3, 2.2, 3.1, cBase);
+  pushBushDome(faces, matT(0.15, 1.55, -0.1), 2.35, 1.85, 2.25, cMid);
+  pushPyramid(faces, matMul(matT(-0.1, 2.95, 0.05), matRZ(0.18)), 2.2, 1.95, 2.1, cTop);
+
+  flushFaces(ctx, faces, sx, sy, u, lighting, { strokeAlpha: 0.65, lineWidth: Math.max(0.55, u * 0.22) });
+
+  // Tiny drifting olive-green stink squiggles + occasional buzzing speck
+  ctx.strokeStyle = 'rgba(124, 158, 56, 0.78)';
+  ctx.lineWidth = Math.max(0.75, u * 0.34);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 2; i++) {
+    const p = (timeSec * 0.78 + i * 0.5) % 1;
+    const ox = sx + (i === 0 ? -u * 1.5 : u * 1.5) + Math.sin(p * Math.PI * 2 + i) * u * 0.7;
+    const oy = sy - u * (4.6 + p * 4.8);
+    ctx.globalAlpha = Math.sin(p * Math.PI) * 0.78 * fade;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.quadraticCurveTo(ox + u * 0.9, oy - u * 1.1, ox - u * 0.4, oy - u * 2.2);
+    ctx.stroke();
+  }
+  const flyA = timeSec * 4.6;
+  ctx.globalAlpha = 0.72 * fade;
+  ctx.fillStyle = '#24291e';
+  ctx.beginPath();
+  ctx.arc(
+    sx + Math.cos(flyA) * u * 3.4,
+    sy - u * 6.2 + Math.sin(flyA * 1.7) * u * 1.2,
+    Math.max(0.85, u * 0.36),
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+
+  ctx.restore();
+}
+
 export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
   const {
     facing = 1,
@@ -1624,33 +1682,48 @@ export function drawLowPolyCreature(ctx, sx, sy, scale, pal, kind, opts = {}) {
       : [[248, 242, 228], [224, 122, 64], [246, 240, 228]][variant % 3];
     const cheekCol = [246, 186, 144];
     const beingPetted = state === 'being_petted';
+    const pooping = state === 'pooping';
     const happyGlow = Math.max(beingPetted ? 1 : 0, opts.happyGlow ?? 0);
     const sitting = state === 'sitting' || beingPetted;
-    const petMoving = !sitting && (state === 'walking' || state === 'trotting');
+    const petMoving = !sitting && !pooping && (state === 'walking' || state === 'trotting');
     // Unhurried, springy pet stride synced to walkCycle (never frantic!)
     const t = walkCycle ? walkCycle * 0.78 : timeSec * 2.8 + phase * 6;
     const happyBounce = beingPetted
       ? Math.abs(Math.sin(timeSec * (isDog ? 7.2 : 3.8))) * (isDog ? 0.78 : 0.34)
       : 0;
-    const bob = petMoving ? Math.abs(Math.sin(t)) * (0.68 + happyGlow * 0.22) : breathe * 0.6 + happyBounce;
+    const poopWiggle = pooping ? Math.sin(timeSec * 14.0) * 0.14 : 0;
+    const bob = petMoving ? Math.abs(Math.sin(t)) * (0.68 + happyGlow * 0.22) : breathe * 0.6 + happyBounce + poopWiggle;
     const root = matMul(matT(0, bob, 0), matRY(-heading));
 
     // When sitting/idle: subtle curious head tilt & sniff cycle! When petted: joyful affectionate nuzzle!
     const idleU = ((timeSec + phase * 9.3) % 8.5) / 8.5;
-    const sniffAmt = !petMoving && !beingPetted ? phaseWindow(idleU, 0.45, 0.78, 0.08) : 0;
+    const sniffAmt = !petMoving && !beingPetted && !pooping ? phaseWindow(idleU, 0.45, 0.78, 0.08) : 0;
     const lookYaw = beingPetted
       ? Math.sin(timeSec * 3.8) * 0.16
-      : !petMoving
+      : !petMoving && !pooping
       ? Math.sin(timeSec * 0.85 + phase * 4) * 0.24 * (1 - sniffAmt)
       : 0;
     const curiousTilt = beingPetted
       ? Math.sin(timeSec * 4.4) * 0.22
-      : !petMoving
+      : !petMoving && !pooping
       ? Math.sin(timeSec * 0.6 + phase * 3) * 0.14 * (1 - sniffAmt)
       : 0;
-    const bodyTilt = beingPetted ? (isDog ? 0.38 : 0.28) : sitting ? 0.34 : petMoving ? Math.sin(t) * 0.09 : 0;
+    const bodyTilt = pooping
+      ? 0.48
+      : beingPetted
+      ? isDog
+        ? 0.38
+        : 0.28
+      : sitting
+      ? 0.34
+      : petMoving
+      ? Math.sin(t) * 0.09
+      : 0;
 
-    const bodyM = matMul(root, matMul(matT(0, sitting ? 5.0 : 4.8 + breathe * 0.4, 0), matRZ(bodyTilt)));
+    const bodyM = matMul(
+      root,
+      matMul(matT(0, pooping ? 3.55 : sitting ? 5.0 : 4.8 + breathe * 0.4, 0), matRZ(bodyTilt))
+    );
     pushBox(faces, bodyM, isDog ? 7.4 : 6.4, isDog ? 4.4 : 3.9, isDog ? 4.4 : 3.9, coatPal, { topX: 0.92 });
     pushBox(faces, matMul(bodyM, matT(-2.2, 0.2, 0)), 2.8, isDog ? 4.55 : 4.05, isDog ? 4.55 : 4.05, accentPal);
 
@@ -2434,6 +2507,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const flirting = st.state === 'flirting';
   const chatting = st.state === 'chatting' || st.state === 'apologizing';
   const heartbrokenShock = st.state === 'heartbroken_shock';
+  const steppedInPoop = st.state === 'stepped_in_poop';
   const harvesting =
     st.state === 'harvesting' ||
     st.state === 'barn_chores' ||
@@ -2446,6 +2520,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ? Math.sin(timeSec * 1.45 + (farmerObj.phase || 0) * 5) * 0.22
     : kissing
     ? Math.sin(timeSec * 2.8) * 0.22
+    : steppedInPoop
+    ? Math.abs(Math.sin(timeSec * 15.5)) * 1.25
     : heartbrokenShock
     ? Math.abs(Math.sin(timeSec * 11.5)) * 0.65
     : chatting || flirting

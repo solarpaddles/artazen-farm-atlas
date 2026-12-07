@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { ARCHETYPES, generateParcel, SHOWCASE_SEEDS } from '../src/generator/parcel.js';
 import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/validate.js';
-import { evaluateDuckState, evaluateParcelBarnAnimals, evaluateParcelPets, evaluatePetState } from '../src/render/fauna.js';
+import {
+  POOP_LIFETIME_HOURS,
+  addParcelPetPoop,
+  evaluateDuckState,
+  evaluateParcelBarnAnimals,
+  evaluateParcelPets,
+  evaluatePetState,
+  getParcelPetPoops,
+} from '../src/render/fauna.js';
 import {
   collectEventDrawables,
   evaluateChristmasSantaVisit,
@@ -1984,6 +1992,77 @@ function runChecks() {
   assert.ok(wallCheckedFarms >= 9, `Expected >=9 enclosed showcase farms verified, got ${wallCheckedFarms}`);
   console.log(
     `✓ Check 29: Zero Stone-Wall & Timber-Fence Walk-Throughs (${wallCheckedFarms} enclosed farms, 0 wall hits, max 0.25s step ${wallMaxStep.toFixed(3)}m)`
+  );
+
+  // Check 30: Dogs & Cats Poop, 6-Hour In-Game Persistence & Angry Farmer/Villager Reactions!
+  assert.equal(POOP_LIFETIME_HOURS, 6.0, 'Pet poop lifetime must be 6.0 in-game hours');
+  const poopDogParcel = generateParcel('WILLOW-07'); // has dog
+  const poopCatParcel = generateParcel('BRIAR-42');  // has cat
+  let sawDogPoop = false;
+  let sawCatPoop = false;
+  const startH = 1000.0;
+  for (let t = 0; t <= 4; t += 0.25) {
+    const ds = evaluateParcelPets(poopDogParcel, t, { worldHours: startH + t / 360, forcePoop: t >= 0.5, ignoreStorage: true });
+    if (ds.some((s) => s.state === 'pooping')) sawDogPoop = true;
+    const cs = evaluateParcelPets(poopCatParcel, t, { worldHours: startH + t / 360, forcePoop: t >= 0.5, ignoreStorage: true });
+    if (cs.some((s) => s.state === 'pooping')) sawCatPoop = true;
+  }
+  const dogPoops = getParcelPetPoops(poopDogParcel, startH + 0.1, { ignoreStorage: true });
+  const catPoops = getParcelPetPoops(poopCatParcel, startH + 0.1, { ignoreStorage: true });
+  assert.ok(sawDogPoop && dogPoops.length >= 1, 'Dog must squat and leave a poop pile behind');
+  assert.ok(sawCatPoop && catPoops.length >= 1, 'Cat must squat and leave a poop pile behind');
+  // Verify exact 6-hour persistence: still present at +5.9h, gone at +6.1h!
+  assert.ok(
+    getParcelPetPoops(poopDogParcel, startH + 5.9, { ignoreStorage: true }).length >= 1,
+    'Pet poop must stay on the ground for 6 in-game hours (still there at 5.9h)'
+  );
+  assert.equal(
+    getParcelPetPoops(poopDogParcel, startH + 6.1, { ignoreStorage: true }).length,
+    0,
+    'Pet poop must decompose and disappear after 6 in-game hours'
+  );
+  // Verify farmer walking over poop gets MAD (`state: 'stepped_in_poop'`)!
+  const madParcel = generateParcel('WILLOW-07');
+  const f0Walk = evaluateParcelFarmers(madParcel, 1.0, { weather: 'clear' });
+  const walkingIdx = f0Walk.findIndex((s) => s.visible && !s.isBridge && s.state === 'walking');
+  assert.ok(walkingIdx >= 0, 'Expected a visible walking farmer on WILLOW-07');
+  const f1Walk = evaluateParcelFarmers(madParcel, 2.0, { weather: 'clear' });
+  const poopSpot = f1Walk[walkingIdx].pos;
+  addParcelPetPoop(
+    madParcel,
+    { pos: poopSpot, petKind: 'dog_farm', createdWorldHours: startH },
+    { ignoreStorage: true }
+  );
+  const activeMadPoops = getParcelPetPoops(madParcel, startH + 0.1, { ignoreStorage: true });
+  let farmerGotMad = false;
+  for (let t = 2.1; t <= 4.0; t += 0.1) {
+    const sts = evaluateParcelFarmers(madParcel, t, { weather: 'clear', petPoops: activeMadPoops });
+    if (sts[walkingIdx]?.state === 'stepped_in_poop') {
+      farmerGotMad = true;
+      break;
+    }
+  }
+  assert.ok(farmerGotMad, 'Farmer walking over pet poop must stop and get mad (`stepped_in_poop`)');
+  // Verify visiting villager walking over poop gets mad too!
+  let villagerGotMad = false;
+  for (let t = 1; t <= 80; t += 1.0) {
+    const vs = evaluateParcelVillagers(madParcel, t, { nightSleep: false, weather: 'clear' });
+    const vWalk = vs.find((v) => v.walking && !v.isBridge);
+    if (vWalk) {
+      const vsMad = evaluateParcelVillagers(madParcel, t, {
+        nightSleep: false,
+        weather: 'clear',
+        petPoops: [{ id: 'vp_1', pos: vWalk.pos }],
+      });
+      if (vsMad.some((v) => v.steppedInPoop)) {
+        villagerGotMad = true;
+        break;
+      }
+    }
+  }
+  assert.ok(villagerGotMad, 'Visiting villager walking over pet poop must react mad (`steppedInPoop`)');
+  console.log(
+    `✓ Check 30: Dogs & Cats Poop (dog=${dogPoops.length}, cat=${catPoops.length}), 6h In-Game Persistence (5.9h present -> 6.1h gone) & Angry Farmer + Villager Reactions`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

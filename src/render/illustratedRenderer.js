@@ -58,10 +58,12 @@ import {
   drawSheep,
   evaluateLivestockState,
   evaluateParcelBarnAnimals,
+  drawPetPoop,
   evaluateParcelPets,
   evaluatePetState,
+  getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=45';
+} from './fauna.js?v=46';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -73,7 +75,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=70';
+} from './farmers.js?v=71';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -86,11 +88,12 @@ import {
   drawLowPolyBedCrops,
   drawLowPolyTree,
   drawLowPolyNature,
+  drawLowPolyPoop,
   drawLowPolyCreature,
   drawLowPolyFarmer,
   drawLowPolyVillager,
-} from './lowPolyWorld.js?v=32';
-import { evaluateParcelVillagers } from './villagers.js?v=2';
+} from './lowPolyWorld.js?v=33';
+import { evaluateParcelVillagers } from './villagers.js?v=3';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -605,10 +608,26 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       depth: cameraDepth([lst.pos[0], lst.pos[1], 0]),
     });
   });
+  const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : renderTimeSec / 360;
   const petStates = evaluateParcelPets(parcel, renderTimeSec, {
     activePetCuddles: getActivePetCuddles(parcel),
     nightSleep,
+    worldHours,
   });
+  const activePoops = getParcelPetPoops(parcel, worldHours);
+  for (const pp of activePoops) {
+    if (!pp || !pp.pos) continue;
+    const [px, py] = vp.project(pp.pos);
+    if (!inScreen(px, py, flowerMargin)) continue;
+    const remHours = Math.max(0, (pp.expiresWorldHours ?? worldHours + 6) - worldHours);
+    const fade = remHours < 0.25 ? Math.max(0.1, remHours / 0.25) : 1.0;
+    drawables.push({
+      kind: 'pet_poop',
+      poop: pp,
+      fade,
+      depth: cameraDepth([pp.pos[0], pp.pos[1], 0]) - 0.12,
+    });
+  }
   const cottageSleepingPets = [];
   const barnSleepingPets = [];
   (parcel.fauna?.pets || []).forEach((pet, pIdx) => {
@@ -648,6 +667,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     crewProfiles,
     barnContext: barnAnimals,
     petStates,
+    petPoops: activePoops,
     relationshipGraph: options.relationshipGraph || null,
   });
 
@@ -747,6 +767,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     weather,
     hasStock: options.standHasStock !== false,
     farmerStates,
+    petPoops: activePoops,
   });
   for (const vst of villagers) {
     const [vx, vy] = vp.project(vst.pos);
@@ -775,6 +796,25 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       item.draw(ctx);
       continue;
     }
+    if (item.kind === 'pet_poop') {
+      const pp = item.poop;
+      const [px, py] = vp.project(pp.pos);
+      if (lowPoly3D) {
+        drawLowPolyPoop(ctx, px, py, vp.scale, pal, {
+          size: pp.size ?? 1.0,
+          timeSec: renderTimeSec,
+          lighting,
+          fade: item.fade ?? 1.0,
+        });
+      } else {
+        drawPetPoop(ctx, px, py, vp.scale, pal, {
+          size: pp.size ?? 1.0,
+          timeSec: renderTimeSec,
+          fade: item.fade ?? 1.0,
+        });
+      }
+      continue;
+    }
     if (item.kind === 'villager') {
       const vst = item.state;
       const [vx, vy] = vp.project(vst.pos);
@@ -782,6 +822,29 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         lighting,
         timeSec: renderTimeSec,
       });
+      if (vst.steppedInPoop) {
+        const shakeX = Math.sin(renderTimeSec * 28) * vp.scale * 0.06;
+        const bx = vx + shakeX;
+        const by = vy - vp.scale * 1.48;
+        const fontSize = Math.max(9.5, Math.min(12, vp.scale * 0.32));
+        ctx.save();
+        ctx.font = `800 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+        const lbl = '💢 Ugh! 💩';
+        const bw = ctx.measureText(lbl).width + 11;
+        const bh = fontSize + 6.5;
+        ctx.fillStyle = '#fff1f0';
+        ctx.strokeStyle = '#d62839';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(bx - bw * 0.5, by - bh * 0.5, bw, bh, bh * 0.5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#9e1b29';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, bx, by + 0.5);
+        ctx.restore();
+      }
       continue;
     }
     if (item.kind === 'farmer') {
@@ -830,7 +893,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           st.state === 'flirting' ||
           st.state === 'kissing' ||
           st.state === 'apologizing' ||
-          st.state === 'heartbroken_shock'
+          st.state === 'heartbroken_shock' ||
+          st.state === 'stepped_in_poop'
         ) {
           drawFarmerCozyEmote(ctx, sx, sy, vp.scale, pal, {
             kind: st.state,

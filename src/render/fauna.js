@@ -2009,14 +2009,156 @@ export function getPetSleepShelter(parcel, pet, idx = 0) {
   return { kind: 'cottage', pos: pet?.position || [0, 0] };
 }
 
+export const POOP_LIFETIME_HOURS = 6.0;
+const POOP_STORAGE_PREFIX = 'artazen_pet_poops_v1:';
+const petPoopCache = new WeakMap();
+
+function loadStoredPoops(seed) {
+  if (!seed || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(POOP_STORAGE_PREFIX + seed);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p) =>
+        p &&
+        Array.isArray(p.pos) &&
+        Number.isFinite(p.pos[0]) &&
+        Number.isFinite(p.pos[1]) &&
+        Number.isFinite(p.createdWorldHours) &&
+        Number.isFinite(p.expiresWorldHours)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredPoops(seed, list) {
+  if (!seed || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(POOP_STORAGE_PREFIX + seed, JSON.stringify(list.slice(-8)));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function getPoopStore(parcel, { ignoreStorage = false } = {}) {
+  let store = petPoopCache.get(parcel);
+  if (!store) {
+    store = {
+      seq: 1,
+      items: ignoreStorage ? [] : loadStoredPoops(parcel?.seed),
+    };
+    petPoopCache.set(parcel, store);
+  }
+  return store;
+}
+
+/**
+ * Returns all currently active pet poop piles on a parcel, pruning any that have
+ * decomposed after 6 in-game hours (or lie in the future after a clock rewind).
+ */
+export function getParcelPetPoops(parcel, worldHours = null, options = {}) {
+  if (!parcel) return [];
+  const store = getPoopStore(parcel, options);
+  if (Number.isFinite(worldHours)) {
+    const before = store.items.length;
+    store.items = store.items.filter(
+      (p) => worldHours >= p.createdWorldHours - 0.15 && worldHours < p.expiresWorldHours
+    );
+    if (store.items.length !== before && !options.ignoreStorage) {
+      saveStoredPoops(parcel.seed, store.items);
+    }
+  }
+  return store.items;
+}
+
+export function addParcelPetPoop(parcel, poop, options = {}) {
+  if (!parcel || !poop || !Array.isArray(poop.pos)) return null;
+  const store = getPoopStore(parcel, options);
+  const created = Number.isFinite(poop.createdWorldHours) ? poop.createdWorldHours : 0;
+  const item = {
+    id: poop.id || `poop_${parcel.seed || 'farm'}_${Math.round(created * 1000)}_${store.seq++}`,
+    pos: [poop.pos[0], poop.pos[1], poop.pos[2] || 0],
+    petId: poop.petId || 'pet_0',
+    petKind: poop.petKind || 'dog_farm',
+    size: poop.size ?? (poop.petKind === 'cat_farm' ? 0.78 : 1.0),
+    createdWorldHours: created,
+    expiresWorldHours: Number.isFinite(poop.expiresWorldHours)
+      ? poop.expiresWorldHours
+      : created + POOP_LIFETIME_HOURS,
+  };
+  store.items.push(item);
+  if (store.items.length > 6) store.items.splice(0, store.items.length - 6);
+  if (!options.ignoreStorage) saveStoredPoops(parcel.seed, store.items);
+  return item;
+}
+
+export function clearParcelPetPoops(parcel, options = {}) {
+  if (!parcel) return;
+  const store = getPoopStore(parcel, options);
+  store.items = [];
+  if (!options.ignoreStorage) saveStoredPoops(parcel.seed, []);
+}
+
+/**
+ * Draws a cute storybook swirled pet poop pile (Classic mode) with tiny stink curls!
+ */
+export function drawPetPoop(ctx, sx, sy, unit, pal, options = {}) {
+  const { size = 1.0, timeSec = 0, fade = 1.0 } = options;
+  const s = unit * 0.24 * size;
+  const ink = pal?.ink || '#1d2b20';
+  ctx.save();
+  ctx.globalAlpha = Math.max(0.05, Math.min(1, fade));
+  ctx.fillStyle = pal?.shadow || 'rgba(18, 28, 20, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + s * 0.16, s * 1.15, s * 0.45, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tiers = [
+    { y: 0, rx: s * 0.92, ry: s * 0.46, col: '#5c381f' },
+    { y: -s * 0.42, rx: s * 0.68, ry: s * 0.36, col: '#724626' },
+    { y: -s * 0.76, rx: s * 0.42, ry: s * 0.26, col: '#865632' },
+  ];
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(0.65, unit * 0.025);
+  for (const t of tiers) {
+    ctx.fillStyle = t.col;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + t.y, t.rx, t.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  // Tiny wavy stink lines drifting gently upward
+  ctx.strokeStyle = 'rgba(116, 146, 56, 0.72)';
+  ctx.lineWidth = Math.max(0.7, unit * 0.024);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 2; i++) {
+    const phase = (timeSec * 0.85 + i * 0.5) % 1;
+    const ox = sx + (i === 0 ? -s * 0.45 : s * 0.45);
+    const oy = sy - s * 1.05 - phase * s * 1.1;
+    ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.75 * fade;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.quadraticCurveTo(ox + s * 0.25, oy - s * 0.3, ox - s * 0.12, oy - s * 0.6);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /**
  * Stateful parcel-level pet evaluator — supports pausing & facing a farmer when being petted,
- * happy tail-wag / purr glow for ~32s afterwards, and tucking pets cozily inside the Farmhouse Cottage
- * or Timber Barn to sleep at night!
+ * happy tail-wag / purr glow for ~32s afterwards, tucking pets cozily inside the Farmhouse Cottage
+ * or Timber Barn to sleep at night, and occasional dog/cat poop stops (6-hour persistence)!
  */
 export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
   const pets = parcel?.fauna?.pets || [];
   if (pets.length === 0) return [];
+
+  const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : timeSec / 360;
+  // Always keep active poops pruned to their 6-hour in-game lifetime (even at night!)
+  const activePoops = getParcelPetPoops(parcel, worldHours, options);
 
   if (options.nightSleep) {
     return pets.map((pet, idx) => {
@@ -2051,8 +2193,14 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
       lastTime: timeSec,
       localTimes: pets.map(() => timeSec),
       happyUntil: pets.map(() => -1),
+      nextPoopAt: pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28)),
+      poopAct: pets.map(() => null),
     };
     petSimCache.set(parcel, sim);
+  }
+  if (!sim.nextPoopAt) {
+    sim.nextPoopAt = pets.map((p, idx) => timeSec + 18 + (((p.phase || 0.3) * 37 + idx * 19) % 28));
+    sim.poopAct = pets.map(() => null);
   }
   const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
   sim.lastTime = timeSec;
@@ -2069,10 +2217,14 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
 
   return pets.map((pet, idx) => {
     const cuddle = cuddleByPetId.get(pet.id) || null;
-    if (!cuddle) {
-      sim.localTimes[idx] += dt;
-    } else {
+    let act = sim.poopAct[idx];
+    if (cuddle) {
+      // Cuddles immediately interrupt / defer squatting
+      sim.poopAct[idx] = null;
+      act = null;
       sim.happyUntil[idx] = Math.max(sim.happyUntil[idx], timeSec + 32);
+    } else if (!act) {
+      sim.localTimes[idx] += dt;
     }
 
     const st = evaluatePetState(pet, sim.localTimes[idx]);
@@ -2108,6 +2260,60 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
         happyGlow: 1.0,
         petId: pet.id,
       };
+    }
+
+    // Trigger an occasional cute dog/cat poop pause on open dry ground (never on a bridge!)
+    if (
+      !act &&
+      !st.isBridge &&
+      (options.forcePoop || (timeSec >= sim.nextPoopAt[idx] && activePoops.length < 5))
+    ) {
+      const tooClose = activePoops.some(
+        (p) => Math.hypot(p.pos[0] - st.pos[0], p.pos[1] - st.pos[1]) < 2.2
+      );
+      if (!tooClose || options.forcePoop) {
+        act = { elapsed: 0, dur: 2.3, dropped: false };
+        sim.poopAct[idx] = act;
+      } else {
+        sim.nextPoopAt[idx] = timeSec + 10;
+      }
+    }
+
+    if (act) {
+      act.elapsed += dt;
+      if (!act.dropped && (act.elapsed >= 1.45 || options.forcePoop)) {
+        act.dropped = true;
+        // Drop the fresh pile right behind the dog or cat's tail!
+        const backOffset = pet.assetId === 'cat_farm' ? 0.22 : 0.28;
+        const fx = st.facing >= 0 ? -1 : 1;
+        const poopPos = [st.pos[0] + fx * backOffset * 0.85, st.pos[1] + backOffset * 0.35, 0];
+        addParcelPetPoop(
+          parcel,
+          {
+            pos: poopPos,
+            petId: pet.id,
+            petKind: pet.assetId,
+            size: pet.assetId === 'cat_farm' ? 0.78 : 1.0,
+            createdWorldHours: worldHours,
+            expiresWorldHours: worldHours + POOP_LIFETIME_HOURS,
+          },
+          options
+        );
+      }
+      if (act.elapsed >= act.dur) {
+        sim.poopAct[idx] = null;
+        sim.nextPoopAt[idx] = timeSec + 58 + (((pet.phase || 0.4) * 43 + idx * 17) % 36);
+      } else {
+        return {
+          ...st,
+          strideAmp: 0,
+          walkCycle: 0,
+          state: 'pooping',
+          poopProgress: Math.min(1, act.elapsed / act.dur),
+          happyGlow,
+          petId: pet.id,
+        };
+      }
     }
 
     return {

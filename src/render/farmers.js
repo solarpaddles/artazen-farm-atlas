@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=54';
+import { evaluateLivestockState } from './fauna.js?v=55';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -1833,6 +1833,74 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
           }
           pts.push([best[0], best[1], 0, 0]);
         }
+      }
+    }
+    // Curve cleanly around the Farm Stand counter so fishing/chore routes NEVER cut through the back wall!
+    const standObj = parcel?.farmstand || parcel?.objects?.find((o) => o.assetId === 'farmstand_timber');
+    if (standObj && standObj.position) {
+      const sh = standObj.heading ?? 0;
+      const cosH = Math.cos(-sh);
+      const sinH = Math.sin(-sh);
+      const cosP = Math.cos(sh);
+      const sinP = Math.sin(sh);
+      const scx = standObj.position[0] - 0.04 * sinP;
+      const scy = standObj.position[1] + 0.04 * cosP;
+      const toLocal = (pt) => {
+        const dx = pt[0] - scx;
+        const dy = pt[1] - scy;
+        return [dx * cosH - dy * sinH, dx * sinH + dy * cosH];
+      };
+      const toWorld = (u, v) => [scx + u * cosP - v * sinP, scy + u * sinP + v * cosP, 0, 0];
+      const aL = toLocal(fromPt);
+      const bL = toLocal(toPt);
+      const hw = 1.88;
+      const hd = 1.02;
+      let hitsStand = false;
+      const segSteps = Math.max(6, Math.ceil(Math.hypot(bL[0] - aL[0], bL[1] - aL[1]) * 3));
+      for (let s = 1; s < segSteps; s++) {
+        const f = s / segSteps;
+        const lu = aL[0] + (bL[0] - aL[0]) * f;
+        const lv = aL[1] + (bL[1] - aL[1]) * f;
+        if (Math.abs(lu) < hw && Math.abs(lv) < hd) {
+          hitsStand = true;
+          break;
+        }
+      }
+      if (hitsStand) {
+        const cornerU = 2.18;
+        const cornerV = 1.24;
+        const buildSide = (sgn) => {
+          const wps = [];
+          const cA = toWorld(sgn * cornerU, aL[1] >= 0 ? cornerV : -cornerV);
+          const cB = toWorld(sgn * cornerU, bL[1] >= 0 ? cornerV : -cornerV);
+          if (Math.hypot(cA[0] - fromPt[0], cA[1] - fromPt[1]) > 0.35) wps.push(cA);
+          if (
+            (aL[1] >= 0) !== (bL[1] >= 0) &&
+            Math.hypot(cB[0] - toPt[0], cB[1] - toPt[1]) > 0.35
+          ) {
+            wps.push(cB);
+          }
+          let total = 0;
+          let wet = false;
+          let prev = fromPt;
+          for (const wp of [...wps, toPt]) {
+            total += Math.hypot(wp[0] - prev[0], wp[1] - prev[1]);
+            if (isPointInWater(creek, wp, 0.55) || isPointInPond(parcel, wp[0], wp[1], 0.5)) wet = true;
+            prev = wp;
+          }
+          return { wps, total, wet };
+        };
+        const rightOpt = buildSide(1);
+        const leftOpt = buildSide(-1);
+        const chosen =
+          rightOpt.wet !== leftOpt.wet
+            ? rightOpt.wet
+              ? leftOpt
+              : rightOpt
+            : rightOpt.total <= leftOpt.total
+              ? rightOpt
+              : leftOpt;
+        for (const wp of chosen.wps) pts.push(wp);
       }
     }
     pts.push(toPt);
@@ -5239,17 +5307,28 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
               const gu = gdx * b.cosH - gdy * b.sinH;
               const gv = gdx * b.sinH + gdy * b.cosH;
               const sStep = slideGoal.step;
+              const obbKeyU = `obb_u_${b.id}`;
+              const obbKeyV = `obb_v_${b.id}`;
               if (penV <= penU) {
-                // Hit long edge: slide along ±u toward the nearer open aisle end (biased toward goal)
-                const distPosEnd = (b.hw - u) + Math.abs(gu - b.hw);
-                const distNegEnd = (b.hw + u) + Math.abs(gu + b.hw);
-                const uDir = distPosEnd <= distNegEnd ? 1 : -1;
+                // Hit long edge: commit to ONE open corner direction until cleared so farmers NEVER oscillate
+                // in the middle of the back wall of the Farm Stand or a raised bed!
+                let uDir = sideMap.get(obbKeyU);
+                if (!uDir) {
+                  const distPosEnd = (b.hw - u) + Math.abs(gu - b.hw);
+                  const distNegEnd = (b.hw + u) + Math.abs(gu + b.hw);
+                  uDir = distPosEnd <= distNegEnd ? 1 : -1;
+                  sideMap.set(obbKeyU, uDir);
+                }
                 slideU = u + uDir * sStep;
               } else {
-                // Hit short end: slide along ±v toward the nearer open side aisle
-                const distPosSide = (b.hd - v) + Math.abs(gv - b.hd);
-                const distNegSide = (b.hd + v) + Math.abs(gv + b.hd);
-                const vDir = distPosSide <= distNegSide ? 1 : -1;
+                // Hit short end: commit to ONE side direction until cleared
+                let vDir = sideMap.get(obbKeyV);
+                if (!vDir) {
+                  const distPosSide = (b.hd - v) + Math.abs(gv - b.hd);
+                  const distNegSide = (b.hd + v) + Math.abs(gv + b.hd);
+                  vDir = distPosSide <= distNegSide ? 1 : -1;
+                  sideMap.set(obbKeyV, vDir);
+                }
                 slideV = v + vDir * sStep;
               }
             }
@@ -5615,12 +5694,25 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Step 3b: Raised Farm Bed OBB Slide — keeps farmers strictly on the grass aisles around every raised crop bed!
+    // Step 3b: Raised Farm Bed & Farm Stand OBB Slide — keeps farmers strictly on the grass aisles
+    // and smoothly slides around corners even when catching up to a stationary work spot (e.g. Stand drop-off)!
     let bedPushed = false;
     if (raisedBeds.length > 0) {
-      const slideGoal = !isStationaryWork
-        ? { x: goalX, y: goalY, step: Math.min(stepBudget * 1.15, 0.28) }
-        : null;
+      // Clear committed OBB corner direction once the farmer has cleanly rounded & passed the obstacle!
+      for (const b of raisedBeds) {
+        const bdx = prevX - b.cx;
+        const bdy = prevY - b.cy;
+        const bu = Math.abs(bdx * b.cosH - bdy * b.sinH);
+        const bv = Math.abs(bdx * b.sinH + bdy * b.cosH);
+        if (bu > b.hw + 0.45 || bv > b.hd + 0.45) {
+          sideMap.delete(`obb_u_${b.id}`);
+          sideMap.delete(`obb_v_${b.id}`);
+        }
+      }
+      const slideGoal =
+        !isStationaryWork || toLen > 0.22
+          ? { x: goalX, y: goalY, step: Math.min(stepBudget * 1.15, 0.28) }
+          : null;
       const rb = pushOutOfRaisedBeds(candX, candY, true, slideGoal);
       if (rb.moved) {
         candX = rb.x;

@@ -67,7 +67,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=54';
+} from './fauna.js?v=55';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -81,7 +81,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=93';
+} from './farmers.js?v=94';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -107,7 +107,7 @@ import {
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=16';
+} from './villagers.js?v=17';
 import { evaluateNightBurglar } from './burglar.js?v=3';
 
 /**

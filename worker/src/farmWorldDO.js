@@ -277,16 +277,18 @@ export class FarmWorldDO extends DurableObject {
   }
 
   electLeader() {
-    if (this.leaderSocket && this.sessions.has(this.leaderSocket)) {
-      return this.leaderSocket;
-    }
-    this.leaderSocket = null;
+    let bestWs = null;
+    let bestPv = -1;
     for (const [ws, meta] of this.sessions.entries()) {
-      meta.isLeader = false;
-      if (!this.leaderSocket) {
-        this.leaderSocket = ws;
-        meta.isLeader = true;
+      const pv = Number(meta.pv || 1);
+      if (pv > bestPv || (pv === bestPv && ws === this.leaderSocket)) {
+        bestPv = pv;
+        bestWs = ws;
       }
+    }
+    this.leaderSocket = bestWs;
+    for (const [ws, meta] of this.sessions.entries()) {
+      meta.isLeader = ws === bestWs;
     }
     return this.leaderSocket;
   }
@@ -431,6 +433,7 @@ export class FarmWorldDO extends DurableObject {
       const meta = {
         id: this.nextClientId++,
         joinedAt: Date.now(),
+        pv: Number(url.searchParams.get('pv') || 1),
         isLeader: false,
       };
       this.sessions.set(server, meta);

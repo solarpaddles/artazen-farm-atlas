@@ -2332,6 +2332,7 @@ export function exportPetSimSnapshot(parcel) {
     poopAct: (sim.poopAct || []).map((a) =>
       a ? { elapsed: Number((a.elapsed || 0).toFixed(2)), dur: a.dur || 2.3, dropped: !!a.dropped } : null
     ),
+    bedPhases: (sim.bedStates || []).map((bs) => (bs ? bs.phase || 'sleeping' : null)),
   };
 }
 
@@ -2366,11 +2367,19 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
   for (let i = 0; i < pets.length; i++) {
     const targetLocal = (Number(snap.localTimes[i]) || currentTimeSec) + elapsedSec;
     const diff = targetLocal - sim.localTimes[i];
-    if (isWelcome || Math.abs(diff) > 6.0) {
+    if (isWelcome || Math.abs(diff) > 3.5) {
       sim.localTimes[i] = targetLocal;
-    } else if (Math.abs(diff) > 0.14) {
-      // Gentle catch-up blend so pets walk smoothly into lockstep with zero visible jumps!
-      sim.localTimes[i] += diff * 0.42;
+    } else if (Math.abs(diff) > 0.08) {
+      // Gentle catch-up blend so pets walk smoothly into lockstep within 1–2 ticks with zero visible jumps!
+      sim.localTimes[i] += diff * 0.55;
+    }
+    if (Array.isArray(snap.bedPhases) && sim.bedStates) {
+      const bp = snap.bedPhases[i];
+      if (bp === null && sim.bedStates[i]) {
+        sim.bedStates[i] = null;
+      } else if (bp === 'sleeping' && (!sim.bedStates[i] || sim.bedStates[i].phase !== 'sleeping')) {
+        sim.bedStates[i] = { phase: 'sleeping', shelter: getPetSleepShelter(parcel, pets[i], i) };
+      }
     }
     if (Array.isArray(snap.happyRem)) {
       const rem = Math.max(0, (Number(snap.happyRem[i]) || 0) - elapsedSec);

@@ -64,7 +64,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
   let pingTimer = null;
   let lastCheckpointMs = 0;
 
-  const wsUrl = `${toWsBase(baseUrl)}/api/farm/${encodeURIComponent(seed)}/ws`;
+  const wsUrl = `${toWsBase(baseUrl)}/api/farm/${encodeURIComponent(seed)}/ws?pv=2`;
 
   const updateClock = (serverNowMs) => {
     if (!Number.isFinite(serverNowMs)) return;

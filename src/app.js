@@ -29,10 +29,10 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=20';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
-import { connectFarmWorldSync } from './core/worldSync.js?v=3';
+import { connectFarmWorldSync } from './core/worldSync.js?v=4';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=158';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=159';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -47,7 +47,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=93';
+} from './render/farmers.js?v=94';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -56,7 +56,7 @@ import {
   exportParcelPetPoops,
   exportPetSimSnapshot,
   getParcelPetPoops,
-} from './render/fauna.js?v=54';
+} from './render/fauna.js?v=55';
 import {
   applyLiveVillagerSync,
   evaluateParcelVillagers,
@@ -64,7 +64,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=16';
+} from './render/villagers.js?v=17';
 import { evaluateNightBurglar } from './render/burglar.js?v=3';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';

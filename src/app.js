@@ -28,7 +28,7 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=20';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
-import { connectFarmWorldSync } from './core/worldSync.js?v=1';
+import { connectFarmWorldSync } from './core/worldSync.js?v=2';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
 import { renderIllustratedView } from './render/illustratedRenderer.js?v=154';

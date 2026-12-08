@@ -11,7 +11,7 @@
 // Once deployed with `npm --prefix worker run deploy`, set this to your workers.dev URL
 // (e.g. 'https://artazen-farm-world.<your-subdomain>.workers.dev').
 // Can also be overridden anytime via `?sync=https://...` or `localStorage.setItem('artazen_sync_url', ...)`.
-export const DEFAULT_WORLD_SYNC_URL = '';
+export const DEFAULT_WORLD_SYNC_URL = 'https://artazen-farm-world.solarpaddles.workers.dev';
 
 export function resolveWorldSyncUrl() {
   try {

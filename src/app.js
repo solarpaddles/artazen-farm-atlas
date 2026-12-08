@@ -401,6 +401,8 @@ const WORLD_SIM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
 const PAGE_LOAD_WALL_SEC = (Date.now() - WORLD_SIM_EPOCH_MS) * 0.001;
 const PAGE_LOAD_PERF_MS = performance.now();
 let activeWorldSync = null;
+let worldSyncHydrated = false;
+let farmOpenedPerfMs = 0;
 let lastSyncRelVersion = -1;
 let lastSyncEconVersion = -1;
 const elWorldSyncPill = typeof document !== 'undefined' ? document.getElementById('world-sync-pill') : null;
@@ -433,6 +435,8 @@ function attachGlobalFarmSync(parcel) {
     activeWorldSync = null;
   }
   updateWorldSyncPill(null);
+  worldSyncHydrated = false;
+  farmOpenedPerfMs = performance.now();
   if (!parcel?.seed) return;
   lastSyncEconVersion = -1;
   lastSyncRelVersion = -1;
@@ -442,6 +446,7 @@ function attachGlobalFarmSync(parcel) {
     },
     onRemoteState(remote, meta = {}) {
       if (!currentParcel || currentParcel.seed !== parcel.seed || !remote) return;
+      if (meta.isWelcome) worldSyncHydrated = true;
       const serverNowMs = meta.serverNowMs || Date.now();
       // Align farmBirth & live calendar moment globally across localhost, GitHub Pages & all phones!
       if (remote.farmBirth && remote.farmBirth.seed === parcel.seed) {
@@ -2531,8 +2536,8 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
     almanacState.year = farmNow.year || new Date().getUTCFullYear();
   }
   rebuildCurrentAlmanac();
-  // Catch up any elapsed real-world time while off-screen (farmers stocked, visitors bought from stock, crossed paydays!)
-  const awaySummary = economyRuntime.simulateElapsedAway({
+  // Silently catch up any elapsed real-world time while off-screen (logged in Ledger only — no stale popups on open!)
+  economyRuntime.simulateElapsedAway({
     parcel: currentParcel,
     almanac: currentAlmanac,
     nowMs,
@@ -2546,13 +2551,6 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
     almanacState.hour = farmNow.hour;
     almanacState.driven = true;
     almanacState.liveNow = true;
-  }
-  if (awaySummary && (awaySummary.stockedWhileAway > 0 || awaySummary.soldWhileAway > 0 || awaySummary.paydaysProcessed > 0)) {
-    const revTxt = awaySummary.revenueWhileAway > 0 ? ` (+$${awaySummary.revenueWhileAway})` : '';
-    const payTxt = awaySummary.paydaysProcessed > 0 ? ` · Payday −$${awaySummary.payrollWhileAway}` : '';
-    showToast(
-      `🕰️ Welcome back! Away ${awaySummary.durLabel}: stocked ${awaySummary.stockedWhileAway} · visitors bought ${awaySummary.soldWhileAway}${revTxt}${payTxt}`
-    );
   }
   if (almanacState.driven) {
     applyAlmanacMomentToScene({ syncUrl: true, animateLighting: false });
@@ -3031,9 +3029,14 @@ function stepFarmEconomy(timeSec) {
     }
   });
 
-  // 2. Biweekly Farmer Payday (every 14 days on the farm's calendar!)
-  if (isPaydayDay(almanacState.dayOfYear)) {
+  // 2. Biweekly Farmer Payday (every 14 days at noon on the farm's calendar!)
+  // Wait for global sync hydration before firing, and ONLY show floating Payday popups when it's happening live right now!
+  const waitingForSyncWelcome =
+    Boolean(activeWorldSync?.enabled) && !worldSyncHydrated && performance.now() - farmOpenedPerfMs < 2500;
+  if (isPaydayDay(almanacState.dayOfYear) && almanacState.hour >= 11.75 && !waitingForSyncWelcome) {
     const farmerPositions = states.map((s) => (s?.pos ? [s.pos[0], s.pos[1]] : standPos));
+    const justOpened = performance.now() - farmOpenedPerfMs < 3000;
+    const isLivePaydayMoment = almanacState.hour <= 12.75 && !justOpened;
     economyRuntime.processBiweeklyPayday({
       parcel: currentParcel,
       dayOfYear: almanacState.dayOfYear,
@@ -3041,6 +3044,7 @@ function stepFarmEconomy(timeSec) {
       timeSec,
       farmerPositions,
       standPos,
+      silentPopups: !isLivePaydayMoment,
     });
   }
 
@@ -4653,7 +4657,7 @@ if (typeof document !== 'undefined') {
     }
     if (document.visibilityState === 'visible' && viewMode !== 'gallery' && currentParcel && currentAlmanac && economyRuntime) {
       const nowMs = Date.now();
-      const awaySummary = economyRuntime.simulateElapsedAway({
+      economyRuntime.simulateElapsedAway({
         parcel: currentParcel,
         almanac: currentAlmanac,
         nowMs,
@@ -4667,12 +4671,6 @@ if (typeof document !== 'undefined') {
         almanacState.dayOfYear = farmNow.dayOfYear;
         almanacState.hour = farmNow.hour;
         applyAlmanacMomentToScene({ syncUrl: false, isLiveNow: true });
-      }
-      if (awaySummary && (awaySummary.stockedWhileAway > 0 || awaySummary.soldWhileAway > 0 || awaySummary.paydaysProcessed > 0)) {
-        const revTxt = awaySummary.revenueWhileAway > 0 ? ` (+$${awaySummary.revenueWhileAway})` : '';
-        showToast(
-          `🕰️ Caught up ${awaySummary.durLabel}: stocked ${awaySummary.stockedWhileAway} · visitors bought ${awaySummary.soldWhileAway}${revTxt}`
-        );
       }
     }
   });

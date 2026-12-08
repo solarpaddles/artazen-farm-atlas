@@ -4,10 +4,12 @@ import { validateParcel, isPointInPond, isPointInWater } from '../src/generator/
 import {
   POOP_LIFETIME_HOURS,
   addParcelPetPoop,
+  applyLivePetSync,
   evaluateDuckState,
   evaluateParcelBarnAnimals,
   evaluateParcelPets,
   evaluatePetState,
+  exportPetSimSnapshot,
   getParcelPetPoops,
 } from '../src/render/fauna.js';
 import {
@@ -17,13 +19,16 @@ import {
   evaluateHalloweenWitchVisit,
 } from '../src/render/events.js';
 import {
+  applyLiveVillagerSync,
   buildVillagerStandRoute,
   evaluateParcelVillagers,
+  exportVillagerSimSnapshot,
   findOpenPicnicSpot,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
   minDistToAnyPath,
 } from '../src/render/villagers.js';
+import { computeWeatherMicroState } from '../src/render/atmosphere.js';
 import {
   computeSpectrumScore,
   createFarmRelationshipGraph,
@@ -3239,6 +3244,73 @@ function runChecks() {
 
   console.log(
     `✓ Check 40: Rare Nighttime Masked Bandit (${minBanditsYr}–${maxBanditsYr}/yr, unnoticed=$${100 - bUnnoticed.wallet} stolen, called-out=foiled/$0, farmer-fled=$${100 - bFarmerFled.wallet} stolen, max step ${Math.max(bUnnoticed.maxBStep, bCalledOut.maxBStep, bFarmerFled.maxFStep).toFixed(3)}m) & >=3-Dancer 15-Min Rainbow Lantern Party (${bigPartyDanceSec.toFixed(0)}s ≈ ${(bigPartyDanceSec / 6).toFixed(1)} in-game min vs ${normalDanceSec.toFixed(0)}s)`
+  );
+
+  // Check 41: Zero Farmer & Villager Farm Stand Walk-Throughs + Multi-Screen Sync (Pets, Villagers & Weather Micro-State)
+  let farmerStandHits = 0;
+  let villagerStandHits = 0;
+  let standFarmsChecked = 0;
+  for (const fp of fixtures) {
+    const stObj = fp.farmstand || fp.objects.find((o) => o.assetId === 'farmstand_timber');
+    if (!stObj || !stObj.position) continue;
+    standFarmsChecked++;
+    const h = stObj.heading || 0;
+    const cosH = Math.cos(-h);
+    const sinH = Math.sin(-h);
+    const cosP = Math.cos(h);
+    const sinP = Math.sin(h);
+    const cx = stObj.position[0] - 0.04 * sinP;
+    const cy = stObj.position[1] + 0.04 * cosP;
+    const insideCounter = (pos) => {
+      const dx = pos[0] - cx;
+      const dy = pos[1] - cy;
+      const u = dx * cosH - dy * sinH;
+      const v = dx * sinH + dy * cosH;
+      // Physical wooden counter & front overhang: x ∈ [-1.48, 1.48], y ∈ [-0.66, 0.66]
+      return Math.abs(u) < 1.44 && Math.abs(v) < 0.64;
+    };
+    const freshStandP = generateParcel(fp.seed);
+    for (let t = 0; t <= 90; t += 0.5) {
+      const fSts = evaluateParcelFarmers(freshStandP, t, { season: 'autumn', weather: 'clear' });
+      for (const fs of fSts) {
+        if (!fs || !fs.visible || !fs.pos) continue;
+        if (insideCounter(fs.pos)) farmerStandHits++;
+      }
+      const vSts = evaluateParcelVillagers(freshStandP, t, { weather: 'clear', hasStock: true, farmerStates: fSts });
+      for (const vs of vSts) {
+        if (!vs || !vs.pos) continue;
+        if (insideCounter(vs.pos)) villagerStandHits++;
+      }
+    }
+  }
+  assert.equal(standFarmsChecked, 11, 'All 11 showcase farms must have a Farm Stand');
+  assert.equal(farmerStandHits, 0, `Farmers must NEVER walk through the Farm Stand counter (got ${farmerStandHits} hits)`);
+  assert.equal(villagerStandHits, 0, `Villagers must NEVER walk through the Farm Stand counter (got ${villagerStandHits} hits)`);
+
+  // Verify Pet, Villager & Weather Micro-State Multi-Screen Sync round-trip!
+  const syncA = generateParcel('LILY-44');
+  const syncB = generateParcel('LILY-44');
+  evaluateParcelPets(syncA, 120, { worldHours: 100 });
+  const petSnap = exportPetSimSnapshot(syncA);
+  assert.ok(petSnap && Array.isArray(petSnap.localTimes) && petSnap.localTimes.length > 0, 'Pet sim snapshot must export localTimes');
+  const petApplied = applyLivePetSync(syncB, petSnap, 120, petSnap.savedAtMs, true);
+  assert.equal(petApplied, true, 'Follower screen must cleanly apply pet sim snapshot');
+  const petsA = evaluateParcelPets(syncA, 120.2, { worldHours: 100 });
+  const petsB = evaluateParcelPets(syncB, 120.2, { worldHours: 100 });
+  const petSyncDist = Math.hypot(petsA[0].pos[0] - petsB[0].pos[0], petsA[0].pos[1] - petsB[0].pos[1]);
+  assert.ok(petSyncDist < 0.05, `Synced pets across screens must match closely (got ${petSyncDist.toFixed(3)}m)`);
+
+  evaluateParcelVillagers(syncA, 240, { weather: 'clear', hasStock: true, squareDanceBoost: true });
+  const villSnap = exportVillagerSimSnapshot(syncA);
+  assert.ok(villSnap && villSnap.v === 1, 'Villager sim snapshot must export cleanly');
+  assert.equal(applyLiveVillagerSync(syncB, villSnap), true, 'Follower screen must apply villager sim snapshot');
+
+  const wm1 = computeWeatherMicroState(syncA, 300, 'storm', { gustSeed: 12.34, gustBias: 0.1 });
+  const wm2 = computeWeatherMicroState(syncB, 300, 'storm', { gustSeed: 12.34, gustBias: 0.1 });
+  assert.equal(wm1.gust, wm2.gust, 'Synced weather micro-state gust must be identical across screens');
+
+  console.log(
+    `✓ Check 41: Solid Farm Stand Avoidance (0 farmer & 0 villager counter walk-throughs across ${standFarmsChecked}/11 farms) & Multi-Screen Pet/Villager/Weather Sync (pet Δ=${petSyncDist.toFixed(3)}m, gust=${wm1.gust.toFixed(2)})`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

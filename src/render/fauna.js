@@ -2312,6 +2312,88 @@ export function applyRemoteParcelPetPoops(parcel, items, { ignoreStorage = false
   return true;
 }
 
+/**
+ * Exports lightweight live pet simulation state (`localTimes`, happy glow timers,
+ * poop cooldowns & active squatting progress) for multi-screen global sync!
+ */
+export function exportPetSimSnapshot(parcel) {
+  if (!parcel) return null;
+  const sim = petSimCache.get(parcel);
+  const pets = parcel?.fauna?.pets || [];
+  if (!sim || pets.length === 0) return null;
+  return {
+    v: 1,
+    seed: parcel.seed || null,
+    savedAtMs: Date.now(),
+    lastTime: Number((sim.lastTime || 0).toFixed(3)),
+    localTimes: sim.localTimes.map((t) => Number((t || 0).toFixed(3))),
+    happyRem: sim.happyUntil.map((u) => Math.max(0, Number(((u || 0) - sim.lastTime).toFixed(2)))),
+    nextPoopRem: (sim.nextPoopAt || []).map((u) => Math.max(0, Number(((u || 0) - sim.lastTime).toFixed(1)))),
+    poopAct: (sim.poopAct || []).map((a) =>
+      a ? { elapsed: Number((a.elapsed || 0).toFixed(2)), dur: a.dur || 2.3, dropped: !!a.dropped } : null
+    ),
+  };
+}
+
+/**
+ * Smoothly synchronizes follower screens' dogs & cats with the leader tab's live pet timeline
+ * so pets stroll, cuddle, and wag tails in lockstep across all devices with zero teleport jumps!
+ */
+export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Date.now(), isWelcome = false) {
+  const pets = parcel?.fauna?.pets || [];
+  if (!parcel || !snap || snap.v !== 1 || pets.length === 0) return false;
+  if (!Array.isArray(snap.localTimes) || snap.localTimes.length !== pets.length) return false;
+
+  const elapsedSec = Math.max(0, Math.min(180, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001));
+  let sim = petSimCache.get(parcel);
+  if (!sim || sim.localTimes.length !== pets.length) {
+    sim = {
+      lastTime: currentTimeSec,
+      localTimes: snap.localTimes.map((t) => (Number(t) || currentTimeSec) + elapsedSec),
+      happyUntil: pets.map((_, i) => currentTimeSec + Math.max(0, (snap.happyRem?.[i] || 0) - elapsedSec)),
+      nextPoopAt: pets.map((p, i) =>
+        currentTimeSec +
+        Math.max(15, (snap.nextPoopRem?.[i] ?? (180 + (((p.phase || 0.3) * 180 + i * 73) % 180))) - elapsedSec)
+      ),
+      poopAct: pets.map(() => null),
+      lastPos: pets.map((p) => (p.position ? [p.position[0], p.position[1], 0] : null)),
+      bedStates: pets.map(() => null),
+    };
+    petSimCache.set(parcel, sim);
+    return true;
+  }
+
+  for (let i = 0; i < pets.length; i++) {
+    const targetLocal = (Number(snap.localTimes[i]) || currentTimeSec) + elapsedSec;
+    const diff = targetLocal - sim.localTimes[i];
+    if (isWelcome || Math.abs(diff) > 6.0) {
+      sim.localTimes[i] = targetLocal;
+    } else if (Math.abs(diff) > 0.14) {
+      // Gentle catch-up blend so pets walk smoothly into lockstep with zero visible jumps!
+      sim.localTimes[i] += diff * 0.42;
+    }
+    if (Array.isArray(snap.happyRem)) {
+      const rem = Math.max(0, (Number(snap.happyRem[i]) || 0) - elapsedSec);
+      if (rem > 0.5) sim.happyUntil[i] = Math.max(sim.happyUntil[i], currentTimeSec + rem);
+    }
+    if (Array.isArray(snap.nextPoopRem) && sim.nextPoopAt) {
+      const remP = Math.max(10, (Number(snap.nextPoopRem[i]) || 180) - elapsedSec);
+      sim.nextPoopAt[i] = currentTimeSec + remP;
+    }
+    if (Array.isArray(snap.poopAct) && sim.poopAct) {
+      const pa = snap.poopAct[i];
+      if (pa && pa.elapsed + elapsedSec < (pa.dur || 2.3)) {
+        sim.poopAct[i] = {
+          elapsed: pa.elapsed + elapsedSec,
+          dur: pa.dur || 2.3,
+          dropped: !!pa.dropped,
+        };
+      }
+    }
+  }
+  return true;
+}
+
 export function addParcelPetPoop(parcel, poop, options = {}) {
   if (!parcel || !poop || !Array.isArray(poop.pos)) return null;
   const store = getPoopStore(parcel, options);

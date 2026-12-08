@@ -32,7 +32,7 @@ import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
 import { connectFarmWorldSync } from './core/worldSync.js?v=3';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=156';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=157';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -47,20 +47,24 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=92';
+} from './render/farmers.js?v=93';
 import {
+  applyLivePetSync,
   applyRemoteParcelPetPoops,
   evaluateParcelBarnAnimals,
   evaluateParcelPets,
   exportParcelPetPoops,
+  exportPetSimSnapshot,
   getParcelPetPoops,
-} from './render/fauna.js?v=53';
+} from './render/fauna.js?v=54';
 import {
+  applyLiveVillagerSync,
   evaluateParcelVillagers,
+  exportVillagerSimSnapshot,
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=15';
+} from './render/villagers.js?v=16';
 import { evaluateNightBurglar } from './render/burglar.js?v=3';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -418,13 +422,50 @@ function updateWorldSyncPill(status = null) {
   elWorldSyncPill.hidden = false;
 }
 
+let currentWeatherMicro = null;
+
+function ensureWeatherMicroForSeed(seed) {
+  if (currentWeatherMicro && currentWeatherMicro.seed === seed) return currentWeatherMicro;
+  let h = 2166136261 >>> 0;
+  const str = String(seed || 'WILLOW-07');
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  currentWeatherMicro = {
+    seed: str,
+    gustSeed: ((h % 10000) / 10000) * 62.8318,
+    gustBias: 0,
+    weather,
+    season,
+    lighting,
+    updatedAtMs: Date.now(),
+  };
+  return currentWeatherMicro;
+}
+
 function buildGlobalCheckpointPayload() {
   if (!currentParcel || !economyRuntime) return null;
+  const micro = ensureWeatherMicroForSeed(currentParcel.seed);
+  micro.weather = weather;
+  micro.season = season;
+  micro.lighting = lighting;
+  micro.updatedAtMs = Date.now();
   return {
     farmBirth: currentFarmBirth || null,
     economy: economyRuntime.exportState(),
     relationships: relationshipGraph ? relationshipGraph.exportState() : null,
     farmerSim: exportFarmerSimSnapshot(currentParcel),
+    petSim: exportPetSimSnapshot(currentParcel),
+    villagerSim: exportVillagerSimSnapshot(currentParcel),
+    weatherMicro: {
+      seed: micro.seed,
+      gustSeed: micro.gustSeed,
+      gustBias: micro.gustBias,
+      weather: micro.weather,
+      season: micro.season,
+      lighting: micro.lighting,
+    },
     poops: exportParcelPetPoops(currentParcel),
   };
 }
@@ -488,6 +529,18 @@ function attachGlobalFarmSync(parcel) {
       }
       if (remote.farmerSim && (meta.isWelcome || !meta.isLeader)) {
         applyLiveFarmerSync(currentParcel, remote.farmerSim, getWorldTimeSec(), serverNowMs);
+      }
+      if (remote.petSim && (meta.isWelcome || !meta.isLeader)) {
+        applyLivePetSync(currentParcel, remote.petSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
+      }
+      if (remote.villagerSim && (meta.isWelcome || !meta.isLeader)) {
+        applyLiveVillagerSync(currentParcel, remote.villagerSim);
+      }
+      if (remote.weatherMicro && remote.weatherMicro.seed === parcel.seed) {
+        currentWeatherMicro = {
+          ...ensureWeatherMicroForSeed(parcel.seed),
+          ...remote.weatherMicro,
+        };
       }
     },
   });
@@ -3192,6 +3245,7 @@ function drawIllustratedFrame() {
     hour: almanacState.hour,
     newYearsRollover: rolloverNow,
     economyPopups: economyRuntime?.popups || null,
+    weatherMicro: ensureWeatherMicroForSeed(currentParcel.seed),
   });
 }
 

@@ -3,7 +3,7 @@ import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=23';
 import { renderCreekWater, renderMeadowPond } from './water.js?v=38';
-import { renderAtmosphere } from './atmosphere.js?v=31';
+import { renderAtmosphere } from './atmosphere.js?v=32';
 import {
   collectEventDrawables,
   getActiveCampfirePos,
@@ -67,7 +67,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=53';
+} from './fauna.js?v=54';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -81,7 +81,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=92';
+} from './farmers.js?v=93';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -107,7 +107,7 @@ import {
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=15';
+} from './villagers.js?v=16';
 import { evaluateNightBurglar } from './burglar.js?v=3';
 
 /**
@@ -180,6 +180,133 @@ function drawWaterRainRipples(ctx, parcel, vp, timeSec, lowPoly3D, isStorm = fal
 
 let lightFadeCanvas = null;
 const gateOpenCache = new WeakMap();
+const snowTrailCache = new WeakMap(); // parcel -> { prints: Array<{x,y,t,kind,step}>, lastStampById: Map<id, {x,y,step}> }
+
+function updateAndDrawSnowFootprints(ctx, parcel, vp, timeSec, entries, inScreenFn) {
+  if (!parcel || !vp) return;
+  let store = snowTrailCache.get(parcel);
+  if (!store) {
+    store = { prints: [], lastStampById: new Map() };
+    snowTrailCache.set(parcel, store);
+  }
+  const LIFETIME = 7.5;
+  // Prune expired or time-jumped prints
+  store.prints = store.prints.filter((p) => timeSec >= p.t && timeSec - p.t < LIFETIME);
+
+  for (const ent of entries) {
+    if (!ent || !ent.pos) continue;
+    const prev = store.lastStampById.get(ent.id);
+    const minDist = ent.kind === 'pet' ? 0.42 : 0.56;
+    if (prev) {
+      const d = Math.hypot(ent.pos[0] - prev.x, ent.pos[1] - prev.y);
+      if (d < minDist) continue;
+      if (d > 4.5) {
+        // Large jump/reset: re-anchor without drawing a bogus teleport print
+        store.lastStampById.set(ent.id, { x: ent.pos[0], y: ent.pos[1], step: prev.step });
+        continue;
+      }
+      const nextStep = (prev.step + 1) % 2;
+      const dx = ent.pos[0] - prev.x;
+      const dy = ent.pos[1] - prev.y;
+      const len = Math.hypot(dx, dy) || 1;
+      // Subtle alternating left/right stride offset perpendicular to travel vector
+      const off = (nextStep === 0 ? -1 : 1) * (ent.kind === 'pet' ? 0.08 : 0.14);
+      store.prints.push({
+        x: ent.pos[0] + (-dy / len) * off,
+        y: ent.pos[1] + (dx / len) * off,
+        t: timeSec,
+        kind: ent.kind,
+        angle: Math.atan2(dy, dx),
+      });
+      store.lastStampById.set(ent.id, { x: ent.pos[0], y: ent.pos[1], step: nextStep });
+    } else {
+      store.lastStampById.set(ent.id, { x: ent.pos[0], y: ent.pos[1], step: 0 });
+    }
+  }
+  if (store.prints.length > 260) {
+    store.prints.splice(0, store.prints.length - 260);
+  }
+  if (store.prints.length === 0) return;
+
+  ctx.save();
+  for (const p of store.prints) {
+    const age = timeSec - p.t;
+    const alpha = Math.max(0, 1 - age / LIFETIME) * (p.kind === 'pet' ? 0.38 : 0.44);
+    if (alpha < 0.02) continue;
+    const [sx, sy] = vp.projectGround([p.x, p.y]);
+    if (!inScreenFn(sx, sy, 48)) continue;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#7e9cb8';
+    if (p.kind === 'pet') {
+      // Cute miniature winter pawprint (main pad + 2 tiny front toe dots!)
+      const r = Math.max(1.0, vp.scale * 0.055);
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, r * 1.1, r * 0.72, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(sx - r * 0.7, sy - r * 0.85, r * 0.45, 0, Math.PI * 2);
+      ctx.arc(sx + r * 0.7, sy - r * 0.85, r * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Crisp boot impression nestled in the snow
+      const rx = Math.max(1.3, vp.scale * 0.095);
+      const ry = Math.max(0.85, vp.scale * 0.055);
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rx, ry, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      // Faint sunlit snow rim highlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + ry * 0.35, rx * 0.75, ry * 0.32, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawClearWaterGlints(ctx, parcel, vp, timeSec, lighting) {
+  if (lighting === 'moonlit') return;
+  ctx.save();
+  const u = Math.max(1.2, vp.scale * 0.075);
+  const drawSparkle = (sx, sy, pulse) => {
+    if (pulse <= 0.08) return;
+    const r = u * (0.9 + pulse * 1.5);
+    ctx.fillStyle =
+      lighting === 'golden'
+        ? `rgba(255, 236, 176, ${(pulse * 0.72).toFixed(3)})`
+        : `rgba(248, 254, 255, ${(pulse * 0.68).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - r * 0.72);
+    ctx.lineTo(sx + r * 1.25, sy);
+    ctx.lineTo(sx, sy + r * 0.72);
+    ctx.lineTo(sx - r * 1.25, sy);
+    ctx.closePath();
+    ctx.fill();
+  };
+  const cl = parcel.creek?.centerline || [];
+  if (cl.length >= 6) {
+    for (let i = 0; i < 12; i++) {
+      const idx = Math.floor(((i + 0.5) / 12) * (cl.length - 2)) + 1;
+      const pt = cl[idx];
+      const pulse = Math.pow(Math.max(0, Math.sin(timeSec * (1.3 + (i % 4) * 0.35) + i * 2.17)), 4);
+      const off = Math.sin(i * 3.7) * 0.9;
+      const [sx, sy] = vp.projectGround([pt[0] + off, pt[1] + off * 0.45]);
+      drawSparkle(sx, sy, pulse);
+    }
+  }
+  if (parcel.pond && parcel.pond.center) {
+    const [pcx, pcy] = parcel.pond.center;
+    const rx = (parcel.pond.rx || 3.8) * 0.58;
+    const ry = (parcel.pond.ry || 3.0) * 0.58;
+    for (let i = 0; i < 6; i++) {
+      const ang = i * 1.05 + 0.4;
+      const pulse = Math.pow(Math.max(0, Math.sin(timeSec * (1.15 + (i % 3) * 0.3) + i * 2.9)), 4);
+      const [sx, sy] = vp.projectGround([pcx + Math.cos(ang) * rx * 0.65, pcy + Math.sin(ang) * ry * 0.65]);
+      drawSparkle(sx, sy, pulse);
+    }
+  }
+  ctx.restore();
+}
 
 function getFarmOffscreen(existing, w, h) {
   const c = existing || document.createElement('canvas');
@@ -526,18 +653,39 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           depth: cameraDepth([dState.pos[0], dState.pos[1], -0.26]),
           draw: () => {
             ctx.save();
-            const wr = Math.max(5.5, vp.scale * 0.52);
-            ctx.strokeStyle = night ? 'rgba(175, 222, 248, 0.42)' : 'rgba(248, 253, 255, 0.68)';
-            ctx.lineWidth = Math.max(0.95, vp.scale * 0.048);
-            ctx.beginPath();
-            for (let k = 0; k < 6; k++) {
-              const a = (k / 6) * Math.PI * 2 + renderTimeSec * 0.4;
-              const rx = sx + Math.cos(a) * wr;
-              const ry = sy + Math.sin(a) * wr * 0.52;
-              if (k === 0) ctx.moveTo(rx, ry);
-              else ctx.lineTo(rx, ry);
+            // Expanding double concentric hexagonal water ripples + subtle trailing V-wake behind Mama Duck!
+            for (let ring = 0; ring < 2; ring++) {
+              const rp = (renderTimeSec * 0.72 + bird.phase + ring * 0.5) % 1;
+              const wr = Math.max(4.5, vp.scale * (0.34 + rp * 0.58));
+              const aRing = (1 - rp) * (night ? 0.44 : 0.72);
+              ctx.strokeStyle = night ? `rgba(175, 222, 248, ${aRing.toFixed(3)})` : `rgba(248, 253, 255, ${aRing.toFixed(3)})`;
+              ctx.lineWidth = Math.max(0.85, vp.scale * 0.044);
+              ctx.beginPath();
+              for (let k = 0; k < 6; k++) {
+                const a = (k / 6) * Math.PI * 2 + renderTimeSec * 0.35;
+                const rx = sx + Math.cos(a) * wr;
+                const ry = sy + Math.sin(a) * wr * 0.52;
+                if (k === 0) ctx.moveTo(rx, ry);
+                else ctx.lineTo(rx, ry);
+              }
+              ctx.closePath();
+              ctx.stroke();
             }
-            ctx.closePath();
+            // Subtle trailing V-wake chevrons along the duck's travel direction
+            const [wTailX, wTailY] = vp.project([dState.pos[0] - ux * 1.15, dState.pos[1] - uy * 1.15, -0.26]);
+            const [wLftX, wLftY] = vp.project([dState.pos[0] - ux * 0.95 - uy * 0.48, dState.pos[1] - uy * 0.95 + ux * 0.48, -0.26]);
+            const [wRgtX, wRgtY] = vp.project([dState.pos[0] - ux * 0.95 + uy * 0.48, dState.pos[1] - uy * 0.95 - ux * 0.48, -0.26]);
+            ctx.strokeStyle = night ? 'rgba(175, 222, 248, 0.30)' : 'rgba(248, 253, 255, 0.52)';
+            ctx.lineWidth = Math.max(0.9, vp.scale * 0.04);
+            ctx.beginPath();
+            ctx.moveTo(wLftX, wLftY);
+            ctx.lineTo(sx, sy + vp.scale * 0.05);
+            ctx.lineTo(wRgtX, wRgtY);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo((wLftX + wTailX) * 0.5, (wLftY + wTailY) * 0.5);
+            ctx.lineTo(wTailX, wTailY);
+            ctx.lineTo((wRgtX + wTailX) * 0.5, (wRgtY + wTailY) * 0.5);
             ctx.stroke();
             ctx.restore();
             drawLowPolyCreature(ctx, sx, sy, vp.scale * 1.18, pal, bird.assetId, {
@@ -562,6 +710,18 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           waterBirdDrawList.push({
             depth: cameraDepth([bx, by, -0.24]),
             draw: () => {
+              // Tiny ripple ring around each paddling baby duckling
+              const brp = (renderTimeSec * 0.9 + bird.phase + b * 0.31) % 1;
+              const bwr = Math.max(2.6, vp.scale * (0.18 + brp * 0.28));
+              ctx.save();
+              ctx.strokeStyle = night
+                ? `rgba(175, 222, 248, ${((1 - brp) * 0.36).toFixed(3)})`
+                : `rgba(248, 253, 255, ${((1 - brp) * 0.58).toFixed(3)})`;
+              ctx.lineWidth = Math.max(0.7, vp.scale * 0.032);
+              ctx.beginPath();
+              ctx.ellipse(bsx, bsy + vp.scale * 0.02, bwr, bwr * 0.52, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
               drawLowPolyCreature(ctx, bsx, bsy, vp.scale * 1.04, pal, 'duckling', {
                 facing,
                 view,
@@ -628,6 +788,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
   if ((weather === 'rain' || weather === 'storm') && season !== 'winter') {
     drawWaterRainRipples(ctx, parcel, vp, renderTimeSec, lowPoly3D, weather === 'storm');
+  } else if (weather === 'clear' && season !== 'winter' && !frozenBasin) {
+    drawClearWaterGlints(ctx, parcel, vp, renderTimeSec, lighting);
   }
 
   // 5. Unified directional ground shadows (parcel structures/trees + outer horizon forest!)
@@ -1129,6 +1291,31 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   for (const evItem of eventBundle.drawables) {
     drawables.push(evItem);
   }
+
+  // Persistent world-anchored winter snow footprints & pet pawprints (gently fading over 7.5s!)
+  if (pal.snowy) {
+    const snowWalkers = [];
+    (parcel.farmers || []).forEach((fObj, idx) => {
+      const st = farmerStates[idx];
+      if (!st || !st.visible || st.opacity <= 0.25 || st.isBridge || st.state === 'skating' || st.state === 'ice_fishing') return;
+      if (st.state === 'walking' || (st.strideAmp || 0) >= 0.2) {
+        snowWalkers.push({ id: `f_${fObj.id || idx}`, pos: st.pos, kind: 'person' });
+      }
+    });
+    for (const vst of villagers) {
+      if (!vst || vst.isBridge || !vst.walking) continue;
+      snowWalkers.push({ id: `v_${vst.visitKey || vst.villager?.id || 'v'}`, pos: vst.pos, kind: 'person' });
+    }
+    (parcel.fauna?.pets || []).forEach((pet, pIdx) => {
+      const pst = petStates[pIdx];
+      if (!pst || pst.visible === false || (pst.opacity ?? 1) <= 0.25 || pst.isBridge) return;
+      if (pst.state === 'walking' || (pst.strideAmp || 0) >= 0.25) {
+        snowWalkers.push({ id: `p_${pet.id || pIdx}`, pos: pst.pos, kind: 'pet' });
+      }
+    });
+    updateAndDrawSnowFootprints(ctx, parcel, vp, renderTimeSec, snowWalkers, inScreen);
+  }
+
   drawables.sort((a, b) => a.depth - b.depth);
 
   const emissiveLights = [...eventBundle.lights];
@@ -1221,22 +1408,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const f = item.obj;
       const st = item.state;
       const [sx, sy] = vp.project(st.pos);
-      // Soft winter snow footprints trailing behind walking farmers!
-      if (pal.snowy && st.state === 'walking' && !st.isBridge) {
-        const hRad = st.screenHeading ?? (st.facing < 0 ? Math.PI : 0);
-        ctx.save();
-        ctx.fillStyle = 'rgba(130, 158, 186, 0.34)';
-        for (let fp = 1; fp <= 3; fp++) {
-          const distPx = fp * vp.scale * 0.28;
-          const fx = sx - Math.cos(hRad) * distPx + (fp % 2 === 0 ? -1.4 : 1.4);
-          const fy = sy - Math.sin(hRad) * distPx * 0.55 + vp.scale * 0.05;
-          ctx.globalAlpha = 0.42 - fp * 0.11;
-          ctx.beginPath();
-          ctx.ellipse(fx, fy, Math.max(1.2, vp.scale * 0.085), Math.max(0.7, vp.scale * 0.05), 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
       const isAnyFishing = st.state === 'fishing' || st.state === 'ice_fishing';
       const bobberScreenPos = isAnyFishing && st.bobberPos ? vp.project(st.bobberPos) : null;
       if (lowPoly3D && !floraTrial) {
@@ -1605,6 +1776,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     timeSec: renderTimeSec,
     emissiveLights,
     pixelArt,
+    weatherMicro: options.weatherMicro || null,
   });
   if (activeEvent) {
     renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, {

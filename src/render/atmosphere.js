@@ -10,6 +10,44 @@ const BUTTERFLY_COLORS = ['#ffd452', '#fff7e0', '#f79ab2', '#8fd3ff'];
 const PETAL_COLORS = ['#ffd6e3', '#fff7e8', '#ffe3a8', '#f5b5cb'];
 const AUTUMN_LEAF_COLORS = ['#d94432', '#e87d28', '#f2bd38', '#b83828', '#d96b27'];
 
+function seedHash01(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h % 10000) / 10000;
+}
+
+/**
+ * Computes deterministic, server-clock-aligned weather micro-state (wind gusts, cloud drift phase,
+ * and storm intensity pulse) so multiple screens viewing the same farm share identical gusts & clouds!
+ */
+export function computeWeatherMicroState(parcel, timeSec = 0, weather = 'clear', weatherMicro = null) {
+  const seedPhase =
+    weatherMicro && Number.isFinite(weatherMicro.gustSeed)
+      ? weatherMicro.gustSeed
+      : seedHash01(parcel?.seed || 'WILLOW-07') * 62.83;
+  const gustBias =
+    weatherMicro && Number.isFinite(weatherMicro.gustBias) ? weatherMicro.gustBias : 0;
+  const rawWave =
+    0.5 +
+    0.32 * Math.sin(timeSec * 0.23 + seedPhase) +
+    0.18 * Math.sin(timeSec * 0.57 + seedPhase * 1.7 + 1.3);
+  const gust = Math.max(0, Math.min(1, rawWave + gustBias));
+  const baseWind =
+    weather === 'storm' || weather === 'blizzard'
+      ? 1.55
+      : weather === 'rain' || weather === 'snow' || weather === 'blossoms'
+        ? 1.1
+        : 0.72;
+  return {
+    gust,
+    windSpeed: baseWind * (0.72 + gust * 0.65),
+    seedPhase,
+  };
+}
+
 export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
   const {
     lighting = 'day',
@@ -18,11 +56,13 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
     timeSec = 0,
     emissiveLights = [],
     pixelArt = false,
+    weatherMicro = null,
   } = options;
   const { canvasW: cssW, canvasH: cssH } = vp;
   const harshWeather = weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard';
+  const micro = computeWeatherMicroState(parcel, timeSec, weather, weatherMicro);
 
-  // 1. Sculpted soft drifting cumulus cloud shadows gliding gently across the meadow!
+  // 1. World-anchored sculpted drifting cumulus cloud shadows (identical world position across every screen & zoom!)
   if (!pixelArt && !harshWeather) {
     ctx.save();
     const cloudCount = lighting === 'moonlit' ? 2 : 3;
@@ -35,16 +75,18 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
         ? 0.72
         : 0.78;
     ctx.globalAlpha = baseOpacity;
+    const worldSpanX = 112;
+    const scaleRatio = Math.max(0.45, Math.min(2.4, (vp.scale || 18) / 18));
     for (let i = 0; i < cloudCount; i++) {
-      const speed = 13 + i * 4.5;
-      const span = cssW + 680;
-      const cx = ((timeSec * speed + i * 460) % span) - 340;
-      const cy = cssH * (0.20 + i * 0.28) + Math.sin(timeSec * 0.11 + i * 1.7) * 28;
-      // Wide, ultra-soft feathered multi-lobe silhouette (never harsh overlapping rings!)
+      const worldSpeed = 0.75 + i * 0.24;
+      const wx = (((timeSec * worldSpeed + micro.seedPhase * 3.1 + i * 37.5) % worldSpanX) + worldSpanX) % worldSpanX - worldSpanX * 0.5;
+      const wy = -14 + i * 13.5 + Math.sin(timeSec * 0.11 + i * 1.7 + micro.seedPhase) * 3.8;
+      const [cx, cy] = vp.projectGround([wx, wy]);
+      // Wide, ultra-soft feathered multi-lobe silhouette scaled cleanly with zoom
       const lobes = [
-        [0, 0, 175 + i * 26, 76 + i * 12],
-        [-95, 18, 115 + i * 14, 54 + i * 8],
-        [98, -14, 124 + i * 16, 56 + i * 8],
+        [0, 0, (175 + i * 26) * scaleRatio, (76 + i * 12) * scaleRatio],
+        [-95 * scaleRatio, 18 * scaleRatio, (115 + i * 14) * scaleRatio, (54 + i * 8) * scaleRatio],
+        [98 * scaleRatio, -14 * scaleRatio, (124 + i * 16) * scaleRatio, (56 + i * 8) * scaleRatio],
       ];
       for (const [ox, oy, rx, ry] of lobes) {
         const g = ctx.createRadialGradient(cx + ox, cy + oy, rx * 0.05, cx + ox, cy + oy, rx);
@@ -168,19 +210,48 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       ctx.stroke();
     }
 
-    // Gentle ambient Low-Poly 3D faceted petals / tumbling autumn leaves on clear days!
+    // Gentle ambient Low-Poly 3D faceted petals / tumbling autumn leaves on clear days (plus tree-canopy falls!)
     if (weather === 'clear') {
       ctx.save();
-      const petalCount = lighting === 'golden' ? 12 : 9;
+      const petalCount = season === 'autumn' ? 18 : season === 'spring' ? 16 : lighting === 'golden' ? 12 : 9;
       const paletteSet = season === 'autumn' ? AUTUMN_LEAF_COLORS : PETAL_COLORS;
+      const deciduousTrees = (parcel.objects || []).filter(
+        (o) => (o.assetId === 'tree_oak' || o.assetId === 'tree_apple' || o.assetId === 'tree_willow') && o.position
+      );
+      const windPush = micro.windSpeed;
       for (let i = 0; i < petalCount; i++) {
-        const driftX = ((timeSec * (1.25 + (i % 4) * 0.28) + i * 9.7) % 68) - 34;
-        const driftY = Math.sin(timeSec * 0.65 + i * 1.9) * 14 + ((i * 5.3) % 24) - 12;
-        const driftZ = 1.6 + Math.abs(Math.sin(timeSec * 0.8 + i * 1.3)) * 3.8;
-        const [px, py] = vp.project([driftX, driftY, driftZ]);
-        const spin = timeSec * 1.9 + i * 1.4;
+        let wx;
+        let wy;
+        let wz;
+        let fadeAlpha = lighting === 'golden' ? 0.88 : 0.86;
+        if ((season === 'autumn' || season === 'spring') && deciduousTrees.length > 0 && i < Math.min(10, deciduousTrees.length * 2)) {
+          // Leaves & petals detaching gently from actual tree canopies and fluttering down to the grass!
+          const tr = deciduousTrees[i % deciduousTrees.length];
+          const fallPeriod = 7.5 + (i % 4) * 1.4;
+          const cyc = ((timeSec / fallPeriod + i * 0.37) % 1 + 1) % 1;
+          const swayX = Math.sin(cyc * Math.PI * 3.0 + i * 2.1) * 0.85;
+          const swayY = Math.cos(cyc * Math.PI * 2.4 + i * 1.7) * 0.45;
+          wx = tr.position[0] + cyc * 3.4 * windPush + swayX;
+          wy = tr.position[1] + cyc * 1.5 * windPush + swayY;
+          wz = Math.max(0.08, (1 - cyc) * 4.4);
+          fadeAlpha *= Math.sin(Math.min(1, cyc * 5) * Math.PI * 0.5) * (cyc > 0.82 ? (1 - cyc) / 0.18 : 1);
+          // Subtle ground shadow directly underneath descending canopy leaf/petal!
+          if (wz > 0.25 && !pixelArt) {
+            const [gx, gy] = vp.projectGround([wx, wy]);
+            ctx.fillStyle = `rgba(22, 34, 20, ${(0.18 * fadeAlpha * (1 - wz / 5.2)).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.ellipse(gx, gy, 2.6, 1.2, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          wx = (((timeSec * (1.15 + (i % 4) * 0.25) * windPush + i * 9.7) % 68) + 68) % 68 - 34;
+          wy = Math.sin(timeSec * 0.65 + i * 1.9) * 14 + ((i * 5.3) % 24) - 12;
+          wz = 1.6 + Math.abs(Math.sin(timeSec * 0.8 + i * 1.3)) * 3.8;
+        }
+        const [px, py] = vp.project([wx, wy, wz]);
+        const spin = timeSec * (1.8 + windPush * 0.5) + i * 1.4;
         const tumble = 0.52 + Math.abs(Math.sin(timeSec * 2.3 + i * 1.7)) * 0.48;
-        const rx = (season === 'autumn' ? 4.2 : 3.2);
+        const rx = season === 'autumn' ? 4.2 : 3.2;
         const ry = (season === 'autumn' ? 2.6 : 1.9) * tumble;
         const baseCol =
           lighting === 'golden' && season !== 'autumn' && i % 2 === 0
@@ -189,7 +260,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
         ctx.save();
         ctx.translate(px, py);
         ctx.rotate(spin);
-        ctx.globalAlpha = lighting === 'golden' ? 0.88 : 0.86;
+        ctx.globalAlpha = fadeAlpha;
         // Faceted two-plane Low-Poly diamond leaf (sunlit top facet + shaded bottom facet + crisp ink edge)
         ctx.fillStyle = baseCol;
         ctx.beginPath();
@@ -213,7 +284,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
         ctx.lineTo(0, ry);
         ctx.closePath();
         ctx.fill();
-        ctx.globalAlpha = 0.85;
+        ctx.globalAlpha = fadeAlpha;
         ctx.strokeStyle = pal.ink || '#1d2b20';
         ctx.lineWidth = 0.85;
         ctx.beginPath();
@@ -345,31 +416,73 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
     }
     ctx.restore();
 
-    // Softly drifting fireflies (Moonlit + faint early fireflies in Golden Hour; sheltered during rain/snow/winter)
+    // Softly drifting fireflies (Moonlit + cozy early dusk fireflies in Golden Hour near riverbanks & cottage porch lantern!)
     if (!harshWeather && season !== 'winter') {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const count = lighting === 'moonlit' ? parcel.fireflies.length : Math.min(5, parcel.fireflies.length);
+      const drawFirefly = (wx, wy, wz, pulse, warmGold = false) => {
+        const [fx, fy] = vp.project([wx, wy, wz]);
+        const rad = lighting === 'moonlit' ? 10.2 : 8.4;
+        const g = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, rad);
+        const a = (warmGold ? 0.84 : 0.78) * pulse * Math.min(1, pal.emissiveStrength * 1.25);
+        g.addColorStop(0, warmGold ? `rgba(255, 232, 134, ${a.toFixed(3)})` : `rgba(232, 255, 148, ${a.toFixed(3)})`);
+        g.addColorStop(1, 'rgba(255, 220, 110, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(fx, fy, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255, 252, 224, ${(0.9 * pulse).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(fx, fy, lighting === 'moonlit' ? 1.65 : 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      };
+
+      const count = lighting === 'moonlit' ? parcel.fireflies.length : Math.min(6, parcel.fireflies.length);
       for (let i = 0; i < count; i++) {
         const f = parcel.fireflies[i];
         const pulse = 0.42 + 0.58 * Math.sin(timeSec * f.speed * 2.2 + f.phase);
         const wx = f.x + Math.cos(timeSec * f.speed + f.phase) * 0.9;
         const wy = f.y + Math.sin(timeSec * f.speed * 0.8 + f.phase) * 0.7;
         const wz = f.z + Math.sin(timeSec * 1.5 + f.phase) * 0.3;
-        const [fx, fy] = vp.project([wx, wy, wz]);
-        const g = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, 9.5);
-        g.addColorStop(0, `rgba(255, 240, 155, ${0.78 * pulse * Math.min(1, pal.emissiveStrength * 1.2)})`);
-        g.addColorStop(1, 'rgba(255, 220, 110, 0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(fx, fy, 9.5, 0, Math.PI * 2);
-        ctx.fill();
-        // Crisp warm twinkling core in Moonlit
-        if (lighting === 'moonlit') {
-          ctx.fillStyle = `rgba(255, 252, 224, ${0.92 * pulse})`;
-          ctx.beginPath();
-          ctx.arc(fx, fy, 1.6, 0, Math.PI * 2);
-          ctx.fill();
+        drawFirefly(wx, wy, wz, pulse, true);
+      }
+
+      // Riverbank reed fireflies hovering softly along the creek edge!
+      const cl = parcel.creek?.centerline || [];
+      if (cl.length >= 6) {
+        const bankCount = lighting === 'moonlit' ? 8 : 4;
+        for (let i = 0; i < bankCount; i++) {
+          const idx = Math.floor(((i + 0.5) / bankCount) * (cl.length - 2)) + 1;
+          const pt = cl[idx];
+          const side = i % 2 === 0 ? 1 : -1;
+          const ph = i * 2.31 + micro.seedPhase;
+          const pulse = 0.32 + 0.68 * Math.max(0, Math.sin(timeSec * (1.5 + (i % 3) * 0.35) + ph));
+          const wx = pt[0] + side * 2.5 + Math.cos(timeSec * 0.75 + ph) * 0.85;
+          const wy = pt[1] + side * 1.1 + Math.sin(timeSec * 0.68 + ph) * 0.65;
+          const wz = 0.75 + Math.sin(timeSec * 1.4 + ph) * 0.32;
+          drawFirefly(wx, wy, wz, pulse, false);
+        }
+      }
+
+      // Cozy lantern moths / fireflies orbiting gently around the Farmhouse Cottage porch & Farm Stand lantern!
+      const cottage = parcel.objects?.find((o) => o.id === 'cottage_main');
+      const porchAnchors = [];
+      if (cottage?.position) porchAnchors.push([cottage.position[0] + 0.8, cottage.position[1] + 2.3, 1.9]);
+      if (parcel.farmstand?.position) porchAnchors.push([parcel.farmstand.position[0] + 0.9, parcel.farmstand.position[1] + 0.9, 2.05]);
+      for (let aIdx = 0; aIdx < porchAnchors.length; aIdx++) {
+        const [ax, ay, az] = porchAnchors[aIdx];
+        const orbCount = lighting === 'moonlit' ? 3 : 2;
+        for (let k = 0; k < orbCount; k++) {
+          const ph = aIdx * 4.1 + k * 2.09;
+          const ang = timeSec * (1.25 + k * 0.25) + ph;
+          const pulse = 0.5 + 0.5 * Math.sin(timeSec * 2.4 + ph);
+          drawFirefly(
+            ax + Math.cos(ang) * (0.75 + k * 0.22),
+            ay + Math.sin(ang * 1.15) * (0.55 + k * 0.16),
+            az + Math.sin(timeSec * 1.8 + ph) * 0.22,
+            pulse,
+            true
+          );
         }
       }
       ctx.restore();
@@ -475,9 +588,9 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       ctx.stroke();
     }
 
-    // Wind-slanted rain streaks drifting swiftly across the parcel (torrential 2.7× sheet rain in storm!)
+    // Wind-slanted rain streaks drifting swiftly across the parcel (modulated by synced wind gusts!)
     const dropCount = isStorm ? 230 : 84;
-    const windSlant = isStorm ? 0.42 : 0.26;
+    const windSlant = (isStorm ? 0.38 : 0.22) + micro.gust * (isStorm ? 0.16 : 0.10);
     ctx.lineCap = 'round';
     for (let i = 0; i < dropCount; i++) {
       const layer = i % 3;

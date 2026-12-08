@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=88';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=93';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -224,6 +224,78 @@ function segmentHitsAnyTree(parcel, a, b, extraPad = 0.08) {
   return null;
 }
 
+const standObbCache = new WeakMap();
+
+function getFarmstandOBB(parcel) {
+  if (!parcel) return null;
+  if (standObbCache.has(parcel)) return standObbCache.get(parcel);
+  const st =
+    parcel.farmstand ||
+    parcel.objects?.find((o) => o.assetId === 'farmstand_timber' || o.assetId === 'farmstand_wood') ||
+    null;
+  if (!st || !st.position) {
+    standObbCache.set(parcel, null);
+    return null;
+  }
+  const h = st.heading ?? 0;
+  const cosP = Math.cos(h);
+  const sinP = Math.sin(h);
+  const shiftY = 0.04;
+  const obb = {
+    cx: st.position[0] - shiftY * sinP,
+    cy: st.position[1] + shiftY * cosP,
+    cosH: Math.cos(-h),
+    sinH: Math.sin(-h),
+    cosP,
+    sinP,
+    hw: 1.48 + 0.32,
+    hd: 0.66 + 0.28,
+  };
+  standObbCache.set(parcel, obb);
+  return obb;
+}
+
+function pointHitsFarmstand(parcel, pt, extraPad = 0.04) {
+  const obb = getFarmstandOBB(parcel);
+  if (!obb || !pt) return null;
+  const dx = pt[0] - obb.cx;
+  const dy = pt[1] - obb.cy;
+  const u = dx * obb.cosH - dy * obb.sinH;
+  const v = dx * obb.sinH + dy * obb.cosH;
+  if (Math.abs(u) < obb.hw + extraPad && Math.abs(v) < obb.hd + extraPad) return obb;
+  return null;
+}
+
+function segmentHitsFarmstand(parcel, a, b, extraPad = 0.06) {
+  const obb = getFarmstandOBB(parcel);
+  if (!obb || !a || !b) return null;
+  const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const steps = Math.max(6, Math.ceil(dist * 3.0));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const px = a[0] + (b[0] - a[0]) * f;
+    const py = a[1] + (b[1] - a[1]) * f;
+    if (pointHitsFarmstand(parcel, [px, py], extraPad)) return obb;
+  }
+  return null;
+}
+
+function pushOutOfFarmstand(parcel, pt) {
+  const obb = pointHitsFarmstand(parcel, pt, 0.02);
+  if (!obb) return pt;
+  const dx = pt[0] - obb.cx;
+  const dy = pt[1] - obb.cy;
+  const u = dx * obb.cosH - dy * obb.sinH;
+  const v = dx * obb.sinH + dy * obb.cosH;
+  const penU = obb.hw + 0.08 - Math.abs(u);
+  const penV = obb.hd + 0.08 - Math.abs(v);
+  let nu = u;
+  let nv = v;
+  if (penU < penV) nu = (u >= 0 ? 1 : -1) * (obb.hw + 0.12);
+  else nv = (v >= 0 ? 1 : -1) * (obb.hd + 0.12);
+  return [obb.cx + nu * obb.cosP - nv * obb.sinP, obb.cy + nu * obb.sinP + nv * obb.cosP, pt[2] || 0, pt[3] || 0];
+}
+
 /**
  * Finds an open-grass meadow clearing suitable for a visitor picnic:
  *  - Strictly OFF ALL paths (`minDistToAnyPath >= 2.75 m`)
@@ -343,14 +415,15 @@ function buildPolylineMetrics(pts) {
 }
 
 function pushSafePoint(pts, pt, parcel) {
+  const safePt = pt[3] ? pt : pushOutOfFarmstand(parcel, pt);
   const prev = pts[pts.length - 1];
-  if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) < 0.22) return;
-  if (prev && !prev[3] && !pt[3] && parcel?.pond?.center) {
-    const mx = (prev[0] + pt[0]) * 0.5;
-    const my = (prev[1] + pt[1]) * 0.5;
+  if (prev && Math.hypot(safePt[0] - prev[0], safePt[1] - prev[1]) < 0.22) return;
+  if (prev && !prev[3] && !safePt[3] && parcel?.pond?.center) {
+    const mx = (prev[0] + safePt[0]) * 0.5;
+    const my = (prev[1] + safePt[1]) * 0.5;
     if (isPointInPond(parcel, mx, my, 0.95)) {
-      const dx = pt[0] - prev[0];
-      const dy = pt[1] - prev[1];
+      const dx = safePt[0] - prev[0];
+      const dy = safePt[1] - prev[1];
       const len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len;
       const ny = dx / len;
@@ -362,7 +435,7 @@ function pushSafePoint(pts, pt, parcel) {
       pts.push(d1 <= d2 ? c1 : c2);
     }
   }
-  pts.push(pt);
+  pts.push(safePt);
 }
 
 function creekSideAt(creek, pt) {
@@ -412,19 +485,24 @@ function pushDrySegment(pts, toPt, parcel) {
   }
   const hitWater = segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55);
   const hitTree = !hitWater ? segmentHitsAnyTree(parcel, fromPt, toPt, 0.14) : null;
-  if (!hitWater && !hitTree) {
+  const hitStand = !hitWater && !hitTree ? segmentHitsFarmstand(parcel, fromPt, toPt, 0.08) : null;
+  if (!hitWater && !hitTree && !hitStand) {
     pushSafePoint(pts, toPt, parcel);
     return;
   }
-  // Curve smoothly around a convex creek meander or solid tree trunk using dry, tree-clear detours!
+  // Curve smoothly around a convex creek meander, solid tree trunk, or the Farm Stand counter!
   const dx = toPt[0] - fromPt[0];
   const dy = toPt[1] - fromPt[1];
   const len = Math.hypot(dx, dy) || 1;
   const nx = -dy / len;
   const ny = dx / len;
-  const mx = hitTree ? hitTree.x : (fromPt[0] + toPt[0]) * 0.5;
-  const my = hitTree ? hitTree.y : (fromPt[1] + toPt[1]) * 0.5;
-  const mags = hitTree ? [hitTree.r + 0.9, hitTree.r + 1.8, 3.2, 5.2] : [3.0, 5.5, 8.5, 12.0];
+  const mx = hitStand ? hitStand.cx : hitTree ? hitTree.x : (fromPt[0] + toPt[0]) * 0.5;
+  const my = hitStand ? hitStand.cy : hitTree ? hitTree.y : (fromPt[1] + toPt[1]) * 0.5;
+  const mags = hitStand
+    ? [2.4, 3.2, 4.2]
+    : hitTree
+      ? [hitTree.r + 0.9, hitTree.r + 1.8, 3.2, 5.2]
+      : [3.0, 5.5, 8.5, 12.0];
   for (const mag of mags) {
     for (const sgn of [1, -1]) {
       const mid = [mx + nx * mag * sgn, my + ny * mag * sgn, 0, 0];
@@ -432,12 +510,47 @@ function pushDrySegment(pts, toPt, parcel) {
         !isPointInWater(parcel.creek, mid, 0.75) &&
         !isPointInPond(parcel, mid[0], mid[1], 0.85) &&
         !pointHitsAnyTree(parcel, mid, 0.15) &&
+        !pointHitsFarmstand(parcel, mid, 0.12) &&
         !segmentHitsCreek(parcel.creek, fromPt, mid, 0.5) &&
         !segmentHitsCreek(parcel.creek, mid, toPt, 0.5) &&
         !segmentHitsAnyTree(parcel, fromPt, mid, 0.08) &&
-        !segmentHitsAnyTree(parcel, mid, toPt, 0.08)
+        !segmentHitsAnyTree(parcel, mid, toPt, 0.08) &&
+        !segmentHitsFarmstand(parcel, fromPt, mid, 0.04) &&
+        !segmentHitsFarmstand(parcel, mid, toPt, 0.04)
       ) {
         pushSafePoint(pts, mid, parcel);
+        pushSafePoint(pts, toPt, parcel);
+        return;
+      }
+    }
+  }
+  // Fallback corner wrap if the Farm Stand is tight against a creek or tree
+  if (hitStand) {
+    const corners = [
+      [hitStand.hw + 0.45, hitStand.hd + 0.45],
+      [-(hitStand.hw + 0.45), hitStand.hd + 0.45],
+      [hitStand.hw + 0.45, -(hitStand.hd + 0.45)],
+      [-(hitStand.hw + 0.45), -(hitStand.hd + 0.45)],
+    ].map(([cu, cv]) => [
+      hitStand.cx + cu * hitStand.cosP - cv * hitStand.sinP,
+      hitStand.cy + cu * hitStand.sinP + cv * hitStand.cosP,
+      0,
+      0,
+    ]);
+    corners.sort(
+      (p1, p2) =>
+        Math.hypot(p1[0] - fromPt[0], p1[1] - fromPt[1]) +
+        Math.hypot(p1[0] - toPt[0], p1[1] - toPt[1]) -
+        (Math.hypot(p2[0] - fromPt[0], p2[1] - fromPt[1]) + Math.hypot(p2[0] - toPt[0], p2[1] - toPt[1]))
+    );
+    for (const c of corners) {
+      if (
+        !isPointInWater(parcel.creek, c, 0.45) &&
+        !isPointInPond(parcel, c[0], c[1], 0.45) &&
+        !segmentHitsFarmstand(parcel, fromPt, c, 0.02) &&
+        !segmentHitsFarmstand(parcel, c, toPt, 0.02)
+      ) {
+        pushSafePoint(pts, c, parcel);
         pushSafePoint(pts, toPt, parcel);
         return;
       }
@@ -1366,4 +1479,116 @@ export function getActiveSquareDancers(parcel, timeSec = 0, options = {}) {
     }
   }
   return { active: spots.length > 0, spots };
+}
+
+/**
+ * Exports dynamic per-visit villager caches (dance spot choices, fishing spots,
+ * pet-cuddle target plans, and poop anger timers) so multiple screens stay in lockstep!
+ */
+export function exportVillagerSimSnapshot(parcel) {
+  if (!parcel) return null;
+  const squarePlans = {};
+  const sqMap = visitSquarePlanCache.get(parcel);
+  if (sqMap) {
+    for (const [k, v] of [...sqMap.entries()].slice(-16)) {
+      if (v) squarePlans[k] = { activity: v.activity, spotIdx: v.spotIdx };
+    }
+  }
+  const fishSpots = {};
+  const fMap = visitFishSpotCache.get(parcel);
+  if (fMap) {
+    for (const [k, v] of [...fMap.entries()].slice(-16)) {
+      if (v != null) fishSpots[k] = v;
+    }
+  }
+  const dogVisits = {};
+  const dMap = dogVisitRouteCache.get(parcel);
+  if (dMap) {
+    for (const [k, v] of [...dMap.entries()].slice(-12)) {
+      if (v && v.standPt && v.petPos) {
+        dogVisits[k] = {
+          petId: v.petId,
+          petPos: [Number(v.petPos[0].toFixed(2)), Number(v.petPos[1].toFixed(2)), 0],
+          standPt: [Number(v.standPt[0].toFixed(2)), Number(v.standPt[1].toFixed(2))],
+        };
+      }
+    }
+  }
+  const poopMads = {};
+  const pMap = villagerPoopMadCache.get(parcel);
+  if (pMap) {
+    for (const [k, v] of [...pMap.entries()].slice(-12)) {
+      if (Number.isFinite(v)) poopMads[k] = Number(v.toFixed(2));
+    }
+  }
+  return {
+    v: 1,
+    savedAtMs: Date.now(),
+    squarePlans,
+    fishSpots,
+    dogVisits,
+    poopMads,
+  };
+}
+
+/**
+ * Applies a leader's villager snapshot on follower screens so dance partners,
+ * fishing spots, pet-cuddle visits, and poop reactions match seamlessly!
+ */
+export function applyLiveVillagerSync(parcel, snap) {
+  if (!parcel || !snap || snap.v !== 1) return false;
+  if (snap.squarePlans && typeof snap.squarePlans === 'object') {
+    let sqMap = visitSquarePlanCache.get(parcel);
+    if (!sqMap) {
+      sqMap = new Map();
+      visitSquarePlanCache.set(parcel, sqMap);
+    }
+    for (const [k, v] of Object.entries(snap.squarePlans)) {
+      if (v && typeof v === 'object') sqMap.set(k, { activity: v.activity, spotIdx: v.spotIdx });
+    }
+  }
+  if (snap.fishSpots && typeof snap.fishSpots === 'object') {
+    let fMap = visitFishSpotCache.get(parcel);
+    if (!fMap) {
+      fMap = new Map();
+      visitFishSpotCache.set(parcel, fMap);
+    }
+    for (const [k, v] of Object.entries(snap.fishSpots)) {
+      fMap.set(k, v);
+    }
+  }
+  if (snap.dogVisits && typeof snap.dogVisits === 'object') {
+    const route = buildVillagerStandRoute(parcel);
+    if (route?.browsePt) {
+      let dMap = dogVisitRouteCache.get(parcel);
+      if (!dMap) {
+        dMap = new Map();
+        dogVisitRouteCache.set(parcel, dMap);
+      }
+      for (const [k, v] of Object.entries(snap.dogVisits)) {
+        if (!v || !Array.isArray(v.standPt) || !Array.isArray(v.petPos)) continue;
+        if (dMap.has(k)) continue;
+        const subRoute = buildDrySubRoute(parcel, route.browsePt, v.standPt);
+        if (subRoute) {
+          dMap.set(k, {
+            subRoute,
+            petId: v.petId,
+            petPos: v.petPos,
+            standPt: v.standPt,
+          });
+        }
+      }
+    }
+  }
+  if (snap.poopMads && typeof snap.poopMads === 'object') {
+    let pMap = villagerPoopMadCache.get(parcel);
+    if (!pMap) {
+      pMap = new Map();
+      villagerPoopMadCache.set(parcel, pMap);
+    }
+    for (const [k, v] of Object.entries(snap.poopMads)) {
+      if (Number.isFinite(v)) pMap.set(k, v);
+    }
+  }
+  return true;
 }

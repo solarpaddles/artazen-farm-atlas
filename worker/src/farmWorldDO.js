@@ -115,6 +115,9 @@ export class FarmWorldDO extends DurableObject {
         },
         relationships: null,
         farmerSim: null,
+        petSim: null,
+        villagerSim: null,
+        weatherMicro: null,
         poops: [],
       };
       await this.persistNow();
@@ -381,6 +384,27 @@ export class FarmWorldDO extends DurableObject {
       this.state.farmerSim = {
         ...incoming.farmerSim,
         savedAtMs: nowMs,
+      };
+    }
+
+    if (incoming.petSim && typeof incoming.petSim === 'object') {
+      this.state.petSim = {
+        ...incoming.petSim,
+        savedAtMs: nowMs,
+      };
+    }
+
+    if (incoming.villagerSim && typeof incoming.villagerSim === 'object') {
+      this.state.villagerSim = {
+        ...incoming.villagerSim,
+        savedAtMs: nowMs,
+      };
+    }
+
+    if (incoming.weatherMicro && typeof incoming.weatherMicro === 'object') {
+      this.state.weatherMicro = {
+        ...incoming.weatherMicro,
+        updatedAtMs: nowMs,
       };
     }
 

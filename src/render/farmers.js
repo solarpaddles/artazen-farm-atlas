@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=52';
+import { evaluateLivestockState } from './fauna.js?v=54';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -4932,6 +4932,28 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         hw: 1.06 + 0.34,
         hd: 0.34 + 0.28,
         isBench: true,
+      });
+      continue;
+    }
+    if (obj.assetId === 'farmstand_timber' || obj.assetId === 'farmstand_wood') {
+      // Solid 2.96m × 1.32m Farm Stand timber counter OBB so farmers ALWAYS walk around the stand
+      // (never through the counter or canopy posts!), while leaving `frontPoint` (+1.35m) completely clear!
+      const h = obj.heading || 0;
+      const cosP = Math.cos(h);
+      const sinP = Math.sin(h);
+      // Counter + overhang spans local x ∈ [-1.48, +1.48], y ∈ [-0.62, +0.70] (center y = +0.04)
+      const shiftY = 0.04;
+      raisedBeds.push({
+        id: obj.id || 'farmstand_counter',
+        cx: obj.position[0] - shiftY * sinP,
+        cy: obj.position[1] + shiftY * cosP,
+        cosH: Math.cos(-h),
+        sinH: Math.sin(-h),
+        cosP,
+        sinP,
+        hw: 1.48 + 0.34,
+        hd: 0.66 + 0.30,
+        isStand: true,
       });
       continue;
     }

@@ -600,14 +600,19 @@ function syncHash() {
   }
   const params = {
     seed: currentSeed,
-    light: lighting,
     view: viewMode,
   };
-  if (almanacState.driven) {
+  if (almanacState.driven && almanacState.liveNow) {
+    // Live real-time mode: do NOT freeze old `&day=&hour=&light=` into the URL hash,
+    // so refreshing the page or sharing the link NEVER rewinds the farm clock!
+    if (almanacState.open) params.almanac = '1';
+  } else if (almanacState.driven) {
+    params.light = lighting;
     if (almanacState.open) params.almanac = '1';
     params.day = String(almanacState.dayOfYear);
     params.hour = almanacState.hour.toFixed(2).replace(/\.00$/, '');
   } else {
+    params.light = lighting;
     if (season !== 'summer') params.season = season;
     if (weather !== 'clear') params.weather = weather;
   }
@@ -4628,10 +4633,11 @@ setInterval(() => {
       renderGalleryView();
     }
   } else if (almanacState.liveNow && !almanacState.playing && currentAlmanac) {
+    const syncedNowMs = nowMs + (activeWorldSync?.getClockOffsetMs?.() || 0);
     if (economyRuntime && currentParcel && economyRuntime.seed === currentParcel.seed) {
-      economyRuntime.touchActive(nowMs, true);
+      economyRuntime.touchActive(syncedNowMs, true);
     }
-    const farmNow = getFarmNowMoment(currentAlmanac, new Date(nowMs), currentFarmBirth);
+    const farmNow = getFarmNowMoment(currentAlmanac, new Date(syncedNowMs), currentFarmBirth);
     if (farmNow.year !== almanacState.year) {
       setAlmanacYear(farmNow.year);
       almanacState.dayOfYear = farmNow.dayOfYear;

@@ -33,7 +33,7 @@ import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
 import { connectFarmWorldSync } from './core/worldSync.js?v=4';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=162';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=163';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -50,7 +50,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=96';
+} from './render/farmers.js?v=97';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -59,7 +59,7 @@ import {
   exportParcelPetPoops,
   exportPetSimSnapshot,
   getParcelPetPoops,
-} from './render/fauna.js?v=56';
+} from './render/fauna.js?v=57';
 import {
   applyLiveVillagerSync,
   evaluateParcelVillagers,
@@ -67,8 +67,8 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=18';
-import { evaluateNightBurglar } from './render/burglar.js?v=4';
+} from './render/villagers.js?v=19';
+import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=38';
@@ -82,7 +82,7 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=15';
+} from './studio/gallery.js?v=16';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -603,7 +603,7 @@ function attachGlobalFarmSync(parcel) {
         applyRemoteParcelPetPoops(currentParcel, remote.poops);
       }
       if (remote.farmerSim && (meta.isWelcome || !meta.isLeader)) {
-        applyLiveFarmerSync(currentParcel, remote.farmerSim, getWorldTimeSec(), serverNowMs);
+        applyLiveFarmerSync(currentParcel, remote.farmerSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
       }
       if (remote.petSim && (meta.isWelcome || !meta.isLeader)) {
         applyLivePetSync(currentParcel, remote.petSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);

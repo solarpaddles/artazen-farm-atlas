@@ -2512,6 +2512,10 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
     const diff = targetLocal - sim.localTimes[i];
     if (isWelcome || Math.abs(diff) > 3.5) {
       sim.localTimes[i] = targetLocal;
+      if (sim.lastPos) {
+        const snapPos = evaluatePetState(pets[i], targetLocal)?.pos;
+        sim.lastPos[i] = snapPos ? [snapPos[0], snapPos[1], snapPos[2] || 0] : null;
+      }
     } else if (Math.abs(diff) > 0.08) {
       // Gentle catch-up blend so pets walk smoothly into lockstep within 1–2 ticks with zero visible jumps!
       sim.localTimes[i] += diff * 0.55;

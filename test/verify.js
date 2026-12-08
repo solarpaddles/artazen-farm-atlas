@@ -3497,6 +3497,80 @@ function runChecks() {
     `✓ Check 43: Farmer Birthdays (12/12 unique dates, party hat + ${bdayStarFrames}f star / ${bdayCheerFrames}f cheer, max step ${bdayMaxStep.toFixed(3)}m) & Lovers Milestones (Bouquet ${bouquetFrames}f, Meadow Picnic ${picnicFrames}f + romantic blanket, 0 water hits)`
   );
 
+  // Check 44: Clean Instant Initial Load (No Cross-Yard Glide on Welcome/Stale Sync) & Automatic Unstuck Bridge Recovery!
+  // 1) Simulate a 10-minute-old remote `welcome` snapshot arriving right after Frame 1 local render ->
+  //    farmers must start immediately at their true advanced route position with ZERO cross-yard glide & 0 water hits!
+  const loadSrc = generateParcel('POPPY-08');
+  evaluateParcelFarmers(loadSrc, 50, { season: 'autumn', weather: 'rain' });
+  const staleSnap = exportFarmerSimSnapshot(loadSrc);
+  const fakeServerNow = Date.now();
+  staleSnap.savedAtMs = fakeServerNow - 10 * 60 * 1000; // 10 minutes stale!
+
+  const loadClient = generateParcel('POPPY-08');
+  evaluateParcelFarmers(loadClient, 10, { season: 'autumn', weather: 'rain' }); // Frame 1 before welcome arrives
+  applyLiveFarmerSync(loadClient, staleSnap, 10.2, fakeServerNow, true); // isWelcome = true!
+  const afterWelcomeA = evaluateParcelFarmers(loadClient, 10.25, { season: 'autumn', weather: 'rain' });
+  const afterWelcomeB = evaluateParcelFarmers(loadClient, 10.45, { season: 'autumn', weather: 'rain' });
+  let welcomeGlideDist = 0;
+  let welcomeWaterHits = 0;
+  for (let i = 0; i < afterWelcomeA.length; i++) {
+    const a = afterWelcomeA[i];
+    const b = afterWelcomeB[i];
+    if (a?.visible && b?.visible) {
+      welcomeGlideDist = Math.max(welcomeGlideDist, Math.hypot(b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]));
+      if (!b.isBridge && (isPointInWater(loadClient.creek, b.pos, -0.25) || (loadClient.pond?.center && isPointInPond(loadClient.pond, b.pos, -0.25)))) {
+        welcomeWaterHits++;
+      }
+    }
+  }
+  assert.ok(welcomeGlideDist < 0.75, `Welcome sync must place farmers cleanly with ZERO cross-yard glide (max 0.2s step ${welcomeGlideDist.toFixed(3)}m)`);
+  assert.equal(welcomeWaterHits, 0, `Welcome sync must have 0 water hits (got ${welcomeWaterHits})`);
+
+  // 2) Deliberately trap a farmer on the OPPOSITE bank of the river from their route (reproducing the riverbank-stuck bug)
+  //    and verify our Automatic Unstuck Reroute smoothly walks them OVER THE BRIDGE back onto their route with 0 water hits & 0 teleports!
+  const trapParcel = generateParcel('POPPY-08');
+  evaluateParcelFarmers(trapParcel, 0, { season: 'autumn', weather: 'rain' });
+  const trapSnap = exportFarmerSimSnapshot(trapParcel);
+  const f0Orig = evaluateParcelFarmers(trapParcel, 0.2, { season: 'autumn', weather: 'rain' })[0];
+  // Put farmer 0's live actualPos on the opposite side of the creek from their nominal position!
+  const oppX = f0Orig.pos[0] < 0 ? 18 : -18;
+  trapSnap.actualPos[0] = [oppX, f0Orig.pos[1]];
+  trapSnap.savedAtMs = Date.now();
+  applyLiveFarmerSync(trapParcel, trapSnap, 0.2, Date.now(), false);
+
+  let sawUnstuck = false;
+  let sawBridgeEscape = false;
+  let trapWaterHits = 0;
+  let trapMaxStep = 0;
+  let prevTrapPos = null;
+  let finalUnstuckCleared = false;
+  for (let t = 0.4; t <= 45; t += 0.2) {
+    const sts = evaluateParcelFarmers(trapParcel, t, { season: 'autumn', weather: 'rain' });
+    const s0 = sts[0];
+    if (s0?.unstucking) sawUnstuck = true;
+    if (sawUnstuck && !s0?.unstucking) finalUnstuckCleared = true;
+    if (s0?.isBridge) sawBridgeEscape = true;
+    if (s0?.visible && !s0.isBridge) {
+      if (isPointInWater(trapParcel.creek, s0.pos, -0.25) || (trapParcel.pond?.center && isPointInPond(trapParcel.pond, s0.pos, -0.25))) {
+        trapWaterHits++;
+      }
+    }
+    if (prevTrapPos && s0?.visible) {
+      const d = Math.hypot(s0.pos[0] - prevTrapPos[0], s0.pos[1] - prevTrapPos[1]);
+      if (d > trapMaxStep) trapMaxStep = d;
+    }
+    prevTrapPos = s0?.visible ? [s0.pos[0], s0.pos[1]] : null;
+  }
+  assert.equal(sawUnstuck, true, 'Trapped opposite-bank farmer must trigger automatic Unstuck Reroute');
+  assert.equal(sawBridgeEscape, true, 'Unstuck Reroute must walk the farmer cleanly across the bridge');
+  assert.equal(finalUnstuckCleared, true, 'Unstuck Reroute must complete and return the farmer to their normal routine');
+  assert.equal(trapWaterHits, 0, `Unstuck Reroute must have 0 water hits (got ${trapWaterHits})`);
+  assert.ok(trapMaxStep < 0.75, `Unstuck Reroute must be strictly zero-teleport (max step ${trapMaxStep.toFixed(3)}m)`);
+
+  console.log(
+    `✓ Check 44: Clean Initial Welcome Sync (max step ${welcomeGlideDist.toFixed(3)}m, 0 glide, 0 water hits) & Automatic Unstuck Bridge Recovery (bridge escape verified, max step ${trapMaxStep.toFixed(3)}m, 0 water hits)`
+  );
+
   console.log('\nAll Artazen Farm Atlas verification checks passed!');
 }
 

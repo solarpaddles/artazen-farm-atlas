@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=96';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=97';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;

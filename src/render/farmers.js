@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=56';
+import { evaluateLivestockState } from './fauna.js?v=57';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -2359,6 +2359,7 @@ export function exportFarmerSimSnapshot(parcel) {
           dist: sim.benchDetour.dist,
           sitTimer: sim.benchDetour.sitTimer,
           sitDur: sim.benchDetour.sitDur,
+          seatPt: sim.benchDetour.seatPt || null,
           countedRelax: Boolean(sim.benchDetour.countedRelax),
           partner: sim.benchDetour.partner
             ? {
@@ -2397,7 +2398,7 @@ export function exportFarmerSimSnapshot(parcel) {
       : null,
     campfireDetour: sim.campfireDetour
       ? {
-          pos: sim.campfireDetour.pos,
+          firePos: sim.campfireDetour.firePos || sim.campfireDetour.pos || null,
           actors: (sim.campfireDetour.actors || []).map((a) => ({ ...a })),
         }
       : null,
@@ -2456,7 +2457,11 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
   let benchDetour = null;
 
   if (snap.benchDetour && bench && snap.benchDetour.farmerIdx < farmers.length) {
-    const bd = { ...snap.benchDetour, bench };
+    const bd = {
+      ...snap.benchDetour,
+      bench,
+      seatPt: snap.benchDetour.seatPt || bench.seatPt || null,
+    };
     let rem = elapsedWall;
     const walkSpeed = 1.28;
     if (rem <= 0.001) {
@@ -2533,11 +2538,12 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     dodgedPoopIds: farmers.map(() => new Set()),
     socialSeq: 0,
     cowSideChoice: farmers.map(() => new Map()),
-    actualPos:
-      Array.isArray(snap.actualPos) && snap.actualPos.length === farmers.length && elapsedWall < 4.0
-        ? snap.actualPos.map((p) => (p ? [p[0], p[1]] : null))
-        : farmers.map(() => null),
+    // Always start restored/loaded farmers directly at their exact route/detour position (zero initial glide!)
+    actualPos: farmers.map(() => null),
     cowLag: farmers.map(() => 0),
+    lagStuckTimer: farmers.map(() => 0),
+    stuckWatch: farmers.map(() => null),
+    unstuckRoute: farmers.map(() => null),
     bedStates: farmers.map(() => null),
     squareDetour:
       snap.squareDetour && elapsedWall < 12.0 && snap.squareDetour.farmerIdx < farmers.length
@@ -2572,9 +2578,9 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
         : 0,
     partyKind: snap.partyKind || null,
     campfireDetour:
-      snap.campfireDetour && elapsedWall < 10.0
+      snap.campfireDetour && elapsedWall < 10.0 && (snap.campfireDetour.firePos || snap.campfireDetour.pos)
         ? {
-            pos: snap.campfireDetour.pos,
+            firePos: snap.campfireDetour.firePos || snap.campfireDetour.pos,
             actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
           }
         : null,
@@ -2598,17 +2604,43 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
  * farmers, detours (Square dances, Sunleaf/Wine shares, Bench dates, Campfires, Social chats)
  * with zero visual jitter or clock-skew drift!
  */
-export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = Date.now()) {
+export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = Date.now(), isWelcome = false) {
   const farmers = parcel?.farmers || [];
   if (!snap || snap.v !== 1 || !Array.isArray(snap.localTimes) || snap.localTimes.length !== farmers.length) {
     return false;
   }
+  const rawAgeSec = Math.max(0, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001);
   let sim = farmerSimCache.get(parcel);
-  if (!sim) {
-    return restoreFarmerSimSnapshot(parcel, snap, currentTimeSec);
+  // On initial page-load welcome OR a stale snapshot (>12s old), cleanly restore/place farmers directly
+  // at their exact true route positions with ZERO cross-yard gliding or stale detours!
+  if (!sim || isWelcome || rawAgeSec > 12.0) {
+    const adjustedSnap = { ...snap, savedAtMs: snap.savedAtMs || serverNowMs };
+    // Use serverNowMs-relative age so clock skew never corrupts elapsed advancement
+    const restored = restoreFarmerSimSnapshot(parcel, { ...adjustedSnap, savedAtMs: Date.now() - rawAgeSec * 1000 }, currentTimeSec);
+    const freshSim = farmerSimCache.get(parcel);
+    if (freshSim) {
+      // On initial welcome, clear actualPos so every farmer spawns immediately at their exact route spot (no glide!)
+      freshSim.actualPos = farmers.map(() => null);
+      freshSim.cowLag = farmers.map(() => 0);
+      freshSim.lagStuckTimer = farmers.map(() => 0);
+      freshSim.stuckWatch = farmers.map(() => null);
+      freshSim.unstuckRoute = farmers.map(() => null);
+      freshSim.petCuddles = farmers.map(() => null);
+      if (rawAgeSec > 12.0) {
+        freshSim.benchDetour = null;
+        freshSim.squareDetour = null;
+        freshSim.craftShareDetour = null;
+        freshSim.campfireDetour = null;
+        freshSim.birthdayDetour = null;
+        freshSim.loversDetour = null;
+        freshSim.socialPair = null;
+        freshSim.iceFishDetour = null;
+      }
+    }
+    return restored;
   }
 
-  const netDelaySec = Math.max(0, Math.min(4.0, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001));
+  const netDelaySec = Math.max(0, Math.min(4.0, rawAgeSec));
   const bench = findRiversideBench(parcel);
 
   // Sync active detours directly from leader
@@ -2617,6 +2649,7 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
       ? {
           ...snap.benchDetour,
           bench,
+          seatPt: snap.benchDetour.seatPt || bench.seatPt || null,
           partner: snap.benchDetour.partner ? { ...snap.benchDetour.partner } : null,
         }
       : null;
@@ -2641,12 +2674,13 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
         }
       : null;
 
-  sim.campfireDetour = snap.campfireDetour
-    ? {
-        pos: snap.campfireDetour.pos,
-        actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
-      }
-    : null;
+  sim.campfireDetour =
+    snap.campfireDetour && (snap.campfireDetour.firePos || snap.campfireDetour.pos)
+      ? {
+          firePos: snap.campfireDetour.firePos || snap.campfireDetour.pos,
+          actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
+        }
+      : null;
 
   sim.birthdayDetour = snap.birthdayDetour
     ? {
@@ -2717,12 +2751,17 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
     if (Array.isArray(snap.actualPos) && snap.actualPos[i]) {
       const [tx, ty] = snap.actualPos[i];
       const curP = sim.actualPos?.[i];
-      if (!curP || Math.hypot(curP[0] - tx, curP[1] - ty) > 1.8) {
+      const oppositeBank =
+        curP && parcel.creek && creekSideOf(parcel.creek, curP) * creekSideOf(parcel.creek, [tx, ty]) < -0.5;
+      if (!curP || oppositeBank || Math.hypot(curP[0] - tx, curP[1] - ty) > 1.8) {
         sim.actualPos[i] = [tx, ty];
+        if (sim.unstuckRoute) sim.unstuckRoute[i] = null;
       } else {
         // Gentle 45% nudge keeps motion butter-smooth while tightly locked to leader!
         sim.actualPos[i] = [curP[0] + (tx - curP[0]) * 0.45, curP[1] + (ty - curP[1]) * 0.45];
       }
+    } else if (sim.actualPos) {
+      sim.actualPos[i] = null;
     }
   }
 
@@ -2936,6 +2975,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     for (let i = 0; i < farmers.length; i++) {
       sim.petCuddles[i] = null;
       if (sim.poopMad) sim.poopMad[i] = null;
+      if (sim.unstuckRoute) sim.unstuckRoute[i] = null;
+      if (sim.stuckWatch) sim.stuckWatch[i] = null;
     }
 
     const bDirNight = options.burglarState?.farmerDirective || null;
@@ -3149,6 +3190,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     sim.actualPos = farmers.map(() => null);
     sim.cowLag = farmers.map(() => 0);
   }
+  if (!sim.unstuckRoute) sim.unstuckRoute = farmers.map(() => null);
+  if (!sim.stuckWatch) sim.stuckWatch = farmers.map(() => null);
 
   const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
   sim.lastTime = timeSec;
@@ -3271,6 +3314,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
     return false;
   };
+  const isOnUnstuckRoute = (idx) => Boolean(sim.unstuckRoute && sim.unstuckRoute[idx]);
+
+  // Advance any active dry Unstuck Reroute so trapped farmers walk cleanly over the bridge / around obstacles back onto their route!
+  for (let i = 0; i < farmers.length; i++) {
+    const ur = sim.unstuckRoute[i];
+    if (!ur) continue;
+    ur.dist += 1.55 * dt;
+    ur.age = (ur.age || 0) + dt;
+    if (ur.dist >= ur.totalDist - 0.04 || ur.age > 38.0) {
+      sim.unstuckRoute[i] = null;
+      sim.stuckWatch[i] = null;
+      sim.cowLag[i] = 0;
+      if (sim.lagStuckTimer) sim.lagStuckTimer[i] = 0;
+      if (sim.cowSideChoice?.[i]) sim.cowSideChoice[i].clear();
+    }
+  }
 
   if (sim.benchDetour) {
     const bd = sim.benchDetour;
@@ -4674,6 +4733,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const c = sim.petCuddles[i];
     if (!c) continue;
     claimedPetIds.add(c.petId);
+    // Ghost-petting guard: if the target pet synced/moved far away or went indoors, smoothly finish instead of petting empty air!
+    if (petStates && petDefs.length > 0 && c.phase !== 'from_pet') {
+      const pIdx = petDefs.findIndex((pd) => pd.id === c.petId);
+      const livePet = pIdx >= 0 ? petStates[pIdx] : null;
+      const petGone =
+        !livePet ||
+        livePet.visible === false ||
+        livePet.indoors ||
+        (c.petPos && livePet.pos && Math.hypot(livePet.pos[0] - c.petPos[0], livePet.pos[1] - c.petPos[1]) > 3.2);
+      if (petGone) {
+        c.phase = 'from_pet';
+      }
+    }
     const stepSpeed = 1.22;
     if (c.phase === 'to_pet') {
       c.dist += stepSpeed * dt;
@@ -4701,13 +4773,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   // Detect new farmer <-> pet cuddle opportunities when walking near a cat or dog on dry land!
   if (petStates && petStates.length > 0 && !nightSleep) {
     const creek = parcel.creek;
-    const bPos = parcel.bridge?.position || [0, 0];
     const sameCreekSide = (pA, pB) => {
       if (!creek) return true;
-      const isEW = creek.orientation === 'ew';
-      const sA = isEW ? pA[1] - bPos[1] : pA[0] - bPos[0];
-      const sB = isEW ? pB[1] - bPos[1] : pB[0] - bPos[0];
-      return sA * sB >= -0.25;
+      return creekSideOf(creek, pA) * creekSideOf(creek, pB) >= -0.25;
     };
 
     for (let i = 0; i < farmers.length; i++) {
@@ -5137,6 +5205,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isOnIceFishDetour(i) ||
         isOnBirthdayDetour(i) ||
         isOnLoversDetour(i) ||
+        isOnUnstuckRoute(i) ||
         inSocial ||
         sim.heartbreakShock[i] ||
         sim.poopMad?.[i]
@@ -5326,6 +5395,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         speed: 1.44,
         state: 'walking',
         onFrozenIce: onIce,
+        visible: true,
+        opacity: 1,
+      };
+    }
+
+    // Active Smart Dry Unstuck Reroute: walks a previously blocked farmer cleanly over the bridge / around obstacles!
+    if (isOnUnstuckRoute(i)) {
+      const ur = sim.unstuckRoute[i];
+      const s = sampleFishingWaypoints(ur.pts, ur.dist, true);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.8 + i * 2.1,
+        strideAmp: 0.9,
+        speed: 1.55,
+        state: 'walking',
+        unstucking: true,
         visible: true,
         opacity: 1,
       };
@@ -6626,10 +6711,50 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Track remaining lag behind nominal route (never freeze the route clock while rounding a static raised bed
-    // or if an obstacle holds the farmer back for >1.6s, so farmers NEVER deadlock at the Farm Stand!)
+    // Track remaining lag behind nominal route & automatically recover ANY farmer pinned by a river bank,
+    // pond rim, stone wall, rock, cow, or Farm Stand using a clean dry bridge/arc reroute (zero teleports!)
     const lagDist = Math.hypot(candX - nomX, candY - nomY);
     if (!sim.lagStuckTimer) sim.lagStuckTimer = farmers.map(() => 0);
+    if (!sim.stuckWatch) sim.stuckWatch = farmers.map(() => null);
+    if (!sim.unstuckRoute) sim.unstuckRoute = farmers.map(() => null);
+
+    if (!st.unstucking && !st.isBridge && !st.onFrozenIce) {
+      const oppBankSeparated =
+        Boolean(parcel.creek) &&
+        lagDist > 1.65 &&
+        creekSideOf(parcel.creek, [candX, candY]) * creekSideOf(parcel.creek, [nomX, nomY]) < -0.5;
+      let pinnedTooLong = false;
+      if (lagDist > 0.65) {
+        let sw = sim.stuckWatch[i];
+        if (!sw || Math.hypot(candX - sw.anchorX, candY - sw.anchorY) > 0.42) {
+          sw = { timer: 0, anchorX: candX, anchorY: candY };
+          sim.stuckWatch[i] = sw;
+        } else {
+          sw.timer += dt;
+          if (sw.timer >= 1.8) pinnedTooLong = true;
+        }
+      } else {
+        sim.stuckWatch[i] = null;
+      }
+
+      if (oppBankSeparated || pinnedTooLong) {
+        const dryStart = pushPointOffWater(parcel, [candX, candY, 0, 0], 0, 0.55);
+        const dryGoal = pushPointOffWater(parcel, [nomX, nomY, 0, 0], 0, 0.55);
+        const pts = buildDryRouteBetween(parcel, dryStart, dryGoal);
+        let totalDist = 0;
+        for (let m = 0; m < pts.length - 1; m++) {
+          totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+        }
+        if (totalDist > 0.45) {
+          sim.unstuckRoute[i] = { pts, dist: 0, totalDist, age: 0 };
+        }
+        sim.stuckWatch[i] = null;
+        sim.lagStuckTimer[i] = 0;
+        sim.cowLag[i] = 0;
+        sideMap.clear();
+      }
+    }
+
     const rawLag = nomBlockedByAny || bedPushed ? 0 : lagDist;
     if (rawLag > 0.7 && Math.hypot(candX - prevX, candY - prevY) / dt < 0.25) {
       sim.lagStuckTimer[i] = (sim.lagStuckTimer[i] || 0) + dt;
@@ -6645,6 +6770,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     let screenHeading = st.screenHeading;
     let strideAmp = st.strideAmp;
     let walkCycle = st.walkCycle;
+    // Never show a stationary harvest crate/work prop if the farmer is still far away catching up to their station!
+    const effectiveState =
+      lagDist > 1.2 &&
+      (st.state === 'harvesting' ||
+        st.state === 'barn_chores' ||
+        st.state === 'feeding_chickens' ||
+        st.state === 'tending_animals' ||
+        st.state === 'checking_wheel')
+        ? 'walking'
+        : st.state;
 
     const finalDx = candX - prevX;
     const finalDy = candY - prevY;
@@ -6677,9 +6812,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         ? { facing, backView, profileAmt, screenHeading, strideAmp, walkCycle, poopDodged }
         : null;
 
-    if (lagDist < 1e-4 && !movedVisually) return poopDodged ? { ...st, poopDodged: true } : st;
+    if (lagDist < 1e-4 && !movedVisually) {
+      return poopDodged ? { ...st, state: effectiveState, poopDodged: true } : st;
+    }
     return {
       ...st,
+      state: effectiveState,
       pos: [candX, candY, st.pos[2] || 0],
       facing,
       backView,

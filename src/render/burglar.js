@@ -20,7 +20,7 @@
 
 import { createRng } from '../core/prng.js';
 import { resolveConnection2D } from '../catalog/assets.js';
-import { buildVillagerStandRoute, buildDrySubRoute, sampleRoute } from './villagers.js?v=18';
+import { buildVillagerStandRoute, buildDrySubRoute, sampleRoute } from './villagers.js?v=19';
 
 const burglarSimCache = new WeakMap(); // parcel -> sim
 const yearlyBanditCache = new Map(); // `${seed}:${farmYear}` -> [{ daySlot, startOffsetHr }]

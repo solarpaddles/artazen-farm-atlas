@@ -3587,8 +3587,23 @@ function runChecks() {
   assert.equal(trapWaterHits, 0, `Unstuck Reroute must have 0 water hits (got ${trapWaterHits})`);
   assert.ok(trapMaxStep < 0.75, `Unstuck Reroute must be strictly zero-teleport (max step ${trapMaxStep.toFixed(3)}m)`);
 
+  // 3) Verify short reload preserves active detours (Lovers Picnic, Birthday, Social Chat) & freezes detouring farmers' route clocks!
+  const reloadPicParcel = generateParcel('WILLOW-07');
+  const reloadPicSnap = exportFarmerSimSnapshot(lovPicParcel, 36);
+  reloadPicSnap.savedAtMs = Date.now() - 1200; // 1.2s refresh
+  assert.equal(restoreFarmerSimSnapshot(reloadPicParcel, reloadPicSnap, 37.2), true, 'Short reload must restore active Lovers Picnic');
+  const postReloadSnap = exportFarmerSimSnapshot(reloadPicParcel, 37.2);
+  assert.ok(postReloadSnap.loversDetour, 'Short reload must preserve active loversDetour instead of snapping back to route');
+  const aIdx = reloadPicSnap.loversDetour.actorA.farmerIdx;
+  const bIdx = reloadPicSnap.loversDetour.actorB.farmerIdx;
+  assert.ok(
+    Math.abs(postReloadSnap.localTimes[aIdx] - reloadPicSnap.localTimes[aIdx]) < 0.05 &&
+      Math.abs(postReloadSnap.localTimes[bIdx] - reloadPicSnap.localTimes[bIdx]) < 0.05,
+    'Detouring farmers must keep their route localTimes frozen across short reload'
+  );
+
   console.log(
-    `✓ Check 44: Clean Initial Welcome Sync (max step ${welcomeGlideDist.toFixed(3)}m, 0 glide, 0 water hits) & Automatic Unstuck Bridge Recovery (bridge escape verified, max step ${trapMaxStep.toFixed(3)}m, 0 water hits)`
+    `✓ Check 44: Clean Initial Welcome Sync (max step ${welcomeGlideDist.toFixed(3)}m, 0 glide, 0 water hits), Short-Reload Detour Preservation & Automatic Unstuck Bridge Recovery (bridge escape verified, max step ${trapMaxStep.toFixed(3)}m, 0 water hits)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

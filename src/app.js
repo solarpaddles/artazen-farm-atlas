@@ -33,7 +33,7 @@ import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
 import { connectFarmWorldSync } from './core/worldSync.js?v=4';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=163';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=164';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -50,7 +50,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=97';
+} from './render/farmers.js?v=98';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -59,7 +59,7 @@ import {
   exportParcelPetPoops,
   exportPetSimSnapshot,
   getParcelPetPoops,
-} from './render/fauna.js?v=57';
+} from './render/fauna.js?v=58';
 import {
   applyLiveVillagerSync,
   evaluateParcelVillagers,
@@ -67,7 +67,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=19';
+} from './render/villagers.js?v=20';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -82,7 +82,7 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=17';
+} from './studio/gallery.js?v=18';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -602,11 +602,24 @@ function attachGlobalFarmSync(parcel) {
       if (Array.isArray(remote.poops)) {
         applyRemoteParcelPetPoops(currentParcel, remote.poops);
       }
-      if (remote.farmerSim && (meta.isWelcome || !meta.isLeader)) {
+      // On a solo page refresh, if localStorage saved on pagehide is strictly fresher than the server's
+      // last throttled checkpoint, keep our fresher local farmer/pet positions instead of snapping backward!
+      const keepFresherLocalFarmers =
+        Boolean(meta.isWelcome) &&
+        (meta.viewerCount || 1) <= 1 &&
+        restoredLocalMemServerMs > 0 &&
+        Boolean(remote.farmerSim?.savedAtMs) &&
+        restoredLocalMemServerMs > Number(remote.farmerSim.savedAtMs) + 150;
+      if (remote.farmerSim && (meta.isWelcome || !meta.isLeader) && !keepFresherLocalFarmers) {
         applyLiveFarmerSync(currentParcel, remote.farmerSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
       }
-      if (remote.petSim && (meta.isWelcome || !meta.isLeader)) {
+      const keepFresherLocalPets = keepFresherLocalFarmers && restoredLocalPetSim;
+      if (remote.petSim && (meta.isWelcome || !meta.isLeader) && !keepFresherLocalPets) {
         applyLivePetSync(currentParcel, remote.petSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
+      }
+      if (keepFresherLocalFarmers && activeWorldSync?.isLeader?.()) {
+        const freshPayload = buildGlobalCheckpointPayload();
+        if (freshPayload) activeWorldSync.sendCheckpoint(freshPayload, { force: true });
       }
       if (remote.villagerSim && (meta.isWelcome || !meta.isLeader)) {
         applyLiveVillagerSync(currentParcel, remote.villagerSim);
@@ -628,6 +641,8 @@ function getWorldTimeSec(nowPerfMs = performance.now()) {
 const FARM_MEM_PREFIX = 'artazen_farm_mem_v1:';
 const FARM_MEM_TTL_MS = 2 * 60 * 60 * 1000; // 2-hour short-term memory window
 let lastMemSaveMs = 0;
+let restoredLocalMemServerMs = 0;
+let restoredLocalPetSim = false;
 
 function saveFarmShortTermMemory(parcel = currentParcel) {
   if (!parcel || !parcel.seed || typeof localStorage === 'undefined') return;
@@ -638,6 +653,7 @@ function saveFarmShortTermMemory(parcel = currentParcel) {
     const nowSec = getWorldTimeSec();
     const farmerSim = exportFarmerSimSnapshot(parcel);
     if (!farmerSim) return;
+    const petSim = exportPetSimSnapshot(parcel);
     const petBoostRem = {};
     for (const [fid, exp] of farmerPetBoostUntil.entries()) {
       if (exp > nowSec + 1) petBoostRem[fid] = +(exp - nowSec).toFixed(1);
@@ -646,10 +662,14 @@ function saveFarmShortTermMemory(parcel = currentParcel) {
     for (const [fid, exp] of farmerBenchBoostUntil.entries()) {
       if (exp > nowSec + 1) benchBoostRem[fid] = +(exp - nowSec).toFixed(1);
     }
+    const nowWallMs = Date.now();
+    const savedAtServerMs = activeWorldSync?.getServerNowMs?.() || nowWallMs;
     const payload = {
       v: 1,
-      savedAtMs: Date.now(),
+      savedAtMs: nowWallMs,
+      savedAtServerMs,
       farmerSim,
+      petSim: petSim || null,
       petBoostRem,
       benchBoostRem,
       lastPetCuddleSeen: Object.fromEntries(lastPetCuddleSeen.entries()),
@@ -664,7 +684,17 @@ function saveFarmShortTermMemory(parcel = currentParcel) {
   }
 }
 
+function flushFarmStateBeforeLeave() {
+  saveFarmShortTermMemory();
+  if (activeWorldSync?.isConnected?.() && activeWorldSync?.isLeader?.()) {
+    const payload = buildGlobalCheckpointPayload();
+    if (payload) activeWorldSync.sendCheckpoint(payload, { force: true });
+  }
+}
+
 function restoreFarmShortTermMemory(parcel, nowSec = getWorldTimeSec()) {
+  restoredLocalMemServerMs = 0;
+  restoredLocalPetSim = false;
   if (!parcel || !parcel.seed || typeof localStorage === 'undefined') return false;
   try {
     const raw = localStorage.getItem(`${FARM_MEM_PREFIX}${parcel.seed}`);
@@ -677,6 +707,10 @@ function restoreFarmShortTermMemory(parcel, nowSec = getWorldTimeSec()) {
 
     if (data.farmerSim) {
       restoreFarmerSimSnapshot(parcel, data.farmerSim, nowSec);
+      restoredLocalMemServerMs = Number(data.savedAtServerMs || data.savedAtMs || 0);
+    }
+    if (data.petSim) {
+      restoredLocalPetSim = applyLivePetSync(parcel, data.petSim, nowSec, Date.now(), true);
     }
     for (const [fid, rem] of Object.entries(data.petBoostRem || {})) {
       const left = Number(rem) - elapsedSec;
@@ -704,10 +738,10 @@ function restoreFarmShortTermMemory(parcel, nowSec = getWorldTimeSec()) {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => saveFarmShortTermMemory());
-  window.addEventListener('beforeunload', () => saveFarmShortTermMemory());
+  window.addEventListener('pagehide', () => flushFarmStateBeforeLeave());
+  window.addEventListener('beforeunload', () => flushFarmStateBeforeLeave());
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') saveFarmShortTermMemory();
+    if (document.visibilityState === 'hidden') flushFarmStateBeforeLeave();
   });
 }
 

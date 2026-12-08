@@ -2500,7 +2500,11 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
         Math.max(15, (snap.nextPoopRem?.[i] ?? (180 + (((p.phase || 0.3) * 180 + i * 73) % 180))) - elapsedSec)
       ),
       poopAct: pets.map(() => null),
-      lastPos: pets.map((p) => (p.position ? [p.position[0], p.position[1], 0] : null)),
+      lastPos: pets.map((p, i) => {
+        const targetT = (Number(snap.localTimes[i]) || currentTimeSec) + elapsedSec;
+        const pos = evaluatePetState(p, targetT)?.pos;
+        return pos ? [pos[0], pos[1], pos[2] || 0] : p.position ? [p.position[0], p.position[1], 0] : null;
+      }),
       bedStates: pets.map(() => null),
     };
     petSimCache.set(parcel, sim);

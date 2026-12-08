@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=57';
+import { evaluateLivestockState } from './fauna.js?v=58';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -2422,9 +2422,12 @@ export function exportFarmerSimSnapshot(parcel) {
       : null,
     socialPair: sim.socialPair
       ? {
+          seq: sim.socialPair.seq || 0,
           idxA: sim.socialPair.idxA,
           idxB: sim.socialPair.idxB,
           kind: sim.socialPair.kind,
+          posA: Array.isArray(sim.socialPair.posA) ? [...sim.socialPair.posA] : null,
+          posB: Array.isArray(sim.socialPair.posB) ? [...sim.socialPair.posB] : null,
           timer: sim.socialPair.timer,
           dur: sim.socialPair.dur,
           midpoint: sim.socialPair.midpoint,
@@ -2457,61 +2460,189 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
   let benchDetour = null;
 
   if (snap.benchDetour && bench && snap.benchDetour.farmerIdx < farmers.length) {
-    const bd = {
-      ...snap.benchDetour,
-      bench,
-      seatPt: snap.benchDetour.seatPt || bench.seatPt || null,
-    };
-    let rem = elapsedWall;
-    const walkSpeed = 1.28;
-    if (rem <= 0.001) {
-      benchDetour = bd;
-      localTimes[bd.farmerIdx] = Number(snap.localTimes[bd.farmerIdx] || 0);
-    } else {
+    const advanceBenchActor = (actor, wallSec) => {
+      const a = { ...actor };
+      let rem = wallSec;
+      const walkSpeed = 1.28;
+      if (rem <= 0.001) return { actor: a, leftover: 0 };
       while (rem > 0) {
-        if (bd.phase === 'to_bench') {
-          const need = Math.max(0, (bd.totalDist - bd.dist) / walkSpeed);
+        if (a.phase === 'to_bench') {
+          const need = Math.max(0, (a.totalDist - a.dist) / walkSpeed);
           if (rem < need) {
-            bd.dist += rem * walkSpeed;
+            a.dist += rem * walkSpeed;
             rem = 0;
           } else {
             rem -= need;
-            bd.dist = bd.totalDist;
-            bd.phase = 'sitting';
-            bd.sitTimer = 0;
+            a.dist = a.totalDist;
+            a.phase = 'sitting';
+            a.sitTimer = 0;
           }
-        } else if (bd.phase === 'sitting') {
-          const need = Math.max(0, bd.sitDur - bd.sitTimer);
+        } else if (a.phase === 'sitting') {
+          const need = Math.max(0, a.sitDur - a.sitTimer);
           if (rem < need) {
-            bd.sitTimer += rem;
+            a.sitTimer += rem;
             rem = 0;
           } else {
             rem -= need;
-            bd.sitTimer = bd.sitDur;
-            bd.phase = 'from_bench';
+            a.sitTimer = a.sitDur;
+            a.phase = 'from_bench';
           }
-        } else if (bd.phase === 'from_bench') {
-          const need = Math.max(0, bd.dist / walkSpeed);
+        } else if (a.phase === 'from_bench') {
+          const need = Math.max(0, a.dist / walkSpeed);
           if (rem < need) {
-            bd.dist -= rem * walkSpeed;
+            a.dist -= rem * walkSpeed;
             rem = 0;
           } else {
             rem -= need;
-            bd.dist = 0;
-            benchDetour = null;
-            localTimes[bd.farmerIdx] = Number(snap.localTimes[bd.farmerIdx] || 0) + rem;
-            rem = 0;
-            break;
+            a.dist = 0;
+            return { actor: null, leftover: rem };
           }
         } else {
           break;
         }
-        if (rem === 0) {
-          benchDetour = bd;
-          localTimes[bd.farmerIdx] = Number(snap.localTimes[bd.farmerIdx] || 0);
-        }
       }
+      return { actor: a, leftover: 0 };
+    };
+
+    const mainAdv = advanceBenchActor(
+      {
+        ...snap.benchDetour,
+        bench,
+        seatPt: snap.benchDetour.seatPt || bench.seatPt || null,
+      },
+      elapsedWall
+    );
+    if (mainAdv.actor) {
+      benchDetour = mainAdv.actor;
+      localTimes[benchDetour.farmerIdx] = Number(snap.localTimes[benchDetour.farmerIdx] || 0);
+      if (snap.benchDetour.partner && snap.benchDetour.partner.farmerIdx < farmers.length) {
+        const partAdv = advanceBenchActor(snap.benchDetour.partner, elapsedWall);
+        if (partAdv.actor) {
+          benchDetour.partner = partAdv.actor;
+          localTimes[partAdv.actor.farmerIdx] = Number(snap.localTimes[partAdv.actor.farmerIdx] || 0);
+        } else {
+          benchDetour.partner = null;
+          localTimes[snap.benchDetour.partner.farmerIdx] =
+            Number(snap.localTimes[snap.benchDetour.partner.farmerIdx] || 0) + partAdv.leftover;
+        }
+      } else {
+        benchDetour.partner = null;
+      }
+    } else {
+      localTimes[snap.benchDetour.farmerIdx] =
+        Number(snap.localTimes[snap.benchDetour.farmerIdx] || 0) + mainAdv.leftover;
     }
+  }
+
+  // Preserve active short-term detours (Square, Craft Share, Campfire, Birthday, Lovers, Social Chat, Ice Fish)
+  // and keep each participating farmer's route clock frozen so refreshing never shifts them ahead!
+  const squareDetour =
+    snap.squareDetour && elapsedWall < 12.0 && snap.squareDetour.farmerIdx < farmers.length
+      ? {
+          ...snap.squareDetour,
+          partner: snap.squareDetour.partner ? { ...snap.squareDetour.partner } : null,
+          extras: Array.isArray(snap.squareDetour.extras)
+            ? snap.squareDetour.extras.map((ex) => ({ ...ex }))
+            : [],
+        }
+      : null;
+
+  const craftShareDetour =
+    snap.craftShareDetour && elapsedWall < 8.0 && snap.craftShareDetour.host?.farmerIdx < farmers.length
+      ? {
+          ...snap.craftShareDetour,
+          host: { ...snap.craftShareDetour.host },
+          guest: snap.craftShareDetour.guest ? { ...snap.craftShareDetour.guest } : null,
+        }
+      : null;
+
+  const campfireDetour =
+    snap.campfireDetour && elapsedWall < 10.0 && (snap.campfireDetour.firePos || snap.campfireDetour.pos)
+      ? {
+          firePos: snap.campfireDetour.firePos || snap.campfireDetour.pos,
+          actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
+        }
+      : null;
+
+  const birthdayDetour =
+    snap.birthdayDetour && elapsedWall < 12.0 && snap.birthdayDetour.birthdayFarmerIdx < farmers.length
+      ? {
+          birthdayFarmerIdx: snap.birthdayDetour.birthdayFarmerIdx,
+          center: snap.birthdayDetour.center,
+          recordedCheer: Boolean(snap.birthdayDetour.recordedCheer),
+          actors: (snap.birthdayDetour.actors || []).map((a) => ({ ...a })),
+        }
+      : null;
+
+  const loversDetour =
+    snap.loversDetour && elapsedWall < 12.0 && snap.loversDetour.actorA && snap.loversDetour.actorB
+      ? {
+          mode: snap.loversDetour.mode,
+          picnicCenter: snap.loversDetour.picnicCenter || null,
+          coupleNames: snap.loversDetour.coupleNames || null,
+          recorded: Boolean(snap.loversDetour.recorded),
+          actorA: { ...snap.loversDetour.actorA },
+          actorB: { ...snap.loversDetour.actorB },
+        }
+      : null;
+
+  let socialPair = null;
+  if (
+    snap.socialPair &&
+    elapsedWall < 12.0 &&
+    snap.socialPair.idxA < farmers.length &&
+    snap.socialPair.idxB < farmers.length &&
+    Array.isArray(snap.socialPair.posA) &&
+    Array.isArray(snap.socialPair.posB)
+  ) {
+    const nextTimer = Number(snap.socialPair.timer || 0) + elapsedWall;
+    const dur = Number(snap.socialPair.dur || 3.5);
+    if (nextTimer < dur - 0.1) {
+      socialPair = {
+        ...snap.socialPair,
+        posA: [...snap.socialPair.posA],
+        posB: [...snap.socialPair.posB],
+        timer: nextTimer,
+        witnessIdxs: [...(snap.socialPair.witnessIdxs || [])],
+      };
+    }
+  }
+
+  const iceFishDetour =
+    snap.iceFishDetour && elapsedWall < 12.0 && snap.iceFishDetour.farmerIdx < farmers.length
+      ? { ...snap.iceFishDetour }
+      : null;
+
+  const freezeLocal = (idx) => {
+    if (Number.isInteger(idx) && idx >= 0 && idx < farmers.length) {
+      localTimes[idx] = Number(snap.localTimes[idx] || 0);
+    }
+  };
+  if (squareDetour) {
+    freezeLocal(squareDetour.farmerIdx);
+    if (squareDetour.partner) freezeLocal(squareDetour.partner.farmerIdx);
+    for (const ex of squareDetour.extras || []) freezeLocal(ex.farmerIdx);
+  }
+  if (craftShareDetour) {
+    freezeLocal(craftShareDetour.host?.farmerIdx);
+    freezeLocal(craftShareDetour.guest?.farmerIdx);
+  }
+  if (campfireDetour) {
+    for (const a of campfireDetour.actors || []) freezeLocal(a.farmerIdx);
+  }
+  if (birthdayDetour) {
+    for (const a of birthdayDetour.actors || []) freezeLocal(a.farmerIdx);
+  }
+  if (loversDetour) {
+    freezeLocal(loversDetour.actorA?.farmerIdx);
+    freezeLocal(loversDetour.actorB?.farmerIdx);
+  }
+  if (socialPair) {
+    freezeLocal(socialPair.idxA);
+    freezeLocal(socialPair.idxB);
+  }
+  if (iceFishDetour) {
+    freezeLocal(iceFishDetour.farmerIdx);
   }
 
   const sim = {
@@ -2529,7 +2660,7 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     petCooldownUntil: farmers.map(() => currentTimeSec + 2.5),
     petTargetCooldown: new Map(),
     cuddleSeq: Number(snap.cuddleSeq || 0),
-    socialPair: null,
+    socialPair,
     socialCooldownUntil: farmers.map(() => currentTimeSec + 4.0),
     heartbreakShock: farmers.map(() => null),
     poopMad: farmers.map(() => null),
@@ -2545,30 +2676,14 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     stuckWatch: farmers.map(() => null),
     unstuckRoute: farmers.map(() => null),
     bedStates: farmers.map(() => null),
-    squareDetour:
-      snap.squareDetour && elapsedWall < 12.0 && snap.squareDetour.farmerIdx < farmers.length
-        ? {
-            ...snap.squareDetour,
-            partner: snap.squareDetour.partner ? { ...snap.squareDetour.partner } : null,
-            extras: Array.isArray(snap.squareDetour.extras)
-              ? snap.squareDetour.extras.map((ex) => ({ ...ex }))
-              : [],
-          }
-        : null,
+    squareDetour,
     nextSquareAt: Number.isFinite(snap.nextSquareAt)
       ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextSquareAt - (snap.lastTime || 0)) - elapsedWall)
       : currentTimeSec + 125.0,
     nextSquareJoinAt: Number.isFinite(snap.nextSquareJoinAt)
       ? Math.max(currentTimeSec + 1.0, currentTimeSec + (snap.nextSquareJoinAt - (snap.lastTime || 0)) - elapsedWall)
       : currentTimeSec + 12.0,
-    craftShareDetour:
-      snap.craftShareDetour && elapsedWall < 8.0 && snap.craftShareDetour.host?.farmerIdx < farmers.length
-        ? {
-            ...snap.craftShareDetour,
-            host: { ...snap.craftShareDetour.host },
-            guest: snap.craftShareDetour.guest ? { ...snap.craftShareDetour.guest } : null,
-          }
-        : null,
+    craftShareDetour,
     nextCraftShareAt: Number.isFinite(snap.nextCraftShareAt)
       ? Math.max(currentTimeSec + 4.0, currentTimeSec + (snap.nextCraftShareAt - (snap.lastTime || 0)) - elapsedWall)
       : currentTimeSec + 22.0,
@@ -2577,21 +2692,14 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
         ? Math.max(0, currentTimeSec + (snap.partyBoostUntil - snap.lastTime) - elapsedWall)
         : 0,
     partyKind: snap.partyKind || null,
-    campfireDetour:
-      snap.campfireDetour && elapsedWall < 10.0 && (snap.campfireDetour.firePos || snap.campfireDetour.pos)
-        ? {
-            firePos: snap.campfireDetour.firePos || snap.campfireDetour.pos,
-            actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
-          }
-        : null,
+    campfireDetour,
     nextCampfireAt: Number.isFinite(snap.nextCampfireAt)
       ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextCampfireAt - (snap.lastTime || 0)) - elapsedWall)
       : currentTimeSec + 5.0,
+    birthdayDetour,
+    loversDetour,
     iceHole: snap.iceHole ? { ...snap.iceHole } : null,
-    iceFishDetour:
-      snap.iceFishDetour && snap.iceFishDetour.farmerIdx < farmers.length
-        ? { ...snap.iceFishDetour }
-        : null,
+    iceFishDetour,
     nextIceFishAt: currentTimeSec + 9.0,
   };
   farmerSimCache.set(parcel, sim);
@@ -2702,12 +2810,19 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
         }
       : null;
 
-  sim.socialPair = snap.socialPair
-    ? {
-        ...snap.socialPair,
-        witnessIdxs: [...(snap.socialPair.witnessIdxs || [])],
-      }
-    : null;
+  sim.socialPair =
+    snap.socialPair &&
+    Array.isArray(snap.socialPair.posA) &&
+    Array.isArray(snap.socialPair.posB) &&
+    snap.socialPair.idxA < farmers.length &&
+    snap.socialPair.idxB < farmers.length
+      ? {
+          ...snap.socialPair,
+          posA: [...snap.socialPair.posA],
+          posB: [...snap.socialPair.posB],
+          witnessIdxs: [...(snap.socialPair.witnessIdxs || [])],
+        }
+      : null;
 
   sim.iceHole = snap.iceHole ? { ...snap.iceHole } : null;
   sim.iceFishDetour =

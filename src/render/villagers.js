@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=94';
+import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=95';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -467,12 +467,24 @@ function segmentHitsCreek(creek, a, b, pad = 0.55) {
   return false;
 }
 
+function segmentHitsPond(parcel, a, b, pad = 0.55) {
+  if (!parcel?.pond?.center) return false;
+  const steps = Math.max(8, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2.5));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const px = a[0] + (b[0] - a[0]) * f;
+    const py = a[1] + (b[1] - a[1]) * f;
+    if (isPointInPond(parcel.pond, [px, py], pad)) return true;
+  }
+  return false;
+}
+
 function isPolylineDry(parcel, pts) {
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
     if (a[3] || b[3]) continue; // bridge deck segment
-    if (segmentHitsCreek(parcel.creek, a, b, 0.45)) return false;
+    if (segmentHitsCreek(parcel.creek, a, b, 0.45) || segmentHitsPond(parcel, a, b, 0.45)) return false;
   }
   return true;
 }
@@ -483,7 +495,7 @@ function pushDrySegment(pts, toPt, parcel) {
     pushSafePoint(pts, toPt, parcel);
     return;
   }
-  const hitWater = segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55);
+  const hitWater = segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55) || segmentHitsPond(parcel, fromPt, toPt, 0.55);
   const hitTree = !hitWater ? segmentHitsAnyTree(parcel, fromPt, toPt, 0.14) : null;
   const hitStand = !hitWater && !hitTree ? segmentHitsFarmstand(parcel, fromPt, toPt, 0.08) : null;
   if (!hitWater && !hitTree && !hitStand) {
@@ -513,6 +525,8 @@ function pushDrySegment(pts, toPt, parcel) {
         !pointHitsFarmstand(parcel, mid, 0.12) &&
         !segmentHitsCreek(parcel.creek, fromPt, mid, 0.5) &&
         !segmentHitsCreek(parcel.creek, mid, toPt, 0.5) &&
+        !segmentHitsPond(parcel, fromPt, mid, 0.45) &&
+        !segmentHitsPond(parcel, mid, toPt, 0.45) &&
         !segmentHitsAnyTree(parcel, fromPt, mid, 0.08) &&
         !segmentHitsAnyTree(parcel, mid, toPt, 0.08) &&
         !segmentHitsFarmstand(parcel, fromPt, mid, 0.04) &&

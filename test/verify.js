@@ -3313,6 +3313,46 @@ function runChecks() {
     `✓ Check 41: Solid Farm Stand Avoidance (0 farmer & 0 villager counter walk-throughs across ${standFarmsChecked}/11 farms) & Multi-Screen Pet/Villager/Weather Sync (pet Δ=${petSyncDist.toFixed(3)}m, gust=${wm1.gust.toFixed(2)})`
   );
 
+  // Check 42: Zero Daytime & Dusk Bedtime River / Pond Walk-Throughs (including meandering bends & creek-basin ponds like LILY-44!)
+  let duskFarmerWaterHits = 0;
+  let duskPetWaterHits = 0;
+  let duskFramesChecked = 0;
+  for (const fp of fixtures) {
+    const wp = generateParcel(fp.seed);
+    // Warm up daytime roaming, then switch to dusk bedtime walk-home (`nightSleep: true`) so every farmer & pet crosses bridges to bed!
+    for (let t = 0; t <= 42; t += 0.25) {
+      const isDusk = t >= 12;
+      const fSts = evaluateParcelFarmers(wp, t, { season: 'autumn', weather: 'clear', nightSleep: isDusk });
+      const pSts = evaluateParcelPets(wp, t, { nightSleep: isDusk, worldHours: 21 });
+      for (const fs of fSts) {
+        if (!fs || !fs.visible || fs.isBridge || fs.state === 'skating' || fs.state === 'ice_fishing') continue;
+        duskFramesChecked++;
+        const inCreek = wp.creek && isPointInWater(wp.creek, fs.pos, -0.25);
+        const inPond = wp.pond?.center && isPointInPond(wp.pond, fs.pos, -0.25);
+        if (inCreek || inPond) duskFarmerWaterHits++;
+      }
+      for (const ps of pSts) {
+        if (!ps || ps.visible === false || ps.isBridge || ps.indoors) continue;
+        const inCreek = wp.creek && isPointInWater(wp.creek, ps.pos, -0.25);
+        const inPond = wp.pond?.center && isPointInPond(wp.pond, ps.pos, -0.25);
+        if (inCreek || inPond) duskPetWaterHits++;
+      }
+    }
+  }
+  assert.equal(
+    duskFarmerWaterHits,
+    0,
+    `Farmers must NEVER walk across rivers, creek bends, or ponds during day or dusk bedtime (got ${duskFarmerWaterHits} hits)`
+  );
+  assert.equal(
+    duskPetWaterHits,
+    0,
+    `Pets must NEVER walk across rivers, creek bends, or ponds during day or dusk bedtime (got ${duskPetWaterHits} hits)`
+  );
+  console.log(
+    `✓ Check 42: Zero River & Pond Walk-Throughs Day & Dusk (${duskFramesChecked} farmer frames + all pets across 11/11 farms including LILY-44 creek-basin, 0 water hits)`
+  );
+
   console.log('\nAll Artazen Farm Atlas verification checks passed!');
 }
 

@@ -11,7 +11,7 @@
 import { lerp, pointInConvexPoly } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
-import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
 
 function mixHex(a, b, t) {
   const pa = parseInt(a.slice(1), 16);
@@ -2120,6 +2120,115 @@ export function getPetSleepShelter(parcel, pet, idx = 0) {
   return { kind: 'cottage', pos: p, doorPt: [p[0], p[1], 0] };
 }
 
+function petCreekSideOf(creek, pt) {
+  if (!creek?.centerline?.length || !pt) return 0;
+  if (creek.orientation === 'ew') return pt[1] - creekAtX(creek, pt[0]).y;
+  return pt[0] - creekAtY(creek, pt[1]).x;
+}
+
+function pushPetOffWater(parcel, pt, preferSide = 0, pad = 0.65) {
+  let x = pt[0];
+  let y = pt[1];
+  const creek = parcel?.creek;
+  const pond = parcel?.pond;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    if (creek && isPointInWater(creek, [x, y], pad)) {
+      if (creek.orientation === 'ew') {
+        const row = creekAtX(creek, x);
+        const sgn = preferSide !== 0 ? (preferSide >= 0 ? 1 : -1) : y >= row.y ? 1 : -1;
+        y = sgn >= 0 ? row.bottomY + pad + 0.14 : row.topY - pad - 0.14;
+      } else {
+        const row = creekAtY(creek, y);
+        const sgn = preferSide !== 0 ? (preferSide >= 0 ? 1 : -1) : x >= row.x ? 1 : -1;
+        x = sgn >= 0 ? row.rightX + pad + 0.14 : row.leftX - pad - 0.14;
+      }
+      moved = true;
+    }
+    if (pond && pond.center && isPointInPond(pond, [x, y], pad)) {
+      const cx = pond.center[0];
+      const cy = pond.center[1];
+      const ang = -(pond.angle || 0);
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const dx = x - cx;
+      const dy = y - cy;
+      const lx = dx * c - dy * s;
+      const ly = dx * s + dy * c;
+      const rx = (pond.rx || 3.8) * 1.14 + pad + 0.14;
+      const ry = (pond.ry || 3.0) * 1.14 + pad + 0.14;
+      const q = (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry);
+      if (q < 1.0) {
+        const sc = q > 1e-6 ? 1.03 / Math.sqrt(q) : 1.03;
+        const nlx = q > 1e-6 ? lx * sc : rx;
+        const nly = q > 1e-6 ? ly * sc : 0;
+        const cp = Math.cos(pond.angle || 0);
+        const sp = Math.sin(pond.angle || 0);
+        x = cx + nlx * cp - nly * sp;
+        y = cy + nlx * sp + nly * cp;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return [x, y, pt[2] || 0, pt[3] || 0];
+}
+
+function buildPetPondArc(parcel, fromPt, toPt, pad = 1.05) {
+  const pond = parcel?.pond;
+  if (!pond?.center) return null;
+  const creek = parcel?.creek;
+  const cx = pond.center[0];
+  const cy = pond.center[1];
+  const ang = pond.angle || 0;
+  const cNeg = Math.cos(-ang);
+  const sNeg = Math.sin(-ang);
+  const cPos = Math.cos(ang);
+  const sPos = Math.sin(ang);
+  const Rx = (pond.rx || 3.8) * 1.15 + pad;
+  const Ry = (pond.ry || 3.0) * 1.15 + pad;
+  const fx = (fromPt[0] - cx) * cNeg - (fromPt[1] - cy) * sNeg;
+  const fy = (fromPt[0] - cx) * sNeg + (fromPt[1] - cy) * cNeg;
+  const tx = (toPt[0] - cx) * cNeg - (toPt[1] - cy) * sNeg;
+  const ty = (toPt[0] - cx) * sNeg + (toPt[1] - cy) * cNeg;
+  const a1 = Math.atan2(fy / Ry, fx / Rx);
+  const a2 = Math.atan2(ty / Ry, tx / Rx);
+  const TWO_PI = Math.PI * 2;
+  const dCCW = (((a2 - a1) % TWO_PI) + TWO_PI) % TWO_PI;
+  const dCW = dCCW - TWO_PI;
+
+  let bestArc = null;
+  let bestScore = Infinity;
+  for (const delta of [dCCW, dCW]) {
+    const steps = Math.max(2, Math.min(7, Math.ceil(Math.abs(delta) / 0.6)));
+    const arcPts = [];
+    let wetCount = 0;
+    for (let k = 0; k <= steps; k++) {
+      const th = a1 + (delta * k) / steps;
+      const lx = Math.cos(th) * Rx;
+      const ly = Math.sin(th) * Ry;
+      const wx = cx + lx * cPos - ly * sPos;
+      const wy = cy + lx * sPos + ly * cPos;
+      if (Math.hypot(wx - fromPt[0], wy - fromPt[1]) < 0.65) continue;
+      if (Math.hypot(wx - toPt[0], wy - toPt[1]) < 0.65) continue;
+      if (creek && isPointInWater(creek, [wx, wy], 0.45)) wetCount++;
+      arcPts.push([wx, wy, 0, 0]);
+    }
+    if (!arcPts.length) continue;
+    let dist = Math.hypot(arcPts[0][0] - fromPt[0], arcPts[0][1] - fromPt[1]);
+    for (let i = 0; i < arcPts.length - 1; i++) {
+      dist += Math.hypot(arcPts[i + 1][0] - arcPts[i][0], arcPts[i + 1][1] - arcPts[i][1]);
+    }
+    dist += Math.hypot(toPt[0] - arcPts[arcPts.length - 1][0], toPt[1] - arcPts[arcPts.length - 1][1]);
+    const score = dist + wetCount * 200;
+    if (score < bestScore) {
+      bestScore = score;
+      bestArc = arcPts;
+    }
+  }
+  return bestArc;
+}
+
 /** Builds a dry, bridge-crossing route for a pet walking home to the Cottage or Timber Barn at dusk (or back out at dawn). */
 function buildPetBedRoute(parcel, startPt, targetPt) {
   const a = [startPt[0], startPt[1], startPt[2] || 0, 0];
@@ -2130,38 +2239,72 @@ function buildPetBedRoute(parcel, startPt, targetPt) {
 
   const pushPondSafe = (fromPt, toPt) => {
     const pond = parcel?.pond;
-    if (pond && pond.center) {
-      const mx = (fromPt[0] + toPt[0]) * 0.5;
-      const my = (fromPt[1] + toPt[1]) * 0.5;
-      if (isPointInPond(pond, [mx, my], 0.9)) {
-        const dx = toPt[0] - fromPt[0];
-        const dy = toPt[1] - fromPt[1];
-        const len = Math.hypot(dx, dy) || 1;
-        const nx = -dy / len;
-        const ny = dx / len;
-        const pad = Math.max(pond.rx || 3.8, pond.ry || 3.2) + 1.35;
-        const c1 = [pond.center[0] + nx * pad, pond.center[1] + ny * pad, 0, 0];
-        const c2 = [pond.center[0] - nx * pad, pond.center[1] - ny * pad, 0, 0];
-        const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
-        const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
-        pts.push(d1 <= d2 ? c1 : c2);
+    const segLen = Math.hypot(toPt[0] - fromPt[0], toPt[1] - fromPt[1]);
+    const sA = creek ? petCreekSideOf(creek, fromPt) : 0;
+    const sB = creek ? petCreekSideOf(creek, toPt) : 0;
+    const bankSign = Math.abs(sA) >= Math.abs(sB) ? (sA >= 0 ? 1 : -1) : sB >= 0 ? 1 : -1;
+    if (segLen > 0.65 && (creek || pond?.center)) {
+      const steps = Math.max(4, Math.min(20, Math.ceil(segLen / 1.0)));
+      const wetSamples = [];
+      for (let s = 1; s < steps; s++) {
+        const f = s / steps;
+        const sp = [fromPt[0] + (toPt[0] - fromPt[0]) * f, fromPt[1] + (toPt[1] - fromPt[1]) * f, 0, 0];
+        const hitC = Boolean(creek && isPointInWater(creek, sp, 0.45));
+        const hitP = Boolean(pond?.center && isPointInPond(pond, sp, 0.5));
+        if (hitC || hitP) wetSamples.push({ sp, hitC, hitP });
+      }
+      if (wetSamples.length > 0) {
+        const hitsPond = wetSamples.some((w) => w.hitP);
+        if (hitsPond && pond?.center) {
+          const arcPts = buildPetPondArc(parcel, fromPt, toPt, 1.05);
+          if (arcPts && arcPts.length) {
+            for (const ap of arcPts) {
+              const safeAp =
+                creek && isPointInWater(creek, ap, 0.45) ? pushPetOffWater(parcel, ap, bankSign, 0.7) : ap;
+              pts.push(safeAp);
+            }
+            pts.push(toPt);
+            return;
+          }
+        }
+        let lastAdded = fromPt;
+        for (const w of wetSamples) {
+          const dryWp = pushPetOffWater(parcel, w.sp, bankSign, 0.72);
+          if (
+            Math.hypot(dryWp[0] - lastAdded[0], dryWp[1] - lastAdded[1]) >= 0.8 &&
+            Math.hypot(dryWp[0] - toPt[0], dryWp[1] - toPt[1]) >= 0.7
+          ) {
+            pts.push(dryWp);
+            lastAdded = dryWp;
+          }
+        }
       }
     }
     pts.push(toPt);
   };
 
-  if (bridge && creek) {
-    const isEW = creek.orientation === 'ew';
-    const bPos = bridge.position || [0, 0];
-    const sideA = isEW ? a[1] - bPos[1] : a[0] - bPos[0];
-    const sideB = isEW ? b[1] - bPos[1] : b[0] - bPos[0];
-    if (sideA * sideB < -0.5 && bridge.landingWest && bridge.landingEast) {
-      const wL = bridge.landingWest;
-      const eL = bridge.landingEast;
-      const dAW = Math.hypot(a[0] - wL[0], a[1] - wL[1]);
-      const dAE = Math.hypot(a[0] - eL[0], a[1] - eL[1]);
-      const firstL = dAW <= dAE ? wL : eL;
-      const secondL = dAW <= dAE ? eL : wL;
+  if (bridge && creek && bridge.landingWest && bridge.landingEast) {
+    const wL = bridge.landingWest;
+    const eL = bridge.landingEast;
+    const sideA = petCreekSideOf(creek, a);
+    const sideB = petCreekSideOf(creek, b);
+    const sideW = petCreekSideOf(creek, wL);
+    const startOnBridge =
+      a[3] === 1 ||
+      (a[2] || 0) > 0.14 ||
+      (isPointInWater(creek, a, 0.35) &&
+        bridge.position &&
+        Math.hypot(a[0] - bridge.position[0], a[1] - bridge.position[1]) < 5.5);
+    if (startOnBridge) {
+      const exitL = sideW * sideB >= 0 ? wL : eL;
+      pts[0] = [a[0], a[1], a[2] || 0.42, 1];
+      pts.push([exitL[0], exitL[1], 0, 0]);
+      pushPondSafe([exitL[0], exitL[1], 0, 0], b);
+      return pts;
+    }
+    if (sideA * sideB < -0.25) {
+      const firstL = sideW * sideA >= 0 ? wL : eL;
+      const secondL = firstL === wL ? eL : wL;
       const midDeck = [(firstL[0] + secondL[0]) * 0.5, (firstL[1] + secondL[1]) * 0.5, 0.52, 1];
       pushPondSafe(a, [firstL[0], firstL[1], 0, 0]);
       pts.push(midDeck);

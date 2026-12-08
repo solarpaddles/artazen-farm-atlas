@@ -8,8 +8,8 @@
 
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
-import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=55';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
+import { evaluateLivestockState } from './fauna.js?v=56';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -1774,34 +1774,196 @@ function getPrimaryEnclosureInfo(parcel) {
  * timber-fenced enclosure, curving around exterior walls, ponds & benches, and
  * crossing the bridge when the points lie on opposite banks of the creek.
  */
+function creekSideOf(creek, pt) {
+  if (!creek?.centerline?.length || !pt) return 0;
+  if (creek.orientation === 'ew') {
+    return pt[1] - creekAtX(creek, pt[0]).y;
+  }
+  return pt[0] - creekAtY(creek, pt[1]).x;
+}
+
+function pushPointOffWater(parcel, pt, preferSide = 0, pad = 0.65) {
+  if (!parcel || !pt) return pt;
+  let x = pt[0];
+  let y = pt[1];
+  const creek = parcel.creek;
+  const pond = parcel.pond;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    if (creek && isPointInWater(creek, [x, y], pad)) {
+      if (creek.orientation === 'ew') {
+        const row = creekAtX(creek, x);
+        const sgn = preferSide !== 0 ? (preferSide >= 0 ? 1 : -1) : y >= row.y ? 1 : -1;
+        y = sgn >= 0 ? row.bottomY + pad + 0.14 : row.topY - pad - 0.14;
+      } else {
+        const row = creekAtY(creek, y);
+        const sgn = preferSide !== 0 ? (preferSide >= 0 ? 1 : -1) : x >= row.x ? 1 : -1;
+        x = sgn >= 0 ? row.rightX + pad + 0.14 : row.leftX - pad - 0.14;
+      }
+      moved = true;
+    }
+    if (pond && pond.center && isPointInPond(pond, [x, y], pad)) {
+      const cx = pond.center[0];
+      const cy = pond.center[1];
+      const ang = -(pond.angle || 0);
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      let dx = x - cx;
+      let dy = y - cy;
+      if (Math.hypot(dx, dy) < 0.05) {
+        if (creek?.orientation === 'ew') dy = preferSide >= 0 ? 1 : -1;
+        else dx = preferSide >= 0 ? 1 : -1;
+      }
+      const lx = dx * c - dy * s;
+      const ly = dx * s + dy * c;
+      const rx = (pond.rx || 3.8) * 1.14 + pad + 0.14;
+      const ry = (pond.ry || 3.0) * 1.14 + pad + 0.14;
+      const q = (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry);
+      if (q < 1.0) {
+        const sc = q > 1e-6 ? 1.03 / Math.sqrt(q) : 1.03;
+        const nlx = q > 1e-6 ? lx * sc : rx;
+        const nly = q > 1e-6 ? ly * sc : 0;
+        const cp = Math.cos(pond.angle || 0);
+        const sp = Math.sin(pond.angle || 0);
+        x = cx + nlx * cp - nly * sp;
+        y = cy + nlx * sp + nly * cp;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return [x, y, pt[2] || 0, pt[3] || 0];
+}
+
+function buildFarmerPondArc(parcel, fromPt, toPt, pad = 1.05, enc = null) {
+  const pond = parcel?.pond;
+  if (!pond?.center) return null;
+  const creek = parcel?.creek;
+  const cx = pond.center[0];
+  const cy = pond.center[1];
+  const ang = pond.angle || 0;
+  const cNeg = Math.cos(-ang);
+  const sNeg = Math.sin(-ang);
+  const cPos = Math.cos(ang);
+  const sPos = Math.sin(ang);
+  const Rx = (pond.rx || 3.8) * 1.15 + pad;
+  const Ry = (pond.ry || 3.0) * 1.15 + pad;
+  const fx = (fromPt[0] - cx) * cNeg - (fromPt[1] - cy) * sNeg;
+  const fy = (fromPt[0] - cx) * sNeg + (fromPt[1] - cy) * cNeg;
+  const tx = (toPt[0] - cx) * cNeg - (toPt[1] - cy) * sNeg;
+  const ty = (toPt[0] - cx) * sNeg + (toPt[1] - cy) * cNeg;
+  const a1 = Math.atan2(fy / Ry, fx / Rx);
+  const a2 = Math.atan2(ty / Ry, tx / Rx);
+  const TWO_PI = Math.PI * 2;
+  const dCCW = (((a2 - a1) % TWO_PI) + TWO_PI) % TWO_PI;
+  const dCW = dCCW - TWO_PI;
+
+  let bestArc = null;
+  let bestScore = Infinity;
+  for (const delta of [dCCW, dCW]) {
+    const steps = Math.max(2, Math.min(7, Math.ceil(Math.abs(delta) / 0.6)));
+    const arcPts = [];
+    let penalty = 0;
+    for (let k = 0; k <= steps; k++) {
+      const th = a1 + (delta * k) / steps;
+      const lx = Math.cos(th) * Rx;
+      const ly = Math.sin(th) * Ry;
+      const wx = cx + lx * cPos - ly * sPos;
+      const wy = cy + lx * sPos + ly * cPos;
+      if (Math.hypot(wx - fromPt[0], wy - fromPt[1]) < 0.65) continue;
+      if (Math.hypot(wx - toPt[0], wy - toPt[1]) < 0.65) continue;
+      if (creek && isPointInWater(creek, [wx, wy], 0.45)) penalty += 200;
+      arcPts.push([wx, wy, 0, 0]);
+    }
+    if (!arcPts.length) continue;
+    let prev = fromPt;
+    let dist = 0;
+    for (const ap of arcPts) {
+      dist += Math.hypot(ap[0] - prev[0], ap[1] - prev[1]);
+      if (enc && enc.segmentHitsWall(prev, ap)) penalty += 150;
+      prev = ap;
+    }
+    dist += Math.hypot(toPt[0] - prev[0], toPt[1] - prev[1]);
+    if (enc && enc.segmentHitsWall(prev, toPt)) penalty += 150;
+    const score = dist + penalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestArc = arcPts;
+    }
+  }
+  return bestArc;
+}
+
 function buildDryRouteBetween(parcel, startPt, targetPt) {
-  const a = [startPt[0], startPt[1], startPt[2] || 0, 0];
-  const b = [targetPt[0], targetPt[1], targetPt[2] || 0, 0];
-  const pts = [a];
   const bridge = parcel?.bridge;
   const creek = parcel?.creek;
+  const rawSideA = creek ? creekSideOf(creek, startPt) : 0;
+  const rawSideB = creek ? creekSideOf(creek, targetPt) : 0;
+  const a = [startPt[0], startPt[1], startPt[2] || 0, startPt[3] || 0];
+  const bRaw = [targetPt[0], targetPt[1], targetPt[2] || 0, 0];
+  const b =
+    (creek && isPointInWater(creek, bRaw, 0.35)) || (parcel?.pond?.center && isPointInPond(parcel.pond, bRaw, 0.35))
+      ? pushPointOffWater(parcel, bRaw, rawSideB || rawSideA || 1, 0.55)
+      : bRaw;
+  const pts = [a];
   const benchObj = parcel?.objects?.find((o) => o.assetId === 'dock_creek');
   const enc = getPrimaryEnclosureInfo(parcel);
 
   const pushDirectSafe = (fromPt, toPt) => {
     const pond = parcel?.pond;
-    if (pond && pond.center) {
-      const mx = (fromPt[0] + toPt[0]) * 0.5;
-      const my = (fromPt[1] + toPt[1]) * 0.5;
-      if (isPointInPond(parcel, mx, my, 1.0)) {
-        const dx = toPt[0] - fromPt[0];
-        const dy = toPt[1] - fromPt[1];
-        const len = Math.hypot(dx, dy) || 1;
-        const nx = -dy / len;
-        const ny = dx / len;
-        const pad = Math.max(pond.rx || 3.8, pond.ry || 3.2) + 1.5;
-        const c1 = [pond.center[0] + nx * pad, pond.center[1] + ny * pad, 0, 0];
-        const c2 = [pond.center[0] - nx * pad, pond.center[1] - ny * pad, 0, 0];
-        const d1 = Math.hypot(c1[0] - mx, c1[1] - my);
-        const d2 = Math.hypot(c2[0] - mx, c2[1] - my);
-        const pick = d1 <= d2 ? c1 : c2;
-        if (!enc || (!enc.segmentHitsWall(fromPt, pick) && !enc.segmentHitsWall(pick, toPt))) {
-          pts.push(pick);
+    const segLen = Math.hypot(toPt[0] - fromPt[0], toPt[1] - fromPt[1]);
+    const sideFrom = creek ? creekSideOf(creek, fromPt) : 0;
+    const sideTo = creek ? creekSideOf(creek, toPt) : 0;
+    const bankSign =
+      Math.abs(sideFrom) >= Math.abs(sideTo)
+        ? sideFrom >= 0
+          ? 1
+          : -1
+        : sideTo >= 0
+          ? 1
+          : -1;
+
+    // 1. Check ENTIRE segment against meandering creek bends AND meadow/basin ponds so routes hug dry banks!
+    if (segLen > 0.65 && (creek || pond?.center)) {
+      const steps = Math.max(4, Math.min(20, Math.ceil(segLen / 1.0)));
+      const wetSamples = [];
+      for (let s = 1; s < steps; s++) {
+        const f = s / steps;
+        const sp = [fromPt[0] + (toPt[0] - fromPt[0]) * f, fromPt[1] + (toPt[1] - fromPt[1]) * f, 0, 0];
+        const hitC = Boolean(creek && isPointInWater(creek, sp, 0.48));
+        const hitP = Boolean(pond?.center && isPointInPond(pond, sp, 0.52));
+        if (hitC || hitP) wetSamples.push({ sp, hitC, hitP });
+      }
+      if (wetSamples.length > 0) {
+        const hitsPond = wetSamples.some((w) => w.hitP);
+        if (hitsPond && pond?.center) {
+          // Smooth perimeter arc around the pond ellipse (works for both meadow-pond and creek-basin!)
+          const arcPts = buildFarmerPondArc(parcel, fromPt, toPt, 1.05, enc);
+          if (arcPts && arcPts.length) {
+            let lastAdded = fromPt;
+            for (const ap of arcPts) {
+              const safeAp =
+                creek && isPointInWater(creek, ap, 0.48) ? pushPointOffWater(parcel, ap, bankSign, 0.72) : ap;
+              if (!enc || (!enc.segmentHitsWall(lastAdded, safeAp) && !enc.segmentHitsWall(safeAp, toPt))) {
+                pts.push(safeAp);
+                lastAdded = safeAp;
+              }
+            }
+          }
+        } else {
+          // Creek bend shoreline hug: project wet samples smoothly onto the dry bank!
+          let lastAdded = fromPt;
+          for (const w of wetSamples) {
+            const dryWp = pushPointOffWater(parcel, w.sp, bankSign, 0.72);
+            if (
+              Math.hypot(dryWp[0] - lastAdded[0], dryWp[1] - lastAdded[1]) >= 0.85 &&
+              Math.hypot(dryWp[0] - toPt[0], dryWp[1] - toPt[1]) >= 0.75 &&
+              (!enc || (!enc.segmentHitsWall(lastAdded, dryWp) && !enc.segmentHitsWall(dryWp, toPt)))
+            ) {
+              pts.push(dryWp);
+              lastAdded = dryWp;
+            }
+          }
         }
       }
     }
@@ -1950,18 +2112,29 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
     pushDirectSafe(fromPt, toPt);
   };
 
-  if (bridge && creek) {
-    const isEW = creek.orientation === 'ew';
-    const bPos = bridge.position || [0, 0];
-    const sideA = isEW ? a[1] - bPos[1] : a[0] - bPos[0];
-    const sideB = isEW ? b[1] - bPos[1] : b[0] - bPos[0];
-    if (sideA * sideB < -0.5 && bridge.landingWest && bridge.landingEast) {
-      const wL = bridge.landingWest;
-      const eL = bridge.landingEast;
-      const dAW = Math.hypot(a[0] - wL[0], a[1] - wL[1]);
-      const dAE = Math.hypot(a[0] - eL[0], a[1] - eL[1]);
-      const firstL = dAW <= dAE ? wL : eL;
-      const secondL = dAW <= dAE ? eL : wL;
+  if (bridge && creek && bridge.landingWest && bridge.landingEast) {
+    const wL = bridge.landingWest;
+    const eL = bridge.landingEast;
+    const sideA = creekSideOf(creek, a);
+    const sideB = creekSideOf(creek, b);
+    const sideW = creekSideOf(creek, wL);
+    const startOnBridge =
+      a[3] === 1 ||
+      (a[2] || 0) > 0.14 ||
+      (isPointInWater(creek, a, 0.35) &&
+        bridge.position &&
+        Math.hypot(a[0] - bridge.position[0], a[1] - bridge.position[1]) < 5.5);
+    if (startOnBridge) {
+      // Already standing on the bridge deck: smoothly finish walking off onto the landing on `b`'s bank!
+      const exitL = sideW * sideB >= 0 ? wL : eL;
+      pts[0] = [a[0], a[1], a[2] || 0.42, 1];
+      pts.push([exitL[0], exitL[1], 0, 0]);
+      pushPondSafeSeg([exitL[0], exitL[1], 0, 0], b);
+      return pts;
+    }
+    if (sideA * sideB < -0.25) {
+      const firstL = sideW * sideA >= 0 ? wL : eL;
+      const secondL = firstL === wL ? eL : wL;
       const midDeck = [
         (firstL[0] + secondL[0]) * 0.5,
         (firstL[1] + secondL[1]) * 0.5,
@@ -5053,8 +5226,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       });
     }
   }
-  // Meadow Pond water body: solid obstacle using exact pond ellipse so walking farmers ALWAYS curve around the shoreline (never walk across water!)
-  const meadowPond = parcel.pond && parcel.pond.kind === 'meadow-pond' && parcel.pond.center ? parcel.pond : null;
+  // Pond water body (BOTH meadow-pond AND creek-basin!): solid obstacle using exact pond ellipse
+  // so walking farmers ALWAYS curve around the shoreline (never walk across open water!)
+  const meadowPond = parcel.pond && parcel.pond.center ? parcel.pond : null;
   const pushOutOfMeadowPond = (px, py, pad = 0.42) => {
     if (!meadowPond) return { x: px, y: py, moved: false };
     const cx = meadowPond.center[0];
@@ -5081,7 +5255,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       moved: true,
     };
   };
-  if (meadowPond) {
+  const pushOutOfCreek = (px, py, pad = 0.36, refX = px, refY = py) => {
+    if (!parcel.creek || !isPointInWater(parcel.creek, [px, py], pad)) return { x: px, y: py, moved: false };
+    const sgn = creekSideOf(parcel.creek, [refX, refY]) >= 0 ? 1 : -1;
+    const out = pushPointOffWater(parcel, [px, py, 0, 0], sgn, pad);
+    return { x: out[0], y: out[1], moved: true };
+  };
+  if (meadowPond && meadowPond.kind === 'meadow-pond') {
     const minAxisR = Math.min(meadowPond.rx || 3.8, meadowPond.ry || 3.0) * 1.12 + 0.35;
     activeObstacles.push({
       id: 'meadow_pond_water',
@@ -5722,12 +5902,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Step 3b-pond: Meadow Pond Exact Ellipse Shoreline Slide — walking farmers NEVER step across a pond!
-    if (meadowPond) {
+    // Step 3b-pond: Pond & Creek Shoreline Slide — non-bridge walking farmers NEVER step into ponds or rivers!
+    if (meadowPond && !st.isBridge && !st.onFrozenIce && st.state !== 'skating' && st.state !== 'ice_fishing') {
       const mp = pushOutOfMeadowPond(candX, candY, 0.34);
       if (mp.moved) {
         candX = mp.x;
         candY = mp.y;
+        obsPushed = true;
+        bedPushed = true;
+      }
+    }
+    if (parcel.creek && !st.isBridge && !st.onFrozenIce) {
+      const cp = pushOutOfCreek(candX, candY, 0.34, prevX, prevY);
+      if (cp.moved) {
+        candX = cp.x;
+        candY = cp.y;
         obsPushed = true;
         bedPushed = true;
       }

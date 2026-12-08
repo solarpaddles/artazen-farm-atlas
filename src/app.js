@@ -32,7 +32,7 @@ import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
 import { connectFarmWorldSync } from './core/worldSync.js?v=4';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=159';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=160';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -355,7 +355,7 @@ let economyRuntime = null;
 let lastRenderedWalletVersion = -1;
 let testCropCycleIdx = -1;
 
-// Interactive Illustrated Camera state (locked 40°/30° ortho, smooth pan & zoom + Follow Farmer!)
+// Interactive Illustrated Camera state (locked 40°/30° ortho, smooth pan & zoom + Follow Character!)
 const camState = {
   zoom: 1,
   targetZoom: 1,
@@ -364,7 +364,9 @@ const camState = {
   targetPanU: 0,
   targetPanV: 0,
   followFarmer: false,
+  followKind: 'farmer', // 'farmer' | 'pet' | 'villager'
   followIdx: -1,
+  followKey: null,
   dragging: false,
   lastClientX: 0,
   lastClientY: 0,
@@ -397,6 +399,13 @@ const lastPoopStepSeen = new Map();
 let lastSocialSeqSeen = -1;
 let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
+let selectedCharacter = null; // { kind: 'farmer' | 'pet' | 'villager', idx?: number, key?: string }
+let hoveredCharacter = null;
+
+function setSelectedCharacter(next) {
+  selectedCharacter = next || null;
+  selectedFarmerIdx = selectedCharacter && selectedCharacter.kind === 'farmer' ? selectedCharacter.idx : -1;
+}
 // Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
 // pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
 // Continuous progressive epoch simulation time (NO `% 86400` page-load wrap!) so every device
@@ -1123,7 +1132,9 @@ function updateCamUI() {
 
 function resetCamera(instant = false) {
   camState.followFarmer = false;
+  camState.followKind = 'farmer';
   camState.followIdx = -1;
+  camState.followKey = null;
   camState.targetZoom = 1;
   camState.targetPanU = 0;
   camState.targetPanV = 0;
@@ -1259,6 +1270,58 @@ function getHeroFarmerTarget(timeSec) {
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
   });
+  // Support smooth Follow-Cam on Farmers, Farm Pets (dogs & cats), AND Visiting Villagers!
+  if (camState.followKind === 'pet') {
+    const rawFC = getActivePetCuddles(currentParcel);
+    const petStates = evaluateParcelPets(currentParcel, timeSec, {
+      activePetCuddles: [
+        ...(rawFC instanceof Map ? rawFC.values() : Array.isArray(rawFC) ? rawFC : []),
+        ...(getActiveVillagerPetCuddles(currentParcel) || []),
+      ],
+      nightSleep,
+      worldHours: almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour,
+    });
+    const pst = petStates[camState.followIdx];
+    if (!pst || !pst.pos) return null;
+    const [u, v] = worldToCameraSpace([pst.pos[0], pst.pos[1], (pst.pos[2] || 0) + 0.45]);
+    return { u, v };
+  }
+  if (camState.followKind === 'villager') {
+    const rawFC = getActivePetCuddles(currentParcel);
+    const currentWorldHours = almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
+    const petStates = evaluateParcelPets(currentParcel, timeSec, {
+      activePetCuddles: [
+        ...(rawFC instanceof Map ? rawFC.values() : Array.isArray(rawFC) ? rawFC : []),
+        ...(getActiveVillagerPetCuddles(currentParcel) || []),
+      ],
+      nightSleep,
+      worldHours: currentWorldHours,
+    });
+    const villagers = evaluateParcelVillagers(currentParcel, timeSec, {
+      nightSleep,
+      weather,
+      hasStock: economyRuntime ? economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0) : true,
+      farmerStates: states,
+      petStates,
+      petPoops: getParcelPetPoops(currentParcel, currentWorldHours),
+      forceActivity: forceSquareDance ? 'square_dance' : null,
+    });
+    const vst = villagers.find((v) => (v.visitKey || v.villager?.id) === camState.followKey);
+    if (!vst || !vst.pos) {
+      // Visitor finished their stroll & left the farm — gently release Follow-Cam!
+      camState.followFarmer = false;
+      camState.followKind = 'farmer';
+      camState.followKey = null;
+      updateCamUI();
+      if (selectedCharacter?.kind === 'villager' && selectedCharacter.key === camState.followKey) {
+        setSelectedCharacter(null);
+        renderSelectedFarmerCard();
+      }
+      return null;
+    }
+    const [u, v] = worldToCameraSpace([vst.pos[0], vst.pos[1], (vst.pos[2] || 0) + 0.72]);
+    return { u, v };
+  }
   // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
     let idx = skatingActive
@@ -2111,14 +2174,252 @@ function getLiveFarmerStatesNow() {
   });
 }
 
+const DOG_BREED_NAMES = ['Golden Farm Retriever', 'Border Collie', 'Spotted Barn Hound'];
+const CAT_BREED_NAMES = ['Ginger Barn Tabby', 'Tuxedo Farm Cat', 'Calico Meadow Cat'];
+
+function getLivePetsAndVillagersNow(farmerStates = null) {
+  if (!currentParcel) return { petStates: [], villagers: [] };
+  const tSec = getWorldTimeSec();
+  const currentWorldHours = almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const rawFC = getActivePetCuddles(currentParcel);
+  const petStates = evaluateParcelPets(currentParcel, tSec, {
+    activePetCuddles: [
+      ...(rawFC instanceof Map ? rawFC.values() : Array.isArray(rawFC) ? rawFC : []),
+      ...(getActiveVillagerPetCuddles(currentParcel) || []),
+    ],
+    nightSleep,
+    worldHours: currentWorldHours,
+  });
+  const fStates = farmerStates || getLiveFarmerStatesNow();
+  const villagers = evaluateParcelVillagers(currentParcel, tSec, {
+    nightSleep,
+    weather,
+    hasStock: economyRuntime ? economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0) : true,
+    farmerStates: fStates,
+    petStates,
+    petPoops: getParcelPetPoops(currentParcel, currentWorldHours),
+    forceActivity: forceSquareDance ? 'square_dance' : null,
+  });
+  return { petStates, villagers };
+}
+
+function getPetActivityLabel(pet, st) {
+  if (!st) return '🐾 Exploring';
+  if (st.state === 'sleeping') return st.sleepShelter === 'barn' ? '💤 Napping in Barn' : '💤 Napping in Cottage';
+  if (st.goingToBed) return '🌙 Heading to Bed';
+  if (st.state === 'being_petted') return `💛 Cuddles with ${st.pettedBy || 'a friend'}!`;
+  if (st.state === 'pooping') return '💩 Nature Call';
+  if (st.state === 'walking') return pet?.assetId === 'cat_farm' ? '🐾 Prowling the Farm' : '🐾 Trotting Around';
+  if (st.state === 'sniffing') return '👃 Sniffing Around';
+  return pet?.assetId === 'cat_farm' ? '😺 Lounging Cozy' : '🐶 Resting Happy';
+}
+
+function getVillagerActivityLabel(vst) {
+  if (!vst) return '🚶 Visiting';
+  if (vst.dancing) return '🎶 Dancing in Farm Square';
+  if (vst.fishing) return '🎣 Fishing by the Water';
+  if (vst.picnicking) return '🧺 Enjoying a Meadow Picnic';
+  if (vst.pettingPet) return '💛 Petting a Farm Pet';
+  if (vst.activity === 'bench' && vst.phase === 'sitting_bench') return '🪑 Relaxing on the Bench';
+  if (vst.browsing) return '🛍️ Browsing Farm Stand';
+  if (vst.carryingBag) return '🛍️ Carrying Fresh Harvest';
+  if (vst.activity === 'square_dance' && vst.phase === 'walking_to_activity') return '🎶 Heading to Farm Square';
+  if (vst.activity === 'picnic' && vst.phase === 'walking_to_activity') return '🧺 Heading to Picnic Spot';
+  if (vst.activity === 'fish' && vst.phase === 'walking_to_activity') return '🎣 Walking to Fishing Bank';
+  if (vst.activity === 'pet_dog' && vst.phase === 'walking_to_activity') return '🐾 Going to Pet a Friend';
+  if (vst.activity === 'bench' && vst.phase === 'walking_to_activity') return '🪑 Heading to River Bench';
+  return '🚶 Strolling Through Farm';
+}
+
+function getAllInspectableCharacters() {
+  if (!currentParcel) return [];
+  const list = [];
+  const farmers = currentParcel.farmers || [];
+  for (let i = 0; i < farmers.length; i++) {
+    list.push({ kind: 'farmer', idx: i, key: farmers[i].id || String(i) });
+  }
+  const pets = currentParcel.fauna?.pets || [];
+  for (let i = 0; i < pets.length; i++) {
+    list.push({ kind: 'pet', idx: i, key: pets[i].id || `pet_${i}` });
+  }
+  const { villagers } = getLivePetsAndVillagersNow();
+  for (const vst of villagers) {
+    if (!vst || vst.isBurglar) continue;
+    list.push({ kind: 'villager', idx: -1, key: vst.visitKey || vst.villager?.id });
+  }
+  return list;
+}
+
+function cycleSelectedCharacter(delta = 1) {
+  const all = getAllInspectableCharacters();
+  if (all.length === 0) return;
+  let curIdx = -1;
+  if (selectedCharacter) {
+    curIdx = all.findIndex(
+      (c) =>
+        c.kind === selectedCharacter.kind &&
+        (c.kind === 'villager' ? c.key === selectedCharacter.key : c.idx === selectedCharacter.idx)
+    );
+  }
+  const next = all[(curIdx + delta + all.length) % all.length];
+  setSelectedCharacter(next);
+  if (camState.followFarmer) {
+    camState.followKind = next.kind;
+    camState.followIdx = next.idx ?? -1;
+    camState.followKey = next.key ?? null;
+    if (next.kind === 'pet' && camState.targetZoom < 2.6) camState.targetZoom = 2.65;
+    else if (camState.targetZoom < 2.2) camState.targetZoom = 2.4;
+    updateCamUI();
+  }
+  renderSelectedFarmerCard();
+}
+
+function toggleFollowForSelected(target = selectedCharacter) {
+  if (!target || !currentParcel) return;
+  const isSame =
+    camState.followFarmer &&
+    camState.followKind === target.kind &&
+    (target.kind === 'villager' ? camState.followKey === target.key : camState.followIdx === target.idx);
+  if (isSame) {
+    camState.followFarmer = false;
+    camState.followKind = 'farmer';
+    camState.followIdx = -1;
+    camState.followKey = null;
+    camState.targetZoom = 1;
+    camState.targetPanU = 0;
+    camState.targetPanV = 0;
+  } else {
+    camState.followFarmer = true;
+    camState.followKind = target.kind;
+    camState.followIdx = target.idx ?? -1;
+    camState.followKey = target.key ?? null;
+    const minZoom = target.kind === 'pet' ? 2.7 : 2.45;
+    if (camState.targetZoom < minZoom) camState.targetZoom = minZoom;
+  }
+  updateCamUI();
+  renderSelectedFarmerCard();
+  renderAlmanacRolloverAndWallet();
+}
+
 function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   if (!elFarmerFocusCard) return;
-  if (
-    viewMode !== 'illustrated' ||
-    !currentParcel ||
-    selectedFarmerIdx < 0 ||
-    selectedFarmerIdx >= (currentParcel.farmers?.length || 0)
-  ) {
+  if (viewMode !== 'illustrated' || !currentParcel || !selectedCharacter) {
+    elFarmerFocusCard.hidden = true;
+    elFarmerFocusCard.dataset.renderedKey = '';
+    return;
+  }
+
+  const headActionsHtml = `
+    <div class="ffc-head-actions">
+      <button type="button" class="ffc-nav-btn" data-focus-prev title="Previous character" aria-label="Previous character">‹</button>
+      <button type="button" class="ffc-nav-btn" data-focus-next title="Next character" aria-label="Next character">›</button>
+      <button type="button" class="ffc-close" data-focus-close aria-label="Close character card">×</button>
+    </div>
+  `;
+
+  if (selectedCharacter.kind === 'pet') {
+    const pets = currentParcel.fauna?.pets || [];
+    const pet = pets[selectedCharacter.idx];
+    if (!pet) {
+      setSelectedCharacter(null);
+      elFarmerFocusCard.hidden = true;
+      return;
+    }
+    const { petStates } = getLivePetsAndVillagersNow();
+    const pst = petStates[selectedCharacter.idx];
+    const isDog = pet.assetId === 'dog_farm';
+    const breed = isDog
+      ? DOG_BREED_NAMES[(pet.variant ?? 0) % DOG_BREED_NAMES.length]
+      : CAT_BREED_NAMES[(pet.variant ?? 0) % CAT_BREED_NAMES.length];
+    const actLabel = getPetActivityLabel(pet, pst);
+    const happyPct = Math.round(Math.max(18, Math.min(100, 40 + (pst?.happyGlow ?? 0) * 60)));
+    const isFollowingMe =
+      camState.followFarmer && camState.followKind === 'pet' && camState.followIdx === selectedCharacter.idx;
+    const renderKey = `pet:${currentParcel.seed}:${selectedCharacter.idx}:${isFollowingMe ? '1' : '0'}:${happyPct}`;
+    if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
+      const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
+      if (actEl && actEl.textContent !== actLabel) actEl.textContent = actLabel;
+      return;
+    }
+    elFarmerFocusCard.hidden = false;
+    elFarmerFocusCard.dataset.renderedKey = renderKey;
+    elFarmerFocusCard.innerHTML = `
+      <div class="ffc-top">
+        <span class="ffc-avatar is-pet">${isDog ? '🐶' : '🐱'}</span>
+        <div class="ffc-head-main">
+          <div class="ffc-name-row">
+            <strong class="ffc-name">${breed}</strong>
+            ${headActionsHtml}
+          </div>
+          <div class="ffc-meta-row">
+            <span class="ffc-kind-pill">${isDog ? 'Farm Dog' : 'Barn Cat'}</span>
+            <span class="wcrew-act">${actLabel}</span>
+          </div>
+        </div>
+      </div>
+      <div class="ffc-stat-row">
+        <span>${isDog ? 'Tail-Wag Happiness' : 'Cozy Purr Meter'}</span>
+        <strong>${happyPct}%</strong>
+      </div>
+      <div class="ffc-foot">
+        <span class="ffc-bio">Sleeps indoors at night · loves cuddles from farmers &amp; visitors.</span>
+        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel>${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (selectedCharacter.kind === 'villager') {
+    const { villagers } = getLivePetsAndVillagersNow();
+    const vst = villagers.find((v) => !v.isBurglar && (v.visitKey || v.villager?.id) === selectedCharacter.key);
+    if (!vst) {
+      setSelectedCharacter(null);
+      elFarmerFocusCard.hidden = true;
+      return;
+    }
+    const v = vst.villager || { name: 'Visitor', coat: [120, 140, 118] };
+    const coatRgb = Array.isArray(v.coat) ? `rgb(${v.coat[0]},${v.coat[1]},${v.coat[2]})` : '#6c8d74';
+    const actLabel = getVillagerActivityLabel(vst);
+    const isFollowingMe =
+      camState.followFarmer && camState.followKind === 'villager' && camState.followKey === selectedCharacter.key;
+    const roadLabel = vst.entrySide === 'east' ? 'East Country Road' : 'West Country Road';
+    const renderKey = `vill:${currentParcel.seed}:${selectedCharacter.key}:${isFollowingMe ? '1' : '0'}:${vst.carryingBag ? '1' : '0'}`;
+    if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
+      const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
+      if (actEl && actEl.textContent !== actLabel) actEl.textContent = actLabel;
+      return;
+    }
+    elFarmerFocusCard.hidden = false;
+    elFarmerFocusCard.dataset.renderedKey = renderKey;
+    elFarmerFocusCard.innerHTML = `
+      <div class="ffc-top">
+        <span class="ffc-avatar is-villager" style="background:${coatRgb};color:#fff;">🚶</span>
+        <div class="ffc-head-main">
+          <div class="ffc-name-row">
+            <strong class="ffc-name">${v.name || 'Townsfolk'}</strong>
+            ${headActionsHtml}
+          </div>
+          <div class="ffc-meta-row">
+            <span class="ffc-kind-pill">Townsfolk Visitor</span>
+            <span class="wcrew-act">${actLabel}</span>
+          </div>
+        </div>
+      </div>
+      <div class="ffc-stat-row">
+        <span>Arrived via ${roadLabel}</span>
+        <strong>${vst.carryingBag ? '🛍️ Purchased!' : '👀 Browsing'}</strong>
+      </div>
+      <div class="ffc-foot">
+        <span class="ffc-bio">Stopped by the Farm Stand &amp; meadow while passing through.</span>
+        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel>${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+      </div>
+    `;
+    return;
+  }
+
+  // Farmer inspector card
+  if (selectedFarmerIdx < 0 || selectedFarmerIdx >= (currentParcel.farmers?.length || 0)) {
     elFarmerFocusCard.hidden = true;
     elFarmerFocusCard.dataset.renderedKey = '';
     return;
@@ -2134,7 +2435,8 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   const liveStates = getLiveFarmerStatesNow();
   const st = liveStates[selectedFarmerIdx];
   const actLabel = getFarmerActivityLabel(st);
-  const isFollowingMe = camState.followFarmer && camState.followIdx === selectedFarmerIdx;
+  const isFollowingMe =
+    camState.followFarmer && camState.followKind === 'farmer' && camState.followIdx === selectedFarmerIdx;
   const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.happiness}:${member.cozyBadge || ''}:${member.effectiveHarvestMult.toFixed(2)}:${relationshipGraph?.version ?? 0}`;
 
   if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
@@ -2165,7 +2467,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
       <div class="ffc-head-main">
         <div class="ffc-name-row">
           <strong class="ffc-name">${fObj.name || member.shortName}</strong>
-          <button type="button" class="ffc-close" data-focus-close aria-label="Close farmer card">×</button>
+          ${headActionsHtml}
         </div>
         <div class="ffc-meta-row">
           <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
@@ -2197,17 +2499,17 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     ${renderRelationshipSpectrumHtml(focusRels, { compact: true })}
     <div class="ffc-foot">
       <span class="ffc-bio">${member.personality.summary || ''}</span>
-      <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow="${selectedFarmerIdx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+      <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel>${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
     </div>
   `;
 }
 
-function hitTestFarmerAtClientPoint(clientX, clientY) {
-  if (!currentParcel || !currentParcel.farmers?.length || viewMode !== 'illustrated') return -1;
+function hitTestCharacterAtClientPoint(clientX, clientY) {
+  if (!currentParcel || viewMode !== 'illustrated') return null;
   const rect = canvasIllustrated.getBoundingClientRect();
   const px = clientX - rect.left;
   const py = clientY - rect.top;
-  if (px < 0 || py < 0 || px > rect.width || py > rect.height) return -1;
+  if (px < 0 || py < 0 || px > rect.width || py > rect.height) return null;
 
   const vp = createIllustratedViewport(
     currentParcel.bounds,
@@ -2217,15 +2519,18 @@ function hitTestFarmerAtClientPoint(clientX, clientY) {
     camState.panU,
     camState.panV
   );
-  const states = getLiveFarmerStatesNow();
-  const halfW = Math.max(28, vp.scale * 1.15);
-  const headH = Math.max(54, vp.scale * 2.55);
-  const footPad = Math.max(14, vp.scale * 0.55);
-  let bestIdx = -1;
+  const fStates = getLiveFarmerStatesNow();
+  const { petStates, villagers } = getLivePetsAndVillagersNow(fStates);
+
+  let best = null;
   let bestDist = Infinity;
 
-  for (let i = 0; i < states.length; i++) {
-    const st = states[i];
+  // 1. Farmers
+  const halfW = Math.max(26, vp.scale * 1.1);
+  const headH = Math.max(52, vp.scale * 2.5);
+  const footPad = Math.max(14, vp.scale * 0.55);
+  for (let i = 0; i < fStates.length; i++) {
+    const st = fStates[i];
     if (!st || !st.visible || (st.opacity ?? 1) <= 0.1) continue;
     const [sx, sy] = vp.project(st.pos);
     const dx = px - sx;
@@ -2234,11 +2539,45 @@ function hitTestFarmerAtClientPoint(clientX, clientY) {
       const d = Math.hypot(dx, dy);
       if (d < bestDist) {
         bestDist = d;
-        bestIdx = i;
+        best = { kind: 'farmer', idx: i, key: currentParcel.farmers[i]?.id || String(i) };
       }
     }
   }
-  return bestIdx;
+
+  // 2. Visiting Villagers
+  for (const vst of villagers) {
+    if (!vst || vst.isBurglar || !vst.pos) continue;
+    const [vx, vy] = vp.project(vst.pos);
+    const dx = px - vx;
+    const dy = py - (vy - headH * 0.42);
+    if (Math.abs(dx) <= halfW && py >= vy - headH && py <= vy + footPad) {
+      const d = Math.hypot(dx, dy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { kind: 'villager', idx: -1, key: vst.visitKey || vst.villager?.id };
+      }
+    }
+  }
+
+  // 3. Farm Pets (Dogs & Cats)
+  const petHalfW = Math.max(22, vp.scale * 0.88);
+  const petHeadH = Math.max(30, vp.scale * 1.45);
+  for (let i = 0; i < petStates.length; i++) {
+    const pst = petStates[i];
+    if (!pst || pst.visible === false || (pst.opacity ?? 1) <= 0.1 || !pst.pos) continue;
+    const [psx, psy] = vp.project(pst.pos);
+    const dx = px - psx;
+    const dy = py - (psy - petHeadH * 0.35);
+    if (Math.abs(dx) <= petHalfW && py >= psy - petHeadH && py <= psy + footPad) {
+      const d = Math.hypot(dx, dy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { kind: 'pet', idx: i, key: currentParcel.fauna?.pets?.[i]?.id || `pet_${i}` };
+      }
+    }
+  }
+
+  return best;
 }
 
 function updateDatePill() {
@@ -2585,7 +2924,8 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   lastBenchRelaxSeen.clear();
   lastSocialSeqSeen = -1;
   lastBenchDateSeqSeen = -1;
-  selectedFarmerIdx = -1;
+  setSelectedCharacter(null);
+  hoveredCharacter = null;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
   relationshipGraph = createFarmRelationshipGraph(currentParcel);
@@ -3246,6 +3586,8 @@ function drawIllustratedFrame() {
     newYearsRollover: rolloverNow,
     economyPopups: economyRuntime?.popups || null,
     weatherMicro: ensureWeatherMicroForSeed(currentParcel.seed),
+    selectedCharacter,
+    hoveredCharacter,
   });
 }
 
@@ -3298,9 +3640,9 @@ function tick(nowMs = performance.now()) {
     if (viewMode === 'illustrated' || viewMode === 'split') {
       drawIllustratedFrame();
       const hubOpen = Boolean(almanacState?.open);
-      if ((selectedFarmerIdx >= 0 || hubOpen) && nowMs - lastFocusCardRefreshMs > 850) {
+      if ((selectedCharacter || hubOpen) && nowMs - lastFocusCardRefreshMs > 700) {
         lastFocusCardRefreshMs = nowMs;
-        if (selectedFarmerIdx >= 0) renderSelectedFarmerCard({ statusOnly: true });
+        if (selectedCharacter) renderSelectedFarmerCard({ statusOnly: true });
         if (hubOpen && elWalletCrewList) {
           const liveStates = getLiveFarmerStatesNow();
           const actNodes = elWalletCrewList.querySelectorAll('.wcrew-act');
@@ -4045,13 +4387,17 @@ if (elWalletCrewList) {
     if (!btn) return;
     const idx = Number(btn.dataset.followIdx);
     if (!Number.isFinite(idx)) return;
-    if (camState.followFarmer && camState.followIdx === idx) {
+    if (camState.followFarmer && camState.followKind === 'farmer' && camState.followIdx === idx) {
       resetCamera(false);
     } else {
       camState.followFarmer = true;
+      camState.followKind = 'farmer';
       camState.followIdx = idx;
+      camState.followKey = currentParcel?.farmers?.[idx]?.id || String(idx);
+      setSelectedCharacter({ kind: 'farmer', idx, key: camState.followKey });
       if (camState.targetZoom < 2.2) camState.targetZoom = 2.6;
       updateCamUI();
+      renderSelectedFarmerCard();
       const fName = currentParcel?.farmers?.[idx]?.shortName || 'farmer';
       showToast(`Following ${fName}`);
     }
@@ -4430,7 +4776,10 @@ canvasIllustrated.addEventListener(
     if (viewMode !== 'illustrated' && viewMode !== 'split') return;
     if (!currentParcel) return;
     e.preventDefault();
-    camState.followFarmer = false;
+    if (camState.followFarmer) {
+      camState.followFarmer = false;
+      if (selectedCharacter) renderSelectedFarmerCard();
+    }
     // Shift+scroll (or mostly-horizontal two-finger swipe without pinch) -> smooth pan;
     // regular mouse wheel / trackpad vertical scroll / pinch -> smooth zoom right toward cursor!
     const isPanWheel =
@@ -4487,30 +4836,45 @@ canvasIllustrated.addEventListener('dblclick', (e) => {
 if (elFarmerFocusCard) {
   elFarmerFocusCard.addEventListener('click', (e) => {
     if (e.target.closest('[data-focus-close]')) {
-      selectedFarmerIdx = -1;
+      setSelectedCharacter(null);
+      if (camState.followFarmer) {
+        camState.followFarmer = false;
+        camState.followKind = 'farmer';
+        camState.followIdx = -1;
+        camState.followKey = null;
+        updateCamUI();
+      }
       renderSelectedFarmerCard();
       return;
     }
-    const followBtn = e.target.closest('[data-focus-follow]');
-    if (!followBtn || !currentParcel) return;
-    const idx = Number(followBtn.dataset.focusFollow);
-    if (!Number.isFinite(idx) || idx < 0 || idx >= (currentParcel.farmers?.length || 0)) return;
-    if (camState.followFarmer && camState.followIdx === idx) {
-      camState.followFarmer = false;
-      camState.followIdx = -1;
-      camState.targetZoom = 1;
-      camState.targetPanU = 0;
-      camState.targetPanV = 0;
-    } else {
-      camState.followFarmer = true;
-      camState.followIdx = idx;
-      if (camState.targetZoom < 2.2) camState.targetZoom = 2.4;
-      updateFollowFarmerCamera();
+    if (e.target.closest('[data-focus-prev]')) {
+      cycleSelectedCharacter(-1);
+      return;
     }
-    updateCamUI();
-    renderAlmanacRolloverAndWallet();
+    if (e.target.closest('[data-focus-next]')) {
+      cycleSelectedCharacter(1);
+      return;
+    }
+    if (e.target.closest('[data-focus-follow-sel]')) {
+      toggleFollowForSelected(selectedCharacter);
+      return;
+    }
   });
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && (selectedCharacter || camState.followFarmer)) {
+    setSelectedCharacter(null);
+    if (camState.followFarmer) {
+      camState.followFarmer = false;
+      camState.followKind = 'farmer';
+      camState.followIdx = -1;
+      camState.followKey = null;
+      updateCamUI();
+    }
+    renderSelectedFarmerCard();
+  }
+});
 
 let pointerDownInfo = null;
 
@@ -4533,15 +4897,19 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
     if (!camState.dragging && moveDist >= 6) {
       pointerDownInfo.moved = true;
       camState.dragging = true;
-      camState.followFarmer = false;
+      if (camState.followFarmer) {
+        camState.followFarmer = false;
+        if (selectedCharacter) renderSelectedFarmerCard();
+      }
       canvasIllustrated.setPointerCapture(e.pointerId);
       updateCamUI();
     }
   }
 
   if (!camState.dragging) {
-    const hitIdx = hitTestFarmerAtClientPoint(e.clientX, e.clientY);
-    canvasIllustrated.classList.toggle('is-farmer-hover', hitIdx >= 0);
+    const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY);
+    hoveredCharacter = hit;
+    canvasIllustrated.classList.toggle('is-farmer-hover', !!hit);
     return;
   }
 
@@ -4577,12 +4945,35 @@ const endPan = (e) => {
   const info = pointerDownInfo;
   pointerDownInfo = null;
   if (e && e.type === 'pointerup' && info && !info.moved && !wasDragging) {
-    const hitIdx = hitTestFarmerAtClientPoint(e.clientX, e.clientY);
-    if (hitIdx >= 0) {
-      selectedFarmerIdx = hitIdx;
-      renderSelectedFarmerCard();
-    } else if (selectedFarmerIdx >= 0) {
-      selectedFarmerIdx = -1;
+    const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY);
+    if (hit) {
+      const sameAsSelected =
+        selectedCharacter &&
+        selectedCharacter.kind === hit.kind &&
+        (hit.kind === 'villager' ? selectedCharacter.key === hit.key : selectedCharacter.idx === hit.idx);
+      setSelectedCharacter(hit);
+      if (sameAsSelected) {
+        // Clicking the already-selected character toggles smooth Follow-Cam on them!
+        toggleFollowForSelected(hit);
+      } else {
+        // If Follow-Cam was already active on someone else, seamlessly switch Follow-Cam to the newly clicked character!
+        if (camState.followFarmer) {
+          camState.followKind = hit.kind;
+          camState.followIdx = hit.idx ?? -1;
+          camState.followKey = hit.key ?? null;
+          updateCamUI();
+        }
+        renderSelectedFarmerCard();
+      }
+    } else if (selectedCharacter) {
+      setSelectedCharacter(null);
+      if (camState.followFarmer) {
+        camState.followFarmer = false;
+        camState.followKind = 'farmer';
+        camState.followIdx = -1;
+        camState.followKey = null;
+        updateCamUI();
+      }
       renderSelectedFarmerCard();
     }
   }

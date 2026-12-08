@@ -975,6 +975,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     drawables.push({
       kind: 'pet',
       obj: pet,
+      idx: pIdx,
       state: st,
       depth: pDepth,
     });
@@ -1197,6 +1198,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     drawables.push({
       kind: 'farmer',
       obj: fObj,
+      idx,
       state: st,
       depth: fDepth,
     });
@@ -1318,6 +1320,41 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
 
   drawables.sort((a, b) => a.depth - b.depth);
 
+  const selChar = options.selectedCharacter || null;
+  const hovChar = options.hoveredCharacter || null;
+  const drawSelectionRing = (sx, sy, isSelected, isPet = false) => {
+    const pulse = 0.5 + 0.5 * Math.sin(renderTimeSec * 4.2);
+    const baseRx = Math.max(isPet ? 7 : 9, vp.scale * (isPet ? 0.52 : 0.66));
+    const rx = baseRx * (isSelected ? 1.0 + pulse * 0.08 : 0.96);
+    const ry = rx * 0.54;
+    ctx.save();
+    if (isSelected) {
+      const glow = ctx.createRadialGradient(sx, sy + 1, rx * 0.15, sx, sy + 1, rx * 1.45);
+      glow.addColorStop(0, 'rgba(255, 232, 148, 0.34)');
+      glow.addColorStop(0.65, 'rgba(255, 220, 120, 0.16)');
+      glow.addColorStop(1, 'rgba(255, 220, 120, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + 1, rx * 1.45, ry * 1.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = isSelected
+      ? `rgba(255, 236, 152, ${(0.82 + pulse * 0.16).toFixed(3)})`
+      : 'rgba(255, 248, 222, 0.62)';
+    ctx.lineWidth = Math.max(1.4, vp.scale * (isSelected ? 0.095 : 0.07));
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + 1, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (isSelected) {
+      ctx.strokeStyle = 'rgba(42, 64, 46, 0.42)';
+      ctx.lineWidth = Math.max(0.8, vp.scale * 0.036);
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + 1, rx + 1.4, ry + 0.85, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
   const emissiveLights = [...eventBundle.lights];
   for (const item of drawables) {
     if (item.kind === 'event') {
@@ -1365,6 +1402,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (item.kind === 'villager') {
       const vst = item.state;
       const [vx, vy] = vp.project(vst.pos);
+      if (!vst.isBurglar) {
+        const vKey = vst.visitKey || vst.villager?.id;
+        const isSelV = selChar && selChar.kind === 'villager' && selChar.key === vKey;
+        const isHovV = !isSelV && hovChar && hovChar.kind === 'villager' && hovChar.key === vKey;
+        if (isSelV || isHovV) drawSelectionRing(vx, vy, isSelV, false);
+      }
       drawLowPolyVillager(ctx, vx, vy, vp.scale, pal, vst, {
         lighting,
         timeSec: renderTimeSec,
@@ -1408,6 +1451,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const f = item.obj;
       const st = item.state;
       const [sx, sy] = vp.project(st.pos);
+      const isSelF = selChar && selChar.kind === 'farmer' && selChar.idx === item.idx;
+      const isHovF = !isSelF && hovChar && hovChar.kind === 'farmer' && hovChar.idx === item.idx;
+      if (isSelF || isHovF) drawSelectionRing(sx, sy, isSelF, false);
       const isAnyFishing = st.state === 'fishing' || st.state === 'ice_fishing';
       const bobberScreenPos = isAnyFishing && st.bobberPos ? vp.project(st.bobberPos) : null;
       if (lowPoly3D && !floraTrial) {
@@ -1606,6 +1652,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const pet = item.obj;
       const st = item.state;
       const [sx, sy] = vp.project(st.pos);
+      const isSelP = selChar && selChar.kind === 'pet' && selChar.idx === item.idx;
+      const isHovP = !isSelP && hovChar && hovChar.kind === 'pet' && hovChar.idx === item.idx;
+      if (isSelP || isHovP) drawSelectionRing(sx, sy, isSelP, true);
       const opts = {
         facing: st.facing,
         view: st.view || 'side',

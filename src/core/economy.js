@@ -1596,6 +1596,70 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       if (!this.popups.length) return;
       this.popups = this.popups.filter((p) => timeSec - p.bornAt >= -1.0 && timeSec - p.bornAt < 4.3);
     },
+
+    exportState() {
+      return {
+        v: 1,
+        seed: this.seed,
+        year: this.year,
+        startingFunds: this.startingFunds,
+        liveEarned: this.liveEarned,
+        totalEarned: this.totalEarned,
+        totalPayroll: this.totalPayroll,
+        paydayCount: this.paydayCount,
+        paidPeriods: [...this.paidPeriods],
+        paydayState: this.paydayState,
+        soldCount: this.soldCount,
+        stockedCount: this.stockedCount,
+        deliveredCount: this.deliveredCount,
+        fishCount: this.fishCount,
+        lastSimulatedRealMs: this.lastSimulatedRealMs,
+        awayHoursSimulated: this.awayHoursSimulated,
+        stock: { ...this.stock },
+        log: this.log.slice(0, 12),
+        villagerSalesCount: this.villagerSalesCount || 0,
+        burglarRobberiesCount: this.burglarRobberiesCount || 0,
+        burglarFoiledCount: this.burglarFoiledCount || 0,
+        villagerVisitsSeen: [...this.villagerVisitsSeen].slice(-64),
+        burglarEventsSeen: [...this.burglarEventsSeen].slice(-32),
+        version: this.version,
+      };
+    },
+
+    applyRemoteState(remote) {
+      if (!remote || typeof remote !== 'object') return false;
+      if (Number.isFinite(remote.startingFunds)) this.startingFunds = Number(remote.startingFunds);
+      if (Number.isFinite(remote.liveEarned)) this.liveEarned = Number(remote.liveEarned);
+      if (Number.isFinite(remote.totalEarned)) this.totalEarned = Number(remote.totalEarned);
+      if (Number.isFinite(remote.totalPayroll)) this.totalPayroll = Number(remote.totalPayroll);
+      if (Number.isFinite(remote.paydayCount)) this.paydayCount = Number(remote.paydayCount);
+      if (Array.isArray(remote.paidPeriods)) this.paidPeriods = [...remote.paidPeriods];
+      if (typeof remote.paydayState === 'string') this.paydayState = remote.paydayState;
+      if (Number.isFinite(remote.soldCount)) this.soldCount = Number(remote.soldCount);
+      if (Number.isFinite(remote.stockedCount)) this.stockedCount = Number(remote.stockedCount);
+      if (Number.isFinite(remote.deliveredCount)) this.deliveredCount = Number(remote.deliveredCount);
+      if (Number.isFinite(remote.fishCount)) this.fishCount = Number(remote.fishCount);
+      if (Number.isFinite(remote.lastSimulatedRealMs)) this.lastSimulatedRealMs = Number(remote.lastSimulatedRealMs);
+      if (Number.isFinite(remote.awayHoursSimulated)) this.awayHoursSimulated = Number(remote.awayHoursSimulated);
+      if (remote.stock && typeof remote.stock === 'object') {
+        for (const g of this.goods) {
+          this.stock[g.id] = Math.max(0, Number(remote.stock[g.id] || 0));
+        }
+      }
+      if (Array.isArray(remote.log)) this.log = remote.log.slice(0, 12);
+      if (Number.isFinite(remote.villagerSalesCount)) this.villagerSalesCount = Number(remote.villagerSalesCount);
+      if (Number.isFinite(remote.burglarRobberiesCount)) this.burglarRobberiesCount = Number(remote.burglarRobberiesCount);
+      if (Number.isFinite(remote.burglarFoiledCount)) this.burglarFoiledCount = Number(remote.burglarFoiledCount);
+      if (Array.isArray(remote.villagerVisitsSeen)) {
+        for (const k of remote.villagerVisitsSeen) this.villagerVisitsSeen.add(k);
+      }
+      if (Array.isArray(remote.burglarEventsSeen)) {
+        for (const k of remote.burglarEventsSeen) this.burglarEventsSeen.add(k);
+      }
+      this.version = Math.max(this.version + 1, Number(remote.version || 0));
+      if (!options.ignoreStorage) saveLiveWalletBonus(this.seed, this.year, this);
+      return true;
+    },
   };
 
   if (!saved.initialized && !options.ignoreStorage) {

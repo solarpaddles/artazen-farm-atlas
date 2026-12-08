@@ -26,11 +26,12 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=19';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
+} from './core/economy.js?v=20';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
+import { connectFarmWorldSync } from './core/worldSync.js?v=1';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=153';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=154';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -44,8 +45,14 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=89';
-import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=52';
+} from './render/farmers.js?v=90';
+import {
+  applyRemoteParcelPetPoops,
+  evaluateParcelBarnAnimals,
+  evaluateParcelPets,
+  exportParcelPetPoops,
+  getParcelPetPoops,
+} from './render/fauna.js?v=53';
 import {
   evaluateParcelVillagers,
   getActiveSquareDancers,
@@ -389,8 +396,69 @@ let selectedFarmerIdx = -1;
 const WORLD_SIM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
 const PAGE_LOAD_WALL_SEC = ((Date.now() - WORLD_SIM_EPOCH_MS) * 0.001) % 86400;
 const PAGE_LOAD_PERF_MS = performance.now();
+let activeWorldSync = null;
+let lastSyncRelVersion = -1;
+let lastSyncEconVersion = -1;
+const elWorldSyncPill = typeof document !== 'undefined' ? document.getElementById('world-sync-pill') : null;
+
+function updateWorldSyncPill(status = null) {
+  if (!elWorldSyncPill) return;
+  if (!status || !status.connected) {
+    elWorldSyncPill.hidden = true;
+    return;
+  }
+  const n = Math.max(1, Number(status.viewerCount || 1));
+  elWorldSyncPill.textContent = n > 1 ? `Live · ${n} watching` : 'Live';
+  elWorldSyncPill.hidden = false;
+}
+
+function buildGlobalCheckpointPayload() {
+  if (!currentParcel || !economyRuntime) return null;
+  return {
+    economy: economyRuntime.exportState(),
+    relationships: relationshipGraph ? relationshipGraph.exportState() : null,
+    farmerSim: exportFarmerSimSnapshot(currentParcel),
+    poops: exportParcelPetPoops(currentParcel),
+  };
+}
+
+function attachGlobalFarmSync(parcel) {
+  if (activeWorldSync) {
+    activeWorldSync.disconnect();
+    activeWorldSync = null;
+  }
+  updateWorldSyncPill(null);
+  if (!parcel?.seed) return;
+  lastSyncEconVersion = -1;
+  lastSyncRelVersion = -1;
+  activeWorldSync = connectFarmWorldSync(parcel.seed, {
+    onStatus(st) {
+      updateWorldSyncPill(st);
+    },
+    onRemoteState(remote, meta = {}) {
+      if (!currentParcel || currentParcel.seed !== parcel.seed || !remote) return;
+      if (remote.economy && economyRuntime) {
+        economyRuntime.applyRemoteState(remote.economy);
+        lastSyncEconVersion = economyRuntime.version;
+        renderAlmanacRolloverAndWallet();
+      }
+      if (remote.relationships && relationshipGraph) {
+        relationshipGraph.applyRemoteState(remote.relationships);
+        lastSyncRelVersion = relationshipGraph.version;
+      }
+      if (Array.isArray(remote.poops)) {
+        applyRemoteParcelPetPoops(currentParcel, remote.poops);
+      }
+      if (remote.farmerSim && (meta.isWelcome || !meta.isLeader)) {
+        restoreFarmerSimSnapshot(currentParcel, remote.farmerSim, getWorldTimeSec());
+      }
+    },
+  });
+}
+
 function getWorldTimeSec(nowPerfMs = performance.now()) {
-  return PAGE_LOAD_WALL_SEC + (nowPerfMs - PAGE_LOAD_PERF_MS) * 0.001;
+  const offsetSec = (activeWorldSync?.getClockOffsetMs?.() || 0) * 0.001;
+  return PAGE_LOAD_WALL_SEC + (nowPerfMs - PAGE_LOAD_PERF_MS) * 0.001 + offsetSec;
 }
 const FARM_MEM_PREFIX = 'artazen_farm_mem_v1:';
 const FARM_MEM_TTL_MS = 2 * 60 * 60 * 1000; // 2-hour short-term memory window
@@ -2443,6 +2511,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
     birth: currentFarmBirth,
   });
   restoreFarmShortTermMemory(currentParcel, getWorldTimeSec());
+  attachGlobalFarmSync(currentParcel);
   resetCamera(true);
   if (targetMoment || snapToFarmNow || almanacState.liveNow) {
     almanacState.dayOfYear = farmNow.dayOfYear;
@@ -3000,6 +3069,15 @@ function stepFarmEconomy(timeSec) {
   }
   if (economyRuntime.version !== lastRenderedWalletVersion) {
     renderAlmanacRolloverAndWallet();
+  }
+  if (activeWorldSync && activeWorldSync.isLeader()) {
+    const econChanged = economyRuntime.version !== lastSyncEconVersion;
+    const relChanged = relationshipGraph ? relationshipGraph.version !== lastSyncRelVersion : false;
+    const payload = buildGlobalCheckpointPayload();
+    if (payload && activeWorldSync.sendCheckpoint(payload, { force: econChanged || relChanged })) {
+      lastSyncEconVersion = economyRuntime.version;
+      if (relationshipGraph) lastSyncRelVersion = relationshipGraph.version;
+    }
   }
 }
 

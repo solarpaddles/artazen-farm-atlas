@@ -2279,6 +2279,39 @@ export function getParcelPetPoops(parcel, worldHours = null, options = {}) {
   return store.items;
 }
 
+export function exportParcelPetPoops(parcel) {
+  if (!parcel) return [];
+  const store = getPoopStore(parcel);
+  return store.items.slice(-8).map((p) => ({
+    id: p.id,
+    petId: p.petId,
+    petKind: p.petKind,
+    pos: [Number(p.pos[0].toFixed(3)), Number(p.pos[1].toFixed(3))],
+    createdWorldHours: p.createdWorldHours,
+    expiresWorldHours: p.expiresWorldHours,
+  }));
+}
+
+export function applyRemoteParcelPetPoops(parcel, items, { ignoreStorage = false } = {}) {
+  if (!parcel || !Array.isArray(items)) return false;
+  const store = getPoopStore(parcel, { ignoreStorage });
+  store.items = items
+    .filter(
+      (p) =>
+        p &&
+        Array.isArray(p.pos) &&
+        Number.isFinite(p.pos[0]) &&
+        Number.isFinite(p.pos[1]) &&
+        Number.isFinite(p.createdWorldHours) &&
+        Number.isFinite(p.expiresWorldHours)
+    )
+    .slice(-8);
+  if (!ignoreStorage && parcel.seed) {
+    saveStoredPoops(parcel.seed, store.items);
+  }
+  return true;
+}
+
 export function addParcelPetPoop(parcel, poop, options = {}) {
   if (!parcel || !poop || !Array.isArray(poop.pos)) return null;
   const store = getPoopStore(parcel, options);

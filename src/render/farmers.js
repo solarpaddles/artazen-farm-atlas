@@ -1951,11 +1951,28 @@ export function getActivePetCuddles(parcel) {
 export function exportFarmerSimSnapshot(parcel) {
   const sim = farmerSimCache.get(parcel);
   if (!sim) return null;
+  const cloneSquareActor = (a) =>
+    a
+      ? {
+          farmerIdx: a.farmerIdx,
+          pts: a.pts,
+          totalDist: a.totalDist,
+          spotIdx: a.spotIdx,
+          spotPos: a.spotPos,
+          phase: a.phase,
+          dist: a.dist,
+          dwellTimer: a.dwellTimer,
+          dwellDur: a.dwellDur,
+        }
+      : null;
   return {
     v: 1,
     savedAtMs: Date.now(),
     lastTime: sim.lastTime,
     localTimes: [...sim.localTimes],
+    actualPos: Array.isArray(sim.actualPos)
+      ? sim.actualPos.map((p) => (p ? [Number(p[0].toFixed(3)), Number(p[1].toFixed(3))] : null))
+      : null,
     barnInsideMode: [...sim.barnInsideMode],
     barnModeCycle: [...sim.barnModeCycle],
     nextBenchAt: sim.nextBenchAt,
@@ -1972,8 +1989,53 @@ export function exportFarmerSimSnapshot(parcel) {
           sitTimer: sim.benchDetour.sitTimer,
           sitDur: sim.benchDetour.sitDur,
           countedRelax: Boolean(sim.benchDetour.countedRelax),
+          partner: sim.benchDetour.partner
+            ? {
+                farmerIdx: sim.benchDetour.partner.farmerIdx,
+                pts: sim.benchDetour.partner.pts,
+                approachDist: sim.benchDetour.partner.approachDist,
+                totalDist: sim.benchDetour.partner.totalDist,
+                phase: sim.benchDetour.partner.phase,
+                dist: sim.benchDetour.partner.dist,
+                sitTimer: sim.benchDetour.partner.sitTimer,
+                sitDur: sim.benchDetour.partner.sitDur,
+                seatPt: sim.benchDetour.partner.seatPt,
+              }
+            : null,
         }
       : null,
+    squareDetour: sim.squareDetour
+      ? {
+          ...cloneSquareActor(sim.squareDetour),
+          mode: sim.squareDetour.mode || 'dance',
+          bigPartyActive: Boolean(sim.squareDetour.bigPartyActive),
+          partner: cloneSquareActor(sim.squareDetour.partner),
+          extras: Array.isArray(sim.squareDetour.extras)
+            ? sim.squareDetour.extras.map(cloneSquareActor).filter(Boolean)
+            : [],
+        }
+      : null,
+    craftShareDetour: sim.craftShareDetour
+      ? {
+          kind: sim.craftShareDetour.kind,
+          boosted: Boolean(sim.craftShareDetour.boosted),
+          shareDur: sim.craftShareDetour.shareDur,
+          host: { ...sim.craftShareDetour.host },
+          guest: sim.craftShareDetour.guest ? { ...sim.craftShareDetour.guest } : null,
+        }
+      : null,
+    campfireDetour: sim.campfireDetour
+      ? {
+          pos: sim.campfireDetour.pos,
+          actors: (sim.campfireDetour.actors || []).map((a) => ({ ...a })),
+        }
+      : null,
+    partyBoostUntil: sim.partyBoostUntil || 0,
+    partyKind: sim.partyKind || null,
+    nextSquareAt: sim.nextSquareAt,
+    nextSquareJoinAt: sim.nextSquareJoinAt,
+    nextCraftShareAt: sim.nextCraftShareAt,
+    nextCampfireAt: sim.nextCampfireAt,
     iceHole: sim.iceHole ? { ...sim.iceHole } : null,
     iceFishDetour: sim.iceFishDetour ? { ...sim.iceFishDetour } : null,
   };
@@ -2071,13 +2133,54 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     dodgedPoopIds: farmers.map(() => new Set()),
     socialSeq: 0,
     cowSideChoice: farmers.map(() => new Map()),
-    actualPos: farmers.map(() => null),
+    actualPos:
+      Array.isArray(snap.actualPos) && snap.actualPos.length === farmers.length && elapsedWall < 4.0
+        ? snap.actualPos.map((p) => (p ? [p[0], p[1]] : null))
+        : farmers.map(() => null),
     cowLag: farmers.map(() => 0),
     bedStates: farmers.map(() => null),
-    squareDetour: null,
-    nextSquareAt: currentTimeSec + 125.0,
-    campfireDetour: null,
-    nextCampfireAt: currentTimeSec + 5.0,
+    squareDetour:
+      snap.squareDetour && elapsedWall < 12.0 && snap.squareDetour.farmerIdx < farmers.length
+        ? {
+            ...snap.squareDetour,
+            partner: snap.squareDetour.partner ? { ...snap.squareDetour.partner } : null,
+            extras: Array.isArray(snap.squareDetour.extras)
+              ? snap.squareDetour.extras.map((ex) => ({ ...ex }))
+              : [],
+          }
+        : null,
+    nextSquareAt: Number.isFinite(snap.nextSquareAt)
+      ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextSquareAt - (snap.lastTime || 0)) - elapsedWall)
+      : currentTimeSec + 125.0,
+    nextSquareJoinAt: Number.isFinite(snap.nextSquareJoinAt)
+      ? Math.max(currentTimeSec + 1.0, currentTimeSec + (snap.nextSquareJoinAt - (snap.lastTime || 0)) - elapsedWall)
+      : currentTimeSec + 12.0,
+    craftShareDetour:
+      snap.craftShareDetour && elapsedWall < 8.0 && snap.craftShareDetour.host?.farmerIdx < farmers.length
+        ? {
+            ...snap.craftShareDetour,
+            host: { ...snap.craftShareDetour.host },
+            guest: snap.craftShareDetour.guest ? { ...snap.craftShareDetour.guest } : null,
+          }
+        : null,
+    nextCraftShareAt: Number.isFinite(snap.nextCraftShareAt)
+      ? Math.max(currentTimeSec + 4.0, currentTimeSec + (snap.nextCraftShareAt - (snap.lastTime || 0)) - elapsedWall)
+      : currentTimeSec + 22.0,
+    partyBoostUntil:
+      snap.partyBoostUntil && Number.isFinite(snap.lastTime)
+        ? Math.max(0, currentTimeSec + (snap.partyBoostUntil - snap.lastTime) - elapsedWall)
+        : 0,
+    partyKind: snap.partyKind || null,
+    campfireDetour:
+      snap.campfireDetour && elapsedWall < 10.0
+        ? {
+            pos: snap.campfireDetour.pos,
+            actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
+          }
+        : null,
+    nextCampfireAt: Number.isFinite(snap.nextCampfireAt)
+      ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextCampfireAt - (snap.lastTime || 0)) - elapsedWall)
+      : currentTimeSec + 5.0,
     iceHole: snap.iceHole ? { ...snap.iceHole } : null,
     iceFishDetour:
       snap.iceFishDetour && snap.iceFishDetour.farmerIdx < farmers.length

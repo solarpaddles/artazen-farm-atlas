@@ -708,5 +708,42 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       });
       return list;
     },
+
+    exportState() {
+      const pairsCopy = {};
+      for (const [k, rel] of Object.entries(this.pairs)) {
+        pairsCopy[k] = { ...rel };
+      }
+      return {
+        v: 2,
+        pairs: pairsCopy,
+        log: this.log.slice(0, 20),
+        version: this.version,
+      };
+    },
+
+    applyRemoteState(remote) {
+      if (!remote || typeof remote !== 'object' || !remote.pairs) return false;
+      for (const [k, s] of Object.entries(remote.pairs)) {
+        if (!this.pairs[k] || !s) continue;
+        const target = this.pairs[k];
+        if (s.aToB != null) target.aToB = Number(s.aToB);
+        if (s.bToA != null) target.bToA = Number(s.bToA);
+        if (s.aRomance != null) target.aRomance = Number(s.aRomance);
+        if (s.bRomance != null) target.bRomance = Number(s.bRomance);
+        if (s.betrayed != null) target.betrayed = Boolean(s.betrayed);
+        if (s.chatCount != null) target.chatCount = Number(s.chatCount);
+        if (s.kissCount != null) target.kissCount = Number(s.kissCount);
+        if (s.betrayalCount != null) target.betrayalCount = Number(s.betrayalCount);
+        if (s.daysShared != null) target.daysShared = Number(s.daysShared);
+        if (s.lastDayKey !== undefined) target.lastDayKey = s.lastDayKey;
+        if (s.momentsToday != null) target.momentsToday = Number(s.momentsToday);
+        syncPairMetrics(target);
+      }
+      if (Array.isArray(remote.log)) this.log = remote.log.slice(0, 20);
+      this.version = Math.max(this.version + 1, Number(remote.version || 0));
+      if (this.persist) saveRelationshipGraph(this.seed, this);
+      return true;
+    },
   };
 }

@@ -9,7 +9,7 @@
 import { lerp, localToWorld } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js?v=34';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=58';
+import { evaluateLivestockState } from './fauna.js?v=59';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -2912,11 +2912,11 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
     const targetLt = Number(snap.localTimes[i] || 0) + (onDetourSet.has(i) ? 0 : netDelaySec);
     const curLt = Number(sim.localTimes[i] || 0);
     const diffLt = targetLt - curLt;
-    // Smoothly blend localTimes into lockstep with the leader (no hard tick snaps or backward tug!)
-    if (onDetourSet.has(i) || Math.abs(diffLt) > 1.4) {
+    // Smoothly blend localTimes into lockstep with the leader (zero hard tick snaps or backward tug!)
+    if (onDetourSet.has(i) || Math.abs(diffLt) > 2.2) {
       sim.localTimes[i] = targetLt;
-    } else if (Math.abs(diffLt) > 0.04) {
-      sim.localTimes[i] = curLt + diffLt * 0.55;
+    } else if (Math.abs(diffLt) > 0.03) {
+      sim.localTimes[i] = curLt + diffLt * 0.45;
     }
 
     if (Array.isArray(snap.actualPos) && snap.actualPos[i]) {
@@ -2924,9 +2924,9 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
       const curP = sim.actualPos?.[i];
       const oppositeBank =
         curP && parcel.creek && creekSideOf(parcel.creek, curP) * creekSideOf(parcel.creek, [tx, ty]) < -0.5;
-      // Only hard-correct actualPos if missing, across the river, or >2.4m diverged —
-      // never pull a walking farmer backward toward a slightly older leader position!
-      if (!curP || oppositeBank || Math.hypot(curP[0] - tx, curP[1] - ty) > 2.4) {
+      // Only hard-correct actualPos if missing, across the river, or catastrophically (>4.0m) diverged —
+      // let both screens walk deterministically from the exact same synced `localTimes` with ZERO jumps!
+      if (!curP || oppositeBank || Math.hypot(curP[0] - tx, curP[1] - ty) > 4.0) {
         sim.actualPos[i] = [tx, ty];
         if (sim.unstuckRoute) sim.unstuckRoute[i] = null;
       }

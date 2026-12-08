@@ -30,10 +30,10 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=22';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
-import { connectFarmWorldSync } from './core/worldSync.js?v=5';
+import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=165';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=166';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -51,7 +51,7 @@ import {
   isNightSleepHour,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=99';
+} from './render/farmers.js?v=100';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -60,7 +60,8 @@ import {
   exportParcelPetPoops,
   exportPetSimSnapshot,
   getParcelPetPoops,
-} from './render/fauna.js?v=58';
+  resyncPetSimClock,
+} from './render/fauna.js?v=59';
 import {
   applyLiveVillagerSync,
   evaluateParcelVillagers,
@@ -68,7 +69,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=21';
+} from './render/villagers.js?v=22';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -83,7 +84,7 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=19';
+} from './studio/gallery.js?v=20';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -620,7 +621,9 @@ function attachGlobalFarmSync(parcel) {
       }
       if (keepFresherLocalFarmers) {
         // Re-anchor sim.lastTime to the newly calibrated server clock offset so dt never freezes or jumps!
-        resyncFarmerSimClock(currentParcel, getWorldTimeSec());
+        const syncedNow = getWorldTimeSec();
+        resyncFarmerSimClock(currentParcel, syncedNow);
+        if (keepFresherLocalPets) resyncPetSimClock(currentParcel, syncedNow);
       }
       if (keepFresherLocalFarmers && activeWorldSync?.isLeader?.()) {
         const freshPayload = buildGlobalCheckpointPayload();
@@ -637,6 +640,14 @@ function attachGlobalFarmSync(parcel) {
       }
     },
   });
+  syncWorldSyncActiveFlag();
+}
+
+function syncWorldSyncActiveFlag() {
+  if (!activeWorldSync?.setActive) return;
+  const isVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+  const inLiveFarmView = viewMode !== 'gallery' && viewMode !== 'workbench';
+  activeWorldSync.setActive(isVisible && inLiveFarmView);
 }
 
 function getWorldTimeSec(nowPerfMs = performance.now()) {
@@ -756,6 +767,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => flushFarmStateBeforeLeave());
   window.addEventListener('beforeunload', () => flushFarmStateBeforeLeave());
   document.addEventListener('visibilitychange', () => {
+    syncWorldSyncActiveFlag();
     if (document.visibilityState === 'hidden') flushFarmStateBeforeLeave();
   });
 }
@@ -2349,6 +2361,7 @@ function getLiveFarmerStatesNow() {
     ],
     nightSleep,
     worldHours: currentWorldHours,
+    isFollower: isWorldSyncFollower(),
   });
   const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
   return evaluateParcelFarmers(currentParcel, tSec, {
@@ -3315,6 +3328,7 @@ function renderGalleryView() {
 function setViewMode(mode) {
   const prevMode = viewMode;
   viewMode = mode;
+  syncWorldSyncActiveFlag();
   if (prevMode === 'gallery' && mode !== 'gallery' && galleryController) {
     galleryController.cancelQueue();
   }
@@ -3365,6 +3379,7 @@ function stepFarmEconomy(timeSec) {
     ],
     nightSleep,
     worldHours: currentWorldHours,
+    isFollower: isWorldSyncFollower(),
   });
   const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
   const hasStock = economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);

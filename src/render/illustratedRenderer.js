@@ -67,7 +67,7 @@ import {
   evaluatePetState,
   getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=58';
+} from './fauna.js?v=59';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
@@ -82,7 +82,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=99';
+} from './farmers.js?v=100';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -943,6 +943,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     activePetCuddles: mergedPetCuddles,
     nightSleep,
     worldHours,
+    isFollower: Boolean(options.isFollower),
   });
   const activePoops = getParcelPetPoops(parcel, worldHours);
   for (const pp of activePoops) {

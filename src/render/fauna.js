@@ -2514,15 +2514,15 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
   for (let i = 0; i < pets.length; i++) {
     const targetLocal = (Number(snap.localTimes[i]) || currentTimeSec) + elapsedSec;
     const diff = targetLocal - sim.localTimes[i];
-    if (isWelcome || Math.abs(diff) > 3.5) {
+    if (isWelcome || Math.abs(diff) > 6.0) {
       sim.localTimes[i] = targetLocal;
       if (sim.lastPos) {
         const snapPos = evaluatePetState(pets[i], targetLocal)?.pos;
         sim.lastPos[i] = snapPos ? [snapPos[0], snapPos[1], snapPos[2] || 0] : null;
       }
-    } else if (Math.abs(diff) > 0.08) {
-      // Gentle catch-up blend so pets walk smoothly into lockstep within 1–2 ticks with zero visible jumps!
-      sim.localTimes[i] += diff * 0.55;
+    } else if (Math.abs(diff) > 0.04) {
+      // Gentle catch-up blend so pets walk smoothly into lockstep with zero visible jumps!
+      sim.localTimes[i] += diff * 0.45;
     }
     if (Array.isArray(snap.bedPhases) && sim.bedStates) {
       const bp = snap.bedPhases[i];
@@ -2551,6 +2551,20 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
       }
     }
   }
+  return true;
+}
+
+/**
+ * Re-anchors `petSim.lastTime` when the WebSocket server clock offset arrives on connect.
+ */
+export function resyncPetSimClock(parcel, newTimeSec) {
+  const sim = petSimCache.get(parcel);
+  if (!sim || !Number.isFinite(newTimeSec)) return false;
+  const delta = newTimeSec - (sim.lastTime || newTimeSec);
+  if (Math.abs(delta) < 0.001) return true;
+  sim.lastTime = newTimeSec;
+  if (Array.isArray(sim.happyUntil)) sim.happyUntil = sim.happyUntil.map((t) => (t > 0 ? t + delta : t));
+  if (Array.isArray(sim.nextPoopAt)) sim.nextPoopAt = sim.nextPoopAt.map((t) => t + delta);
   return true;
 }
 
@@ -2888,7 +2902,7 @@ export function evaluateParcelPets(parcel, timeSec = 0, options = {}) {
     if (
       !act &&
       !st.isBridge &&
-      (options.forcePoop || (timeSec >= sim.nextPoopAt[idx] && activePoops.length < 3))
+      (options.forcePoop || (!options.isFollower && timeSec >= sim.nextPoopAt[idx] && activePoops.length < 3))
     ) {
       const tooClose = activePoops.some(
         (p) => Math.hypot(p.pos[0] - st.pos[0], p.pos[1] - st.pos[1]) < 2.6

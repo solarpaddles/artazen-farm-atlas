@@ -57,14 +57,28 @@ export function connectFarmWorldSync(seed, handlers = {}) {
   let closed = false;
   let connected = false;
   let leader = false;
+  let active = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
   let viewerCount = 1;
   let clockOffsetMs = 0;
   let retryMs = 1500;
   let reconnectTimer = null;
   let pingTimer = null;
+  let watchdogTimer = null;
   let lastCheckpointMs = 0;
+  let lastRemoteStateMs = Date.now();
 
-  const wsUrl = `${toWsBase(baseUrl)}/api/farm/${encodeURIComponent(seed)}/ws?pv=2`;
+  const buildWsUrl = () =>
+    `${toWsBase(baseUrl)}/api/farm/${encodeURIComponent(seed)}/ws?pv=3&active=${active ? 1 : 0}`;
+
+  const sendStatus = () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'status', active }));
+      } catch {
+        // Ignore transient send error
+      }
+    }
+  };
 
   const updateClock = (serverNowMs) => {
     if (!Number.isFinite(serverNowMs)) return;
@@ -94,7 +108,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
   const openSocket = () => {
     if (closed) return;
     try {
-      ws = new WebSocket(wsUrl);
+      ws = new WebSocket(buildWsUrl());
     } catch {
       scheduleReconnect();
       return;
@@ -107,6 +121,8 @@ export function connectFarmWorldSync(seed, handlers = {}) {
       }
       connected = true;
       retryMs = 1500;
+      lastRemoteStateMs = Date.now();
+      sendStatus();
       notifyStatus();
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
@@ -117,7 +133,20 @@ export function connectFarmWorldSync(seed, handlers = {}) {
             // Ignore transient send error
           }
         }
-      }, 25000);
+      }, 20000);
+      if (watchdogTimer) clearInterval(watchdogTimer);
+      // Dead-leader watchdog: if an active follower hears nothing from the room leader for >3.8s,
+      // ask the Durable Object to promote an actively rendering visible viewer immediately!
+      watchdogTimer = setInterval(() => {
+        if (closed || !connected || leader || !active) return;
+        if (Date.now() - lastRemoteStateMs > 3800 && ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'claim_leader' }));
+          } catch {
+            // Ignore transient send error
+          }
+        }
+      }, 2500);
     });
 
     ws.addEventListener('message', (evt) => {
@@ -129,6 +158,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
         if (typeof msg.isLeader === 'boolean') leader = msg.isLeader;
 
         if (msg.type === 'welcome' && msg.state) {
+          lastRemoteStateMs = Date.now();
           handlers.onRemoteState?.(msg.state, {
             isWelcome: true,
             isLeader: leader,
@@ -137,6 +167,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
           });
           notifyStatus();
         } else if (msg.type === 'state' && msg.state) {
+          lastRemoteStateMs = Date.now();
           handlers.onRemoteState?.(msg.state, {
             isWelcome: false,
             isLeader: leader,
@@ -159,6 +190,10 @@ export function connectFarmWorldSync(seed, handlers = {}) {
         clearInterval(pingTimer);
         pingTimer = null;
       }
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
       notifyStatus();
       scheduleReconnect();
     });
@@ -177,11 +212,17 @@ export function connectFarmWorldSync(seed, handlers = {}) {
     getViewerCount: () => viewerCount,
     getClockOffsetMs: () => clockOffsetMs,
     getServerNowMs: () => Date.now() + clockOffsetMs,
+    setActive(isActive) {
+      const next = Boolean(isActive);
+      if (next === active) return;
+      active = next;
+      sendStatus();
+    },
     sendCheckpoint(statePayload, { force = false } = {}) {
       if (!connected || !leader || !ws || ws.readyState !== WebSocket.OPEN) return false;
       const now = Date.now();
-      // Sync fast (~450ms) when multiple viewers are watching live together; ~1.2s when solo so reloads are always fresh!
-      const minGapMs = viewerCount > 1 ? 450 : 1200;
+      // Sync fast (~400ms) when multiple viewers are watching live together; ~1s when solo so reloads are always fresh!
+      const minGapMs = viewerCount > 1 ? 400 : 1000;
       if (!force && now - lastCheckpointMs < minGapMs) return false;
       lastCheckpointMs = now;
       try {
@@ -209,6 +250,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
       leader = false;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
+      if (watchdogTimer) clearInterval(watchdogTimer);
       try {
         ws?.close();
       } catch {

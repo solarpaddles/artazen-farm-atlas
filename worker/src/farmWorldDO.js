@@ -277,18 +277,33 @@ export class FarmWorldDO extends DurableObject {
   }
 
   electLeader() {
+    const now = Date.now();
+    // Prefer an actively rendering visible session with the highest protocol version (`pv`),
+    // and never keep a backgrounded or silent (>3.5s) leader when an active viewer is ready!
     let bestWs = null;
-    let bestPv = -1;
+    let bestScore = -1;
     for (const [ws, meta] of this.sessions.entries()) {
       const pv = Number(meta.pv || 1);
-      if (pv > bestPv || (pv === bestPv && ws === this.leaderSocket)) {
-        bestPv = pv;
+      const isActive = meta.active !== false;
+      const isCurrent = ws === this.leaderSocket;
+      const leaderSilent = isCurrent && now - (meta.lastCheckpointMs || meta.joinedAt || 0) > 3500;
+      const score =
+        (isActive ? 1_000_000 : 0) +
+        pv * 1000 +
+        (isCurrent && !leaderSilent ? 100 : 0) -
+        (leaderSilent ? 500 : 0);
+      if (score > bestScore) {
+        bestScore = score;
         bestWs = ws;
       }
     }
+    const changed = bestWs !== this.leaderSocket;
     this.leaderSocket = bestWs;
     for (const [ws, meta] of this.sessions.entries()) {
       meta.isLeader = ws === bestWs;
+      if (meta.isLeader && changed) {
+        meta.lastCheckpointMs = now;
+      }
     }
     return this.leaderSocket;
   }
@@ -433,7 +448,9 @@ export class FarmWorldDO extends DurableObject {
       const meta = {
         id: this.nextClientId++,
         joinedAt: Date.now(),
+        lastCheckpointMs: Date.now(),
         pv: Number(url.searchParams.get('pv') || 1),
+        active: url.searchParams.get('active') !== '0',
         isLeader: false,
       };
       this.sessions.set(server, meta);
@@ -457,9 +474,36 @@ export class FarmWorldDO extends DurableObject {
             server.send(JSON.stringify({ type: 'pong', serverNowMs: Date.now(), viewerCount: this.sessions.size }));
             return;
           }
+          if (msg.type === 'status') {
+            meta.active = msg.active !== false;
+            const prevLeader = this.leaderSocket;
+            this.electLeader();
+            if (this.leaderSocket !== prevLeader) {
+              this.broadcastPresence();
+            }
+            return;
+          }
+          if (msg.type === 'claim_leader') {
+            meta.active = true;
+            const prevLeader = this.leaderSocket;
+            this.electLeader();
+            if (this.leaderSocket !== prevLeader) {
+              this.broadcastPresence();
+            }
+            return;
+          }
           if (msg.type === 'checkpoint' && msg.state) {
-            // Only accept checkpoints from the designated leader (or if no leader exists yet)
-            if (this.leaderSocket && server !== this.leaderSocket) return;
+            // Only accept checkpoints from the designated leader (or promote an active sender if current leader is silent)
+            if (this.leaderSocket && server !== this.leaderSocket) {
+              const curLeaderMeta = this.sessions.get(this.leaderSocket);
+              const leaderAge = Date.now() - (curLeaderMeta?.lastCheckpointMs || curLeaderMeta?.joinedAt || 0);
+              if (curLeaderMeta?.active !== false && leaderAge <= 3500) return;
+              meta.active = true;
+              this.electLeader();
+              if (server !== this.leaderSocket) return;
+              this.broadcastPresence();
+            }
+            meta.lastCheckpointMs = Date.now();
             const major = this.mergeClientCheckpoint(msg.state);
             await this.maybePersist(major);
             this.broadcastState(server);

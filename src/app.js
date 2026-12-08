@@ -250,6 +250,12 @@ const elDatePillSeal = document.getElementById('date-pill-seal');
 const elDatePillKicker = document.getElementById('date-pill-kicker');
 const elDatePillMain = document.getElementById('date-pill-main');
 const elDatePillSub = document.getElementById('date-pill-sub');
+const elFarmViewportHud = document.getElementById('farm-viewport-hud');
+const elBtnVpZoomIn = document.getElementById('btn-vp-zoom-in');
+const elBtnVpZoomOut = document.getElementById('btn-vp-zoom-out');
+const elBtnVpZoomReset = document.getElementById('btn-vp-zoom-reset');
+const elBtnVpFullscreen = document.getElementById('btn-vp-fullscreen');
+let isFullscreenMode = false;
 
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const initialToday = getTodayDayAndHour();
@@ -1151,6 +1157,9 @@ function updateUI() {
   if (elAlmanacDrawer) {
     elAlmanacDrawer.hidden = !almanacState.open;
   }
+  if (typeof document !== 'undefined') {
+    document.body.classList.toggle('has-almanac-open', Boolean(almanacState.open));
+  }
   updateAlmanacReadout();
 
   if (elBtnViewGallery) elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
@@ -1265,8 +1274,78 @@ function updateCamUI() {
     elBtnDockFollow.setAttribute('aria-pressed', String(camState.followFarmer));
     elBtnDockFollow.textContent = camState.followFarmer ? 'Following ✓' : 'Follow Farmer';
   }
+  if (elBtnVpZoomReset) {
+    const z = camState.targetZoom || 1;
+    const isZoomed = z > 1.04;
+    elBtnVpZoomReset.textContent = isZoomed ? `${z.toFixed(1)}×` : '1×';
+    elBtnVpZoomReset.classList.toggle('is-zoomed', isZoomed);
+    elBtnVpZoomReset.title = isZoomed ? 'Reset zoom to fit whole farm (0)' : 'Whole farm fit (1×)';
+  }
+  if (elBtnVpZoomIn) elBtnVpZoomIn.disabled = (camState.targetZoom || 1) >= 5.45;
+  if (elBtnVpZoomOut) elBtnVpZoomOut.disabled = (camState.targetZoom || 1) <= 1.03;
+  if (elBtnVpFullscreen) {
+    elBtnVpFullscreen.classList.toggle('is-active', isFullscreenMode);
+    elBtnVpFullscreen.setAttribute('aria-pressed', String(isFullscreenMode));
+    elBtnVpFullscreen.textContent = isFullscreenMode ? '✕' : '⛶';
+    elBtnVpFullscreen.title = isFullscreenMode ? 'Exit Full-Screen (Esc / F)' : 'Enter Full-Screen (F)';
+    elBtnVpFullscreen.setAttribute('aria-label', isFullscreenMode ? 'Exit full screen' : 'Enter full screen');
+  }
   canvasIllustrated.classList.toggle('is-pannable', !camState.dragging);
   canvasIllustrated.classList.toggle('is-dragging', camState.dragging);
+}
+
+function getNativeFullscreenElement() {
+  if (typeof document === 'undefined') return null;
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function applyFullscreenUIState(active) {
+  isFullscreenMode = Boolean(active);
+  if (typeof document !== 'undefined') {
+    document.body.classList.toggle('is-fullscreen', isFullscreenMode);
+  }
+  updateCamUI();
+  requestAnimationFrame(() => {
+    drawStaticPlan();
+    drawIllustratedFrame();
+    if (almanacGrid && almanacState.open) almanacGrid.render();
+  });
+}
+
+function setFullscreenMode(enable) {
+  const want = Boolean(enable);
+  const root = document.documentElement;
+  if (want) {
+    if (viewMode === 'gallery' || viewMode === 'workbench') {
+      setViewMode('illustrated');
+    }
+    applyFullscreenUIState(true);
+    // Use native Fullscreen API when supported (Desktop + Android); iOS Safari falls back smoothly to `body.is-fullscreen`!
+    const req = root?.requestFullscreen || root?.webkitRequestFullscreen;
+    if (typeof req === 'function' && !getNativeFullscreenElement()) {
+      try {
+        const res = req.call(root);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // Fallback viewport full-screen is already active
+      }
+    }
+  } else {
+    applyFullscreenUIState(false);
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (typeof exit === 'function' && getNativeFullscreenElement()) {
+      try {
+        const res = exit.call(document);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // Already exited
+      }
+    }
+  }
+}
+
+function toggleFullscreenMode() {
+  setFullscreenMode(!isFullscreenMode);
 }
 
 function resetCamera(instant = false) {
@@ -1286,7 +1365,7 @@ function resetCamera(instant = false) {
 }
 
 function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
-  const clamped = Math.max(1, Math.min(4.5, nextZoom));
+  const clamped = Math.max(1, Math.min(5.5, nextZoom));
   if (clamped <= 1.02) {
     resetCamera(false);
     return;
@@ -2536,8 +2615,10 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   if (viewMode !== 'illustrated' || !currentParcel || !selectedCharacter) {
     elFarmerFocusCard.hidden = true;
     elFarmerFocusCard.dataset.renderedKey = '';
+    if (typeof document !== 'undefined') document.body.classList.remove('has-focus-card');
     return;
   }
+  if (typeof document !== 'undefined') document.body.classList.add('has-focus-card');
 
   const headActionsHtml = `
     <div class="ffc-head-actions">
@@ -2738,7 +2819,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   `;
 }
 
-function hitTestCharacterAtClientPoint(clientX, clientY) {
+function hitTestCharacterAtClientPoint(clientX, clientY, isTouch = false) {
   if (!currentParcel || viewMode !== 'illustrated') return null;
   const rect = canvasIllustrated.getBoundingClientRect();
   const px = clientX - rect.left;
@@ -2758,11 +2839,12 @@ function hitTestCharacterAtClientPoint(clientX, clientY) {
 
   let best = null;
   let bestDist = Infinity;
+  const touchPad = isTouch ? 1.38 : 1.0;
 
   // 1. Farmers
-  const halfW = Math.max(26, vp.scale * 1.1);
-  const headH = Math.max(52, vp.scale * 2.5);
-  const footPad = Math.max(14, vp.scale * 0.55);
+  const halfW = Math.max(26, vp.scale * 1.1) * touchPad;
+  const headH = Math.max(52, vp.scale * 2.5) * touchPad;
+  const footPad = Math.max(14, vp.scale * 0.55) * touchPad;
   for (let i = 0; i < fStates.length; i++) {
     const st = fStates[i];
     if (!st || !st.visible || (st.opacity ?? 1) <= 0.1) continue;
@@ -2794,8 +2876,8 @@ function hitTestCharacterAtClientPoint(clientX, clientY) {
   }
 
   // 3. Farm Pets (Dogs & Cats)
-  const petHalfW = Math.max(22, vp.scale * 0.88);
-  const petHeadH = Math.max(30, vp.scale * 1.45);
+  const petHalfW = Math.max(22, vp.scale * 0.88) * touchPad;
+  const petHeadH = Math.max(30, vp.scale * 1.45) * touchPad;
   for (let i = 0; i < petStates.length; i++) {
     const pst = petStates[i];
     if (!pst || pst.visible === false || (pst.opacity ?? 1) <= 0.1 || !pst.pos) continue;
@@ -3328,6 +3410,9 @@ function renderGalleryView() {
 function setViewMode(mode) {
   const prevMode = viewMode;
   viewMode = mode;
+  if ((mode === 'gallery' || mode === 'workbench') && isFullscreenMode) {
+    setFullscreenMode(false);
+  }
   syncWorldSyncActiveFlag();
   if (prevMode === 'gallery' && mode !== 'gallery' && galleryController) {
     galleryController.cancelQueue();
@@ -5212,6 +5297,57 @@ if (elCamZoomGroup) {
   }
 }
 
+if (elBtnVpZoomIn) {
+  elBtnVpZoomIn.addEventListener('click', () => {
+    noteCameraInteraction();
+    camState.inertiaVelU = 0;
+    camState.inertiaVelV = 0;
+    const next = Math.min(5.5, (camState.targetZoom || 1) * 1.38);
+    setCameraZoom(next);
+  });
+}
+
+if (elBtnVpZoomOut) {
+  elBtnVpZoomOut.addEventListener('click', () => {
+    noteCameraInteraction();
+    camState.inertiaVelU = 0;
+    camState.inertiaVelV = 0;
+    const next = (camState.targetZoom || 1) / 1.38;
+    if (next <= 1.06) {
+      resetCamera(false);
+    } else {
+      setCameraZoom(next);
+    }
+  });
+}
+
+if (elBtnVpZoomReset) {
+  elBtnVpZoomReset.addEventListener('click', () => {
+    noteCameraInteraction();
+    camState.inertiaVelU = 0;
+    camState.inertiaVelV = 0;
+    resetCamera(false);
+  });
+}
+
+if (elBtnVpFullscreen) {
+  elBtnVpFullscreen.addEventListener('click', () => {
+    toggleFullscreenMode();
+  });
+}
+
+// Keep hybrid fullscreen UI synced if user exits native Fullscreen via browser Esc/gesture
+const syncNativeFullscreen = () => {
+  const nativeActive = Boolean(getNativeFullscreenElement());
+  if (!nativeActive && isFullscreenMode) {
+    applyFullscreenUIState(false);
+  } else if (nativeActive && !isFullscreenMode) {
+    applyFullscreenUIState(true);
+  }
+};
+document.addEventListener('fullscreenchange', syncNativeFullscreen);
+document.addEventListener('webkitfullscreenchange', syncNativeFullscreen);
+
 if (elBtnCamFollow) {
   elBtnCamFollow.addEventListener('click', () => {
     camState.followFarmer = !camState.followFarmer;
@@ -5320,16 +5456,42 @@ if (elFarmerFocusCard) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && (selectedCharacter || camState.followFarmer)) {
-    setSelectedCharacter(null);
-    if (camState.followFarmer) {
-      camState.followFarmer = false;
-      camState.followKind = 'farmer';
-      camState.followIdx = -1;
-      camState.followKey = null;
-      updateCamUI();
+  const tag = e.target?.tagName;
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+  if (e.key === 'Escape') {
+    if (selectedCharacter || camState.followFarmer) {
+      setSelectedCharacter(null);
+      if (camState.followFarmer) {
+        camState.followFarmer = false;
+        camState.followKind = 'farmer';
+        camState.followIdx = -1;
+        camState.followKey = null;
+        updateCamUI();
+      }
+      renderSelectedFarmerCard();
+      return;
     }
-    renderSelectedFarmerCard();
+    if (isFullscreenMode) {
+      setFullscreenMode(false);
+    }
+    return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (viewMode !== 'illustrated' && viewMode !== 'split') return;
+  if (e.key === 'f' || e.key === 'F') {
+    e.preventDefault();
+    toggleFullscreenMode();
+  } else if (e.key === '+' || e.key === '=') {
+    e.preventDefault();
+    setCameraZoom(Math.min(5.5, (camState.targetZoom || 1) * 1.32));
+  } else if (e.key === '-' || e.key === '_') {
+    e.preventDefault();
+    const next = (camState.targetZoom || 1) / 1.32;
+    if (next <= 1.06) resetCamera(false);
+    else setCameraZoom(next);
+  } else if (e.key === '0') {
+    e.preventDefault();
+    resetCamera(false);
   }
 });
 
@@ -5425,7 +5587,7 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
         camState.targetPanV = cPan.panV;
       }
       if (Math.abs(ratio - 1) > 0.002) {
-        const nextZoom = Math.max(1, Math.min(6, camState.targetZoom * ratio));
+        const nextZoom = Math.max(1, Math.min(5.5, camState.targetZoom * ratio));
         setCameraZoom(nextZoom, next.midX, next.midY);
       }
     }
@@ -5530,8 +5692,10 @@ const endPan = (e) => {
   const info = pointerDownInfo;
   pointerDownInfo = null;
   if (e && e.type === 'pointerup' && info && !info.moved && !wasDragging) {
-    const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY);
+    const isTouch = e.pointerType === 'touch';
+    const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY, isTouch);
     if (hit) {
+      lastTouchTap = null;
       const sameAsSelected =
         selectedCharacter &&
         selectedCharacter.kind === hit.kind &&
@@ -5547,18 +5711,41 @@ const endPan = (e) => {
         renderAlmanacRolloverAndWallet();
       }
     } else if (selectedCharacter) {
+      lastTouchTap = null;
       setSelectedCharacter(null);
       if (camState.followFarmer) {
         stopFollowCharacter();
       }
       renderSelectedFarmerCard();
+    } else if (isTouch && (viewMode === 'illustrated' || viewMode === 'split')) {
+      // Mobile double-tap on empty ground -> smooth zoom in to 2.8× right at your thumb, or fit back to 1×!
+      const nowTap = performance.now();
+      if (
+        lastTouchTap &&
+        nowTap - lastTouchTap.time < 320 &&
+        Math.hypot(e.clientX - lastTouchTap.x, e.clientY - lastTouchTap.y) < 34
+      ) {
+        lastTouchTap = null;
+        if (camState.targetZoom > 1.35) {
+          resetCamera(false);
+        } else {
+          camState.followFarmer = false;
+          setCameraZoom(2.8, e.clientX, e.clientY);
+        }
+      } else {
+        lastTouchTap = { time: nowTap, x: e.clientX, y: e.clientY };
+      }
     }
   }
 };
+let lastTouchTap = null;
 canvasIllustrated.addEventListener('pointerup', endPan);
 canvasIllustrated.addEventListener('pointercancel', endPan);
+// Prevent iOS Safari native page-pinch gestures on the farm canvas so two-finger pinch zooms the farm cleanly!
+canvasIllustrated.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+canvasIllustrated.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
 
-window.addEventListener('resize', () => {
+const handleViewportResize = () => {
   drawStaticPlan();
   drawIllustratedFrame();
   drawWorkbenchFrame();
@@ -5566,7 +5753,12 @@ window.addEventListener('resize', () => {
     almanacGrid.render();
     updateAlmanacReadout();
   }
-});
+};
+window.addEventListener('resize', handleViewportResize);
+window.addEventListener('orientationchange', () => setTimeout(handleViewportResize, 120));
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', handleViewportResize);
+}
 
 // Expose helper for debugging / inspection
 window.__ATLAS__ = {

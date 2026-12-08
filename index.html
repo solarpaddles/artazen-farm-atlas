@@ -2,9 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#fbfcf8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=63" />
+  <link rel="stylesheet" href="css/atlas.css?v=64" />
 </head>
 <body>
   <header class="topbar">
@@ -380,6 +383,15 @@
         </div>
       </section>
 
+      <!-- COMPACT VIEWPORT ZOOM & FULL-SCREEN CONTROLS (Bottom-Left) -->
+      <div id="farm-viewport-hud" class="farm-viewport-hud" role="toolbar" aria-label="Zoom and full-screen controls">
+        <button type="button" id="btn-vp-zoom-in" class="vp-hud-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        <button type="button" id="btn-vp-zoom-reset" class="vp-hud-btn vp-hud-readout" title="Reset zoom to fit whole farm" aria-label="Reset zoom to 1×">1×</button>
+        <button type="button" id="btn-vp-zoom-out" class="vp-hud-btn" title="Zoom out (−)" aria-label="Zoom out">−</button>
+        <span class="vp-hud-sep" aria-hidden="true"></span>
+        <button type="button" id="btn-vp-fullscreen" class="vp-hud-btn vp-hud-fs" title="Toggle Full-Screen (F)" aria-label="Toggle full screen" aria-pressed="false">⛶</button>
+      </div>
+
       <!-- THE ONE UNIFIED BOTTOM-RIGHT BUTTON ON THE ART -->
       <button
         type="button"
@@ -465,6 +477,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=204"></script>
+  <script type="module" src="src/app.js?v=205"></script>
 </body>
 </html>

@@ -29,6 +29,10 @@ body {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  min-height: 100dvh;
+  height: 100dvh;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .sr-only {
@@ -4049,4 +4053,229 @@ body {
 }
 .world-sync-pill[hidden] {
   display: none;
+}
+
+/* ==================== Viewport Zoom & Full-Screen HUD + Mobile Optimizations ==================== */
+.farm-viewport-hud {
+  position: absolute;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(251, 248, 238, 0.90);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(92, 118, 92, 0.28);
+  box-shadow: 0 8px 22px rgba(18, 42, 24, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.vp-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.vp-hud-btn:hover {
+  background: rgba(49, 120, 67, 0.13);
+}
+
+.vp-hud-btn:active {
+  transform: scale(0.93);
+  background: rgba(49, 120, 67, 0.22);
+}
+
+.vp-hud-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+  transform: none;
+}
+
+.vp-hud-readout {
+  min-width: 40px;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--muted);
+}
+
+.vp-hud-readout.is-zoomed {
+  color: var(--accent);
+  background: rgba(49, 120, 67, 0.11);
+}
+
+.vp-hud-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: rgba(92, 118, 92, 0.24);
+}
+
+.vp-hud-fs {
+  font-size: 15px;
+}
+
+.vp-hud-fs.is-active {
+  background: var(--accent);
+  color: #f7fbf4;
+}
+
+.vp-hud-fs.is-active:hover {
+  background: var(--accent-hover);
+}
+
+/* Full-Screen Mode (native Fullscreen API + seamless iOS Safari full-bleed fallback) */
+body.is-fullscreen {
+  height: 100dvh;
+  overflow: hidden;
+  background: #1d4a28;
+}
+
+body.is-fullscreen .topbar {
+  display: none;
+}
+
+body.is-fullscreen .stage {
+  padding: 0;
+  gap: 0;
+  height: 100dvh;
+}
+
+body.is-fullscreen .panel {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  min-height: 0;
+}
+
+body.is-fullscreen .almanac-date-pill {
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+body.has-almanac-open .farm-viewport-hud {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 720px) {
+  .topbar {
+    padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+    gap: 6px 8px;
+    flex-wrap: nowrap;
+  }
+  .brand {
+    min-width: 0;
+    flex: 1 1 auto;
+    gap: 8px;
+  }
+  .brand-badge {
+    padding: 4px 7px;
+    font-size: 10px;
+  }
+  .brand-text {
+    min-width: 0;
+  }
+  .brand-text h1 {
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-text .meta {
+    font-size: 10.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .controls {
+    flex-shrink: 0;
+    gap: 5px;
+  }
+  .controls .btn {
+    padding: 6px 9px;
+    font-size: 12px;
+    min-height: 34px;
+  }
+  .stage.mode-illustrated {
+    padding: 0;
+    gap: 0;
+  }
+  .stage.mode-illustrated .panel-illustrated {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    min-height: 0;
+  }
+  .farm-viewport-hud {
+    left: max(10px, env(safe-area-inset-left));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    padding: 3px;
+  }
+  .vp-hud-btn {
+    min-width: 38px;
+    height: 38px;
+    font-size: 18px;
+  }
+  .vp-hud-readout {
+    min-width: 42px;
+    font-size: 12px;
+  }
+  .almanac-date-pill {
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  /* Keep bottom-left HUD & bottom-right date pill clear of the mobile focus bottom sheet */
+  body.has-focus-card .farm-viewport-hud,
+  body.has-focus-card .almanac-date-pill {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-text .meta {
+    display: none;
+  }
+  .world-sync-pill {
+    padding: 1px 6px;
+    font-size: 10px;
+  }
+  .almanac-date-pill {
+    padding: 5px 9px 5px 7px;
+    max-width: calc(100vw - 196px);
+  }
+  .date-pill-kicker {
+    font-size: 9px;
+  }
+  .date-pill-main {
+    font-size: 11.5px;
+  }
+  .date-pill-sub {
+    display: none;
+  }
+  .vp-hud-btn {
+    min-width: 36px;
+    height: 36px;
+  }
 }

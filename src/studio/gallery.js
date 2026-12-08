@@ -8,7 +8,7 @@ import {
   generateFarmAlmanac,
   getFarmNowMoment,
   getOrCreateFarmBirth,
-} from '../core/almanac.js?v=34';
+} from '../core/almanac.js?v=35';
 import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=21';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=52';

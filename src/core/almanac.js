@@ -1119,6 +1119,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
 
   const rng = createRng(`${parcel.seed}:ALMANAC-V1`);
   const yearRng = createRng(`${parcel.seed}:ALMANAC-YEAR-${year}:ROLL-${rerollNonce}`);
+  const weatherYearRng = createRng(`${parcel.seed}:ALMANAC-WEATHER-YEAR-${year}:ROLL-${rerollNonce}`);
   const climateId = SHOWCASE_CLIMATES[parcel.seed] || pickWeightedClimate(rng, parcel.primaryFarmId);
   const profile = CLIMATE_PROFILES[climateId] || CLIMATE_PROFILES.temperate_valley;
 
@@ -1138,9 +1139,13 @@ export function generateFarmAlmanac(parcel, options = {}) {
   const skewHarmonic = rng.range(-0.85, 0.85) + (profile.autumnBoost - profile.blossomBoost) * 1.4;
   const harmonicPhase = rng.range(0, Math.PI * 2);
 
-  const moistureNoise = buildCircularFbm(rng);
-  const windNoise = buildCircularFbm(rng);
-  const tempMicroNoise = buildCircularFbm(rng);
+  // Year-seeded weather & daily temperature swings so each calendar year brings fresh skies,
+  // storms, snowfall, and subtle annual temperature shifts — while the farm's permanent climate
+  // profile, seasons, holidays, and farmer birthdays stay locked!
+  const yearTempAnomaly = weatherYearRng.range(-0.65, 0.65);
+  const moistureNoise = buildCircularFbm(weatherYearRng);
+  const windNoise = buildCircularFbm(weatherYearRng);
+  const tempMicroNoise = buildCircularFbm(weatherYearRng);
 
   // Peak warmth occurs ~28-32 days after local Summer Solstice (Jun 21 North -> ~Jul 21; Dec 21 South -> ~Jan 20)
   const localSummerSolsticeDay = isSouth ? 355 : 172;
@@ -1159,8 +1164,8 @@ export function generateFarmAlmanac(parcel, options = {}) {
       skewHarmonic * Math.sin(angle) +
       0.55 * Math.cos(angle * 2 + harmonicPhase);
 
-    // Subtle daily synoptic weather swing (+/- 2.2°C)
-    const tempC = macroTemp + tempMicroNoise(i) * 2.2;
+    // Subtle daily synoptic weather swing (+/- 2.2°C) + subtle annual climate anomaly (year-seeded!)
+    const tempC = macroTemp + yearTempAnomaly + tempMicroNoise(i) * 2.2;
 
     // Rate of seasonal warming (> 0 means heading toward summer, < 0 means cooling toward winter)
     const warmingSlope = -Math.sin(angle);
@@ -1268,10 +1273,10 @@ export function generateFarmAlmanac(parcel, options = {}) {
     });
   }
 
-  // Step 3: Coherent 24-Hour Intraday Weather Fronts (strictly season-valid!) + Circular Snowpack Memory
+  // Step 3: Coherent 24-Hour Intraday Weather Fronts (strictly season-valid & year-seeded!) + Circular Snowpack Memory
   // Extra finer intraday harmonic so showers, petal gusts & snow squalls roll in & clear naturally across a day!
-  const intradayMoistureNoise = buildCircularNoise(rng, 220);
-  const intradayWindNoise = buildCircularNoise(rng, 200);
+  const intradayMoistureNoise = buildCircularNoise(weatherYearRng, 220);
+  const intradayWindNoise = buildCircularNoise(weatherYearRng, 200);
 
   const classifyHourWeather = (d, hourIdx) => {
     const dayFloat = d.index + (hourIdx + 0.5) / 24;
@@ -1475,13 +1480,9 @@ export function generateFarmAlmanac(parcel, options = {}) {
 
   assignEvent(summerSolsticeIdx, 'midsummer_solstice', { preferClear: true, hourMode: 'twilight' });
 
-  // Sun-Shower Rainbow Day lands on a warm mid-Summer day (preferring a day that actually has afternoon rain!)
-  const summerRainPool = orderedBySeason.summer.filter(
-    (i) => !rawDays[i].event && rawDays[i].hourlyWeather.includes('rain')
-  );
-  const rainbowIdx = summerRainPool.length
-    ? summerRainPool[Math.floor(summerRainPool.length * 0.5)]
-    : orderedBySeason.summer[Math.floor(orderedBySeason.summer.length * 0.58)] ?? (isSouth ? 25 : 208);
+  // Sun-Shower Rainbow Day lands on a fixed mid-Summer date every year (never shifts with yearly weather!)
+  const rainbowIdx =
+    orderedBySeason.summer[Math.floor(orderedBySeason.summer.length * 0.58)] ?? (isSouth ? 25 : 208);
   assignEvent(rainbowIdx, 'rainbow_day', { preferClear: true, hourMode: 'midday' });
 
   // Scarecrow & Cider Fair at Peak Autumn Foliage
@@ -1519,7 +1520,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
     return chosen;
   };
 
-  const curatedRoster = rerollNonce === 0 ? SHOWCASE_SIGNATURE_ROSTERS[parcel.seed] : null;
+  const curatedRoster = year === 2026 && rerollNonce === 0 ? SHOWCASE_SIGNATURE_ROSTERS[parcel.seed] : null;
   let chosenGuests;
   let chosenWildlife;
   if (curatedRoster) {

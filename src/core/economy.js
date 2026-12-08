@@ -10,7 +10,7 @@ import {
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   getFarmerBirthday,
-} from './almanac.js?v=34';
+} from './almanac.js?v=35';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 

@@ -17,7 +17,7 @@ import {
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
   saveFarmBirth,
-} from './core/almanac.js?v=34';
+} from './core/almanac.js?v=35';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -28,7 +28,7 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=21';
+} from './core/economy.js?v=22';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
 import { connectFarmWorldSync } from './core/worldSync.js?v=4';
 import { getAsset } from './catalog/assets.js?v=34';
@@ -71,18 +71,18 @@ import {
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
-import { extractParcelTraits } from './studio/traits.js?v=38';
+import { extractParcelTraits } from './studio/traits.js?v=39';
 import {
   buildSolarBarGradient,
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=30';
+} from './studio/almanacUi.js?v=31';
 import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=16';
+} from './studio/gallery.js?v=17';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,

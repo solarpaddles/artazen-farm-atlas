@@ -752,6 +752,26 @@ function runChecks() {
   assert.ok((y2026r0.cropEvents || []).length >= 4, 'Each year must roll at least 4 Odd Crop Events');
   assert.notEqual(sig(y2026r0), sig(y2026r1), 'Re-rolling during New Year hour must regenerate annual events');
   assert.notEqual(sig(y2026r0), sig(y2027r0), 'New calendar year must generate a fresh annual event calendar');
+
+  // Verify New Year invariance: Birthdays & all 12 Holidays MUST stay on the exact same calendar dates,
+  // while daily Weather, Temperatures, and random events genuinely refresh for the new year!
+  const holidaySig = (a) =>
+    (a.events || [])
+      .filter((e) => e.kind === 'holiday')
+      .map((e) => `${e.id}@${e.dayOfYear}`)
+      .join(',');
+  const birthdaySig = (a) =>
+    (a.birthdays || []).map((b) => `${b.farmerId}@${b.dayOfYear}`).join(',');
+  assert.equal(holidaySig(y2026r0), holidaySig(y2027r0), 'All 12 Holidays must stay on the exact same dates across years');
+  assert.equal(birthdaySig(y2026r0), birthdaySig(y2027r0), 'All Farmer Birthdays must stay on the exact same dates across years');
+  let weatherDiffDays = 0;
+  let tempDiffDays = 0;
+  for (let d = 0; d < 365; d++) {
+    if (y2026r0.days[d].weather !== y2027r0.days[d].weather) weatherDiffDays++;
+    if (Math.abs(y2026r0.days[d].tempC - y2027r0.days[d].tempC) >= 0.4) tempDiffDays++;
+  }
+  assert.ok(weatherDiffDays >= 30, `New calendar year must refresh daily weather (got ${weatherDiffDays} changed days)`);
+  assert.ok(tempDiffDays >= 100, `New calendar year must refresh daily temperatures (got ${tempDiffDays} changed days)`);
   const ytd2026 = computeYearToDateEconomy(pondParcel, y2026r0, 200, 14.0);
   assert.ok(ytd2026.ytdEarned > 500 && ytd2026.annualProjection > ytd2026.ytdEarned, 'YTD economy ledger must compute realistic earnings');
   console.log(

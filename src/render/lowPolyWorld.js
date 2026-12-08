@@ -1061,12 +1061,12 @@ export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {})
   pushPyramid(faces, matT(4.6, 24.4, 0), 4.6, 2.2, 4.6, ironCol, 0, 0);
 
   ctx.save();
-  // Festive multicolor party light pool cast onto the courtyard stone floor when >3 people are dancing!
+  // Festive multicolor party light pool cast onto the courtyard stone floor when >= 3 people are dancing!
   if (partyCol) {
     const beatPulse = 0.86 + Math.sin(timeSec * 5.8 + lanternIndex * 1.7) * 0.14;
-    const poolR = u * (night ? 18.5 : 13.5) * beatPulse;
+    const poolR = u * (night ? 19.5 : golden ? 16.5 : 14.5) * beatPulse;
     const poolGrad = ctx.createRadialGradient(sx + u * 2.4, sy + u * 0.8, u * 1.0, sx + u * 2.4, sy + u * 0.8, poolR);
-    poolGrad.addColorStop(0, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.44 : 0.26})`);
+    poolGrad.addColorStop(0, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.48 : golden ? 0.36 : 0.28})`);
     poolGrad.addColorStop(1, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, 0)`);
     ctx.fillStyle = poolGrad;
     ctx.beginPath();
@@ -1085,11 +1085,11 @@ export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {})
     const pulse = partyCol
       ? 0.86 + Math.sin(timeSec * 5.8 + lanternIndex * 1.7) * 0.16
       : 0.88 + Math.sin(timeSec * 3.6) * 0.12;
-    const glowR = u * (partyCol ? (night ? 19.0 : 14.5) : night ? 14.5 : dancingActive ? 11.0 : 9.0) * pulse;
+    const glowR = u * (partyCol ? (night ? 20.0 : golden ? 17.5 : 15.5) : night ? 14.5 : dancingActive ? 11.0 : 9.0) * pulse;
     const grad = ctx.createRadialGradient(lampX, lampY, u * 0.8, lampX, lampY, glowR);
     if (partyCol) {
-      grad.addColorStop(0, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.78 : 0.56})`);
-      grad.addColorStop(0.55, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.34 : 0.20})`);
+      grad.addColorStop(0, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.82 : golden ? 0.68 : 0.58})`);
+      grad.addColorStop(0.55, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, ${night ? 0.36 : golden ? 0.28 : 0.22})`);
       grad.addColorStop(1, `rgba(${partyCol[0]}, ${partyCol[1]}, ${partyCol[2]}, 0)`);
     } else {
       grad.addColorStop(0, night ? 'rgba(255, 228, 136, 0.62)' : 'rgba(255, 222, 128, 0.36)');
@@ -1100,7 +1100,7 @@ export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {})
     ctx.arc(lampX, lampY, glowR, 0, TAU);
     ctx.fill();
 
-    // Twinkling floating party confetti sparkles orbiting each rainbow lantern during >3 dancer parties!
+    // Twinkling floating party confetti sparkles orbiting each rainbow lantern during >= 3 dancer parties!
     if (partyCol) {
       for (let k = 0; k < 3; k++) {
         const ang = timeSec * 2.6 + lanternIndex * 2.1 + k * (TAU / 3);
@@ -3254,7 +3254,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
-  const walking = st.state === 'walking' || skating;
+  const fleeingSprint = st.state === 'fleeing_burglar' && (st.speed || 0) > 0.1;
+  const walking = st.state === 'walking' || skating || fleeingSprint;
   const t = st.walkCycle || timeSec * 5.2;
   const u = (scale * 1.52) / 30.0;
   const night = lighting === 'moonlit';
@@ -3370,6 +3371,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ? -0.08
     : pettingPet
     ? -0.42 - Math.max(0, petWave) * 0.08
+    : fleeingSprint
+    ? -0.18
     : harvesting
     ? -0.22 - Math.max(0, harvestWave) * 0.14
     : 0;
@@ -3574,6 +3577,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ? 1.54
       : pettingPet
       ? 0.30
+      : fleeingSprint
+      ? Math.sin(ph) * 0.74
       : skating
       ? Math.sin(ph) * 0.52
       : walking
@@ -3583,6 +3588,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ? -1.48 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.08
       : pettingPet
       ? -0.36
+      : fleeingSprint
+      ? -Math.max(0, Math.cos(ph - 0.25)) * 0.85 - 0.12
       : skating
       ? -Math.max(0, -Math.sin(ph)) * 0.52 - 0.12
       : walking

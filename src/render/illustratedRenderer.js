@@ -81,7 +81,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=88';
+} from './farmers.js?v=89';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -101,14 +101,14 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=49';
+} from './lowPolyWorld.js?v=50';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=14';
-import { evaluateNightBurglar } from './burglar.js?v=2';
+} from './villagers.js?v=15';
+import { evaluateNightBurglar } from './burglar.js?v=3';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -840,6 +840,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     nightSleep,
     lighting,
     weather,
+    worldHours,
     crewProfiles,
     forceBurglar: Boolean(options.forceBurglar),
     forceBurglarOutcome: options.forceBurglarOutcome || null,
@@ -1053,7 +1054,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petStates,
     petPoops: activePoops,
     squareDanceBoost: partyBoost.active,
-    squarePartyMode: farmerSquareDancers + (squareDanceInfo.spots?.length || 0) > 3,
+    squarePartyMode: farmerSquareDancers + (squareDanceInfo.spots?.length || 0) >= 3,
     forceActivity: options.forceVisitorActivity || null,
   });
   for (const vst of villagers) {
@@ -1102,10 +1103,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
 
   // Optional Farm Square corner lantern posts (y-sorted cleanly alongside farmers & villagers!)
-  // When > 3 people (farmers + villagers) are dancing in the Farm Square, lanterns turn multicolor like a party!
+  // When >= 3 people (farmers + villagers) are dancing in the Farm Square, lanterns turn multicolor like a party!
   const villagerSquareDancers = villagers.filter((v) => v && v.dancing).length;
   const totalSquareDancers = farmerSquareDancers + villagerSquareDancers;
-  const partyLanterns = totalSquareDancers > 3;
+  const partyLanterns = totalSquareDancers >= 3;
   const anySquareDancer = squareDanceInfo.active || totalSquareDancers > 0;
   if (parcel.farmSquare?.lanternPosts?.length) {
     parcel.farmSquare.lanternPosts.forEach((lp, lpIdx) => {

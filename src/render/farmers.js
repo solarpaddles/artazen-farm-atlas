@@ -2732,7 +2732,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (skaterMap.has(i) || isFisher(i) || isOnSquareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+      if (skaterMap.has(i) || isFisher(i) || isOnSquareDetour(i) || isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
       const curRealPos = sim.actualPos?.[i] || st.pos;
@@ -2905,7 +2905,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             phase: 'to_square',
             dist: 0,
             dwellTimer: 0,
-            dwellDur: sd.dwellDur || 14.0,
+            dwellDur: sd.dwellDur || 12.0,
           });
           inSqIdxs.add(fi);
           usedSpots.add(spotIdx);
@@ -2915,13 +2915,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
 
     // Count live people dancing in the Farm Square (farmers + villagers):
-    // When > 3 people are dancing together, extend the party duration (>2.3× longer!) & trigger multicolor party lanterns!
+    // When >= 3 people are dancing together, extend the dance to ~14–15 in-game minutes (~85–90 real sec)
+    // and switch the Farm Square lanterns into multicolor party mode!
     const allSqActors = [sd, ...(sd.partner ? [sd.partner] : []), ...(Array.isArray(sd.extras) ? sd.extras : [])];
     const liveFarmerDancers = allSqActors.filter((a) => a && a.phase === 'in_square').length;
     const totalSquareDancers = liveFarmerDancers + (options.villagerSquareDancerCount || 0);
-    const bigDanceParty = totalSquareDancers > 3;
+    const bigDanceParty = totalSquareDancers >= 3;
     if (bigDanceParty) sd.bigPartyActive = true;
-    const dwellRate = bigDanceParty ? 0.42 : 1.0;
+    const dwellRate = bigDanceParty ? 0.14 : 1.0;
 
     const stepActor = (actor) => {
       if (actor.phase === 'to_square') {
@@ -3141,13 +3142,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (h.phase === 'to_craft') {
       if (!craftShareAllowed) {
         h.phase = 'from_share';
-      } else if ((sim.cowLag?.[h.farmerIdx] || 0) <= 0.7) {
+      } else if ((sim.cowLag?.[h.farmerIdx] || 0) <= 0.7 || (h.stuckTimer || 0) > 1.8) {
+        h.stuckTimer = 0;
         h.dist += csSpeed * dt;
         if (h.dist >= h.craftTotalDist) {
           h.dist = h.craftTotalDist;
           h.phase = 'crafting';
           h.timer = 0;
         }
+      } else {
+        h.stuckTimer = (h.stuckTimer || 0) + dt;
       }
     } else if (h.phase === 'crafting') {
       h.timer += dt;
@@ -3168,10 +3172,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       if (!craftShareAllowed || h.timer >= cs.shareDur) {
         h.phase = 'from_share';
+        h.stuckTimer = 0;
       }
     } else if (h.phase === 'from_share') {
-      if ((sim.cowLag?.[h.farmerIdx] || 0) <= 0.7) {
+      if ((sim.cowLag?.[h.farmerIdx] || 0) <= 0.7 || (h.stuckTimer || 0) > 1.8) {
+        h.stuckTimer = 0;
         h.dist = Math.max(0, h.dist - csSpeed * dt);
+      } else {
+        h.stuckTimer = (h.stuckTimer || 0) + dt;
       }
     }
 
@@ -3179,20 +3187,28 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (g.phase === 'to_share') {
         if (!craftShareAllowed || h.phase === 'from_share') {
           g.phase = 'from_share';
-        } else if ((sim.cowLag?.[g.farmerIdx] || 0) <= 0.7) {
+          g.stuckTimer = 0;
+        } else if ((sim.cowLag?.[g.farmerIdx] || 0) <= 0.7 || (g.stuckTimer || 0) > 1.8) {
+          g.stuckTimer = 0;
           g.dist += csSpeed * dt;
           if (g.dist >= g.totalDist) {
             g.dist = g.totalDist;
             g.phase = 'sharing';
           }
+        } else {
+          g.stuckTimer = (g.stuckTimer || 0) + dt;
         }
       } else if (g.phase === 'sharing') {
         if (!craftShareAllowed || h.phase === 'from_share') {
           g.phase = 'from_share';
+          g.stuckTimer = 0;
         }
       } else if (g.phase === 'from_share') {
-        if ((sim.cowLag?.[g.farmerIdx] || 0) <= 0.7) {
+        if ((sim.cowLag?.[g.farmerIdx] || 0) <= 0.7 || (g.stuckTimer || 0) > 1.8) {
+          g.stuckTimer = 0;
           g.dist = Math.max(0, g.dist - csSpeed * dt);
+        } else {
+          g.stuckTimer = (g.stuckTimer || 0) + dt;
         }
       }
     }
@@ -3392,6 +3408,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         isFisher(i) ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
+        isOnCraftShareDetour(i) ||
         sim.petCuddles[i] ||
         inSocial ||
         sim.heartbreakShock?.[i] ||
@@ -3782,6 +3799,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.petCuddles[j] ||
         isOnBenchDetour(j) ||
         isOnSquareDetour(j) ||
+        isOnCraftShareDetour(j) ||
         isOnCampfireDetour(j) ||
         isOnIceFishDetour(j) ||
         !cur[j].visible
@@ -3877,6 +3895,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.petCuddles[k] ||
         isOnBenchDetour(k) ||
         isOnSquareDetour(k) ||
+        isOnCraftShareDetour(k) ||
         isOnCampfireDetour(k) ||
         isOnIceFishDetour(k)
       ) {
@@ -3960,6 +3979,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.petCuddles[k] ||
           isOnBenchDetour(k) ||
           isOnSquareDetour(k) ||
+          isOnCraftShareDetour(k) ||
           isOnCampfireDetour(k) ||
         isOnIceFishDetour(k)
         ) {
@@ -4036,6 +4056,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.heartbreakShock[j] ||
           isOnBenchDetour(j) ||
           isOnSquareDetour(j) ||
+          isOnCraftShareDetour(j) ||
           isOnCampfireDetour(j) ||
           isOnIceFishDetour(j)
         ) {
@@ -5413,11 +5434,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Track remaining lag behind nominal route (never freeze the route clock while rounding a static raised bed!)
+    // Track remaining lag behind nominal route (never freeze the route clock while rounding a static raised bed
+    // or if an obstacle holds the farmer back for >1.6s, so farmers NEVER deadlock at the Farm Stand!)
     const lagDist = Math.hypot(candX - nomX, candY - nomY);
-    sim.cowLag[i] = nomBlockedByAny || bedPushed ? 0 : lagDist;
+    if (!sim.lagStuckTimer) sim.lagStuckTimer = farmers.map(() => 0);
+    const rawLag = nomBlockedByAny || bedPushed ? 0 : lagDist;
+    if (rawLag > 0.7 && Math.hypot(candX - prevX, candY - prevY) / dt < 0.25) {
+      sim.lagStuckTimer[i] = (sim.lagStuckTimer[i] || 0) + dt;
+    } else {
+      sim.lagStuckTimer[i] = 0;
+    }
+    sim.cowLag[i] = sim.lagStuckTimer[i] > 1.6 ? 0 : rawLag;
 
-    // Natural visual facing & stepping animation only on meaningful movement (zero facing flicker!)
+    // Natural visual facing & stepping animation only on meaningful movement (frame-rate independent — no 60/120Hz gliding!)
     let facing = st.facing;
     let backView = st.backView;
     let profileAmt = st.profileAmt;
@@ -5429,7 +5458,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const finalDy = candY - prevY;
     const finalMove = Math.hypot(finalDx, finalDy);
     const finalSpd = finalMove / dt;
-    if (lagDist > 0.18 && finalSpd > 0.35 && finalMove > 0.025) {
+    if (lagDist > 0.12 && finalSpd > 0.30 && finalMove > 1e-4) {
       const mux = finalDx / finalMove;
       const muy = finalDy / finalMove;
       const sDx = 0.866 * mux - 0.5 * muy;
@@ -5438,9 +5467,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       backView = sTow < -0.58;
       profileAmt = Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55));
       screenHeading = Math.atan2(sTow, sDx);
-      if (!strideAmp || strideAmp < 0.18) {
-        strideAmp = Math.min(0.76, finalSpd * 0.45);
-        walkCycle = timeSec * 6.6 + (farmers[i].phase || 0) * 11;
+      if (!strideAmp || strideAmp < 0.22) {
+        strideAmp = Math.min(0.82, finalSpd * 0.48);
+        walkCycle = timeSec * 6.8 + (farmers[i].phase || 0) * 11;
       }
     }
 

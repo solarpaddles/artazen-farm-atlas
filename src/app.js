@@ -30,7 +30,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=152';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=153';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -44,10 +44,15 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=88';
+} from './render/farmers.js?v=89';
 import { evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops } from './render/fauna.js?v=52';
-import { evaluateParcelVillagers, getActiveVillagerPetCuddles, getActiveVillagerPicnics } from './render/villagers.js?v=14';
-import { evaluateNightBurglar } from './render/burglar.js?v=2';
+import {
+  evaluateParcelVillagers,
+  getActiveSquareDancers,
+  getActiveVillagerPetCuddles,
+  getActiveVillagerPicnics,
+} from './render/villagers.js?v=15';
+import { evaluateNightBurglar } from './render/burglar.js?v=3';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
 import { extractParcelTraits } from './studio/traits.js?v=38';
@@ -1542,6 +1547,7 @@ function renderAlmanacRolloverAndWallet() {
       nightSleep,
       lighting,
       weather,
+      worldHours: currentWorldHours,
       crewProfiles: crewProfile.crew,
     });
     const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
@@ -2644,10 +2650,18 @@ function stepFarmEconomy(timeSec) {
     hasStock,
     petStates,
   });
+  const squareDanceInfo = getActiveSquareDancers(currentParcel, timeSec, {
+    nightSleep,
+    weather,
+    hasStock,
+    petStates,
+    forceActivity: forceSquareDance ? 'square_dance' : null,
+  });
   const burglarState = evaluateNightBurglar(currentParcel, timeSec, {
     nightSleep,
     lighting,
     weather,
+    worldHours: currentWorldHours,
     crewProfiles: crewProfile.crew,
   });
   const states = evaluateParcelFarmers(currentParcel, timeSec, {
@@ -2670,6 +2684,9 @@ function stepFarmEconomy(timeSec) {
     crewProfiles: crewProfile.crew,
     burglarState,
     activePicnics,
+    squareDanceActive: squareDanceInfo.active,
+    occupiedSquareSpots: squareDanceInfo.spots,
+    villagerSquareDancerCount: Array.isArray(squareDanceInfo.spots) ? squareDanceInfo.spots.length : 0,
     petStates,
     petPoops,
     relationshipGraph,

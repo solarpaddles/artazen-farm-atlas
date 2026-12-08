@@ -850,6 +850,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const claimedSquareSpots = new Set();
   let someoneDancingInSquare = Boolean(options.squareDanceBoost);
   let liveFarmerSquareDancers = 0;
+  let activeVillagerDancersNow = 0;
   if (Array.isArray(farmerStates)) {
     for (const fst of farmerStates) {
       if (!fst || !fst.visible) continue;
@@ -900,11 +901,13 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const browseDur = 5.4;
 
     // Strictly CONSTANT cycle length regardless of stock, weather, or chosen activity/direction!
-    const maxExcursionDur = (maxSubDist / (speed * 0.94)) * 2 + 18.0;
+    // On Farm Square parcels, reserve room for a full 84s (~14 in-game min) 3+ dancer party!
+    const maxActDwell = parcel.farmSquare ? 84.0 : 18.0;
+    const maxExcursionDur = (maxSubDist / (speed * 0.94)) * 2 + maxActDwell;
     const cycleSec = maxLegSec * 2 + browseDur + maxExcursionDur + 26.0;
     const phaseOff =
       slotCount === 3
-        ? (slot === 0 ? 0.04 : slot === 1 ? 0.16 : 0.56) * cycleSec
+        ? (slot === 0 ? 0.04 : slot === 1 ? 0.14 : 0.54) * cycleSec
         : (slot === 0 ? 0.04 : 0.52) * cycleSec;
 
     const absT = Math.max(0, timeSec + phaseOff);
@@ -1023,9 +1026,16 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       chosenSq = chosenSq || squareOptions[slot % squareOptions.length];
       claimedSquareSpots.add(chosenSq.spotIdx);
       const existingPlan = squarePlanCache.get(visitKey);
-      const bigPartyDwell =
-        existingPlan?.partyExtended ??
-        Boolean(options.squarePartyMode || liveFarmerSquareDancers >= 2 || (options.squareDanceBoost && liveFarmerSquareDancers >= 1));
+      const sqSubLegSec = Math.max(3.2, chosenSq.route.totalDist / (speed * 0.94));
+      const tBaseActEnd = legInSec + browseDur + sqSubLegSec + 16.0;
+      // Only allow upgrading to the extended 14-min party BEFORE they finish their base dance (zero teleports!)
+      const canUpgradeParty = t < tBaseActEnd - 0.5;
+      const partyTriggeredNow = Boolean(
+        options.squarePartyMode ||
+          liveFarmerSquareDancers + activeVillagerDancersNow + 1 >= 3 ||
+          (options.squareDanceBoost && liveFarmerSquareDancers >= 1)
+      );
+      const bigPartyDwell = Boolean(existingPlan?.partyExtended || (canUpgradeParty && partyTriggeredNow));
       squarePlanCache.set(visitKey, {
         activity: 'square_dance',
         spotIdx: chosenSq.spotIdx,
@@ -1033,11 +1043,14 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       });
       someoneDancingInSquare = true;
       subRoute = chosenSq.route;
-      // When >3 people gather to dance in the Farm Square, extend the dance party significantly!
-      actDwell = bigPartyDwell ? 26.0 : 16.0;
+      // When >= 3 people gather to dance in the Farm Square, dance for ~14 in-game minutes (84 real seconds)!
+      actDwell = bigPartyDwell ? 84.0 : 16.0;
       const [sqCx, sqCy] = parcel.farmSquare.center;
       actFacingDir = worldDirToScreen(sqCx - chosenSq.pos[0], sqCy - chosenSq.pos[1]);
       extraMeta = { squareSpotIdx: chosenSq.spotIdx, squareCenter: parcel.farmSquare.center };
+      if (t >= legInSec + browseDur && t < legInSec + browseDur + sqSubLegSec + actDwell) {
+        activeVillagerDancersNow++;
+      }
     } else if (activity === 'picnic' && route.picnicRoute && route.picnicSpot) {
       subRoute = route.picnicRoute;
       actDwell = 18.0;

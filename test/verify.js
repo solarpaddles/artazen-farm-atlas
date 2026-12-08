@@ -97,7 +97,7 @@ import {
 } from '../src/core/economy.js';
 import { extractParcelTraits } from '../src/studio/traits.js';
 import { WORKBENCH_ITEMS } from '../src/studio/workbench.js';
-import { evaluateNightBurglar } from '../src/render/burglar.js';
+import { evaluateNightBurglar, getYearlyBanditNights } from '../src/render/burglar.js';
 
 function runChecks() {
   // 1. Seed replay determinism
@@ -3175,40 +3175,70 @@ function runChecks() {
   assert.ok(bFarmerFled.robbed && bFarmerFled.sawLoot, 'When farmer runs away, burglar must rob the stand & grab loot sack');
   assert.ok(bFarmerFled.wallet < 100, `Farmer-fled burglary must deduct stolen cash (got $${bFarmerFled.wallet})`);
 
-  // Big Town Square Dance Party (> 3 dancers -> >2x longer dance + squarePartyMode for multicolor lanterns!)
+  // Verify yearly bandit rarity: only 2–3 nights per 365-day farm year across all showcase farms!
+  let minBanditsYr = Infinity;
+  let maxBanditsYr = 0;
+  for (const seed of Object.keys(SHOWCASE_SEEDS)) {
+    const nights = getYearlyBanditNights(seed, 2026);
+    assert.ok(nights.length >= 2 && nights.length <= 3, `${seed} must have 2–3 bandit nights/year (got ${nights.length})`);
+    minBanditsYr = Math.min(minBanditsYr, nights.length);
+    maxBanditsYr = Math.max(maxBanditsYr, nights.length);
+  }
+  // Verify normal non-bandit night produces NO bandit, while scheduled bandit night window triggers once!
+  const rareParcel = generateParcel('MAPLE-31');
+  const mapleNights = getYearlyBanditNights('MAPLE-31', 2026);
+  const scheduledDaySet = new Set(mapleNights.map((n) => n.daySlot));
+  const normalDay = [10, 20, 30, 40, 50].find((d) => !scheduledDaySet.has(d));
+  const normalNightHr = (2026 * 365 + normalDay) * 24 - 4 + 3.0;
+  assert.equal(
+    evaluateNightBurglar(rareParcel, 50, { nightSleep: true, lighting: 'moonlit', weather: 'clear', worldHours: normalNightHr }),
+    null,
+    'Normal nights (362–363/yr) must NOT spawn a bandit'
+  );
+  const hitSched = mapleNights[0];
+  const hitNightHr = (2026 * 365 + hitSched.daySlot) * 24 - 4 + hitSched.startOffsetHr + 0.25;
+  const hitBst = evaluateNightBurglar(rareParcel, 51, {
+    nightSleep: true,
+    lighting: 'moonlit',
+    weather: 'clear',
+    worldHours: hitNightHr,
+  });
+  assert.ok(hitBst && hitBst.isBurglar, 'Scheduled rare bandit night window must spawn the masked bandit');
+
+  // Big Town Square Dance Party (>= 3 dancers -> ~10–15 in-game min [60–90 real sec] + squarePartyMode multicolor lanterns!)
   const sqPartyParcelNormal = generateParcel('WILLOW-07');
   const sqPartyParcelBig = generateParcel('WILLOW-07');
-  let normalDanceFrames = 0;
-  let bigPartyDanceFrames = 0;
+  let normalDanceSec = 0;
+  let bigPartyDanceSec = 0;
   let bigPartyFlagSeen = false;
-  for (let t = 0; t <= 85; t += 0.25) {
+  for (let t = 0; t <= 125; t += 0.25) {
     const nSts = evaluateParcelFarmers(sqPartyParcelNormal, t, {
       season: 'summer',
       weather: 'clear',
       squareDanceActive: true,
       villagerSquareDancerCount: 0,
-      forceSquareDance: t < 18,
+      forceSquareDance: t < 16,
     });
-    if (nSts.some((s) => s.state === 'dancing')) normalDanceFrames++;
+    if (nSts.some((s) => s.state === 'dancing')) normalDanceSec += 0.25;
 
     const bSts = evaluateParcelFarmers(sqPartyParcelBig, t, {
       season: 'summer',
       weather: 'clear',
       squareDanceActive: true,
-      villagerSquareDancerCount: 2, // 2 villagers + 2+ farmers = 4+ dancers (> 3!)
-      forceSquareDance: t < 18,
+      villagerSquareDancerCount: 1, // 1 villager + 2 farmers = 3 dancers (>= 3!)
+      forceSquareDance: t < 16,
     });
-    if (bSts.some((s) => s.state === 'dancing')) bigPartyDanceFrames++;
+    if (bSts.some((s) => s.state === 'dancing')) bigPartyDanceSec += 0.25;
     if (bSts.some((s) => s.squarePartyMode)) bigPartyFlagSeen = true;
   }
-  assert.ok(bigPartyFlagSeen, '>3 dancers in the Farm Square must trigger squarePartyMode (multicolor party lanterns)');
+  assert.ok(bigPartyFlagSeen, '>= 3 dancers in the Farm Square must trigger squarePartyMode (multicolor party lanterns)');
   assert.ok(
-    bigPartyDanceFrames > normalDanceFrames * 1.45,
-    `>3 dancers must dance significantly longer (big=${bigPartyDanceFrames}f vs normal=${normalDanceFrames}f)`
+    bigPartyDanceSec >= 70 && bigPartyDanceSec > normalDanceSec * 2.5,
+    `>= 3 dancers must dance for ~10–15 in-game min (60–90 real sec); got ${bigPartyDanceSec.toFixed(1)}s vs normal ${normalDanceSec.toFixed(1)}s`
   );
 
   console.log(
-    `✓ Check 40: Nighttime Masked Burglar (unnoticed=$${100 - bUnnoticed.wallet} stolen, called-out=foiled/$0, farmer-fled=$${100 - bFarmerFled.wallet} stolen, max step ${Math.max(bUnnoticed.maxBStep, bCalledOut.maxBStep, bFarmerFled.maxFStep).toFixed(3)}m) & >3-Dancer Extended Rainbow Lantern Party (${bigPartyDanceFrames}f vs ${normalDanceFrames}f)`
+    `✓ Check 40: Rare Nighttime Masked Bandit (${minBanditsYr}–${maxBanditsYr}/yr, unnoticed=$${100 - bUnnoticed.wallet} stolen, called-out=foiled/$0, farmer-fled=$${100 - bFarmerFled.wallet} stolen, max step ${Math.max(bUnnoticed.maxBStep, bCalledOut.maxBStep, bFarmerFled.maxFStep).toFixed(3)}m) & >=3-Dancer 15-Min Rainbow Lantern Party (${bigPartyDanceSec.toFixed(0)}s ≈ ${(bigPartyDanceSec / 6).toFixed(1)} in-game min vs ${normalDanceSec.toFixed(0)}s)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

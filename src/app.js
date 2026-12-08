@@ -2275,6 +2275,25 @@ function cycleSelectedCharacter(delta = 1) {
   renderSelectedFarmerCard();
 }
 
+function startFollowForCharacter(target) {
+  if (!target || !currentParcel) return;
+  camState.followFarmer = true;
+  camState.followKind = target.kind;
+  camState.followIdx = target.idx ?? -1;
+  camState.followKey = target.key ?? null;
+  const minZoom = target.kind === 'pet' ? 2.55 : 2.3;
+  if (camState.targetZoom < minZoom) camState.targetZoom = minZoom;
+  updateCamUI();
+}
+
+function stopFollowCharacter() {
+  camState.followFarmer = false;
+  camState.followKind = 'farmer';
+  camState.followIdx = -1;
+  camState.followKey = null;
+  updateCamUI();
+}
+
 function toggleFollowForSelected(target = selectedCharacter) {
   if (!target || !currentParcel) return;
   const isSame =
@@ -2282,22 +2301,11 @@ function toggleFollowForSelected(target = selectedCharacter) {
     camState.followKind === target.kind &&
     (target.kind === 'villager' ? camState.followKey === target.key : camState.followIdx === target.idx);
   if (isSame) {
-    camState.followFarmer = false;
-    camState.followKind = 'farmer';
-    camState.followIdx = -1;
-    camState.followKey = null;
-    camState.targetZoom = 1;
-    camState.targetPanU = 0;
-    camState.targetPanV = 0;
+    // Gently unlock Follow-Cam right where you are so you can pan freely without snapping out!
+    stopFollowCharacter();
   } else {
-    camState.followFarmer = true;
-    camState.followKind = target.kind;
-    camState.followIdx = target.idx ?? -1;
-    camState.followKey = target.key ?? null;
-    const minZoom = target.kind === 'pet' ? 2.7 : 2.45;
-    if (camState.targetZoom < minZoom) camState.targetZoom = minZoom;
+    startFollowForCharacter(target);
   }
-  updateCamUI();
   renderSelectedFarmerCard();
   renderAlmanacRolloverAndWallet();
 }
@@ -2364,7 +2372,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
       </div>
       <div class="ffc-foot">
         <span class="ffc-bio">Sleeps indoors at night · loves cuddles from farmers &amp; visitors.</span>
-        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel>${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${isFollowingMe ? 'Click to unfollow' : 'Follow this pet'}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
       </div>
     `;
     return;
@@ -2412,7 +2420,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
       </div>
       <div class="ffc-foot">
         <span class="ffc-bio">Stopped by the Farm Stand &amp; meadow while passing through.</span>
-        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel>${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${isFollowingMe ? 'Click to unfollow' : 'Follow this visitor'}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
       </div>
     `;
     return;
@@ -2499,7 +2507,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     ${renderRelationshipSpectrumHtml(focusRels, { compact: true })}
     <div class="ffc-foot">
       <span class="ffc-bio">${member.personality.summary || ''}</span>
-      <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel>${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
+      <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${isFollowingMe ? 'Click to unfollow' : 'Follow this farmer'}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
     </div>
   `;
 }
@@ -4953,26 +4961,18 @@ const endPan = (e) => {
         (hit.kind === 'villager' ? selectedCharacter.key === hit.key : selectedCharacter.idx === hit.idx);
       setSelectedCharacter(hit);
       if (sameAsSelected) {
-        // Clicking the already-selected character toggles smooth Follow-Cam on them!
+        // Clicking the already-selected character toggles Follow / Unfollow!
         toggleFollowForSelected(hit);
       } else {
-        // If Follow-Cam was already active on someone else, seamlessly switch Follow-Cam to the newly clicked character!
-        if (camState.followFarmer) {
-          camState.followKind = hit.kind;
-          camState.followIdx = hit.idx ?? -1;
-          camState.followKey = hit.key ?? null;
-          updateCamUI();
-        }
+        // Clicking any character on the map immediately starts Following them (green "Following ✓" button -> click to unfollow)!
+        startFollowForCharacter(hit);
         renderSelectedFarmerCard();
+        renderAlmanacRolloverAndWallet();
       }
     } else if (selectedCharacter) {
       setSelectedCharacter(null);
       if (camState.followFarmer) {
-        camState.followFarmer = false;
-        camState.followKind = 'farmer';
-        camState.followIdx = -1;
-        camState.followKey = null;
-        updateCamUI();
+        stopFollowCharacter();
       }
       renderSelectedFarmerCard();
     }

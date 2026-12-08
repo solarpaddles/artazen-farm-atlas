@@ -3417,8 +3417,15 @@ body {
 }
 
 .wcrew-follow-btn.is-following {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: #2f7d4a;
+  border-color: #25663b;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(47, 125, 74, 0.28);
+}
+
+.wcrew-follow-btn.is-following:hover {
+  background: #25663b;
+  border-color: #1d522f;
   color: #ffffff;
 }
 

@@ -1,5 +1,5 @@
 import { createRng } from './prng.js';
-import { getFarmerPersonality, getFarmerTraits } from './economy.js?v=18';
+import { getFarmerPersonality, getFarmerTraits } from './economy.js?v=21';
 
 const REL_STORAGE_PREFIX = 'artazen_farm_rel_v1:';
 
@@ -629,6 +629,57 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
     },
 
     /**
+     * Records a special Lovers milestone (Wildflower Bouquet Gift or Meadow Picnic)
+     * or a Birthday Cheer on the relationship pair so it persists across sessions & screens!
+     */
+    recordMilestone(idA, idB, kind, { timeLabel = '', giverName = '' } = {}) {
+      const rel = this.getPair(idA, idB);
+      if (!rel) return null;
+      if (kind === 'bouquet') {
+        rel.bouquetCount = (rel.bouquetCount || 0) + 1;
+        rel.aToB = clampScore(rel.aToB + 5);
+        rel.bToA = clampScore(rel.bToA + 6);
+        rel.aRomance = clampScore(rel.aRomance + 6, 0, 100);
+        rel.bRomance = clampScore(rel.bRomance + 7, 0, 100);
+        const who = giverName || rel.aName;
+        const other = who === rel.aName ? rel.bName : rel.aName;
+        this.log.unshift({
+          icon: '💐',
+          text: `${who} gifted ${other} a wildflower bouquet!`,
+          time: timeLabel,
+          kind: 'lovers_milestone',
+        });
+      } else if (kind === 'picnic') {
+        rel.picnicCount = (rel.picnicCount || 0) + 1;
+        rel.aToB = clampScore(rel.aToB + 6);
+        rel.bToA = clampScore(rel.bToA + 6);
+        rel.aRomance = clampScore(rel.aRomance + 8, 0, 100);
+        rel.bRomance = clampScore(rel.bRomance + 8, 0, 100);
+        this.log.unshift({
+          icon: '🧺',
+          text: `${rel.aName} & ${rel.bName} shared a Lovers meadow picnic!`,
+          time: timeLabel,
+          kind: 'lovers_milestone',
+        });
+      } else if (kind === 'birthday_cheer') {
+        rel.birthdayCheers = (rel.birthdayCheers || 0) + 1;
+        rel.aToB = clampScore(rel.aToB + 4);
+        rel.bToA = clampScore(rel.bToA + 4);
+        this.log.unshift({
+          icon: '🎂',
+          text: `${rel.aName} & ${rel.bName} celebrated a farm birthday together!`,
+          time: timeLabel,
+          kind: 'birthday',
+        });
+      }
+      syncPairMetrics(rel);
+      if (this.log.length > 20) this.log.length = 20;
+      this.version += 1;
+      if (this.persist) saveRelationshipGraph(this.seed, this);
+      return rel;
+    },
+
+    /**
      * Returns rich asymmetric relationship summaries for a specific farmer (for UI Crew cards & Spectrum Bars!).
      */
     getSummariesForFarmer(farmerId) {
@@ -686,6 +737,9 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           estTime: rel.estTime,
           daysShared: rel.daysShared || 0,
           betrayed: rel.betrayed,
+          bouquetCount: rel.bouquetCount || 0,
+          picnicCount: rel.picnicCount || 0,
+          birthdayCheers: rel.birthdayCheers || 0,
         });
       }
       // Prioritize dramatic/romantic/closest/most asymmetric bonds first!

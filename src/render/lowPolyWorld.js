@@ -3158,10 +3158,83 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const skating = st.state === 'skating';
-  const benchSittingTop = st.state === 'bench_relaxing' || st.state === 'bench_date';
+  const benchSittingTop = st.state === 'bench_relaxing' || st.state === 'bench_date' || st.state === 'lovers_picnic';
   const pettingPetTop = st.state === 'petting_pet';
   const wearsScarf = skating || season === 'winter' || weather === 'blizzard';
   const wearsRainGear = weather === 'rain' || weather === 'storm';
+
+  const drawPartyHatAndBouquetOverlay = (uScale) => {
+    if (!st.wearingPartyHat && !st.carryingBouquet) return;
+    const facing = st.facing ?? 1;
+    const ink = pal?.ink || '#1d2b20';
+    const sitDrop = benchSittingTop ? uScale * 4.2 : 0;
+    ctx.save();
+    ctx.globalAlpha *= st.opacity ?? 1;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    if (st.wearingPartyHat) {
+      // Crisp festive striped low-poly birthday party cone + golden pom-pom right atop the head!
+      const hx = sx;
+      const hy = sy - uScale * 25.5 + sitDrop;
+      ctx.fillStyle = '#e64272';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.9, uScale * 0.52);
+      ctx.beginPath();
+      ctx.moveTo(hx - uScale * 3.1, hy);
+      ctx.lineTo(hx + uScale * 0.25, hy - uScale * 6.8);
+      ctx.lineTo(hx + uScale * 3.1, hy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Diagonal golden ribbon stripe across cone
+      ctx.strokeStyle = '#ffd452';
+      ctx.lineWidth = Math.max(1.0, uScale * 0.9);
+      ctx.beginPath();
+      ctx.moveTo(hx - uScale * 1.9, hy - uScale * 1.7);
+      ctx.lineTo(hx + uScale * 1.6, hy - uScale * 3.1);
+      ctx.stroke();
+      // Fluffy golden pom-pom on top
+      ctx.fillStyle = '#ffe066';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.7, uScale * 0.42);
+      ctx.beginPath();
+      ctx.arc(hx + uScale * 0.25, hy - uScale * 7.2, uScale * 1.25, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (st.carryingBouquet) {
+      // Vibrant hand-held wildflower bouquet wrapped in kraft paper!
+      const bx = sx + facing * uScale * 5.2;
+      const by = sy - uScale * 12.6 + sitDrop;
+      ctx.fillStyle = '#d9b282';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.75, uScale * 0.42);
+      ctx.beginPath();
+      ctx.moveTo(bx - uScale * 1.2, by + uScale * 2.2);
+      ctx.lineTo(bx - uScale * 2.3, by - uScale * 1.1);
+      ctx.lineTo(bx + uScale * 2.3, by - uScale * 1.1);
+      ctx.lineTo(bx + uScale * 1.2, by + uScale * 2.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Wildflower blossoms (rose, buttercup, cornflower, lavender)
+      const blooms = [
+        [-1.3, -1.9, '#ff5f87'],
+        [1.3, -1.8, '#ffd447'],
+        [0.0, -2.8, '#ff8fb3'],
+        [-0.4, -1.3, '#6cc4ff'],
+        [0.8, -1.1, '#c78bff'],
+      ];
+      for (const [ox, oy, col] of blooms) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(bx + ox * uScale, by + oy * uScale, uScale * 1.05, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  };
 
   // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!) when dry
   if (farmerObj.assetId === 'farmer_flora_green' && !wearsRainGear) {
@@ -3237,6 +3310,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ctx.fillText(st.burglarPopup, sx, py + 0.5);
       ctx.restore();
     }
+    drawPartyHatAndBouquetOverlay(uFlora);
     return floraRes;
   }
 
@@ -3265,7 +3339,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
-  const benchSitting = st.state === 'bench_relaxing' || st.state === 'bench_date';
+  const benchSitting = st.state === 'bench_relaxing' || st.state === 'bench_date' || st.state === 'lovers_picnic';
   const pettingPet = st.state === 'petting_pet';
   const kissing = st.state === 'kissing';
   const flirting = st.state === 'flirting';
@@ -3661,6 +3735,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     lanternCamPos: flameCam,
     lanternStrength: lightStrength * flamePower,
   });
+  drawPartyHatAndBouquetOverlay(u);
   // Crisp minimal reaction popup when calling out or fleeing a nighttime burglar!
   if (st.burglarPopup) {
     const bobP = Math.sin(timeSec * 9.0) * u * 1.1;
@@ -5219,6 +5294,14 @@ export function drawLowPolyPicnicBlanket(ctx, sx, sy, scale, pal, opts = {}) {
   pushBox(faces, matMul(root, matT(-4.8, 1.9, 9.2)), 2.2, 2.2, 2.2, appleRed, { topX: 0.85, topZ: 0.85 });
   pushBox(faces, matMul(root, matMul(matT(-1.5, 1.8, 8.2), matRY(0.45))), 6.8, 1.9, 2.2, bread);
   pushBox(faces, matMul(root, matT(4.5, 3.2, -7.2)), 3.2, 4.8, 3.2, lemonGold, { topX: 0.78, topZ: 0.78 });
+
+  if (opts.romantic) {
+    // Romantic Lovers Picnic centerpiece: ceramic bud vase with blooming red & blush roses!
+    pushBox(faces, matMul(root, matT(0, 2.3, 0)), 2.6, 3.4, 2.6, [242, 236, 224], { topX: 0.72, topZ: 0.72 });
+    pushBox(faces, matMul(root, matT(-0.9, 4.5, 0.4)), 2.1, 2.0, 2.1, [224, 52, 92]);
+    pushBox(faces, matMul(root, matT(0.9, 4.8, -0.4)), 2.0, 2.0, 2.0, [255, 136, 174]);
+    pushBox(faces, matMul(root, matT(0, 5.2, 0.2)), 1.9, 1.9, 1.9, [242, 74, 114]);
+  }
 
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.50 });
   ctx.restore();

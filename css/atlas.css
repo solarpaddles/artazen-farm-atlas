@@ -3886,7 +3886,81 @@ body {
   min-width: 0;
 }
 
+#canvas-illustrated {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.ffc-bday-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #9e2752;
+  background: rgba(255, 224, 236, 0.85);
+  border: 1px solid rgba(217, 72, 114, 0.32);
+}
+
+.ffc-bday-chip.is-today {
+  color: #fffdf8;
+  background: linear-gradient(135deg, #d94872, #e87a4a);
+  border-color: rgba(164, 34, 72, 0.45);
+}
+
+.ffc-milestones-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.ffc-milestone-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 600;
+  color: #7c2448;
+  background: rgba(255, 232, 240, 0.82);
+  border: 1px solid rgba(212, 82, 124, 0.28);
+}
+
 @media (max-width: 720px) {
+  .farmer-focus-card {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 52vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 16px;
+    padding: 10px 12px 12px;
+    background: rgba(246, 239, 224, 0.92);
+    box-shadow: 0 -4px 28px rgba(18, 32, 20, 0.24);
+  }
+  .farmer-focus-card::before {
+    content: '';
+    display: block;
+    width: 34px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(92, 76, 48, 0.28);
+    margin: -2px auto 2px;
+    flex-shrink: 0;
+  }
+  .ffc-nav-btn,
+  .ffc-follow-btn {
+    min-height: 34px;
+    min-width: 34px;
+  }
   .almanac-drawer {
     width: calc(100% - 16px);
     right: 8px;

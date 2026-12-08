@@ -8,11 +8,11 @@ import {
   generateFarmAlmanac,
   getFarmNowMoment,
   getOrCreateFarmBirth,
-} from '../core/almanac.js?v=33';
-import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=18';
+} from '../core/almanac.js?v=34';
+import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=21';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=52';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=152';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=162';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 
@@ -168,6 +168,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
   let activeSeed = '';
   let renderSeq = 0;
   let rafId = 0;
+  let lazyObserver = null;
   let lastSnapshots = [];
 
   if (elBtnNew) {
@@ -181,6 +182,10 @@ export function createGalleryController(rootEl, callbacks = {}) {
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
+    }
+    if (lazyObserver) {
+      lazyObserver.disconnect();
+      lazyObserver = null;
     }
   }
 
@@ -372,60 +377,98 @@ export function createGalleryController(rootEl, callbacks = {}) {
       return;
     }
 
-    const queue = [];
-    for (const snap of visible) {
+    const itemsByCard = new WeakMap();
+    const pendingQueue = [];
+    const queuedSet = new WeakSet();
+    const allBuilt = [];
+    for (let i = 0; i < visible.length; i++) {
+      const snap = visible[i];
       const built = buildCardElement(snap, pinnedSet);
+      built.phaseIdx = i + 1;
+      built.rendered = false;
       elGrid.appendChild(built.card);
-      queue.push(built);
+      itemsByCard.set(built.card, built);
+      allBuilt.push(built);
     }
 
     const mySeq = renderSeq;
-    let idx = 0;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const thumbW = 520;
-    const thumbH = 325;
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 720;
+    const dpr = Math.min(window.devicePixelRatio || 1, isNarrow ? 1.25 : 1.5);
+    const thumbW = isNarrow ? 440 : 520;
+    const thumbH = isNarrow ? 275 : 325;
+
+    function schedulePump() {
+      if (mySeq !== renderSeq || rafId || pendingQueue.length === 0) return;
+      rafId = requestAnimationFrame(pump);
+    }
+
+    function enqueueItem(item) {
+      if (!item || item.rendered || queuedSet.has(item)) return;
+      queuedSet.add(item);
+      pendingQueue.push(item);
+      schedulePump();
+    }
 
     function pump() {
+      rafId = 0;
       if (mySeq !== renderSeq) return;
-      if (idx >= queue.length) {
-        rafId = 0;
-        return;
+      const item = pendingQueue.shift();
+      if (!item) return;
+      if (!item.rendered) {
+        const { canvas, media, snap, phaseIdx } = item;
+        // Pick a pleasant deterministic snapshot animation phase per seed
+        const timeSec = 4.2 + (phaseIdx % 7) * 2.1;
+        try {
+          renderIllustratedView(canvas, snap.parcel, {
+            lighting: snap.lighting,
+            season: snap.season,
+            weather: snap.weather,
+            phenology: snap.phenology,
+            activeEvent: snap.activeEvent,
+            hour: snap.hour,
+            timeSec,
+            zoom: 1,
+            panU: 0,
+            panV: 0,
+            pixelArt: styleState.pixelArt,
+            lowPoly3D: styleState.lowPoly3D,
+            width: thumbW,
+            height: thumbH,
+            dpr,
+          });
+        } catch (err) {
+          console.error(`Gallery render error for ${snap.seed}:`, err);
+        }
+        item.rendered = true;
+        media.classList.remove('is-loading');
       }
-      const item = queue[idx++];
-      const { canvas, media, snap } = item;
-      // Pick a pleasant deterministic snapshot animation phase per seed
-      const timeSec = 4.2 + (idx % 7) * 2.1;
-      try {
-        renderIllustratedView(canvas, snap.parcel, {
-          lighting: snap.lighting,
-          season: snap.season,
-          weather: snap.weather,
-          phenology: snap.phenology,
-          activeEvent: snap.activeEvent,
-          hour: snap.hour,
-          timeSec,
-          zoom: 1,
-          panU: 0,
-          panV: 0,
-          pixelArt: styleState.pixelArt,
-          lowPoly3D: styleState.lowPoly3D,
-          width: thumbW,
-          height: thumbH,
-          dpr,
-        });
-      } catch (err) {
-        console.error(`Gallery render error for ${snap.seed}:`, err);
-      }
-      media.classList.remove('is-loading');
-
-      if (idx < queue.length) {
-        rafId = requestAnimationFrame(pump);
-      } else {
-        rafId = 0;
+      if (pendingQueue.length > 0) {
+        schedulePump();
       }
     }
 
-    rafId = requestAnimationFrame(pump);
+    // Lazy viewport-prioritized rendering via IntersectionObserver (keeps scrolling locked at 60fps!)
+    if (typeof IntersectionObserver !== 'undefined') {
+      lazyObserver = new IntersectionObserver(
+        (entries) => {
+          if (mySeq !== renderSeq) return;
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const item = itemsByCard.get(entry.target);
+            if (item && !item.rendered) {
+              enqueueItem(item);
+            }
+            if (lazyObserver) lazyObserver.unobserve(entry.target);
+          }
+        },
+        { rootMargin: '240px 0px', threshold: 0.01 }
+      );
+      for (const built of allBuilt) {
+        lazyObserver.observe(built.card);
+      }
+    } else {
+      for (const built of allBuilt) enqueueItem(built);
+    }
   }
 
   return {

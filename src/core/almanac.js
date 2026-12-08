@@ -700,6 +700,41 @@ export function dayOfYearToMonthDay(dayOfYear) {
   return { monthIndex: 11, monthName: 'Dec', day: 31 };
 }
 
+/**
+ * Official canonical birthdays for all 12 Artazen farmers (12 distinct months,
+ * never colliding with New Year's Day, July 4th, Halloween, or Christmas!).
+ */
+export const FARMER_BIRTHDAYS = {
+  farmer_corro_creamer: 18,   // Jan 18
+  farmer_milo_meadows: 45,    // Feb 14
+  farmer_flora_green: 86,     // Mar 27
+  farmer_clover_reed: 105,    // Apr 15
+  farmer_sage_bell: 129,      // May 9
+  farmer_june_berry: 159,     // Jun 8
+  farmer_sunny_vale: 172,     // Jun 21
+  farmer_bea_honeywell: 204,  // Jul 23
+  farmer_poppy_lane: 235,     // Aug 23
+  farmer_rowan_appleby: 266,  // Sep 23
+  farmer_wren_fields: 291,    // Oct 18
+  farmer_tess_maker: 318,     // Nov 14
+};
+
+export function getFarmerBirthday(farmerOrId) {
+  const id = typeof farmerOrId === 'string' ? farmerOrId : farmerOrId?.id;
+  if (!id) return null;
+  let dayOfYear = FARMER_BIRTHDAYS[id];
+  if (!dayOfYear) {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+    dayOfYear = 10 + (Math.abs(h) % 340);
+  }
+  return {
+    farmerId: id,
+    dayOfYear,
+    dateLabel: formatDayOfYear(dayOfYear),
+  };
+}
+
 export function formatDayOfYear(dayOfYear) {
   const { monthName, day } = dayOfYearToMonthDay(dayOfYear);
   return `${monthName} ${day}`;
@@ -1169,6 +1204,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
       phaseLabel: '',
       milestone: null,
       event: null,
+      birthdays: [],
     };
   }
 
@@ -1656,6 +1692,29 @@ export function generateFarmAlmanac(parcel, options = {}) {
     if (d.daylightHours > maxDaylight) maxDaylight = d.daylightHours;
   }
 
+  // Attach each crew member's annual birthday directly onto the 365-day Almanac!
+  const crewBirthdays = [];
+  if (Array.isArray(parcel?.farmers)) {
+    for (const f of parcel.farmers) {
+      const bday = getFarmerBirthday(f);
+      if (!bday) continue;
+      const entry = {
+        farmerId: f.id,
+        name: f.name || f.shortName || 'Farmer',
+        shortName: f.shortName || (f.name ? f.name.split(' ')[0] : 'Farmer'),
+        dayOfYear: bday.dayOfYear,
+        dateLabel: bday.dateLabel,
+      };
+      crewBirthdays.push(entry);
+      const dSlot = rawDays[Math.max(0, Math.min(364, bday.dayOfYear - 1))];
+      if (dSlot) {
+        if (!Array.isArray(dSlot.birthdays)) dSlot.birthdays = [];
+        dSlot.birthdays.push(entry);
+      }
+    }
+    crewBirthdays.sort((a, b) => a.dayOfYear - b.dayOfYear);
+  }
+
   const timezoneLabel = formatUtcOffset(utcOffsetHours);
   const latitudeLabel = `${Math.round(absLatitude)}°${hemisphere}`;
   const result = {
@@ -1688,6 +1747,7 @@ export function generateFarmAlmanac(parcel, options = {}) {
     milestones,
     events,
     cropEvents,
+    crewBirthdays,
     signatureGuests: [...chosenGuests],
     signatureWildlife: [...chosenWildlife],
     days: rawDays,

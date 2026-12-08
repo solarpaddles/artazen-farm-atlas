@@ -76,12 +76,13 @@ import {
   drawHarvestWorkProp,
   evaluateParcelFarmers,
   getActiveIceFishingHole,
+  getActiveLoversPicnic,
   getActivePetCuddles,
   getActivePartyDanceBoost,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=95';
+} from './farmers.js?v=96';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -101,7 +102,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=51';
+} from './lowPolyWorld.js?v=52';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
@@ -1031,6 +1032,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     forceSquareRomance,
     campfirePos,
     forceCampfire,
+    birthdayFarmerIds: options.birthdayFarmerIds || null,
+    forceBirthday: Boolean(options.forceBirthday),
+    forceLoversBouquet: Boolean(options.forceLoversBouquet),
+    forceLoversPicnic: Boolean(options.forceLoversPicnic),
     burglarState,
     barnContext: barnAnimals,
     petStates,
@@ -1248,6 +1253,20 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     });
   }
 
+  // Romantic Lovers Meadow Picnic Blanket (appears while Lovers sit & share berries on a scenic meadow clearing!)
+  const activeLoversPicnic = getActiveLoversPicnic(parcel);
+  if (activeLoversPicnic && activeLoversPicnic.pos) {
+    const [lpx, lpy] = vp.project(activeLoversPicnic.pos);
+    if (inScreen(lpx, lpy, objMargin)) {
+      drawables.push({
+        kind: 'picnic_blanket',
+        pos: activeLoversPicnic.pos,
+        romantic: true,
+        depth: cameraDepth([activeLoversPicnic.pos[0], activeLoversPicnic.pos[1], 0]) - 0.16,
+      });
+    }
+  }
+
   // Nighttime Masked Burglar (dressed in all-black with bandit mask sneaking toward the Farm Stand!)
   if (burglarState && burglarState.visible) {
     const [bx, by] = vp.project(burglarState.pos);
@@ -1382,7 +1401,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
     if (item.kind === 'picnic_blanket') {
       const [px, py] = vp.project(item.pos);
-      drawLowPolyPicnicBlanket(ctx, px, py, vp.scale, pal, { lighting });
+      drawLowPolyPicnicBlanket(ctx, px, py, vp.scale, pal, { lighting, romantic: Boolean(item.romantic) });
       continue;
     }
     if (item.kind === 'square_lantern') {
@@ -1478,6 +1497,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           st.state === 'petting_pet' ||
           st.state === 'bench_relaxing' ||
           (st.state === 'bench_date' && st.benchDateLead !== false) ||
+          st.state === 'birthday_star' ||
+          st.state === 'birthday_cheer' ||
+          (st.state === 'bouquet_give' && st.loversLead !== false) ||
+          (st.state === 'lovers_picnic' && st.loversLead !== false) ||
           st.state === 'chatting' ||
           st.state === 'flirting' ||
           st.state === 'kissing' ||

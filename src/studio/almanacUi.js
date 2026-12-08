@@ -6,7 +6,7 @@ import {
   evaluateWeatherAtHour,
   formatDurationHM,
   formatHour12,
-} from '../core/almanac.js?v=33';
+} from '../core/almanac.js?v=34';
 
 /**
  * Botanical HiDPI Canvas Renderer & Pointer Scrubber for the 365-Day Farmer's Almanac.
@@ -299,6 +299,22 @@ export function createAlmanacGridController(canvas, callbacks = {}) {
         ctx.fill();
         ctx.stroke();
         ctx.restore();
+      } else if (d.birthdays && d.birthdays.length > 0) {
+        // Festive rose-gold birthday candle pip on crew birthday cells!
+        ctx.save();
+        ctx.strokeStyle = '#d94872';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(x + 0.45, y + 0.45, cellW - 0.9, cellH - 0.9, r);
+        ctx.stroke();
+        ctx.fillStyle = '#ffe1ec';
+        ctx.strokeStyle = '#c4315c';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.arc(x + cellW * 0.5, y + cellH * 0.5, Math.max(1.8, Math.min(cellW, cellH) * 0.27), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
       } else if (d.milestone) {
         // Golden milestone border pip (First Blossom, Solstices, Harvest Peak, First Snowfall)
         ctx.strokeStyle = '#c97e12';
@@ -306,6 +322,13 @@ export function createAlmanacGridController(canvas, callbacks = {}) {
         ctx.beginPath();
         ctx.roundRect(x + 0.5, y + 0.5, cellW - 1, cellH - 1, r);
         ctx.stroke();
+      }
+      // If a crew birthday lands on an existing event day, draw a bright pink corner pip too!
+      if (d.event && d.birthdays && d.birthdays.length > 0) {
+        ctx.fillStyle = '#e04278';
+        ctx.beginPath();
+        ctx.arc(x + cellW - 2.4, y + 2.4, 2.0, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 
@@ -474,8 +497,15 @@ export function describeAlmanacMoment(dayInfo, hour) {
       ? 'Snowfall'
       : 'Clear Skies';
   const tempText = `${tempF}°F (${Math.round(tempC)}°C · ${feelLabel})`;
+  const bdayNames =
+    Array.isArray(dayInfo.birthdays) && dayInfo.birthdays.length > 0
+      ? dayInfo.birthdays.map((b) => b.shortName || b.name).join(' & ')
+      : '';
+  const bdayTag = bdayNames ? `🎂 ${bdayNames}'s Birthday` : '';
   const eventTag = dayInfo.event
-    ? `★ ${dayInfo.event.name}`
+    ? `★ ${dayInfo.event.name}${bdayTag ? ` · ${bdayTag}` : ''}`
+    : bdayTag
+    ? bdayTag
     : dayInfo.milestone
     ? `★ ${dayInfo.milestone.label}`
     : '';
@@ -483,6 +513,8 @@ export function describeAlmanacMoment(dayInfo, hour) {
     title: eventTag ? `${dayInfo.dateLabel} · ${eventTag}` : `${dayInfo.dateLabel} · Day ${dayInfo.dayOfYear}/365`,
     sub: dayInfo.event
       ? `${dayInfo.event.description} · ${tempText}`
+      : bdayNames
+      ? `Crew gathers to celebrate ${bdayNames}'s birthday! · ${wLabel} · ${tempText}`
       : `${dayInfo.phaseLabel} · ${wLabel} · ${tempText}`,
     solar: `${formatHour12(hour)} · ${tempF}°F · ${wLabel} · ${timeLabel} (${formatDurationHM(dayInfo.daylightHours)} sun)`,
   };

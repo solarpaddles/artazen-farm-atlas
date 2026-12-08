@@ -9,7 +9,8 @@ import {
   getFarmNowMoment,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
-} from './almanac.js?v=33';
+  getFarmerBirthday,
+} from './almanac.js?v=34';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 
@@ -415,6 +416,9 @@ export function evaluateFarmerDailyMood(
     petCuddleBoostIds = null,
     benchRelaxBoostIds = null,
     loveBoostIds = null,
+    birthdayBoostIds = null,
+    bouquetBoostIds = null,
+    picnicBoostIds = null,
     heartbreakPenaltyIds = null,
     poopPenaltyIds = null,
     relationshipGraph = null,
@@ -422,6 +426,11 @@ export function evaluateFarmerDailyMood(
 ) {
   const personality = getFarmerPersonality(parcel, farmer);
   const traits = getFarmerTraits(parcel, farmer, personality);
+  const birthday = getFarmerBirthday(farmer);
+  const isBirthdayToday = Boolean(
+    (birthday && birthday.dayOfYear === dayOfYear) ||
+      (farmer?.id && birthdayBoostIds?.has?.(farmer.id))
+  );
   const rng = createRng(`${parcel?.seed || 'ATLAS'}:mood:${farmer?.id || 'f'}:${year}:${dayOfYear}:${moodNonce}`);
   const happinessDrivers = [];
 
@@ -504,11 +513,18 @@ export function evaluateFarmerDailyMood(
   const hasPetBoost = Boolean(farmer?.id && petCuddleBoostIds?.has?.(farmer.id));
   const hasBenchBoost = Boolean(farmer?.id && benchRelaxBoostIds?.has?.(farmer.id));
   const hasLoveBoost = Boolean(farmer?.id && loveBoostIds?.has?.(farmer.id));
+  const hasBouquetBoost = Boolean(farmer?.id && bouquetBoostIds?.has?.(farmer.id));
+  const hasPicnicBoost = Boolean(farmer?.id && picnicBoostIds?.has?.(farmer.id));
   const hasHeartbreak = Boolean(farmer?.id && heartbreakPenaltyIds?.has?.(farmer.id));
   const hasPoopMishap = Boolean(farmer?.id && poopPenaltyIds?.has?.(farmer.id));
+  if (isBirthdayToday) {
+    score += 0.18;
+    cozyBadge = '🎂 Birthday!';
+    happinessDrivers.push({ icon: '🎂', label: 'Birthday today!', delta: 18 });
+  }
   if (hasPoopMishap) {
     score -= 0.14;
-    cozyBadge = '💩 Poop Shoe';
+    if (!isBirthdayToday) cozyBadge = '💩 Poop Shoe';
     happinessDrivers.push({ icon: '💩', label: 'Stepped in pet poop', delta: -14 });
   }
   if (hasHeartbreak) {
@@ -516,9 +532,19 @@ export function evaluateFarmerDailyMood(
     cozyBadge = '💔 Heartbroken';
     happinessDrivers.push({ icon: '💔', label: 'Heartbroken', delta: -28 });
   } else {
+    if (hasPicnicBoost) {
+      score += 0.14;
+      if (!cozyBadge) cozyBadge = '🧺 Lovers Picnic';
+      happinessDrivers.push({ icon: '🧺', label: 'Lovers picnic', delta: 14 });
+    }
+    if (hasBouquetBoost) {
+      score += 0.12;
+      if (!cozyBadge) cozyBadge = '💐 Bouquet Gift';
+      happinessDrivers.push({ icon: '💐', label: 'Wildflower bouquet', delta: 12 });
+    }
     if (hasLoveBoost) {
       score += 0.22;
-      if (!hasPoopMishap) cozyBadge = '💕 In Love';
+      if (!hasPoopMishap && !cozyBadge) cozyBadge = '💕 In Love';
       happinessDrivers.push({ icon: '💕', label: 'Romantic moment', delta: 22 });
     }
     if (hasPetBoost) {
@@ -553,6 +579,8 @@ export function evaluateFarmerDailyMood(
     name: farmer?.shortName || farmer?.name || 'Farmer',
     personality,
     traits,
+    birthday,
+    isBirthdayToday,
     mood,
     happiness,
     happinessDrivers: happinessDrivers.slice(0, 4),

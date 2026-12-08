@@ -35,6 +35,7 @@ import {
   spectrumToPct,
 } from '../src/core/relationships.js';
 import {
+  applyLiveFarmerSync,
   evaluateFarmerState,
   evaluateParcelFarmers,
   exportFarmerSimSnapshot,
@@ -42,6 +43,7 @@ import {
   findFishingSpots,
   findRiversideBench,
   getActiveIceFishingHole,
+  getActiveLoversPicnic,
   getActivePartyDanceBoost,
   getActivePetCuddles,
   ICE_HOLE_WORLD_HOURS,
@@ -78,7 +80,9 @@ import {
   evaluateLightingAtHour,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
+  FARMER_BIRTHDAYS,
   generateFarmAlmanac,
+  getFarmerBirthday,
   getFarmNowMoment,
   getOrCreateFarmBirth,
   isNewYearsRolloverHour,
@@ -3351,6 +3355,146 @@ function runChecks() {
   );
   console.log(
     `✓ Check 42: Zero River & Pond Walk-Throughs Day & Dusk (${duskFramesChecked} farmer frames + all pets across 11/11 farms including LILY-44 creek-basin, 0 water hits)`
+  );
+
+  // Check 43: Farmer Birthdays (Almanac + Party Hat + Crew Celebration) & Lovers Milestones (Wildflower Bouquet + Meadow Picnic)
+  const bdayVals = Object.values(FARMER_BIRTHDAYS);
+  assert.equal(bdayVals.length, 12, 'All 12 official Artazen farmers must have canonical birthdays');
+  assert.equal(new Set(bdayVals).size, 12, 'All 12 farmer birthdays must fall on distinct days of the year');
+
+  const bdayParcel = generateParcel('LILY-44');
+  const bdayAlm = generateFarmAlmanac(bdayParcel, { year: 2026 });
+  assert.equal(
+    bdayAlm.crewBirthdays.length,
+    bdayParcel.farmers.length,
+    'Almanac crewBirthdays must include every farmer on the farm'
+  );
+  const starFarmer = bdayParcel.farmers[0];
+  const starBday = getFarmerBirthday(starFarmer);
+  assert.ok(
+    bdayAlm.days[starBday.dayOfYear - 1].birthdays.some((b) => b.farmerId === starFarmer.id),
+    'Almanac day cell must list the farmer birthday'
+  );
+
+  // Birthday mood boost (+18 driver & isBirthdayToday flag)
+  const bdayMood = evaluateFarmerDailyMood(bdayParcel, starFarmer, {
+    year: 2026,
+    dayOfYear: starBday.dayOfYear,
+    weather: 'clear',
+  });
+  assert.equal(bdayMood.isBirthdayToday, true, 'evaluateFarmerDailyMood must detect farmer birthday');
+  assert.ok(
+    bdayMood.happinessDrivers.some((d) => d.icon === '🎂' && d.delta === 18),
+    'Birthday farmer must receive +18 birthday happiness driver'
+  );
+
+  // Live Birthday Party celebration (party hat all day, crew cheer, 0 water hits, 0 teleports!)
+  const bdayRel = createFarmRelationshipGraph(bdayParcel, { persist: false });
+  let bdayStarFrames = 0;
+  let bdayCheerFrames = 0;
+  let bdayWaterHits = 0;
+  let bdayMaxStep = 0;
+  let prevBdayPos = null;
+  for (let t = 0; t <= 35; t += 0.2) {
+    const sts = evaluateParcelFarmers(bdayParcel, t, {
+      season: 'spring',
+      weather: 'clear',
+      birthdayFarmerIds: new Set([starFarmer.id]),
+      forceBirthday: t >= 2,
+      relationshipGraph: bdayRel,
+    });
+    assert.equal(sts[0].wearingPartyHat, true, 'Birthday farmer must wear party hat');
+    if (sts[0].state === 'birthday_star') bdayStarFrames++;
+    if (sts.some((s, idx) => idx > 0 && s.state === 'birthday_cheer')) bdayCheerFrames++;
+    sts.forEach((s, idx) => {
+      if (!s || !s.visible || s.isBridge) return;
+      if (isPointInWater(bdayParcel.creek, s.pos, -0.25) || isPointInPond(bdayParcel.pond, s.pos, -0.25)) {
+        bdayWaterHits++;
+      }
+      if (prevBdayPos && prevBdayPos[idx]) {
+        const d = Math.hypot(s.pos[0] - prevBdayPos[idx][0], s.pos[1] - prevBdayPos[idx][1]);
+        if (d > bdayMaxStep) bdayMaxStep = d;
+      }
+    });
+    prevBdayPos = sts.map((s) => (s?.visible ? [s.pos[0], s.pos[1]] : null));
+  }
+  assert.ok(bdayStarFrames > 5, `Birthday Star celebration must activate (got ${bdayStarFrames} frames)`);
+  assert.ok(bdayCheerFrames > 5, `Crewmates must gather to cheer at Birthday Party (got ${bdayCheerFrames} frames)`);
+  assert.equal(bdayWaterHits, 0, `Birthday Party must have 0 water hits (got ${bdayWaterHits})`);
+  assert.ok(bdayMaxStep < 0.75, `Birthday Party must be zero-teleport (max step ${bdayMaxStep.toFixed(3)}m)`);
+
+  // Lovers Milestones: Wildflower Bouquet Gift + Lovers Meadow Picnic!
+  const lovParcel = generateParcel('WILLOW-07');
+  const lovRel = createFarmRelationshipGraph(lovParcel, { persist: false });
+  const lPair = lovRel.getPair(lovParcel.farmers[0].id, lovParcel.farmers[1].id);
+  lPair.aToB = 78;
+  lPair.bToA = 78;
+  lPair.aRomance = 88;
+  lPair.bRomance = 88;
+  lPair.stage = 'partners';
+
+  let bouquetFrames = 0;
+  let bouquetWaterHits = 0;
+  for (let t = 0; t <= 32; t += 0.2) {
+    const sts = evaluateParcelFarmers(lovParcel, t, {
+      season: 'summer',
+      weather: 'clear',
+      forceLoversBouquet: t >= 1,
+      relationshipGraph: lovRel,
+    });
+    if (sts.some((s) => s.state === 'bouquet_give' || s.state === 'bouquet_receive')) bouquetFrames++;
+    for (const s of sts) {
+      if (!s || !s.visible || s.isBridge) continue;
+      if (isPointInWater(lovParcel.creek, s.pos, -0.25) || (lovParcel.pond?.center && isPointInPond(lovParcel.pond, s.pos, -0.25))) {
+        bouquetWaterHits++;
+      }
+    }
+  }
+  assert.ok(bouquetFrames > 5, `Lovers Wildflower Bouquet moment must activate (got ${bouquetFrames} frames)`);
+  assert.equal(bouquetWaterHits, 0, `Lovers Bouquet must have 0 water hits (got ${bouquetWaterHits})`);
+  assert.ok((lPair.bouquetCount || 0) >= 1, 'Lovers Bouquet milestone must be recorded on relationship pair');
+
+  const lovPicParcel = generateParcel('WILLOW-07');
+  const picRel = createFarmRelationshipGraph(lovPicParcel, { persist: false });
+  const pPair = picRel.getPair(lovPicParcel.farmers[0].id, lovPicParcel.farmers[1].id);
+  pPair.aToB = 80;
+  pPair.bToA = 80;
+  pPair.aRomance = 90;
+  pPair.bRomance = 90;
+  pPair.stage = 'partners';
+
+  let picnicFrames = 0;
+  let sawBlanket = false;
+  let picnicWaterHits = 0;
+  for (let t = 0; t <= 36; t += 0.2) {
+    const sts = evaluateParcelFarmers(lovPicParcel, t, {
+      season: 'summer',
+      weather: 'clear',
+      forceLoversPicnic: t >= 1,
+      relationshipGraph: picRel,
+    });
+    if (sts.some((s) => s.state === 'lovers_picnic')) picnicFrames++;
+    const blanket = getActiveLoversPicnic(lovPicParcel);
+    if (blanket && blanket.romantic) sawBlanket = true;
+    for (const s of sts) {
+      if (!s || !s.visible || s.isBridge) continue;
+      if (isPointInWater(lovPicParcel.creek, s.pos, -0.25) || (lovPicParcel.pond?.center && isPointInPond(lovPicParcel.pond, s.pos, -0.25))) {
+        picnicWaterHits++;
+      }
+    }
+  }
+  assert.ok(picnicFrames > 5, `Lovers Meadow Picnic must activate (got ${picnicFrames} frames)`);
+  assert.equal(sawBlanket, true, 'Lovers Meadow Picnic must unfold the romantic picnic blanket');
+  assert.equal(picnicWaterHits, 0, `Lovers Picnic must have 0 water hits (got ${picnicWaterHits})`);
+  assert.ok((pPair.picnicCount || 0) >= 1, 'Lovers Picnic milestone must be recorded on relationship pair');
+
+  // Verify snapshot sync cleanly preserves active loversDetour across screens
+  const picSnap = exportFarmerSimSnapshot(lovPicParcel, 36);
+  const picMirror = generateParcel('WILLOW-07');
+  assert.equal(applyLiveFarmerSync(picMirror, picSnap, 36), true, 'Follower screen must sync active Lovers Picnic');
+
+  console.log(
+    `✓ Check 43: Farmer Birthdays (12/12 unique dates, party hat + ${bdayStarFrames}f star / ${bdayCheerFrames}f cheer, max step ${bdayMaxStep.toFixed(3)}m) & Lovers Milestones (Bouquet ${bouquetFrames}f, Meadow Picnic ${picnicFrames}f + romantic blanket, 0 water hits)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

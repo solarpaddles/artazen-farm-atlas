@@ -10,13 +10,14 @@ import {
   formatHour12,
   generateFarmAlmanac,
   getFarmNowMoment,
+  getFarmerBirthday,
   getOrCreateFarmBirth,
   getTodayDayAndHour,
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
   saveFarmBirth,
-} from './core/almanac.js?v=33';
+} from './core/almanac.js?v=34';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -27,19 +28,21 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=20';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
+} from './core/economy.js?v=21';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
 import { connectFarmWorldSync } from './core/worldSync.js?v=4';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=161';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=162';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
   applyLiveFarmerSync,
   evaluateParcelFarmers,
   exportFarmerSimSnapshot,
+  findBirthdayGatheringSpot,
   findFishingSpot,
+  findLoversPicnicSpot,
   findRiversideBench,
   getActiveIceFishingHole,
   getActivePetCuddles,
@@ -47,7 +50,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=95';
+} from './render/farmers.js?v=96';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -74,12 +77,12 @@ import {
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=29';
+} from './studio/almanacUi.js?v=30';
 import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=14';
+} from './studio/gallery.js?v=15';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -122,6 +125,9 @@ const elBtnTestFish = document.getElementById('btn-test-fish');
 const elBtnTestSquareDance = document.getElementById('btn-test-square-dance');
 const elBtnTestSquareRomance = document.getElementById('btn-test-square-romance');
 const elBtnTestCampfire = document.getElementById('btn-test-campfire');
+const elBtnTestBirthday = document.getElementById('btn-test-birthday');
+const elBtnTestLoversBouquet = document.getElementById('btn-test-lovers-bouquet');
+const elBtnTestLoversPicnic = document.getElementById('btn-test-lovers-picnic');
 const elBtnTestStand = document.getElementById('btn-test-stand');
 const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
 const elBtnTestNewYear = document.getElementById('btn-test-newyear');
@@ -307,6 +313,9 @@ let forceIceFishing = false;
 let forceSquareDance = false;
 let forceSquareRomance = false;
 let forceCampfire = false;
+let forceBirthday = false;
+let forceLoversBouquet = false;
+let forceLoversPicnic = false;
 let forceBench = false;
 let forceCoupleBench = false;
 let forceDrama = null;
@@ -370,7 +379,61 @@ const camState = {
   dragging: false,
   lastClientX: 0,
   lastClientY: 0,
+  inertiaVelU: 0,
+  inertiaVelV: 0,
+  lastInertiaMs: 0,
 };
+
+// Dynamic DPR scaling controller: caps DPR cleanly & smoothly steps down during rapid pan/zoom
+// or sustained slow frames so zooming & browsing stay buttery 60fps across laptops & mobile!
+const adaptiveDprState = {
+  scale: 1,
+  frameMsEma: 16.6,
+  lastTickMs: 0,
+  lastInteractMs: 0,
+};
+
+function noteCameraInteraction(nowMs = performance.now()) {
+  adaptiveDprState.lastInteractMs = nowMs;
+}
+
+function getBaseCanvasDpr() {
+  const raw = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  const isTouchNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
+  return Math.min(raw, isTouchNarrow ? 1.75 : 2.0);
+}
+
+function updateAdaptiveDpr(nowMs) {
+  if (adaptiveDprState.lastTickMs > 0) {
+    const frameMs = Math.min(100, Math.max(4, nowMs - adaptiveDprState.lastTickMs));
+    adaptiveDprState.frameMsEma = adaptiveDprState.frameMsEma * 0.88 + frameMs * 0.12;
+  }
+  adaptiveDprState.lastTickMs = nowMs;
+
+  const base = getBaseCanvasDpr();
+  const isTouchNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
+  const floorScale = isTouchNarrow ? Math.min(1, 1.0 / base) : Math.min(1, 1.15 / base);
+  const interacting = camState.dragging || nowMs - adaptiveDprState.lastInteractMs < 240;
+
+  let targetScale = 1;
+  if (interacting && base > 1.25) {
+    targetScale = Math.max(floorScale, 0.78);
+  } else if (adaptiveDprState.frameMsEma > 26) {
+    targetScale = Math.max(floorScale, adaptiveDprState.scale - 0.08);
+  } else if (adaptiveDprState.frameMsEma < 18.5 && !interacting) {
+    targetScale = Math.min(1, adaptiveDprState.scale + 0.06);
+  } else {
+    targetScale = adaptiveDprState.scale;
+  }
+  adaptiveDprState.scale += (targetScale - adaptiveDprState.scale) * 0.25;
+}
+
+function getEffectiveCanvasDpr() {
+  const base = getBaseCanvasDpr();
+  const d = base * adaptiveDprState.scale;
+  // Quantize to 0.125 increments to avoid resizing the backing canvas every single frame!
+  return Math.max(1, Math.round(d * 8) / 8);
+}
 
 // Workbench state
 const wbState = {
@@ -393,6 +456,9 @@ const wbState = {
 let currentParcel = null;
 let relationshipGraph = null;
 const farmerLoveBoostUntil = new Map();
+const farmerBirthdayBoostUntil = new Map();
+const farmerBouquetBoostUntil = new Map();
+const farmerPicnicBoostUntil = new Map();
 const farmerHeartbreakUntil = new Map();
 const farmerPoopPenaltyUntil = new Map();
 const lastPoopStepSeen = new Map();
@@ -1068,6 +1134,18 @@ function updateUI() {
     elBtnTestCampfire.classList.toggle('is-active', cfOn);
     elBtnTestCampfire.setAttribute('aria-pressed', String(cfOn));
   }
+  if (elBtnTestBirthday) {
+    elBtnTestBirthday.classList.toggle('is-active', !!forceBirthday);
+    elBtnTestBirthday.setAttribute('aria-pressed', String(!!forceBirthday));
+  }
+  if (elBtnTestLoversBouquet) {
+    elBtnTestLoversBouquet.classList.toggle('is-active', !!forceLoversBouquet);
+    elBtnTestLoversBouquet.setAttribute('aria-pressed', String(!!forceLoversBouquet));
+  }
+  if (elBtnTestLoversPicnic) {
+    elBtnTestLoversPicnic.classList.toggle('is-active', !!forceLoversPicnic);
+    elBtnTestLoversPicnic.setAttribute('aria-pressed', String(!!forceLoversPicnic));
+  }
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
   elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
@@ -1183,6 +1261,20 @@ function setCameraZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
   updateCamUI();
 }
 
+function getTodayBirthdayFarmerIds() {
+  const ids = new Set();
+  if (!currentParcel?.farmers?.length) return ids;
+  const doy = almanacState.dayOfYear || 1;
+  for (const f of currentParcel.farmers) {
+    const b = getFarmerBirthday(f);
+    if (b && b.dayOfYear === doy) ids.add(f.id);
+  }
+  if (forceBirthday && ids.size === 0 && currentParcel.farmers[0]) {
+    ids.add(currentParcel.farmers[0].id);
+  }
+  return ids;
+}
+
 function getActiveBoostSets(nowSec = getWorldTimeSec()) {
   const petCuddleBoostIds = new Set();
   for (const [fid, exp] of farmerPetBoostUntil.entries()) {
@@ -1199,6 +1291,21 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     if (exp > nowSec) loveBoostIds.add(fid);
     else farmerLoveBoostUntil.delete(fid);
   }
+  const birthdayBoostIds = getTodayBirthdayFarmerIds();
+  for (const [fid, exp] of farmerBirthdayBoostUntil.entries()) {
+    if (exp > nowSec) birthdayBoostIds.add(fid);
+    else farmerBirthdayBoostUntil.delete(fid);
+  }
+  const bouquetBoostIds = new Set();
+  for (const [fid, exp] of farmerBouquetBoostUntil.entries()) {
+    if (exp > nowSec) bouquetBoostIds.add(fid);
+    else farmerBouquetBoostUntil.delete(fid);
+  }
+  const picnicBoostIds = new Set();
+  for (const [fid, exp] of farmerPicnicBoostUntil.entries()) {
+    if (exp > nowSec) picnicBoostIds.add(fid);
+    else farmerPicnicBoostUntil.delete(fid);
+  }
   const heartbreakPenaltyIds = new Set();
   for (const [fid, exp] of farmerHeartbreakUntil.entries()) {
     if (exp > nowSec) heartbreakPenaltyIds.add(fid);
@@ -1209,7 +1316,16 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     if (exp > nowSec) poopPenaltyIds.add(fid);
     else farmerPoopPenaltyUntil.delete(fid);
   }
-  return { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds, poopPenaltyIds };
+  return {
+    petCuddleBoostIds,
+    benchRelaxBoostIds,
+    loveBoostIds,
+    birthdayBoostIds,
+    bouquetBoostIds,
+    picnicBoostIds,
+    heartbreakPenaltyIds,
+    poopPenaltyIds,
+  };
 }
 
 function getCurrentCrewProfile() {
@@ -1217,8 +1333,16 @@ function getCurrentCrewProfile() {
   const dayIdx = currentAlmanac ? Math.max(0, Math.min(364, almanacState.dayOfYear - 1)) : 0;
   const dayInfo = currentAlmanac?.days?.[dayIdx] || null;
   const effectiveEv = activeEvent || dayInfo?.cropEvent || dayInfo?.event || null;
-  const { petCuddleBoostIds, benchRelaxBoostIds, loveBoostIds, heartbreakPenaltyIds, poopPenaltyIds } =
-    getActiveBoostSets();
+  const {
+    petCuddleBoostIds,
+    benchRelaxBoostIds,
+    loveBoostIds,
+    birthdayBoostIds,
+    bouquetBoostIds,
+    picnicBoostIds,
+    heartbreakPenaltyIds,
+    poopPenaltyIds,
+  } = getActiveBoostSets();
   return evaluateParcelCrewProfile(currentParcel, {
     year: almanacState.year,
     dayOfYear: almanacState.dayOfYear,
@@ -1229,6 +1353,9 @@ function getCurrentCrewProfile() {
     petCuddleBoostIds,
     benchRelaxBoostIds,
     loveBoostIds,
+    birthdayBoostIds,
+    bouquetBoostIds,
+    picnicBoostIds,
     heartbreakPenaltyIds,
     poopPenaltyIds,
     relationshipGraph,
@@ -1261,6 +1388,10 @@ function getHeroFarmerTarget(timeSec) {
     forceSquareDance,
     forceSquareRomance,
     forceCampfire,
+    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
+    forceBirthday,
+    forceLoversBouquet,
+    forceLoversPicnic,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -1599,6 +1730,19 @@ function renderRelationshipSpectrumHtml(rels, { compact = false } = {}) {
                   <span class="rel-dir-pill is-them"><i class="rel-dot-them" style="border-color:${r.theirTag.color}"></i>${r.otherName}→ ${r.theirTag.emoji} ${r.theirTag.label}</span>
                   ${!compact ? `<span class="rel-asym-tag">${asymHint}</span>` : ''}
                 </div>
+                ${
+                  r.bouquetCount > 0 || r.picnicCount > 0
+                    ? `<div class="ffc-milestones-row">${
+                        r.bouquetCount > 0
+                          ? `<span class="ffc-milestone-chip">💐 Bouquet${r.bouquetCount > 1 ? ` ×${r.bouquetCount}` : ''}</span>`
+                          : ''
+                      }${
+                        r.picnicCount > 0
+                          ? `<span class="ffc-milestone-chip">🧺 Lovers Picnic${r.picnicCount > 1 ? ` ×${r.picnicCount}` : ''}</span>`
+                          : ''
+                      }</div>`
+                    : ''
+                }
               </div>
             </div>
           `;
@@ -2062,6 +2206,14 @@ function getFarmerActivityLabel(st) {
     ? '💤 Sleeping'
     : st?.state === 'indoors'
     ? '🏠 In House'
+    : st?.state === 'birthday_star'
+    ? '🎂 Birthday Star!'
+    : st?.state === 'birthday_cheer'
+    ? '🎉 Birthday Party'
+    : st?.state === 'bouquet_give' || st?.state === 'bouquet_receive'
+    ? '💐 Wildflower Bouquet'
+    : st?.state === 'lovers_picnic'
+    ? '🧺 Lovers Picnic'
     : st?.state === 'bench_date'
     ? '🪑💕 Bench Date'
     : st?.state === 'bench_relaxing'
@@ -2159,6 +2311,10 @@ function getLiveFarmerStatesNow() {
     forceSquareDance,
     forceSquareRomance,
     forceCampfire,
+    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
+    forceBirthday,
+    forceLoversBouquet,
+    forceLoversPicnic,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -2480,6 +2636,11 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
         <div class="ffc-meta-row">
           <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
           <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
+          ${
+            member.birthday
+              ? `<span class="ffc-bday-chip${member.isBirthdayToday ? ' is-today' : ''}" title="Annual Farm Birthday on the Almanac">🎂 ${member.isBirthdayToday ? 'Birthday Today!' : member.birthday.dateLabel}</span>`
+              : ''
+          }
           ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
           <span class="wcrew-wage">$${member.biweeklyWage}/2wk</span>
           <span class="wcrew-act">${actLabel}</span>
@@ -2918,6 +3079,9 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceSquareDance = false;
   forceSquareRomance = false;
   forceCampfire = false;
+  forceBirthday = false;
+  forceLoversBouquet = false;
+  forceLoversPicnic = false;
   forceBench = false;
   forceCoupleBench = false;
   forceDrama = null;
@@ -2925,6 +3089,9 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   farmerPetBoostUntil.clear();
   farmerBenchBoostUntil.clear();
   farmerLoveBoostUntil.clear();
+  farmerBirthdayBoostUntil.clear();
+  farmerBouquetBoostUntil.clear();
+  farmerPicnicBoostUntil.clear();
   farmerHeartbreakUntil.clear();
   farmerPoopPenaltyUntil.clear();
   lastPoopStepSeen.clear();
@@ -3180,6 +3347,10 @@ function stepFarmEconomy(timeSec) {
     forceSquareDance,
     forceSquareRomance,
     forceCampfire,
+    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
+    forceBirthday,
+    forceLoversBouquet,
+    forceLoversPicnic,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -3329,6 +3500,15 @@ function stepFarmEconomy(timeSec) {
         });
         economyRuntime.version += 1;
       }
+    }
+
+    // 1e-milestone. Live Birthday Celebration & Lovers Bouquet / Meadow Picnic happiness boosts!
+    if (st && st.state === 'birthday_star') {
+      farmerBirthdayBoostUntil.set(f.id, timeSec + 180);
+    } else if (st && (st.state === 'bouquet_give' || st.state === 'bouquet_receive')) {
+      farmerBouquetBoostUntil.set(f.id, timeSec + 150);
+    } else if (st && st.state === 'lovers_picnic') {
+      farmerPicnicBoostUntil.set(f.id, timeSec + 180);
     }
 
     // 1e-poop. Stepping in pet poop drops the farmer's daily happiness & mood for ~3 real minutes!
@@ -3530,6 +3710,8 @@ function drawIllustratedFrame() {
 
   // Gently track the active farmer when Follow Farmer mode is enabled
   if (camState.followFarmer) {
+    camState.inertiaVelU = 0;
+    camState.inertiaVelV = 0;
     const target = getHeroFarmerTarget(timeSec);
     if (target) {
       const cssW = canvasIllustrated.clientWidth || 1200;
@@ -3543,6 +3725,27 @@ function drawIllustratedFrame() {
       camState.targetPanU = c.panU;
       camState.targetPanV = c.panV;
     }
+  } else if (!camState.dragging && (Math.abs(camState.inertiaVelU) > 0.03 || Math.abs(camState.inertiaVelV) > 0.03)) {
+    // Smooth touch/mouse pan momentum glide after release!
+    const nowPerf = performance.now();
+    const dtI = camState.lastInertiaMs ? Math.min(0.05, Math.max(0.004, (nowPerf - camState.lastInertiaMs) * 0.001)) : 0.016;
+    camState.lastInertiaMs = nowPerf;
+    const c = clampCameraPan(
+      camState.targetZoom,
+      camState.targetPanU + camState.inertiaVelU * dtI,
+      camState.targetPanV + camState.inertiaVelV * dtI
+    );
+    camState.targetPanU = c.panU;
+    camState.targetPanV = c.panV;
+    const decay = Math.exp(-6.5 * dtI);
+    camState.inertiaVelU *= decay;
+    camState.inertiaVelV *= decay;
+    if (Math.hypot(camState.inertiaVelU, camState.inertiaVelV) < 0.04) {
+      camState.inertiaVelU = 0;
+      camState.inertiaVelV = 0;
+    }
+  } else {
+    camState.lastInertiaMs = 0;
   }
 
   // Smooth exponential camera glide (snappy when dragging, silky when zooming or following!)
@@ -3573,6 +3776,7 @@ function drawIllustratedFrame() {
     zoom: camState.zoom,
     panU: camState.panU,
     panV: camState.panV,
+    dpr: getEffectiveCanvasDpr(),
     pixelArt,
     lowPoly3D,
     floraTrial,
@@ -3582,6 +3786,10 @@ function drawIllustratedFrame() {
     forceSquareDance,
     forceSquareRomance,
     forceCampfire,
+    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
+    forceBirthday,
+    forceLoversBouquet,
+    forceLoversPicnic,
     forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
     forceBench,
     forceCoupleBench,
@@ -3646,6 +3854,7 @@ function tick(nowMs = performance.now()) {
     }
 
     if (viewMode === 'illustrated' || viewMode === 'split') {
+      updateAdaptiveDpr(nowMs);
       drawIllustratedFrame();
       const hubOpen = Boolean(almanacState?.open);
       if ((selectedCharacter || hubOpen) && nowMs - lastFocusCardRefreshMs > 700) {
@@ -3955,6 +4164,156 @@ function previewCampfire(toggle = true) {
   showToast(`🔥 Cozy Harvest Moon Campfire on ${currentParcel.title} — farmers are gathering for s'mores & warmth!`);
 }
 
+function previewBirthdayParty(toggle = true) {
+  if (!currentParcel || !currentParcel.farmers?.length) return;
+  if (toggle && forceBirthday) {
+    forceBirthday = false;
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Birthday party preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceLoversBouquet = false;
+  forceLoversPicnic = false;
+  forceBirthday = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  const star = currentParcel.farmers[0];
+  const bday = getFarmerBirthday(star);
+  if (bday) {
+    setAlmanacMoment(bday.dayOfYear, 13.5, { openDrawer: false, syncUrl: true, isLiveNow: false });
+  }
+  weather = 'clear';
+  transitionLightingTo('day', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  const spot = findBirthdayGatheringSpot(currentParcel);
+  if (spot?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(spot.center, 2.35));
+  }
+  showToast(`🎂 Happy Birthday, ${star.shortName || star.name}! Crew is gathering to celebrate!`);
+}
+
+function ensurePreviewLoversPair() {
+  if (!currentParcel || !relationshipGraph || (currentParcel.farmers?.length || 0) < 2) return null;
+  const fA = currentParcel.farmers[0];
+  const fB = currentParcel.farmers[1];
+  const rel = relationshipGraph.getPair(fA.id, fB.id);
+  if (rel && rel.stage !== 'partners') {
+    rel.aToB = Math.max(rel.aToB ?? 0, 72);
+    rel.bToA = Math.max(rel.bToA ?? 0, 72);
+    rel.aRomance = Math.max(rel.aRomance ?? 0, 82);
+    rel.bRomance = Math.max(rel.bRomance ?? 0, 82);
+    rel.stage = 'partners';
+    relationshipGraph.version += 1;
+  }
+  return { fA, fB };
+}
+
+function previewLoversBouquet(toggle = true) {
+  if (!currentParcel || (currentParcel.farmers?.length || 0) < 2) {
+    showToast('Need at least 2 farmers on this farm for a Lovers Bouquet!');
+    return;
+  }
+  if (toggle && forceLoversBouquet) {
+    forceLoversBouquet = false;
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Lovers Bouquet preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceBirthday = false;
+  forceLoversPicnic = false;
+  forceLoversBouquet = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  const pair = ensurePreviewLoversPair();
+  weather = 'clear';
+  transitionLightingTo('golden', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  if (pair) {
+    const live = getLiveFarmerStatesNow();
+    const mid = live[0]?.pos && live[1]?.pos
+      ? [(live[0].pos[0] + live[1].pos[0]) * 0.5, (live[0].pos[1] + live[1].pos[1]) * 0.5]
+      : [0, 0];
+    requestAnimationFrame(() => focusCameraOnWorldPoint(mid, 2.4));
+    showToast(`💐 ${pair.fA.shortName || pair.fA.name} is bringing a wildflower bouquet to ${pair.fB.shortName || pair.fB.name}!`);
+  }
+}
+
+function previewLoversPicnic(toggle = true) {
+  if (!currentParcel || (currentParcel.farmers?.length || 0) < 2) {
+    showToast('Need at least 2 farmers on this farm for a Lovers Picnic!');
+    return;
+  }
+  if (toggle && forceLoversPicnic) {
+    forceLoversPicnic = false;
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Lovers Picnic preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceBirthday = false;
+  forceLoversBouquet = false;
+  forceLoversPicnic = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  const pair = ensurePreviewLoversPair();
+  weather = 'clear';
+  transitionLightingTo('golden', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  const live = getLiveFarmerStatesNow();
+  const midAnchor =
+    live[0]?.pos && live[1]?.pos
+      ? [(live[0].pos[0] + live[1].pos[0]) * 0.5, (live[0].pos[1] + live[1].pos[1]) * 0.5]
+      : null;
+  const spot = findLoversPicnicSpot(currentParcel, midAnchor);
+  if (spot?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(spot.center, 2.4));
+  }
+  if (pair) {
+    showToast(`🧺 ${pair.fA.shortName || pair.fA.name} & ${pair.fB.shortName || pair.fB.name} are spreading a Lovers Meadow Picnic!`);
+  }
+}
+
 function getActiveEconomicModifiers() {
   if (!currentParcel || !currentAlmanac) return evaluateEconomicModifiers(null, {});
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
@@ -4233,6 +4592,24 @@ if (elBtnTestCampfire) {
   elBtnTestCampfire.addEventListener('click', () => {
     closeExportMenu();
     previewCampfire(true);
+  });
+}
+if (elBtnTestBirthday) {
+  elBtnTestBirthday.addEventListener('click', () => {
+    closeExportMenu();
+    previewBirthdayParty(true);
+  });
+}
+if (elBtnTestLoversBouquet) {
+  elBtnTestLoversBouquet.addEventListener('click', () => {
+    closeExportMenu();
+    previewLoversBouquet(true);
+  });
+}
+if (elBtnTestLoversPicnic) {
+  elBtnTestLoversPicnic.addEventListener('click', () => {
+    closeExportMenu();
+    previewLoversPicnic(true);
   });
 }
 if (elBtnWalletShuffleMoods) {
@@ -4784,6 +5161,9 @@ canvasIllustrated.addEventListener(
     if (viewMode !== 'illustrated' && viewMode !== 'split') return;
     if (!currentParcel) return;
     e.preventDefault();
+    noteCameraInteraction();
+    camState.inertiaVelU = 0;
+    camState.inertiaVelV = 0;
     if (camState.followFarmer) {
       camState.followFarmer = false;
       if (selectedCharacter) renderSelectedFarmerCard();
@@ -4885,9 +5265,52 @@ document.addEventListener('keydown', (e) => {
 });
 
 let pointerDownInfo = null;
+const activePointers = new Map(); // pointerId -> { x, y }
+let pinchState = null; // { dist, midX, midY }
+let panVelEmaU = 0;
+let panVelEmaV = 0;
+let lastPanSampleMs = 0;
+
+function getPinchMetrics() {
+  if (activePointers.size < 2) return null;
+  const pts = Array.from(activePointers.values());
+  const a = pts[0];
+  const b = pts[1];
+  return {
+    dist: Math.max(8, Math.hypot(b.x - a.x, b.y - a.y)),
+    midX: (a.x + b.x) * 0.5,
+    midY: (a.y + b.y) * 0.5,
+  };
+}
 
 canvasIllustrated.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  noteCameraInteraction();
+  camState.inertiaVelU = 0;
+  camState.inertiaVelV = 0;
+  panVelEmaU = 0;
+  panVelEmaV = 0;
+  lastPanSampleMs = performance.now();
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size >= 2) {
+    // Enter two-finger pinch-to-zoom + simultaneous two-finger pan!
+    pinchState = getPinchMetrics();
+    if (pointerDownInfo) pointerDownInfo.moved = true;
+    camState.dragging = true;
+    if (camState.followFarmer) {
+      camState.followFarmer = false;
+      if (selectedCharacter) renderSelectedFarmerCard();
+    }
+    try {
+      canvasIllustrated.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture not allowed
+    }
+    updateCamUI();
+    return;
+  }
+
   pointerDownInfo = {
     pointerId: e.pointerId,
     startX: e.clientX,
@@ -4900,6 +5323,46 @@ canvasIllustrated.addEventListener('pointerdown', (e) => {
 
 canvasIllustrated.addEventListener('pointermove', (e) => {
   if (!currentParcel) return;
+  if (activePointers.has(e.pointerId)) {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+
+  // Two-finger pinch-to-zoom around midpoint + smooth two-finger pan!
+  if (activePointers.size >= 2 && pinchState) {
+    const next = getPinchMetrics();
+    if (next) {
+      noteCameraInteraction();
+      const ratio = next.dist / Math.max(8, pinchState.dist);
+      const midDx = next.midX - pinchState.midX;
+      const midDy = next.midY - pinchState.midY;
+      pinchState = next;
+      const cssW = canvasIllustrated.clientWidth || 1200;
+      const cssH = canvasIllustrated.clientHeight || 675;
+      const curVp = createIllustratedViewport(
+        currentParcel.bounds,
+        cssW,
+        cssH,
+        camState.zoom,
+        camState.panU,
+        camState.panV
+      );
+      if (Math.abs(midDx) > 0.1 || Math.abs(midDy) > 0.1) {
+        const cPan = clampCameraPan(
+          camState.targetZoom,
+          camState.targetPanU - midDx / curVp.scale,
+          camState.targetPanV - midDy / curVp.scale
+        );
+        camState.targetPanU = cPan.panU;
+        camState.targetPanV = cPan.panV;
+      }
+      if (Math.abs(ratio - 1) > 0.002) {
+        const nextZoom = Math.max(1, Math.min(6, camState.targetZoom * ratio));
+        setCameraZoom(nextZoom, next.midX, next.midY);
+      }
+    }
+    return;
+  }
+
   if (pointerDownInfo && pointerDownInfo.pointerId === e.pointerId) {
     const moveDist = Math.hypot(e.clientX - pointerDownInfo.startX, e.clientY - pointerDownInfo.startY);
     if (!camState.dragging && moveDist >= 6) {
@@ -4909,18 +5372,25 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
         camState.followFarmer = false;
         if (selectedCharacter) renderSelectedFarmerCard();
       }
-      canvasIllustrated.setPointerCapture(e.pointerId);
+      try {
+        canvasIllustrated.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
       updateCamUI();
     }
   }
 
   if (!camState.dragging) {
-    const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY);
-    hoveredCharacter = hit;
-    canvasIllustrated.classList.toggle('is-farmer-hover', !!hit);
+    if (e.pointerType !== 'touch') {
+      const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY);
+      hoveredCharacter = hit;
+      canvasIllustrated.classList.toggle('is-farmer-hover', !!hit);
+    }
     return;
   }
 
+  noteCameraInteraction();
   const dx = e.clientX - camState.lastClientX;
   const dy = e.clientY - camState.lastClientY;
   camState.lastClientX = e.clientX;
@@ -4935,19 +5405,57 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
     camState.panU,
     camState.panV
   );
+  const deltaU = -dx / curVp.scale;
+  const deltaV = -dy / curVp.scale;
+  const nowPerf = performance.now();
+  const dtP = Math.max(0.004, Math.min(0.08, (nowPerf - lastPanSampleMs) * 0.001));
+  lastPanSampleMs = nowPerf;
+  panVelEmaU = panVelEmaU * 0.55 + (deltaU / dtP) * 0.45;
+  panVelEmaV = panVelEmaV * 0.55 + (deltaV / dtP) * 0.45;
   const c = clampCameraPan(
     camState.targetZoom,
-    camState.targetPanU - dx / curVp.scale,
-    camState.targetPanV - dy / curVp.scale
+    camState.targetPanU + deltaU,
+    camState.targetPanV + deltaV
   );
   camState.targetPanU = c.panU;
   camState.targetPanV = c.panV;
 });
 
 const endPan = (e) => {
+  if (e && activePointers.has(e.pointerId)) {
+    activePointers.delete(e.pointerId);
+  }
+  if (activePointers.size >= 2) {
+    pinchState = getPinchMetrics();
+    return;
+  }
+  if (pinchState) {
+    pinchState = null;
+    if (activePointers.size === 1) {
+      const [remId, remPt] = Array.from(activePointers.entries())[0];
+      pointerDownInfo = { pointerId: remId, startX: remPt.x, startY: remPt.y, moved: true };
+      camState.lastClientX = remPt.x;
+      camState.lastClientY = remPt.y;
+      panVelEmaU = 0;
+      panVelEmaV = 0;
+      return;
+    }
+  }
+
   const wasDragging = camState.dragging;
   if (wasDragging) {
     camState.dragging = false;
+    // Launch smooth pan inertia glide when user flicks/releases a drag while zoomed in!
+    const recent = performance.now() - lastPanSampleMs < 85;
+    if (recent && camState.targetZoom > 1.03 && !camState.followFarmer) {
+      const spd = Math.hypot(panVelEmaU, panVelEmaV);
+      if (spd > 1.2) {
+        const cap = Math.min(1, 32 / spd);
+        camState.inertiaVelU = panVelEmaU * cap * 0.72;
+        camState.inertiaVelV = panVelEmaV * cap * 0.72;
+        camState.lastInertiaMs = performance.now();
+      }
+    }
     updateCamUI();
   }
   const info = pointerDownInfo;
@@ -5017,6 +5525,10 @@ window.__ATLAS__ = {
       : null,
   previewPondFishing,
   previewTownSquareDance,
+  previewBirthdayParty,
+  previewLoversBouquet,
+  previewLoversPicnic,
+  getEffectiveCanvasDpr,
   previewTownSquareRomance,
   previewCampfire,
   previewBenchRelax: () => {

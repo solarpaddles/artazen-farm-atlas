@@ -372,6 +372,11 @@ export class FarmWorldDO extends DurableObject {
       }
     }
 
+    if (incoming.farmBirth && typeof incoming.farmBirth === 'object' && !this.state.farmBirth) {
+      this.state.farmBirth = incoming.farmBirth;
+      majorChange = true;
+    }
+
     if (incoming.farmerSim && typeof incoming.farmerSim === 'object') {
       this.state.farmerSim = {
         ...incoming.farmerSim,

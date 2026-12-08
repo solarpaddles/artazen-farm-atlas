@@ -129,10 +129,20 @@ export function connectFarmWorldSync(seed, handlers = {}) {
         if (typeof msg.isLeader === 'boolean') leader = msg.isLeader;
 
         if (msg.type === 'welcome' && msg.state) {
-          handlers.onRemoteState?.(msg.state, { isWelcome: true, isLeader: leader, viewerCount });
+          handlers.onRemoteState?.(msg.state, {
+            isWelcome: true,
+            isLeader: leader,
+            viewerCount,
+            serverNowMs: msg.serverNowMs || Date.now() + clockOffsetMs,
+          });
           notifyStatus();
         } else if (msg.type === 'state' && msg.state) {
-          handlers.onRemoteState?.(msg.state, { isWelcome: false, isLeader: leader, viewerCount });
+          handlers.onRemoteState?.(msg.state, {
+            isWelcome: false,
+            isLeader: leader,
+            viewerCount,
+            serverNowMs: msg.serverNowMs || Date.now() + clockOffsetMs,
+          });
           notifyStatus();
         } else if (msg.type === 'presence' || msg.type === 'pong') {
           notifyStatus();
@@ -166,10 +176,13 @@ export function connectFarmWorldSync(seed, handlers = {}) {
     isLeader: () => leader,
     getViewerCount: () => viewerCount,
     getClockOffsetMs: () => clockOffsetMs,
+    getServerNowMs: () => Date.now() + clockOffsetMs,
     sendCheckpoint(statePayload, { force = false } = {}) {
       if (!connected || !leader || !ws || ws.readyState !== WebSocket.OPEN) return false;
       const now = Date.now();
-      if (!force && now - lastCheckpointMs < 1500) return false;
+      // Sync fast (~650ms) when multiple viewers are watching live together; relax to 3s when solo!
+      const minGapMs = viewerCount > 1 ? 650 : 3000;
+      if (!force && now - lastCheckpointMs < minGapMs) return false;
       lastCheckpointMs = now;
       try {
         ws.send(JSON.stringify({ type: 'checkpoint', state: statePayload }));

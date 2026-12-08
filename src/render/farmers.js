@@ -2030,6 +2030,17 @@ export function exportFarmerSimSnapshot(parcel) {
           actors: (sim.campfireDetour.actors || []).map((a) => ({ ...a })),
         }
       : null,
+    socialPair: sim.socialPair
+      ? {
+          idxA: sim.socialPair.idxA,
+          idxB: sim.socialPair.idxB,
+          kind: sim.socialPair.kind,
+          timer: sim.socialPair.timer,
+          dur: sim.socialPair.dur,
+          midpoint: sim.socialPair.midpoint,
+          witnessIdxs: [...(sim.socialPair.witnessIdxs || [])],
+        }
+      : null,
     partyBoostUntil: sim.partyBoostUntil || 0,
     partyKind: sim.partyKind || null,
     nextSquareAt: sim.nextSquareAt,
@@ -2189,6 +2200,139 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     nextIceFishAt: currentTimeSec + 9.0,
   };
   farmerSimCache.set(parcel, sim);
+  return true;
+}
+
+/**
+ * Smoothly reconciles a follower client's live farmer simulation with a fresh global checkpoint
+ * from the authoritative Durable Object leader — keeping both screens locked to the exact same
+ * farmers, detours (Square dances, Sunleaf/Wine shares, Bench dates, Campfires, Social chats)
+ * with zero visual jitter or clock-skew drift!
+ */
+export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = Date.now()) {
+  const farmers = parcel?.farmers || [];
+  if (!snap || snap.v !== 1 || !Array.isArray(snap.localTimes) || snap.localTimes.length !== farmers.length) {
+    return false;
+  }
+  let sim = farmerSimCache.get(parcel);
+  if (!sim) {
+    return restoreFarmerSimSnapshot(parcel, snap, currentTimeSec);
+  }
+
+  const netDelaySec = Math.max(0, Math.min(4.0, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001));
+  const bench = findRiversideBench(parcel);
+
+  // Sync active detours directly from leader
+  sim.benchDetour =
+    snap.benchDetour && bench && snap.benchDetour.farmerIdx < farmers.length
+      ? {
+          ...snap.benchDetour,
+          bench,
+          partner: snap.benchDetour.partner ? { ...snap.benchDetour.partner } : null,
+        }
+      : null;
+
+  sim.squareDetour =
+    snap.squareDetour && snap.squareDetour.farmerIdx < farmers.length
+      ? {
+          ...snap.squareDetour,
+          partner: snap.squareDetour.partner ? { ...snap.squareDetour.partner } : null,
+          extras: Array.isArray(snap.squareDetour.extras)
+            ? snap.squareDetour.extras.map((ex) => ({ ...ex }))
+            : [],
+        }
+      : null;
+
+  sim.craftShareDetour =
+    snap.craftShareDetour && snap.craftShareDetour.host?.farmerIdx < farmers.length
+      ? {
+          ...snap.craftShareDetour,
+          host: { ...snap.craftShareDetour.host },
+          guest: snap.craftShareDetour.guest ? { ...snap.craftShareDetour.guest } : null,
+        }
+      : null;
+
+  sim.campfireDetour = snap.campfireDetour
+    ? {
+        pos: snap.campfireDetour.pos,
+        actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
+      }
+    : null;
+
+  sim.socialPair = snap.socialPair
+    ? {
+        ...snap.socialPair,
+        witnessIdxs: [...(snap.socialPair.witnessIdxs || [])],
+      }
+    : null;
+
+  sim.iceHole = snap.iceHole ? { ...snap.iceHole } : null;
+  sim.iceFishDetour =
+    snap.iceFishDetour && snap.iceFishDetour.farmerIdx < farmers.length
+      ? { ...snap.iceFishDetour }
+      : null;
+
+  // Identify farmers currently paused on a detour so we don't advance their localTimes during netDelaySec
+  const onDetourSet = new Set();
+  if (sim.benchDetour) {
+    onDetourSet.add(sim.benchDetour.farmerIdx);
+    if (sim.benchDetour.partner) onDetourSet.add(sim.benchDetour.partner.farmerIdx);
+  }
+  if (sim.squareDetour) {
+    onDetourSet.add(sim.squareDetour.farmerIdx);
+    if (sim.squareDetour.partner) onDetourSet.add(sim.squareDetour.partner.farmerIdx);
+    for (const ex of sim.squareDetour.extras || []) onDetourSet.add(ex.farmerIdx);
+  }
+  if (sim.craftShareDetour) {
+    onDetourSet.add(sim.craftShareDetour.host.farmerIdx);
+    if (sim.craftShareDetour.guest) onDetourSet.add(sim.craftShareDetour.guest.farmerIdx);
+  }
+  if (sim.campfireDetour) {
+    for (const a of sim.campfireDetour.actors || []) onDetourSet.add(a.farmerIdx);
+  }
+  if (sim.socialPair) {
+    onDetourSet.add(sim.socialPair.idxA);
+    onDetourSet.add(sim.socialPair.idxB);
+  }
+
+  for (let i = 0; i < farmers.length; i++) {
+    const targetLt = Number(snap.localTimes[i] || 0) + (onDetourSet.has(i) ? 0 : netDelaySec);
+    sim.localTimes[i] = targetLt;
+    if (Array.isArray(snap.actualPos) && snap.actualPos[i]) {
+      const [tx, ty] = snap.actualPos[i];
+      const curP = sim.actualPos?.[i];
+      if (!curP || Math.hypot(curP[0] - tx, curP[1] - ty) > 1.8) {
+        sim.actualPos[i] = [tx, ty];
+      } else {
+        // Gentle 45% nudge keeps motion butter-smooth while tightly locked to leader!
+        sim.actualPos[i] = [curP[0] + (tx - curP[0]) * 0.45, curP[1] + (ty - curP[1]) * 0.45];
+      }
+    }
+  }
+
+  if (Array.isArray(snap.barnInsideMode)) sim.barnInsideMode = [...snap.barnInsideMode];
+  if (Array.isArray(snap.barnModeCycle)) sim.barnModeCycle = [...snap.barnModeCycle];
+  if (Array.isArray(snap.benchRelaxCount)) sim.benchRelaxCount = [...snap.benchRelaxCount];
+  if (Number.isFinite(snap.partyBoostUntil) && Number.isFinite(snap.lastTime)) {
+    sim.partyBoostUntil = Math.max(0, currentTimeSec + (snap.partyBoostUntil - snap.lastTime) - netDelaySec);
+  }
+  sim.partyKind = snap.partyKind || null;
+  if (Number.isFinite(snap.nextBenchAt) && Number.isFinite(snap.lastTime)) {
+    sim.nextBenchAt = currentTimeSec + (snap.nextBenchAt - snap.lastTime) - netDelaySec;
+  }
+  if (Number.isFinite(snap.nextSquareAt) && Number.isFinite(snap.lastTime)) {
+    sim.nextSquareAt = currentTimeSec + (snap.nextSquareAt - snap.lastTime) - netDelaySec;
+  }
+  if (Number.isFinite(snap.nextSquareJoinAt) && Number.isFinite(snap.lastTime)) {
+    sim.nextSquareJoinAt = currentTimeSec + (snap.nextSquareJoinAt - snap.lastTime) - netDelaySec;
+  }
+  if (Number.isFinite(snap.nextCraftShareAt) && Number.isFinite(snap.lastTime)) {
+    sim.nextCraftShareAt = currentTimeSec + (snap.nextCraftShareAt - snap.lastTime) - netDelaySec;
+  }
+  if (Number.isFinite(snap.nextCampfireAt) && Number.isFinite(snap.lastTime)) {
+    sim.nextCampfireAt = currentTimeSec + (snap.nextCampfireAt - snap.lastTime) - netDelaySec;
+  }
+  sim.lastTime = currentTimeSec;
   return true;
 }
 

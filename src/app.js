@@ -15,6 +15,7 @@ import {
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
+  saveFarmBirth,
 } from './core/almanac.js?v=33';
 import {
   computeCrewPayroll,
@@ -28,13 +29,14 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=20';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
-import { connectFarmWorldSync } from './core/worldSync.js?v=2';
+import { connectFarmWorldSync } from './core/worldSync.js?v=3';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=154';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=155';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
+  applyLiveFarmerSync,
   evaluateParcelFarmers,
   exportFarmerSimSnapshot,
   findFishingSpot,
@@ -45,7 +47,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=90';
+} from './render/farmers.js?v=91';
 import {
   applyRemoteParcelPetPoops,
   evaluateParcelBarnAnimals,
@@ -393,8 +395,10 @@ let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
 // Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
 // pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
+// Continuous progressive epoch simulation time (NO `% 86400` page-load wrap!) so every device
+// on Earth shares the exact same `worldTimeSec` for villagers, pets, livestock, ducks & lantern cycles!
 const WORLD_SIM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
-const PAGE_LOAD_WALL_SEC = ((Date.now() - WORLD_SIM_EPOCH_MS) * 0.001) % 86400;
+const PAGE_LOAD_WALL_SEC = (Date.now() - WORLD_SIM_EPOCH_MS) * 0.001;
 const PAGE_LOAD_PERF_MS = performance.now();
 let activeWorldSync = null;
 let lastSyncRelVersion = -1;
@@ -415,6 +419,7 @@ function updateWorldSyncPill(status = null) {
 function buildGlobalCheckpointPayload() {
   if (!currentParcel || !economyRuntime) return null;
   return {
+    farmBirth: currentFarmBirth || null,
     economy: economyRuntime.exportState(),
     relationships: relationshipGraph ? relationshipGraph.exportState() : null,
     farmerSim: exportFarmerSimSnapshot(currentParcel),
@@ -437,6 +442,29 @@ function attachGlobalFarmSync(parcel) {
     },
     onRemoteState(remote, meta = {}) {
       if (!currentParcel || currentParcel.seed !== parcel.seed || !remote) return;
+      const serverNowMs = meta.serverNowMs || Date.now();
+      // Align farmBirth & live calendar moment globally across localhost, GitHub Pages & all phones!
+      if (remote.farmBirth && remote.farmBirth.seed === parcel.seed) {
+        const birthChanged =
+          !currentFarmBirth || currentFarmBirth.bornAtRealMs !== remote.farmBirth.bornAtRealMs;
+        if (birthChanged) {
+          currentFarmBirth = { ...remote.farmBirth };
+          saveFarmBirth(currentFarmBirth);
+        }
+        if ((birthChanged || meta.isWelcome) && almanacState.liveNow && currentAlmanac) {
+          const syncedNow = getFarmNowMoment(currentAlmanac, new Date(serverNowMs), currentFarmBirth);
+          if (
+            syncedNow.year !== almanacState.year ||
+            syncedNow.dayOfYear !== almanacState.dayOfYear ||
+            Math.abs(syncedNow.hour - almanacState.hour) >= 0.08
+          ) {
+            almanacState.year = syncedNow.year;
+            almanacState.dayOfYear = syncedNow.dayOfYear;
+            almanacState.hour = syncedNow.hour;
+            applyAlmanacMomentToScene({ syncUrl: false, animateLighting: false });
+          }
+        }
+      }
       if (remote.economy && economyRuntime) {
         economyRuntime.applyRemoteState(remote.economy);
         lastSyncEconVersion = economyRuntime.version;
@@ -450,7 +478,7 @@ function attachGlobalFarmSync(parcel) {
         applyRemoteParcelPetPoops(currentParcel, remote.poops);
       }
       if (remote.farmerSim && (meta.isWelcome || !meta.isLeader)) {
-        restoreFarmerSimSnapshot(currentParcel, remote.farmerSim, getWorldTimeSec());
+        applyLiveFarmerSync(currentParcel, remote.farmerSim, getWorldTimeSec(), serverNowMs);
       }
     },
   });

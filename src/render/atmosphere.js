@@ -35,6 +35,11 @@ export function computeWeatherMicroState(parcel, timeSec = 0, weather = 'clear',
     0.32 * Math.sin(timeSec * 0.23 + seedPhase) +
     0.18 * Math.sin(timeSec * 0.57 + seedPhase * 1.7 + 1.3);
   const gust = Math.max(0, Math.min(1, rawWave + gustBias));
+  // Bounded analytic integral of the AC gust wave so adding `gustOffset` to `timeSec * baseSpeed`
+  // smoothly modulates particle speed without EVER multiplying epoch `timeSec` by a time-varying term!
+  const gustOffset =
+    -(0.32 / 0.23) * Math.cos(timeSec * 0.23 + seedPhase) -
+    (0.18 / 0.57) * Math.cos(timeSec * 0.57 + seedPhase * 1.7 + 1.3);
   const baseWind =
     weather === 'storm' || weather === 'blizzard'
       ? 1.55
@@ -43,6 +48,7 @@ export function computeWeatherMicroState(parcel, timeSec = 0, weather = 'clear',
         : 0.72;
   return {
     gust,
+    gustOffset,
     windSpeed: baseWind * (0.72 + gust * 0.65),
     seedPhase,
   };
@@ -244,12 +250,13 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
             ctx.fill();
           }
         } else {
-          wx = (((timeSec * (1.15 + (i % 4) * 0.25) * windPush + i * 9.7) % 68) + 68) % 68 - 34;
+          const baseDrift = 1.15 + (i % 4) * 0.25;
+          wx = (((timeSec * baseDrift + micro.gustOffset * 0.55 + i * 9.7) % 68) + 68) % 68 - 34;
           wy = Math.sin(timeSec * 0.65 + i * 1.9) * 14 + ((i * 5.3) % 24) - 12;
           wz = 1.6 + Math.abs(Math.sin(timeSec * 0.8 + i * 1.3)) * 3.8;
         }
         const [px, py] = vp.project([wx, wy, wz]);
-        const spin = timeSec * (1.8 + windPush * 0.5) + i * 1.4;
+        const spin = timeSec * 1.85 + micro.gustOffset * 0.45 + i * 1.4;
         const tumble = 0.52 + Math.abs(Math.sin(timeSec * 2.3 + i * 1.7)) * 0.48;
         const rx = season === 'autumn' ? 4.2 : 3.2;
         const ry = (season === 'autumn' ? 2.6 : 1.9) * tumble;
@@ -590,6 +597,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
 
     // Wind-slanted rain streaks drifting swiftly across the parcel (modulated by synced wind gusts!)
     const dropCount = isStorm ? 230 : 84;
+    const baseSlant = isStorm ? 0.42 : 0.26;
     const windSlant = (isStorm ? 0.38 : 0.22) + micro.gust * (isStorm ? 0.16 : 0.10);
     ctx.lineCap = 'round';
     for (let i = 0; i < dropCount; i++) {
@@ -599,7 +607,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       const spanY = cssH + 140;
       const baseX = ((i * 97.3) % spanX);
       const baseY = ((i * 61.7) % spanY);
-      const x = ((baseX - timeSec * speed * windSlant) % spanX + spanX) % spanX - 50;
+      const x = ((baseX - timeSec * speed * baseSlant - micro.gustOffset * speed * (isStorm ? 0.14 : 0.08)) % spanX + spanX) % spanX - 50;
       const y = ((baseY + timeSec * speed) % spanY + spanY) % spanY - 70;
       const len = ((isStorm ? 22 : 14) + layer * (isStorm ? 9 : 6)) * (pixelArt ? 1.05 : 1);
       ctx.strokeStyle = isStorm

@@ -3,7 +3,7 @@ import { lerp } from '../core/geometry.js';
 import { getSeasonalPalette } from './palette.js?v=21';
 import { getTerrainLayer } from './terrain.js?v=23';
 import { renderCreekWater, renderMeadowPond } from './water.js?v=38';
-import { renderAtmosphere } from './atmosphere.js?v=32';
+import { renderAtmosphere } from './atmosphere.js?v=33';
 import {
   collectEventDrawables,
   getActiveCampfirePos,

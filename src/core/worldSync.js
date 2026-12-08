@@ -180,13 +180,25 @@ export function connectFarmWorldSync(seed, handlers = {}) {
     sendCheckpoint(statePayload, { force = false } = {}) {
       if (!connected || !leader || !ws || ws.readyState !== WebSocket.OPEN) return false;
       const now = Date.now();
-      // Sync fast (~650ms) when multiple viewers are watching live together; relax to 3s when solo!
-      const minGapMs = viewerCount > 1 ? 650 : 3000;
+      // Sync fast (~450ms) when multiple viewers are watching live together; ~1.2s when solo so reloads are always fresh!
+      const minGapMs = viewerCount > 1 ? 450 : 1200;
       if (!force && now - lastCheckpointMs < minGapMs) return false;
       lastCheckpointMs = now;
       try {
         ws.send(JSON.stringify({ type: 'checkpoint', state: statePayload }));
         return true;
+      } catch {
+        return false;
+      }
+    },
+    sendBeaconCheckpoint(statePayload) {
+      if (!leader || !statePayload || typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+        return false;
+      }
+      try {
+        const syncUrl = `${baseUrl}/api/farm/${encodeURIComponent(seed)}/sync`;
+        const blob = new Blob([JSON.stringify(statePayload)], { type: 'text/plain;charset=UTF-8' });
+        return navigator.sendBeacon(syncUrl, blob);
       } catch {
         return false;
       }

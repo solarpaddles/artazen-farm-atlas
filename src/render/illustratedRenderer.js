@@ -82,7 +82,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=98';
+} from './farmers.js?v=99';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -1041,6 +1041,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petStates,
     petPoops: activePoops,
     relationshipGraph: options.relationshipGraph || null,
+    isFollower: Boolean(options.isFollower),
   });
 
   // Cute Swinging Blue Gate Animation: smoothly swings both gate leaves inward whenever a farmer or pet passes through!

@@ -3602,8 +3602,47 @@ function runChecks() {
     'Detouring farmers must keep their route localTimes frozen across short reload'
   );
 
+  // 4) Two-screen live lockstep test: Leader + Follower receiving checkpoints every 0.5s with `isFollower: true`
+  //    must stay tightly synced with ZERO backward-pull jitter and ZERO random teleport jumps!
+  const leaderP = generateParcel('WILLOW-07');
+  const followerP = generateParcel('WILLOW-07');
+  evaluateParcelFarmers(leaderP, 10, { season: 'summer', weather: 'clear' });
+  const initSync = exportFarmerSimSnapshot(leaderP);
+  const baseNowMs = Date.now();
+  initSync.savedAtMs = baseNowMs;
+  applyLiveFarmerSync(followerP, initSync, 10, baseNowMs, true);
+  let followerMaxStep = 0;
+  let followerMaxDelta = 0;
+  let prevFollPos = null;
+  for (let step = 1; step <= 200; step++) {
+    const t = 10 + step * 0.1;
+    const nowSimMs = baseNowMs + step * 100;
+    const lSts = evaluateParcelFarmers(leaderP, t, { season: 'summer', weather: 'clear' });
+    if (step % 5 === 0) {
+      const ck = exportFarmerSimSnapshot(leaderP);
+      ck.savedAtMs = nowSimMs - 80; // realistic 80ms network transit delay
+      applyLiveFarmerSync(followerP, ck, t, nowSimMs, false);
+    }
+    const fSts = evaluateParcelFarmers(followerP, t, { season: 'summer', weather: 'clear', isFollower: true });
+    for (let i = 0; i < lSts.length; i++) {
+      const ls = lSts[i];
+      const fs = fSts[i];
+      if (ls?.visible && fs?.visible) {
+        const delta = Math.hypot(ls.pos[0] - fs.pos[0], ls.pos[1] - fs.pos[1]);
+        if (delta > followerMaxDelta) followerMaxDelta = delta;
+        if (prevFollPos?.[i]) {
+          const mv = Math.hypot(fs.pos[0] - prevFollPos[i][0], fs.pos[1] - prevFollPos[i][1]);
+          if (mv > followerMaxStep) followerMaxStep = mv;
+        }
+      }
+    }
+    prevFollPos = fSts.map((s) => (s?.visible ? [s.pos[0], s.pos[1]] : null));
+  }
+  assert.ok(followerMaxStep < 0.45, `Follower screen must have zero teleport jumps (max 0.1s step ${followerMaxStep.toFixed(3)}m)`);
+  assert.ok(followerMaxDelta < 0.55, `Follower screen must stay tightly locked to Leader (max Δ ${followerMaxDelta.toFixed(3)}m)`);
+
   console.log(
-    `✓ Check 44: Clean Initial Welcome Sync (max step ${welcomeGlideDist.toFixed(3)}m, 0 glide, 0 water hits), Short-Reload Detour Preservation & Automatic Unstuck Bridge Recovery (bridge escape verified, max step ${trapMaxStep.toFixed(3)}m, 0 water hits)`
+    `✓ Check 44: Clean Initial Welcome Sync (max step ${welcomeGlideDist.toFixed(3)}m, 0 glide, 0 water hits), Two-Screen Lockstep (max Δ ${followerMaxDelta.toFixed(3)}m, max step ${followerMaxStep.toFixed(3)}m) & Automatic Unstuck Bridge Recovery (bridge escape verified, max step ${trapMaxStep.toFixed(3)}m, 0 water hits)`
   );
 
   console.log('\nAll Artazen Farm Atlas verification checks passed!');

@@ -30,10 +30,10 @@ import {
   isPaydayDay,
 } from './core/economy.js?v=22';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
-import { connectFarmWorldSync } from './core/worldSync.js?v=4';
+import { connectFarmWorldSync } from './core/worldSync.js?v=5';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=164';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=165';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -50,7 +50,8 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=98';
+  resyncFarmerSimClock,
+} from './render/farmers.js?v=99';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -67,7 +68,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=20';
+} from './render/villagers.js?v=21';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -82,7 +83,7 @@ import {
   createGalleryController,
   isSeedPinned,
   togglePinnedSeed,
-} from './studio/gallery.js?v=18';
+} from './studio/gallery.js?v=19';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -617,6 +618,10 @@ function attachGlobalFarmSync(parcel) {
       if (remote.petSim && (meta.isWelcome || !meta.isLeader) && !keepFresherLocalPets) {
         applyLivePetSync(currentParcel, remote.petSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
       }
+      if (keepFresherLocalFarmers) {
+        // Re-anchor sim.lastTime to the newly calibrated server clock offset so dt never freezes or jumps!
+        resyncFarmerSimClock(currentParcel, getWorldTimeSec());
+      }
       if (keepFresherLocalFarmers && activeWorldSync?.isLeader?.()) {
         const freshPayload = buildGlobalCheckpointPayload();
         if (freshPayload) activeWorldSync.sendCheckpoint(freshPayload, { force: true });
@@ -684,11 +689,21 @@ function saveFarmShortTermMemory(parcel = currentParcel) {
   }
 }
 
+function isWorldSyncFollower() {
+  if (!activeWorldSync?.enabled) return false;
+  if (activeWorldSync.isConnected?.()) return !activeWorldSync.isLeader?.();
+  // During the brief initial pre-welcome handshake (<1.8s), hold off starting random local detours
+  return !worldSyncHydrated && performance.now() - farmOpenedPerfMs < 1800;
+}
+
 function flushFarmStateBeforeLeave() {
   saveFarmShortTermMemory();
-  if (activeWorldSync?.isConnected?.() && activeWorldSync?.isLeader?.()) {
+  if (activeWorldSync?.isLeader?.()) {
     const payload = buildGlobalCheckpointPayload();
-    if (payload) activeWorldSync.sendCheckpoint(payload, { force: true });
+    if (payload) {
+      activeWorldSync.sendCheckpoint(payload, { force: true });
+      activeWorldSync.sendBeaconCheckpoint?.(payload);
+    }
   }
 }
 
@@ -1434,6 +1449,7 @@ function getHeroFarmerTarget(timeSec) {
     crewProfiles: crewProfile.crew,
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
+    isFollower: isWorldSyncFollower(),
   });
   // Support smooth Follow-Cam on Farmers, Farm Pets (dogs & cats), AND Visiting Villagers!
   if (camState.followKind === 'pet') {
@@ -1974,6 +1990,7 @@ function renderAlmanacRolloverAndWallet() {
       burglarState: burglarNow,
       relationshipGraph,
       campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
+      isFollower: isWorldSyncFollower(),
     });
     if (elFarmersCrewTitle) {
       const n = crewProfile.crew.length;
@@ -2361,6 +2378,7 @@ function getLiveFarmerStatesNow() {
     petPoops,
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
+    isFollower: isWorldSyncFollower(),
   });
 }
 
@@ -3401,6 +3419,7 @@ function stepFarmEconomy(timeSec) {
     petPoops,
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
+    isFollower: isWorldSyncFollower(),
   });
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
@@ -3838,6 +3857,7 @@ function drawIllustratedFrame() {
     weatherMicro: ensureWeatherMicroForSeed(currentParcel.seed),
     selectedCharacter,
     hoveredCharacter,
+    isFollower: isWorldSyncFollower(),
   });
 }
 

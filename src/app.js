@@ -32,7 +32,7 @@ import { createFarmRelationshipGraph } from './core/relationships.js?v=7';
 import { connectFarmWorldSync } from './core/worldSync.js?v=3';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=155';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=156';
 import { getActiveCampfirePos } from './render/events.js?v=49';
 import {
   ARTAZEN_FARMERS,
@@ -47,7 +47,7 @@ import {
   isIceSkatingActive,
   isNightSleepHour,
   restoreFarmerSimSnapshot,
-} from './render/farmers.js?v=91';
+} from './render/farmers.js?v=92';
 import {
   applyRemoteParcelPetPoops,
   evaluateParcelBarnAnimals,
@@ -451,7 +451,11 @@ function attachGlobalFarmSync(parcel) {
       // Align farmBirth & live calendar moment globally across localhost, GitHub Pages & all phones!
       if (remote.farmBirth && remote.farmBirth.seed === parcel.seed) {
         const birthChanged =
-          !currentFarmBirth || currentFarmBirth.bornAtRealMs !== remote.farmBirth.bornAtRealMs;
+          !currentFarmBirth ||
+          currentFarmBirth.bornAtRealMs !== remote.farmBirth.bornAtRealMs ||
+          currentFarmBirth.startYear !== remote.farmBirth.startYear ||
+          currentFarmBirth.startDayOfYear !== remote.farmBirth.startDayOfYear ||
+          Math.abs((currentFarmBirth.startHour ?? 0) - (remote.farmBirth.startHour ?? 0)) > 0.01;
         if (birthChanged) {
           currentFarmBirth = { ...remote.farmBirth };
           saveFarmBirth(currentFarmBirth);

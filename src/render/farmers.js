@@ -5350,10 +5350,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
 
     // Zero-dt idempotency when evaluated multiple times on the same animation frame
+    // (preserves catch-up walking legs, strideAmp & facing computed by the live dt pass!)
     if (dt <= 1e-6) {
       const ap = sim.actualPos[i];
-      if (Math.hypot(ap[0] - nomX, ap[1] - nomY) < 1e-4) return st;
-      return { ...st, pos: [ap[0], ap[1], st.pos[2] || 0] };
+      const vp = sim.lastVisualPatch?.[i] || null;
+      if (Math.hypot(ap[0] - nomX, ap[1] - nomY) < 1e-4 && !vp) return st;
+      return vp
+        ? { ...st, ...vp, pos: [ap[0], ap[1], st.pos[2] || 0] }
+        : { ...st, pos: [ap[0], ap[1], st.pos[2] || 0] };
     }
 
     const prevX = sim.actualPos[i][0];
@@ -5705,25 +5709,34 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const finalDy = candY - prevY;
     const finalMove = Math.hypot(finalDx, finalDy);
     const finalSpd = finalMove / dt;
-    if (lagDist > 0.12 && finalSpd > 0.30 && finalMove > 1e-4) {
-      const mux = finalDx / finalMove;
-      const muy = finalDy / finalMove;
-      const sDx = 0.866 * mux - 0.5 * muy;
-      const sTow = 0.5 * mux + 0.866 * muy;
-      facing = sDx >= -0.02 ? 1 : -1;
-      backView = sTow < -0.58;
-      profileAmt = Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55));
-      screenHeading = Math.atan2(sTow, sDx);
+    let movedVisually = false;
+    if (finalSpd > 0.25 && finalMove > 1e-4 && (lagDist > 0.08 || !strideAmp || strideAmp < 0.18)) {
+      movedVisually = true;
+      if (lagDist > 0.08) {
+        const mux = finalDx / finalMove;
+        const muy = finalDy / finalMove;
+        const sDx = 0.866 * mux - 0.5 * muy;
+        const sTow = 0.5 * mux + 0.866 * muy;
+        facing = sDx >= -0.02 ? 1 : -1;
+        backView = sTow < -0.58;
+        profileAmt = Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55));
+        screenHeading = Math.atan2(sTow, sDx);
+      }
       if (!strideAmp || strideAmp < 0.22) {
-        strideAmp = Math.min(0.82, finalSpd * 0.48);
+        strideAmp = Math.min(0.84, Math.max(0.32, finalSpd * 0.48));
         walkCycle = timeSec * 6.8 + (farmers[i].phase || 0) * 11;
       }
     }
 
     sim.actualPos[i] = [candX, candY];
     const poopDodged = Boolean(sim.poopDodgeToast?.[i]);
+    if (!sim.lastVisualPatch) sim.lastVisualPatch = farmers.map(() => null);
+    sim.lastVisualPatch[i] =
+      lagDist >= 1e-4 || movedVisually || poopDodged
+        ? { facing, backView, profileAmt, screenHeading, strideAmp, walkCycle, poopDodged }
+        : null;
 
-    if (lagDist < 1e-4) return poopDodged ? { ...st, poopDodged: true } : st;
+    if (lagDist < 1e-4 && !movedVisually) return poopDodged ? { ...st, poopDodged: true } : st;
     return {
       ...st,
       pos: [candX, candY, st.pos[2] || 0],

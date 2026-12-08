@@ -3188,10 +3188,21 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       ctx.stroke();
       ctx.restore();
     }
+    const floraMovingState =
+      st.state === 'walking' ||
+      st.state === 'entering' ||
+      st.state === 'exiting' ||
+      st.state === 'entering_barn' ||
+      st.state === 'exiting_barn' ||
+      st.state === 'entering_mill' ||
+      st.state === 'exiting_mill' ||
+      st.state === 'fleeing_burglar' ||
+      skating ||
+      ((st.strideAmp || 0) >= 0.18 && !benchSittingTop && !pettingPetTop && st.state !== 'dancing' && st.state !== 'kissing');
     const floraRes = drawFloraLowPoly3D(ctx, sx, sy - (skating ? uFlora * 1.1 : 0), scale, pal, {
       headingRad,
       lighting,
-      walking: st.state === 'walking' || st.state === 'fleeing_burglar' || skating,
+      walking: floraMovingState,
       walkCycle: st.walkCycle,
       timeSec,
       opacity: st.opacity,
@@ -3254,20 +3265,29 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
+  const benchSitting = st.state === 'bench_relaxing' || st.state === 'bench_date';
+  const pettingPet = st.state === 'petting_pet';
+  const kissing = st.state === 'kissing';
+  const flirting = st.state === 'flirting';
+  const dancing = st.state === 'dancing' || Boolean(st.dancing);
   const fleeingSprint = st.state === 'fleeing_burglar' && (st.speed || 0) > 0.1;
-  const walking = st.state === 'walking' || skating || fleeingSprint;
+  const walking =
+    st.state === 'walking' ||
+    st.state === 'entering' ||
+    st.state === 'exiting' ||
+    st.state === 'entering_barn' ||
+    st.state === 'exiting_barn' ||
+    st.state === 'entering_mill' ||
+    st.state === 'exiting_mill' ||
+    skating ||
+    fleeingSprint ||
+    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !dancing && !pettingPet && !kissing);
   const t = st.walkCycle || timeSec * 5.2;
   const u = (scale * 1.52) / 30.0;
   const night = lighting === 'moonlit';
   const carriesLantern = forceLantern || night;
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
-
-  const benchSitting = st.state === 'bench_relaxing' || st.state === 'bench_date';
-  const pettingPet = st.state === 'petting_pet';
-  const kissing = st.state === 'kissing';
-  const flirting = st.state === 'flirting';
-  const dancing = st.state === 'dancing' || Boolean(st.dancing);
   const campfireSmores = st.state === 'campfire_smores';
   const campfireWarm = st.state === 'campfire_warm';
   const campfireChat = st.state === 'campfire_chat';

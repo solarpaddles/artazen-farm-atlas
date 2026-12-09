@@ -33,6 +33,20 @@ const SOLID_PROP_RADII = {
   tree_pine: 1.02,
   tree_willow: 1.12,
   tree_apple: 0.88,
+  // Creek stones, beehives & meadow shrubs — common pinch points that used to eat walkers
+  rock_mossy: 1.18,
+  hive_cedar: 1.15,
+  shrub_meadow: 0.95,
+};
+const SOLID_BUILDING_RADII = {
+  cottage_stone: 3.4,
+  cottage_timber: 3.4,
+  barn_timber: 3.8,
+  greenhouse_glass: 2.85,
+  greenhouse_large: 3.55,
+  watermill_stone: 3.2,
+  farmstand_timber: 2.1,
+  farmstand_wood: 2.1,
 };
 const RAISED_BED_ASSET_IDS = new Set([
   'bed_vegetable',
@@ -3970,7 +3984,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   for (let i = 0; i < farmers.length; i++) {
     const ur = sim.unstuckRoute[i];
     if (!ur) continue;
-    ur.dist += 1.55 * dt;
+    ur.dist += 1.72 * dt;
     ur.age = (ur.age || 0) + dt;
     if (ur.dist >= ur.totalDist - 0.04 || ur.age > 38.0) {
       sim.unstuckRoute[i] = null;
@@ -7244,18 +7258,34 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       continue;
     }
     const pr = SOLID_PROP_RADII[obj.assetId];
-    if (!pr) continue;
-    const isTree = obj.assetId?.startsWith('tree_');
-    const effR = isTree ? pr * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)) : pr;
-    activeObstacles.push({
-      id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
-      x: obj.position[0],
-      y: obj.position[1],
-      r: effR,
-      steerR: effR + (isTree ? 0.92 : 0.85),
-      isCow: false,
-      isTree,
-    });
+    if (pr) {
+      const isTree = obj.assetId?.startsWith('tree_');
+      const effR = isTree ? pr * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)) : pr;
+      activeObstacles.push({
+        id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
+        x: obj.position[0],
+        y: obj.position[1],
+        r: effR,
+        steerR: effR + (isTree ? 0.92 : 0.85),
+        isCow: false,
+        isTree,
+        isRock: obj.assetId === 'rock_mossy',
+      });
+      continue;
+    }
+    const br = SOLID_BUILDING_RADII[obj.assetId];
+    if (br && obj.position) {
+      // Soft circular hull so walkers anticipate cottages / greenhouse / barn instead of wedging in
+      activeObstacles.push({
+        id: obj.id || `bld_${obj.assetId}_${obj.position[0].toFixed(1)}`,
+        x: obj.position[0],
+        y: obj.position[1],
+        r: br * 0.72,
+        steerR: br * 0.72 + 1.35,
+        isCow: false,
+        isBuilding: true,
+      });
+    }
   }
   // Active visitor picnics on open grass: farmers steer cleanly around them (never walk through!)
   if (Array.isArray(options.activePicnics) && options.activePicnics.length > 0) {
@@ -7451,8 +7481,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         return false;
       }
       for (const bld of solidBuildings) {
+        const baseR = (SOLID_BUILDING_RADII[bld.assetId] || 2.6) * 0.55;
         const dNom = Math.hypot(nomX - bld.position[0], nomY - bld.position[1]);
-        const minR = Math.min(2.05, Math.max(0.8, dNom - 0.05));
+        // Keep a firm hull even when the chore target sits near the building
+        const minR = Math.max(baseR, Math.min(baseR + 0.85, Math.max(0.85, dNom - 0.05)));
         if (Math.hypot(px - bld.position[0], py - bld.position[1]) < minR) return false;
       }
       // Respect fenced paddock & stone wall boundaries so cow avoidance NEVER pushes a farmer through a fence!
@@ -7790,7 +7822,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     // Soften tree trunks that sit flush against enclosure walls so farmers can slip out of
     // wall–tree pinches (e.g. HAZEL-70 pine on the east wall) instead of deadlocking forever.
     const treeRadiusScaleAt = (px, py, c) => {
-      if (!c.isTree || solidWalls.length === 0) return 1;
+      if ((!c.isTree && !c.isRock) || solidWalls.length === 0) return 1;
       if (!inAnySolidWall(px, py, 1.15) && !inAnySolidWall(c.x, c.y, 1.35)) return 1;
       return 0.62;
     };
@@ -8191,9 +8223,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         lagDist > 1.65 &&
         creekSideOf(parcel.creek, [candX, candY]) * creekSideOf(parcel.creek, [nomX, nomY]) < -0.5;
       let pinnedTooLong = false;
+      const moveSpd = Math.hypot(candX - prevX, candY - prevY) / Math.max(dt, 1e-4);
       const nearPinchTree = farmerObs.some(
         (c) => c.isTree && Math.hypot(candX - c.x, candY - c.y) < c.r + 0.85
       );
+      const jammedOnProp = farmerObs.some(
+        (c) => !c.isCow && Math.hypot(candX - c.x, candY - c.y) < c.r + 0.12
+      );
+      const jammedOnBed =
+        raisedBeds.length > 0 && inAnyRaisedBed(candX, candY, 0.06, skipBenchOBB);
+      const jammedOnPond =
+        Boolean(meadowPond?.center) && isPointInPond(meadowPond, [candX, candY], 0.2);
       const pinnedOnWall =
         solidWalls.length > 0 &&
         (inAnySolidWall(candX, candY, 0.12) ||
@@ -8202,14 +8242,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             encInfo.openSegmentHitsWall &&
             encInfo.openSegmentHitsWall([candX, candY], [nomX, nomY], 0.05)));
       const wallTreePinch = pinnedOnWall && nearPinchTree;
-      const pinLimit = wallTreePinch ? 0.35 : pinnedOnWall ? 0.7 : 1.8;
-      // Also treat near-zero crawl along a wall as pinned (lag can stay low while stuck in place)
-      const crawlPinned =
-        (pinnedOnWall || wallTreePinch) &&
-        Math.hypot(candX - prevX, candY - prevY) / Math.max(dt, 1e-4) < 0.28;
-      if (lagDist > 0.45 || crawlPinned) {
+      const jammedAnywhere =
+        pinnedOnWall || wallTreePinch || jammedOnProp || jammedOnBed || jammedOnPond;
+      // Near-zero crawl while overlapping ANY solid thing counts as stuck (even if lag is tiny)
+      const crawlPinned = jammedAnywhere && moveSpd < 0.34;
+      const pinLimit = wallTreePinch
+        ? 0.32
+        : crawlPinned
+          ? 0.5
+          : pinnedOnWall || jammedOnProp || jammedOnBed
+            ? 0.75
+            : lagDist > 1.35
+              ? 0.95
+              : 1.25;
+      if (lagDist > 0.4 || crawlPinned || (jammedAnywhere && lagDist > 0.18)) {
         let sw = sim.stuckWatch[i];
-        if (!sw || Math.hypot(candX - sw.anchorX, candY - sw.anchorY) > 0.42) {
+        if (!sw || Math.hypot(candX - sw.anchorX, candY - sw.anchorY) > 0.4) {
           sw = { timer: 0, anchorX: candX, anchorY: candY };
           sim.stuckWatch[i] = sw;
         } else {
@@ -8225,11 +8273,50 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         let dryStart = pushPointOffWater(parcel, [prevX, prevY, 0, 0], 0, 0.6);
         dryStart = pushPointOffWater(parcel, dryStart, 0, 0.55);
         if (encInfo?.pushPointOffWalls) dryStart = encInfo.pushPointOffWalls(dryStart, 0.25);
-        let dryGoal = pushPointOffWater(parcel, [nomX, nomY, 0, 0], 0, 0.55);
-        // From a wall/tree pinch, bail to the blue gate first — open ground — then resume chores
-        if ((pinnedOnWall || wallTreePinch) && encInfo?.gateOutside) {
+        const clearedStart = projectPointClear(dryStart[0], dryStart[1]);
+        dryStart = [clearedStart[0], clearedStart[1], 0, 0];
+
+        // Pick a genuinely open escape goal — nominal chore spot is often still blocked
+        const findOpenEscapeGoal = () => {
+          const cands = [];
+          const pushCand = (pt, bonus = 0) => {
+            if (!pt) return;
+            let [x, y] = projectPointClear(pt[0], pt[1]);
+            let p = pushPointOffWater(parcel, [x, y, 0, 0], 0, 0.55);
+            if (encInfo?.pushPointOffWalls) p = encInfo.pushPointOffWalls(p, 0.2);
+            if (!isSafePt(p[0], p[1])) return;
+            if (farmerObs.some((c) => Math.hypot(p[0] - c.x, p[1] - c.y) < c.r + 0.2)) return;
+            if (raisedBeds.length && inAnyRaisedBed(p[0], p[1], 0.02, skipBenchOBB)) return;
+            const away = Math.hypot(p[0] - candX, p[1] - candY);
+            const towardNom = Math.hypot(p[0] - nomX, p[1] - nomY);
+            cands.push({ pt: p, score: away * 0.55 + towardNom * 0.35 - bonus });
+          };
+          pushCand([nomX, nomY], 1.2);
+          if (encInfo?.gateOutside) pushCand(encInfo.gateOutside, 2.4);
+          if (encInfo?.extCorners) {
+            for (const c of encInfo.extCorners) pushCand(c, 1.0);
+          }
+          // Radial open rings around the jam — breaks rock/tree/bed pinches fast
+          for (const rad of [1.6, 2.6, 3.8, 5.2]) {
+            for (let k = 0; k < 10; k++) {
+              const ang = (k * Math.PI * 2) / 10 + i * 0.37;
+              pushCand([candX + Math.cos(ang) * rad, candY + Math.sin(ang) * rad], rad * 0.15);
+            }
+          }
+          if (!cands.length) return pushPointOffWater(parcel, [nomX, nomY, 0, 0], 0, 0.55);
+          cands.sort((a, b) => a.score - b.score);
+          return cands[0].pt;
+        };
+
+        let dryGoal = findOpenEscapeGoal();
+        if (
+          (pinnedOnWall || wallTreePinch || jammedOnProp) &&
+          encInfo?.gateOutside &&
+          Math.hypot(candX - encInfo.gateOutside[0], candY - encInfo.gateOutside[1]) > 1.4
+        ) {
+          // Prefer the blue gate when enclosure geometry is involved
           const g = encInfo.gateOutside;
-          if (Math.hypot(candX - g[0], candY - g[1]) > 1.4) dryGoal = g;
+          if (isSafePt(g[0], g[1]) || !jammedOnProp) dryGoal = g;
         }
         if (encInfo?.pushPointOffWalls) dryGoal = encInfo.pushPointOffWalls(dryGoal, 0.2);
         let pts = buildDryRouteBetween(parcel, dryStart, dryGoal);
@@ -8241,7 +8328,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         for (let m = 0; m < pts.length - 1; m++) {
           totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
         }
-        if (totalDist > 0.45) {
+        if (totalDist > 0.4) {
           sim.unstuckRoute[i] = { pts, dist: 0, totalDist, age: 0 };
         }
         sim.stuckWatch[i] = null;

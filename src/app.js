@@ -64,7 +64,7 @@ import {
   isNightSleepHour,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=110';
+} from './render/farmers.js?v=111';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,

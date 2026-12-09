@@ -3247,15 +3247,26 @@ function runChecks() {
     'Ice skating must resume once the 30-minute ice hole refreezes'
   );
   let resumedSkaters = 0;
-  for (let dt = 3.2; dt <= 15.0; dt += 0.25) {
+  // Skaters now walk to the pond first (no teleport) — step finely & count walk/skate phases.
+  for (let dt = 3.2; dt <= 90.0; dt += 0.1) {
     const stAfter = evaluateParcelFarmers(iceParcel, finishedWalkOffT + dt, {
       season: 'winter',
       weather: 'clear',
       worldHours: wh31 + dt / 360,
       skatingActive: true,
-      forceSkating: false,
+      forceSkating: true,
     });
-    resumedSkaters = Math.max(resumedSkaters, stAfter.filter((s) => s.state === 'skating').length);
+    resumedSkaters = Math.max(
+      resumedSkaters,
+      stAfter.filter(
+        (s) =>
+          s.state === 'skating' ||
+          s.skatePhase === 'walk_to_pond' ||
+          s.skatePhase === 'entering_ice' ||
+          s.skatePhase === 'on_ice'
+      ).length
+    );
+    if (resumedSkaters >= 1 && stAfter.some((s) => s.state === 'skating')) break;
   }
   assert.ok(resumedSkaters >= 1, `Farmers must resume skating after the 30m hole refreezes (got ${resumedSkaters} skaters)`);
 

@@ -1,5 +1,5 @@
 import { createRng } from './prng.js';
-import { getFarmerPersonality, getFarmerTraits } from './economy.js?v=25';
+import { getFarmerPersonality, getFarmerTraits } from './economy.js?v=28';
 
 const REL_STORAGE_PREFIX = 'artazen_farm_rel_v1:';
 
@@ -113,6 +113,93 @@ export function getRelationshipBadge(stage) {
 export function isRomanticRelationship(rel) {
   if (!rel) return false;
   return rel.stage === 'dating' || rel.stage === 'partners' || (rel.romance ?? 0) >= 42;
+}
+
+export function isFoundFamilyBond(rel) {
+  if (!rel) return false;
+  if (isRomanticRelationship(rel) || rel.betrayed) return false;
+  return (
+    rel.stage === 'close_friends' ||
+    rel.stage === 'friends' ||
+    (Math.min(rel.aToB ?? 0, rel.bToA ?? 0) >= 28 && (rel.romance ?? 0) < 22)
+  );
+}
+
+const PRIVATE_LANGUAGE_HABITS = [
+  { id: 'orchard_nod', icon: '🍃', phrase: 'their quiet orchard nod' },
+  { id: 'bridge_whistle', icon: '🎵', phrase: 'a soft bridge whistle only they share' },
+  { id: 'joke_tag', icon: '😄', phrase: 'finishing each other’s punchlines' },
+  { id: 'gate_wave', icon: '👋', phrase: 'a silly two-finger gate wave' },
+  { id: 'barn_tap', icon: '🪵', phrase: 'three taps on the barn rail' },
+  { id: 'creek_hum', icon: '🌊', phrase: 'humming the creek tune together' },
+];
+
+const KEEPSAKE_LABELS = {
+  bouquet: { icon: '💐', label: 'Pressed wildflowers' },
+  picnic: { icon: '🧺', label: 'Meadow picnic ribbon' },
+  stargaze: { icon: '✨', label: 'Night of the Perseids' },
+  birthday_cheer: { icon: '🎂', label: 'Birthday candle stub' },
+  chore_cover: { icon: '🌾', label: 'Shared chore coin' },
+  barn_repair: { icon: '🔧', label: 'Barn repair splinter' },
+  spring_walk: { icon: '🌸', label: 'Spring blossom walk' },
+  summer_soak: { icon: '☀️', label: 'Creek-soak afternoon' },
+  autumn_fire: { icon: '🔥', label: 'Harvest fire cocoa' },
+  winter_stars: { icon: '❄️', label: 'Winter star blanket' },
+};
+
+export function pickPrivateLanguage(rel) {
+  if (!rel) return null;
+  if (rel.privateLanguage?.id) return rel.privateLanguage;
+  const key = `${rel.aId || ''}:${rel.bId || ''}:privlang`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const pick = PRIVATE_LANGUAGE_HABITS[Math.abs(h) % PRIVATE_LANGUAGE_HABITS.length];
+  return { ...pick };
+}
+
+export function maybeUnlockPrivateLanguage(rel) {
+  if (!rel || rel.privateLanguage?.id) return rel?.privateLanguage || null;
+  const days = rel.daysShared || 0;
+  const closeEnough =
+    days >= 12 &&
+    (rel.stage === 'friends' ||
+      rel.stage === 'close_friends' ||
+      rel.stage === 'dating' ||
+      rel.stage === 'partners' ||
+      rel.stage === 'flirting');
+  if (!closeEnough) return null;
+  rel.privateLanguage = pickPrivateLanguage(rel);
+  return rel.privateLanguage;
+}
+
+export function pushKeepsake(rel, kind, dayKey = '') {
+  if (!rel || !kind) return null;
+  const meta = KEEPSAKE_LABELS[kind];
+  if (!meta) return null;
+  if (!Array.isArray(rel.keepsakes)) rel.keepsakes = [];
+  if (rel.keepsakes.some((k) => k.kind === kind)) return null;
+  const entry = { kind, icon: meta.icon, label: meta.label, dayKey: dayKey || null };
+  rel.keepsakes.push(entry);
+  if (rel.keepsakes.length > 8) rel.keepsakes.length = 8;
+  return entry;
+}
+
+export function conflictStyleFromTemperament(shy01 = 0.5, funny01 = 0.5) {
+  if (shy01 >= 0.62) return 'withdraw';
+  if (funny01 >= 0.58) return 'deflect';
+  if (funny01 <= 0.38) return 'lecture';
+  if (shy01 <= 0.35) return 'blurt';
+  return Math.random() < 0.5 ? 'deflect' : 'withdraw';
+}
+
+export function seasonalLoveKind(season = 'summer') {
+  if (season === 'spring') return 'spring_walk';
+  if (season === 'autumn' || season === 'fall') return 'autumn_fire';
+  if (season === 'winter') return 'winter_stars';
+  return 'summer_soak';
 }
 
 /**
@@ -244,6 +331,19 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           paceMult: Number(s.paceMult || chem.paceMult),
           paceAtoB: Number(s.paceAtoB || chem.paceAtoB),
           paceBtoA: Number(s.paceBtoA || chem.paceBtoA),
+          bouquetCount: Number(s.bouquetCount || 0),
+          picnicCount: Number(s.picnicCount || 0),
+          stargazeCount: Number(s.stargazeCount || 0),
+          birthdayCheers: Number(s.birthdayCheers || 0),
+          choreCoverCount: Number(s.choreCoverCount || 0),
+          careCount: Number(s.careCount || 0),
+          jealousyCount: Number(s.jealousyCount || 0),
+          uneasy: Boolean(s.uneasy),
+          uneasyUntilDay: s.uneasyUntilDay || null,
+          privateLanguage: s.privateLanguage || null,
+          keepsakes: Array.isArray(s.keepsakes) ? s.keepsakes.slice(0, 8) : [],
+          seasonRituals: s.seasonRituals && typeof s.seasonRituals === 'object' ? { ...s.seasonRituals } : {},
+          lastAnniversaryDay: s.lastAnniversaryDay || null,
           stage: 'acquaintances',
         };
         pairs[key] = syncPairMetrics(rel);
@@ -300,20 +400,78 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
 
     /**
      * Picks the natural social interaction type when two farmers meet on the farm!
+     * Humor/shy/mood (0–1) shape joke vs flirt vs chat odds.
      */
-    pickInteractionKind(idA, idB, roll = Math.random()) {
+    pickInteractionKind(
+      idA,
+      idB,
+      roll = Math.random(),
+      {
+        tellerHumor = 0.5,
+        listenerHumor = 0.5,
+        tellerShy = 0.5,
+        listenerShy = 0.5,
+        tellerMoodNudge = 0,
+        listenerMoodNudge = 0,
+        tellerJokeNudge = 0,
+        listenerRomanceNudge = 0,
+        tellerHappiness = 55,
+        listenerHappiness = 55,
+        careNeeded = false,
+      } = {}
+    ) {
       const rel = this.getPair(idA, idB);
       if (!rel) return 'chat';
       const minF = Math.min(rel.aToB, rel.bToA);
+      if (rel.uneasy || rel.uneasyUntilDay) {
+        // Soft jealousy clears with reassurance or a careful apology.
+        if (roll < 0.55) return 'comfort';
+        if (roll < 0.78) return 'apologize';
+      }
       if (rel.betrayed || rel.stage === 'heartbroken' || minF < 0) {
+        // Temperament shapes how conflict cools: funny deflects with a joke; serious wants apology.
+        if (minF < 0 && !rel.betrayed && tellerHumor >= 0.58 && roll < 0.34) return 'joke';
         const forgiveChance = minF <= -45 ? 0.25 : 0.46;
         return roll < forgiveChance ? 'apologize' : 'avoid';
       }
-      if (rel.stage === 'dating' || rel.stage === 'partners' || Math.min(rel.aRomance, rel.bRomance) >= 40) {
-        return 'kiss';
+      // Care asymmetry: when a friend/partner is glum, check in with soup-level kindness.
+      const closeForCare =
+        rel.stage === 'partners' ||
+        rel.stage === 'dating' ||
+        rel.stage === 'close_friends' ||
+        rel.stage === 'friends' ||
+        Math.min(rel.aToB, rel.bToA) >= 24;
+      if (
+        closeForCare &&
+        (careNeeded || tellerHappiness <= 34 || listenerHappiness <= 34) &&
+        roll < 0.62
+      ) {
+        return 'comfort';
       }
-      if (Math.max(rel.aToB, rel.bToA) >= 28) return 'flirt';
-      return 'chat';
+      // Shy + low mood: sometimes just nod and keep walking.
+      const skipChance = Math.max(0, tellerShy * 0.18 + listenerShy * 0.1 - tellerMoodNudge * 0.35);
+      if (roll < skipChance) return 'avoid';
+      const r2 = (roll - skipChance) / Math.max(0.001, 1 - skipChance);
+
+      const romanceReady =
+        rel.stage === 'dating' || rel.stage === 'partners' || Math.min(rel.aRomance, rel.bRomance) >= 40;
+      if (romanceReady) {
+        // Shy lovers still kiss, but less often when either is bashful / glum.
+        const kissChance = Math.max(0.35, 0.82 - tellerShy * 0.28 - listenerShy * 0.18 + listenerRomanceNudge);
+        if (r2 < kissChance) return 'kiss';
+        return r2 < kissChance + 0.22 ? 'comfort' : 'chat';
+      }
+      if (Math.max(rel.aToB, rel.bToA) >= 28) {
+        const flirtOpen = Math.max(0.2, 0.72 - tellerShy * 0.4 - listenerShy * 0.22 + listenerRomanceNudge);
+        const jokeWhileWarm = Math.max(0.06, 0.1 + tellerHumor * 0.24 + tellerJokeNudge - tellerShy * 0.08);
+        if (r2 < jokeWhileWarm) return 'joke';
+        return r2 < jokeWhileWarm + flirtOpen ? 'flirt' : 'chat';
+      }
+      const jokeChance = Math.max(
+        0.05,
+        0.12 + tellerHumor * 0.36 + listenerHumor * 0.06 + tellerJokeNudge - tellerShy * 0.1
+      );
+      return r2 < jokeChance ? 'joke' : 'chat';
     },
 
     /**
@@ -352,10 +510,42 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         return { livePaced: false, scaleA: 1.0, scaleB: 1.0 };
       }
       const dayKey = `${year}:${dayOfYear}`;
+      let anniversary = false;
       if (rel.lastDayKey !== dayKey) {
         rel.lastDayKey = dayKey;
         rel.momentsToday = 0;
         rel.daysShared = (rel.daysShared || 0) + 1;
+        // Soft jealousy expires with a new calendar day unless refreshed.
+        if (rel.uneasyUntilDay && rel.uneasyUntilDay !== dayKey) {
+          rel.uneasy = false;
+          rel.uneasyUntilDay = null;
+        }
+        // Anniversary glow every ~30 shared days once the bond is warm.
+        if (
+          rel.daysShared >= 30 &&
+          rel.daysShared % 30 === 0 &&
+          rel.lastAnniversaryDay !== dayKey &&
+          (rel.stage === 'dating' ||
+            rel.stage === 'partners' ||
+            rel.stage === 'close_friends' ||
+            (rel.keepsakes || []).length > 0)
+        ) {
+          anniversary = true;
+          rel.lastAnniversaryDay = dayKey;
+          rel.aToB = clampScore(rel.aToB + 5);
+          rel.bToA = clampScore(rel.bToA + 5);
+          if (isRomanticRelationship(rel) || Math.min(rel.aRomance, rel.bRomance) >= 20) {
+            rel.aRomance = clampScore(rel.aRomance + 6, 0, 100);
+            rel.bRomance = clampScore(rel.bRomance + 6, 0, 100);
+          }
+          this.log?.unshift?.({
+            icon: '🕯️',
+            text: `${rel.aName} & ${rel.bName} marked an anniversary on the farm`,
+            time: '',
+            kind: 'anniversary',
+          });
+        }
+        maybeUnlockPrivateLanguage(rel);
       }
       rel.momentsToday = (rel.momentsToday || 0) + 1;
       // Realistic slow-burn daily cadence:
@@ -363,9 +553,10 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       // 2nd moment same day: diminishing return (~0.08×); 3rd+: subtle maintenance (~0.03×)
       const dailyMult = rel.momentsToday === 1 ? 0.24 : rel.momentsToday === 2 ? 0.08 : 0.03;
       const festMult = holidayBoost ? 1.65 : 1.0;
-      const scaleA = dailyMult * festMult * (rel.paceMult || 0.9) * (rel.paceAtoB || 1.0);
-      const scaleB = dailyMult * festMult * (rel.paceMult || 0.9) * (rel.paceBtoA || 1.0);
-      return { livePaced: true, scaleA, scaleB };
+      const anniMult = anniversary ? 1.35 : 1.0;
+      const scaleA = dailyMult * festMult * anniMult * (rel.paceMult || 0.9) * (rel.paceAtoB || 1.0);
+      const scaleB = dailyMult * festMult * anniMult * (rel.paceMult || 0.9) * (rel.paceBtoA || 1.0);
+      return { livePaced: true, scaleA, scaleB, anniversary };
     },
 
     /**
@@ -433,9 +624,10 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
     },
 
     /**
-     * Records a completed social interaction (`chat`, `flirt`, `apologize`, or `kiss`) between farmers A & B.
+     * Records a completed social interaction (`chat`, `joke`, `flirt`, `apologize`, or `kiss`) between farmers A & B.
      * Updates BOTH directional feelings asymmetrically (`aToB` vs `bToA`), respects multi-season calendar pacing
      * when `year` + `dayOfYear` are provided, and handles witnessed-kiss heartbreak drama!
+     * For jokes, farmerA is the teller; `tellerHumor` / `listenerHumor` (0–1) decide if it lands.
      */
     recordSocialMoment({
       farmerA,
@@ -446,6 +638,15 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       year = null,
       dayOfYear = null,
       holidayBoost = false,
+      tellerHumor = 0.5,
+      listenerHumor = 0.5,
+      tellerShy = 0.5,
+      listenerShy = 0.5,
+      tellerJokeNudge = 0,
+      listenerJokeNudge = 0,
+      tellerRomanceNudge = 0,
+      listenerRomanceNudge = 0,
+      jokeRoll = Math.random(),
     }) {
       const rel = this.getPair(farmerA.id, farmerB.id);
       if (!rel) return { rel: null, betrayals: [] };
@@ -453,34 +654,151 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       const nameA = farmerA.shortName || farmerA.name || 'Farmer';
       const nameB = farmerB.shortName || farmerB.name || 'Farmer';
       const prevStage = rel.stage;
+      let jokeLanded = null;
       const { livePaced, scaleA, scaleB } = this._computeStepScale(rel, { year, dayOfYear, holidayBoost });
 
       // Subtle directional asymmetry: even in non-live instant mode, each person's natural pace
       // lets one farmer warm up slightly faster than the other!
       const asymA = livePaced ? scaleA : 0.85 + (rel.paceAtoB || 1) * 0.18;
       const asymB = livePaced ? scaleB : 0.85 + (rel.paceBtoA || 1) * 0.18;
+      // Shy farmers fall slower; outgoing ones warm up romantically faster.
+      const romanceA = Math.max(0.28, 1 - tellerShy * 0.62 + tellerRomanceNudge);
+      const romanceB = Math.max(0.28, 1 - listenerShy * 0.62 + listenerRomanceNudge);
 
       if (kind === 'chat') {
-        rel.aToB = clampScore(rel.aToB + 10 * asymA);
-        rel.bToA = clampScore(rel.bToA + 10 * asymB);
+        const chatBoostA = 10 * asymA * (1 + tellerRomanceNudge * 0.15);
+        const chatBoostB = 10 * asymB * (1 + listenerRomanceNudge * 0.15);
+        rel.aToB = clampScore(rel.aToB + chatBoostA);
+        rel.bToA = clampScore(rel.bToA + chatBoostB);
         rel.chatCount += 1;
         if (rel.betrayed && Math.min(rel.aToB, rel.bToA) >= 10) rel.betrayed = false;
+        if (rel.uneasy) {
+          rel.uneasy = false;
+          rel.uneasyUntilDay = null;
+        }
+        maybeUnlockPrivateLanguage(rel);
         const gap = Math.abs(rel.aToB - rel.bToA);
         const warmer = rel.aToB > rel.bToA ? rel.aName : rel.bName;
+        const habit = rel.privateLanguage;
         this.log.unshift({
-          icon: '💬',
-          text:
-            gap >= 14
-              ? `${nameA} & ${nameB} chatted (${warmer} seemed extra warm!)`
-              : `${nameA} & ${nameB} had a warm chat`,
+          icon: habit?.icon || '💬',
+          text: habit
+            ? `${nameA} & ${nameB} chatted — ${habit.phrase}`
+            : gap >= 14
+            ? `${nameA} & ${nameB} chatted (${warmer} seemed extra warm!)`
+            : `${nameA} & ${nameB} had a warm chat`,
           time: timeLabel,
           kind: 'chat',
         });
+      } else if (kind === 'comfort') {
+        // Care asymmetry: comforter warms; the low-mood farmer softens faster.
+        const careMult = livePaced ? 1.55 : 1.15;
+        rel.aToB = clampScore(rel.aToB + 12 * asymA * careMult);
+        rel.bToA = clampScore(rel.bToA + 14 * asymB * careMult);
+        if (isRomanticRelationship(rel) || Math.min(rel.aRomance, rel.bRomance) >= 18) {
+          rel.aRomance = clampScore(rel.aRomance + 4 * asymA * romanceA, 0, 100);
+          rel.bRomance = clampScore(rel.bRomance + 5 * asymB * romanceB, 0, 100);
+        }
+        // Serious caretakers soften a touch after looking after someone.
+        if (tellerHumor < 0.4) {
+          rel.aToB = clampScore(rel.aToB + 2);
+        }
+        rel.chatCount += 1;
+        rel.careCount = (rel.careCount || 0) + 1;
+        if (rel.betrayed && Math.min(rel.aToB, rel.bToA) >= 10) rel.betrayed = false;
+        if (rel.uneasy) {
+          rel.uneasy = false;
+          rel.uneasyUntilDay = null;
+        }
+        this.log.unshift({
+          icon: '🍲',
+          text: `${nameA} checked in on ${nameB} with quiet care`,
+          time: timeLabel,
+          kind: 'comfort',
+        });
+      } else if (kind === 'joke') {
+        // Funny tellers land more; serious listeners groan — unless both are dry/unfunny (shared deadpan).
+        const affinityEase = Math.max(-0.12, Math.min(0.14, ((rel.aToB + rel.bToA) * 0.5) / 200));
+        const guardedPair = rel.paceId === 'guarded' || Math.min(rel.aToB, rel.bToA) < 4;
+        const dryDuo = tellerHumor < 0.38 && listenerHumor < 0.38;
+        const seriousListener = listenerHumor < 0.42 && !dryDuo;
+        const landChance = Math.max(
+          0.08,
+          Math.min(
+            0.94,
+            0.18 +
+              tellerHumor * 0.36 +
+              listenerHumor * 0.22 +
+              tellerJokeNudge * 0.5 +
+              listenerJokeNudge * 0.55 +
+              affinityEase +
+              (dryDuo ? 0.24 : 0) -
+              (seriousListener ? 0.22 : 0) -
+              (guardedPair ? 0.1 : 0)
+          )
+        );
+        jokeLanded = jokeRoll < landChance;
+        rel.chatCount += 1;
+        rel.jokeCount = (rel.jokeCount || 0) + 1;
+        if (jokeLanded) {
+          rel.jokeHits = (rel.jokeHits || 0) + 1;
+          const bondMult = dryDuo ? 1.25 : 1;
+          rel.aToB = clampScore(rel.aToB + 8 * asymA * bondMult);
+          rel.bToA = clampScore(rel.bToA + 14 * asymB * bondMult);
+          if (rel.betrayed && Math.min(rel.aToB, rel.bToA) >= 10) rel.betrayed = false;
+          this.log.unshift({
+            icon: dryDuo ? '😐😂' : '😂',
+            text: dryDuo
+              ? `${nameA} & ${nameB} shared a dry joke — both cracked a rare smile`
+              : `${nameA} told ${nameB} a joke — ${nameB} cracked up!`,
+            time: timeLabel,
+            kind: 'joke',
+          });
+        } else {
+          rel.jokeFlops = (rel.jokeFlops || 0) + 1;
+          const style = conflictStyleFromTemperament(tellerShy, tellerHumor);
+          let hitA = 5;
+          let hitB = 11;
+          let flopIcon = '😬';
+          let flopText = seriousListener
+            ? `${nameB} was too serious for ${nameA}'s joke`
+            : `${nameA}'s joke fell flat with ${nameB}`;
+          if (style === 'withdraw') {
+            hitA = 3;
+            hitB = 7;
+            flopIcon = '🌫️';
+            flopText = `${nameA} went quiet after the joke missed with ${nameB}`;
+          } else if (style === 'blurt') {
+            hitA = 6;
+            hitB = 14;
+            flopIcon = '💢';
+            flopText = `${nameA} blurted something sharp when ${nameB} didn't laugh`;
+          } else if (style === 'lecture') {
+            hitA = 4;
+            hitB = 12;
+            flopIcon = '📒';
+            flopText = `${nameB} wanted a clearer apology after ${nameA}'s joke`;
+          } else if (style === 'deflect') {
+            hitA = 2;
+            hitB = 5;
+            flopIcon = '😅';
+            flopText = `${nameA} tried to laugh off the flop with ${nameB}`;
+          }
+          rel.aToB = clampScore(rel.aToB - hitA * asymA);
+          rel.bToA = clampScore(rel.bToA - hitB * asymB);
+          rel.lastConflictStyle = style;
+          this.log.unshift({
+            icon: flopIcon,
+            text: flopText,
+            time: timeLabel,
+            kind: 'joke_flop',
+          });
+        }
       } else if (kind === 'flirt') {
         rel.aToB = clampScore(rel.aToB + 8 * asymA);
         rel.bToA = clampScore(rel.bToA + 8 * asymB);
-        rel.aRomance = clampScore(rel.aRomance + 18 * asymA, 0, 100);
-        rel.bRomance = clampScore(rel.bRomance + 18 * asymB, 0, 100);
+        rel.aRomance = clampScore(rel.aRomance + 18 * asymA * romanceA, 0, 100);
+        rel.bRomance = clampScore(rel.bRomance + 18 * asymB * romanceB, 0, 100);
         rel.chatCount += 1;
         const romGap = Math.abs(rel.aRomance - rel.bRomance);
         const smitten = rel.aRomance > rel.bRomance ? rel.aName : rel.bName;
@@ -503,6 +821,10 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           rel.bRomance = clampScore(rel.bRomance + 6 * (livePaced ? scaleB * healMult : 1.0), 0, 100);
         }
         rel.chatCount += 1;
+        if (rel.uneasy) {
+          rel.uneasy = false;
+          rel.uneasyUntilDay = null;
+        }
         const reconciled = wasBetrayed && Math.min(rel.aToB, rel.bToA) >= 15;
         if (reconciled) {
           rel.betrayed = false;
@@ -524,8 +846,8 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         const kissMult = livePaced ? 1.75 : 1.0;
         rel.aToB = clampScore(rel.aToB + 12 * asymA * kissMult);
         rel.bToA = clampScore(rel.bToA + 12 * asymB * kissMult);
-        rel.aRomance = clampScore(rel.aRomance + 18 * asymA * kissMult, 0, 100);
-        rel.bRomance = clampScore(rel.bRomance + 18 * asymB * kissMult, 0, 100);
+        rel.aRomance = clampScore(rel.aRomance + 18 * asymA * kissMult * romanceA, 0, 100);
+        rel.bRomance = clampScore(rel.bRomance + 18 * asymB * kissMult * romanceB, 0, 100);
         rel.kissCount += 1;
         this.log.unshift({
           icon: '💕',
@@ -548,6 +870,54 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           time: timeLabel,
           kind: 'kiss',
         });
+      }
+
+      // Soft jealousy: witnessing a flirt (not a kiss) makes a partner uneasy — trust can still mend.
+      const jealousies = [];
+      if (kind === 'flirt' && witnessFarmers.length > 0) {
+        const dayKey =
+          year != null && dayOfYear != null ? `${year}:${dayOfYear}` : rel.lastDayKey || 'soft';
+        for (const w of witnessFarmers) {
+          if (!w || w.id === farmerA.id || w.id === farmerB.id) continue;
+          for (const [flirter, other] of [
+            [farmerA, farmerB],
+            [farmerB, farmerA],
+          ]) {
+            const wRel = this.getPair(w.id, flirter.id);
+            if (!wRel || !isRomanticRelationship(wRel)) continue;
+            const wName = w.shortName || w.name || 'Farmer';
+            const cName = flirter.shortName || flirter.name || 'Farmer';
+            const oName = other.shortName || other.name || 'Farmer';
+            const trusty = (wRel.daysShared || 0) >= 40 || wRel.paceId === 'steady';
+            const dip = trusty ? 8 : 14;
+            const romDip = trusty ? 4 : 8;
+            if (wRel.aId === w.id) {
+              wRel.aToB = clampScore(wRel.aToB - dip);
+              wRel.aRomance = clampScore(wRel.aRomance - romDip, 0, 100);
+            } else {
+              wRel.bToA = clampScore(wRel.bToA - dip);
+              wRel.bRomance = clampScore(wRel.bRomance - romDip, 0, 100);
+            }
+            wRel.uneasy = true;
+            wRel.uneasyUntilDay = dayKey;
+            wRel.jealousyCount = (wRel.jealousyCount || 0) + 1;
+            syncPairMetrics(wRel);
+            jealousies.push({
+              witnessId: w.id,
+              witnessName: wName,
+              flirterId: flirter.id,
+              flirterName: cName,
+              otherId: other.id,
+              otherName: oName,
+            });
+            this.log.unshift({
+              icon: '😟',
+              text: `${wName} looked a little uneasy seeing ${cName} flirt with ${oName}`,
+              time: timeLabel,
+              kind: 'jealous',
+            });
+          }
+        }
       }
 
       // Witnessed-kiss heartbreak drama! (Strongly asymmetric: witness's feeling toward cheater crashes hardest!)
@@ -625,14 +995,14 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       if (this.log.length > 20) this.log.length = 20;
       this.version += 1;
       if (this.persist) saveRelationshipGraph(this.seed, this);
-      return { rel, betrayals };
+      return { rel, betrayals, jealousies, jokeLanded };
     },
 
     /**
      * Records a special Lovers milestone (Wildflower Bouquet Gift or Meadow Picnic)
      * or a Birthday Cheer on the relationship pair so it persists across sessions & screens!
      */
-    recordMilestone(idA, idB, kind, { timeLabel = '', giverName = '' } = {}) {
+    recordMilestone(idA, idB, kind, { timeLabel = '', giverName = '', dayKey = '', season = '' } = {}) {
       const rel = this.getPair(idA, idB);
       if (!rel) return null;
       if (kind === 'bouquet') {
@@ -649,6 +1019,11 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           time: timeLabel,
           kind: 'lovers_milestone',
         });
+        pushKeepsake(rel, 'bouquet', dayKey);
+        if (season === 'spring') {
+          rel.seasonRituals = { ...(rel.seasonRituals || {}), spring: ((rel.seasonRituals || {}).spring || 0) + 1 };
+          pushKeepsake(rel, 'spring_walk', dayKey);
+        }
       } else if (kind === 'picnic') {
         rel.picnicCount = (rel.picnicCount || 0) + 1;
         rel.aToB = clampScore(rel.aToB + 6);
@@ -661,6 +1036,56 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           time: timeLabel,
           kind: 'lovers_milestone',
         });
+        pushKeepsake(rel, 'picnic', dayKey);
+        if (season === 'summer') {
+          rel.seasonRituals = { ...(rel.seasonRituals || {}), summer: ((rel.seasonRituals || {}).summer || 0) + 1 };
+          pushKeepsake(rel, 'summer_soak', dayKey);
+        }
+      } else if (kind === 'stargaze') {
+        rel.stargazeCount = (rel.stargazeCount || 0) + 1;
+        rel.aToB = clampScore(rel.aToB + 7);
+        rel.bToA = clampScore(rel.bToA + 7);
+        rel.aRomance = clampScore(rel.aRomance + 9, 0, 100);
+        rel.bRomance = clampScore(rel.bRomance + 9, 0, 100);
+        this.log.unshift({
+          icon: '✨',
+          text: `${rel.aName} & ${rel.bName} stargazed together on a blanket!`,
+          time: timeLabel,
+          kind: 'lovers_milestone',
+        });
+        pushKeepsake(rel, 'stargaze', dayKey);
+        if (season === 'winter') {
+          rel.seasonRituals = { ...(rel.seasonRituals || {}), winter: ((rel.seasonRituals || {}).winter || 0) + 1 };
+          pushKeepsake(rel, 'winter_stars', dayKey);
+        }
+      } else if (kind === 'autumn_fire' || kind === 'campfire_romance') {
+        rel.seasonRituals = { ...(rel.seasonRituals || {}), autumn: ((rel.seasonRituals || {}).autumn || 0) + 1 };
+        rel.aToB = clampScore(rel.aToB + 5);
+        rel.bToA = clampScore(rel.bToA + 5);
+        rel.aRomance = clampScore(rel.aRomance + 6, 0, 100);
+        rel.bRomance = clampScore(rel.bRomance + 6, 0, 100);
+        this.log.unshift({
+          icon: '🔥',
+          text: `${rel.aName} & ${rel.bName} shared cocoa by the harvest fire`,
+          time: timeLabel,
+          kind: 'lovers_milestone',
+        });
+        pushKeepsake(rel, 'autumn_fire', dayKey);
+      } else if (kind === 'chore_cover' || kind === 'barn_repair') {
+        rel.choreCoverCount = (rel.choreCoverCount || 0) + 1;
+        rel.aToB = clampScore(rel.aToB + 7);
+        rel.bToA = clampScore(rel.bToA + 7);
+        // Found-family: affinity only — no romance bump.
+        this.log.unshift({
+          icon: kind === 'barn_repair' ? '🔧' : '🌾',
+          text:
+            kind === 'barn_repair'
+              ? `${rel.aName} & ${rel.bName} fixed up the barn together`
+              : `${rel.aName} covered chores so ${rel.bName} could rest`,
+          time: timeLabel,
+          kind: 'found_family',
+        });
+        pushKeepsake(rel, kind === 'barn_repair' ? 'barn_repair' : 'chore_cover', dayKey);
       } else if (kind === 'birthday_cheer') {
         rel.birthdayCheers = (rel.birthdayCheers || 0) + 1;
         rel.aToB = clampScore(rel.aToB + 4);
@@ -671,6 +1096,7 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           time: timeLabel,
           kind: 'birthday',
         });
+        pushKeepsake(rel, 'birthday_cheer', dayKey);
       }
       syncPairMetrics(rel);
       if (this.log.length > 20) this.log.length = 20;
@@ -706,10 +1132,12 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         const theirGrudgeOneSided = theirFeeling <= -22 && myFeeling >= 8;
 
         let dynamicLabel = badge.label;
-        if (myCrushUnrequited) dynamicLabel = `Crushing on ${otherName}`;
+        if (rel.uneasy) dynamicLabel = `Uneasy about ${otherName}`;
+        else if (myCrushUnrequited) dynamicLabel = `Crushing on ${otherName}`;
         else if (theirCrushUnrequited) dynamicLabel = `${otherName} has a crush`;
         else if (myGrudgeOneSided) dynamicLabel = `Cold toward ${otherName}`;
         else if (theirGrudgeOneSided) dynamicLabel = `${otherName} holds a grudge`;
+        else if (isFoundFamilyBond(rel) && (rel.choreCoverCount || 0) > 0) dynamicLabel = `Ride-or-die with ${otherName}`;
 
         list.push({
           otherId,
@@ -737,9 +1165,17 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           estTime: rel.estTime,
           daysShared: rel.daysShared || 0,
           betrayed: rel.betrayed,
+          uneasy: Boolean(rel.uneasy),
           bouquetCount: rel.bouquetCount || 0,
           picnicCount: rel.picnicCount || 0,
+          stargazeCount: rel.stargazeCount || 0,
           birthdayCheers: rel.birthdayCheers || 0,
+          choreCoverCount: rel.choreCoverCount || 0,
+          careCount: rel.careCount || 0,
+          privateLanguage: rel.privateLanguage || null,
+          keepsakes: Array.isArray(rel.keepsakes) ? rel.keepsakes.slice(0, 6) : [],
+          seasonRituals: rel.seasonRituals || null,
+          foundFamily: isFoundFamilyBond(rel),
         });
       }
       // Prioritize dramatic/romantic/closest/most asymmetric bonds first!

@@ -211,6 +211,7 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.34,
     fishingMult: 0.95,
     moodBias: 0.08,
+    humorBias: 0.44,
     socialStyle: 'steady',
     relationshipPace: 0.88,
     summary: 'Steady early riser who keeps the Farm Stand brimming (+24% harvest, short breaks).',
@@ -223,6 +224,7 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.42,
     fishingMult: 1.0,
     moodBias: -0.04,
+    humorBias: 0.26,
     socialStyle: 'guarded',
     relationshipPace: 0.68,
     summary: 'Meticulous grower producing blue-ribbon yields (+30% harvest, slow to open up).',
@@ -235,6 +237,7 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.56,
     fishingMult: 1.05,
     moodBias: 0.28,
+    humorBias: 0.82,
     socialStyle: 'warm',
     relationshipPace: 1.32,
     summary: 'Sunny optimist who makes friends quickly and brings lively spirit to the stand.',
@@ -247,6 +250,7 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.78,
     fishingMult: 1.15,
     moodBias: 0.06,
+    humorBias: 0.58,
     socialStyle: 'romantic',
     relationshipPace: 1.15,
     summary: 'Hopeless romantic who loves wandering by the water and falls hard (frequent breaks).',
@@ -259,6 +263,7 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.84,
     fishingMult: 1.28,
     moodBias: 0.14,
+    humorBias: 0.74,
     socialStyle: 'breezy',
     relationshipPace: 0.96,
     summary: 'Unhurried soul who takes generous fishing & skating breaks (−14% crops, +28% fishing).',
@@ -271,6 +276,7 @@ export const FARMER_PERSONALITIES = {
     breakTendency: 0.74,
     fishingMult: 1.5,
     moodBias: 0.1,
+    humorBias: 0.48,
     socialStyle: 'patient',
     relationshipPace: 0.82,
     summary: 'Patient creekside soul who reels in prized trout & forms deep, lasting bonds (+50% fishing).',
@@ -403,6 +409,70 @@ export function getFarmerTraits(parcel, farmer, personality = null) {
   return [FARMER_TRAITS[pool[firstIdx]], FARMER_TRAITS[pool[secondIdx]]].filter(Boolean);
 }
 
+/**
+ * Continuous temperament bars (0–100) for UI + social rolls:
+ * Work (hard-working ↔ easygoing),
+ * Shy (shy ↔ outgoing; high = shy),
+ * Funny (funny ↔ serious; high = funny / low = serious).
+ */
+export function getFarmerTemperament(parcel, farmer, personality = null) {
+  const pers = personality || getFarmerPersonality(parcel, farmer);
+  const traits = getFarmerTraits(parcel, farmer, pers);
+  const rng = createRng(`${parcel?.seed || 'ATLAS'}:temper:${farmer?.id || farmer?.assetId || 'f'}`);
+  const traitIds = new Set(traits.map((t) => t.id));
+
+  let work = ((pers.workMult - 0.8) / 0.55) * 62 + (1 - pers.breakTendency) * 34;
+  work += (rng() - 0.5) * 10;
+  if (traitIds.has('early_riser')) work += 6;
+  if (traitIds.has('whistles_at_work')) work += 3;
+
+  const shyBase = {
+    guarded: 78,
+    patient: 64,
+    steady: 46,
+    romantic: 40,
+    warm: 26,
+    breezy: 20,
+  }[pers.socialStyle] ?? 45;
+  let shy = shyBase + (rng() - 0.5) * 12;
+  if (traitIds.has('shy_blusher')) shy += 14;
+  if (traitIds.has('slow_to_trust')) shy += 8;
+  if (traitIds.has('sunshine_soul')) shy -= 12;
+  if (traitIds.has('hopeless_romantic')) shy -= 4;
+
+  let funny = (pers.humorBias ?? 0.5) * 72 + rng() * 26;
+  if (traitIds.has('whistles_at_work')) funny += 8;
+  if (traitIds.has('sunshine_soul')) funny += 6;
+  if (traitIds.has('keeps_diary')) funny -= 4;
+  if (traitIds.has('slow_to_trust')) funny -= 5;
+
+  const clampBar = (v) => Math.max(6, Math.min(96, Math.round(v)));
+  return {
+    work: clampBar(work),
+    shy: clampBar(shy),
+    funny: clampBar(funny),
+  };
+}
+
+/** How today's mood nudges talking, joking, working & romance openness (0–1 scales). */
+export function getMoodBehaviorNudge(mood, happiness = 50) {
+  const hap = Math.max(0, Math.min(1, (Number(happiness) || 50) / 100));
+  const id = mood?.id || 'content';
+  const base = {
+    joyful: { talk: 0.28, joke: 0.22, work: 0.12, romance: 0.16 },
+    happy: { talk: 0.16, joke: 0.12, work: 0.06, romance: 0.1 },
+    content: { talk: 0.04, joke: 0.02, work: 0.0, romance: 0.02 },
+    sluggish: { talk: -0.12, joke: -0.1, work: -0.1, romance: -0.08 },
+    glum: { talk: -0.22, joke: -0.18, work: -0.16, romance: -0.14 },
+  }[id] || { talk: 0, joke: 0, work: 0, romance: 0 };
+  return {
+    talk: Math.max(-0.35, Math.min(0.4, base.talk + (hap - 0.5) * 0.18)),
+    joke: Math.max(-0.35, Math.min(0.4, base.joke + (hap - 0.5) * 0.14)),
+    work: Math.max(-0.3, Math.min(0.28, base.work + (hap - 0.5) * 0.1)),
+    romance: Math.max(-0.3, Math.min(0.32, base.romance + (hap - 0.5) * 0.12)),
+  };
+}
+
 export function evaluateFarmerDailyMood(
   parcel,
   farmer,
@@ -422,12 +492,16 @@ export function evaluateFarmerDailyMood(
     pieBoostIds = null,
     ciderBoostIds = null,
     heartbreakPenaltyIds = null,
+    uneasyPenaltyIds = null,
+    comfortBoostIds = null,
+    nearbyMoodById = null,
     poopPenaltyIds = null,
     relationshipGraph = null,
   } = {}
 ) {
   const personality = getFarmerPersonality(parcel, farmer);
   const traits = getFarmerTraits(parcel, farmer, personality);
+  const temperament = getFarmerTemperament(parcel, farmer, personality);
   const birthday = getFarmerBirthday(farmer);
   const isBirthdayToday = Boolean(
     (birthday && birthday.dayOfYear === dayOfYear) ||
@@ -436,8 +510,18 @@ export function evaluateFarmerDailyMood(
   const rng = createRng(`${parcel?.seed || 'ATLAS'}:mood:${farmer?.id || 'f'}:${year}:${dayOfYear}:${moodNonce}`);
   const happinessDrivers = [];
 
-  // Continuous mood roll in [0..1], nudged organically by personality, weather, crop fate, relationships & payday!
-  let score = rng();
+  // Overnight wake-up mood: strong daily randomness (you can just wake up grumpy or sunny!).
+  const wakeRoll = rng();
+  const wakeSwing = (wakeRoll - 0.5) * 0.72;
+  let score = 0.5 + wakeSwing;
+  const wakeDelta = Math.round(wakeSwing * 100);
+  if (Math.abs(wakeDelta) >= 8) {
+    happinessDrivers.push({
+      icon: wakeDelta > 0 ? '🌅' : '☁️',
+      label: wakeDelta >= 22 ? 'Woke up great' : wakeDelta > 0 ? 'Woke up cheerful' : wakeDelta <= -22 ? 'Woke up foul' : 'Woke up grumpy',
+      delta: wakeDelta,
+    });
+  }
   const persBias = personality.moodBias || 0;
   score += persBias;
   if (persBias >= 0.14) {
@@ -509,6 +593,15 @@ export function evaluateFarmerDailyMood(
       score -= 0.10;
       happinessDrivers.push({ icon: '⚡', label: `Tension w/ ${enemyOrRival.otherName}`, delta: -10 });
     }
+    const uneasyBond = bonds.find((s) => s.uneasy);
+    if (uneasyBond) {
+      score -= 0.06;
+      happinessDrivers.push({
+        icon: '😟',
+        label: `Uneasy about ${uneasyBond.otherName}`,
+        delta: -6,
+      });
+    }
   }
 
   let cozyBadge = '';
@@ -520,7 +613,10 @@ export function evaluateFarmerDailyMood(
   const hasPieBoost = Boolean(farmer?.id && pieBoostIds?.has?.(farmer.id));
   const hasCiderBoost = Boolean(farmer?.id && ciderBoostIds?.has?.(farmer.id));
   const hasHeartbreak = Boolean(farmer?.id && heartbreakPenaltyIds?.has?.(farmer.id));
+  const hasUneasy = Boolean(farmer?.id && uneasyPenaltyIds?.has?.(farmer.id));
+  const hasComfortBoost = Boolean(farmer?.id && comfortBoostIds?.has?.(farmer.id));
   const hasPoopMishap = Boolean(farmer?.id && poopPenaltyIds?.has?.(farmer.id));
+  const nearbyMoodDelta = Number(nearbyMoodById?.[farmer?.id] || 0);
   if (isBirthdayToday) {
     score += 0.18;
     cozyBadge = '🎂 Birthday!';
@@ -536,6 +632,16 @@ export function evaluateFarmerDailyMood(
     cozyBadge = '💔 Heartbroken';
     happinessDrivers.push({ icon: '💔', label: 'Heartbroken', delta: -28 });
   } else {
+    if (hasUneasy) {
+      score -= 0.06;
+      if (!cozyBadge) cozyBadge = '😟 Uneasy';
+      happinessDrivers.push({ icon: '😟', label: 'Soft jealousy', delta: -6 });
+    }
+    if (hasComfortBoost) {
+      score += 0.12;
+      if (!cozyBadge) cozyBadge = '🍲 Cared For';
+      happinessDrivers.push({ icon: '🍲', label: 'Someone checked in', delta: 12 });
+    }
     if (hasPicnicBoost) {
       score += 0.14;
       if (!cozyBadge) cozyBadge = '🧺 Lovers Picnic';
@@ -571,6 +677,13 @@ export function evaluateFarmerDailyMood(
       if (!cozyBadge) cozyBadge = '🪑 Rested';
       happinessDrivers.push({ icon: '🪑', label: 'Bench break', delta: 12 });
     }
+    if (nearbyMoodDelta > 0) {
+      score += nearbyMoodDelta / 100;
+      happinessDrivers.push({ icon: '🙂', label: 'Nearby cheer', delta: nearbyMoodDelta });
+    } else if (nearbyMoodDelta < 0) {
+      score += nearbyMoodDelta / 100;
+      happinessDrivers.push({ icon: '😔', label: 'Nearby gloom', delta: nearbyMoodDelta });
+    }
   }
 
   score = Math.max(0, Math.min(1, score));
@@ -585,19 +698,26 @@ export function evaluateFarmerDailyMood(
   else if (score >= 0.16) mood = DAILY_MOODS.sluggish;
   else mood = DAILY_MOODS.glum;
 
-  const effectiveHarvestMult = Number((personality.workMult * mood.harvestMult).toFixed(2));
-  const breakShare = Math.max(0.22, Math.min(0.88, personality.breakTendency + mood.breakBoost));
+  const behavior = getMoodBehaviorNudge(mood, happiness);
+  const workMoodMult = 1 + behavior.work * 0.22;
+  const effectiveHarvestMult = Number((personality.workMult * mood.harvestMult * workMoodMult).toFixed(2));
+  const breakShare = Math.max(
+    0.22,
+    Math.min(0.88, personality.breakTendency + mood.breakBoost - behavior.work * 0.08)
+  );
 
   return {
     farmerId: farmer?.id || 'farmer',
     name: farmer?.shortName || farmer?.name || 'Farmer',
     personality,
     traits,
+    temperament,
     birthday,
     isBirthdayToday,
     mood,
     happiness,
     happinessDrivers: happinessDrivers.slice(0, 4),
+    behavior,
     effectiveHarvestMult,
     breakShare: Number(breakShare.toFixed(2)),
     fishingMult: personality.fishingMult,

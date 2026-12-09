@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=100';
+import { buildFarmDanceVenues, findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=103';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -804,17 +804,41 @@ export function buildVillagerStandRoute(parcel) {
           spotIdx,
           pos,
           route: buildDrySubRoute(parcel, browsePt, pos),
+          kind: 'square',
         }))
         .filter((o) => o.route)
     : [];
 
-  // Meadow dance ring used when the parcel has no Farm Square — dance wherever the fair is!
-  const meadowDanceSpots = findOpenPicnicSpots(parcel, 4).map((spot, spotIdx) => ({
-    spotIdx: 100 + spotIdx,
-    pos: spot.pos,
-    route: spot?.pos ? buildDrySubRoute(parcel, browsePt, spot.pos) : null,
-    meadow: true,
-  })).filter((o) => o.route);
+  // Alternate venues (meadow / dock / barn yard) so visitors dance beyond Farm Square alone.
+  const altVenues = buildFarmDanceVenues(parcel).filter((v) => v.kind !== 'square');
+  const meadowDanceSpots = [];
+  for (const venue of altVenues) {
+    for (let i = 0; i < venue.danceSpots.length; i++) {
+      const pos = venue.danceSpots[i];
+      const route = buildDrySubRoute(parcel, browsePt, pos);
+      if (!route) continue;
+      meadowDanceSpots.push({
+        spotIdx: (venue.baseSpotIdx || 100) + i,
+        pos,
+        route,
+        meadow: true,
+        kind: venue.kind,
+      });
+    }
+  }
+  if (meadowDanceSpots.length === 0) {
+    findOpenPicnicSpots(parcel, 4).forEach((spot, spotIdx) => {
+      const route = spot?.pos ? buildDrySubRoute(parcel, browsePt, spot.pos) : null;
+      if (!route) return;
+      meadowDanceSpots.push({
+        spotIdx: 100 + spotIdx,
+        pos: spot.pos,
+        route,
+        meadow: true,
+        kind: 'meadow',
+      });
+    });
+  }
 
   const built = {
     ...metrics,
@@ -1022,22 +1046,24 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const maxLegDist = Math.max(...entranceRoutes.map((r) => r.totalDist || 12));
 
   const fishOptions = route.fishOptions && route.fishOptions.length > 0 ? route.fishOptions : [];
-  // Prefer Farm Square dance spots; otherwise dance in open meadow clearings (or around the cider stand)!
-  let squareOptions = route.squareOptions && route.squareOptions.length > 0 ? route.squareOptions : [];
+  // Prefer Farm Square; else rotate meadow / dock / barn / cider rings so dances feel placeful!
+  let squareOptions = route.squareOptions && route.squareOptions.length > 0 ? [...route.squareOptions] : [];
+  const meadow = route.meadowDanceSpots && route.meadowDanceSpots.length > 0 ? route.meadowDanceSpots : [];
   if (squareOptions.length === 0) {
-    const meadow = route.meadowDanceSpots && route.meadowDanceSpots.length > 0 ? route.meadowDanceSpots : [];
     if (ciderStandPos) {
       const ciderRing = [];
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + 0.4;
         const pos = [ciderStandPos[0] + Math.cos(a) * 3.4, ciderStandPos[1] + Math.sin(a) * 3.4, 0];
         const r = buildDrySubRoute(parcel, route.browsePt, pos);
-        if (r) ciderRing.push({ spotIdx: 200 + i, pos, route: r, meadow: true });
+        if (r) ciderRing.push({ spotIdx: 200 + i, pos, route: r, meadow: true, kind: 'cider' });
       }
       squareOptions = ciderRing.length > 0 ? ciderRing : meadow;
     } else {
       squareOptions = meadow;
     }
+  } else if (meadow.length > 0 && !parcel.farmSquare) {
+    squareOptions = [...squareOptions, ...meadow];
   }
   const danceCenter =
     parcel.farmSquare?.center ||

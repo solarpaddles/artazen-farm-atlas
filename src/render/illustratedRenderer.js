@@ -79,12 +79,13 @@ import {
   evaluateParcelFarmers,
   getActiveIceFishingHole,
   getActiveLoversPicnic,
+  getActiveLoversStargaze,
   getActivePetCuddles,
   getActivePartyDanceBoost,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=100';
+} from './farmers.js?v=105';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -103,14 +104,15 @@ import {
   drawLowPolyFarmer,
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
+  drawLowPolyStargazeBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=56';
+} from './lowPolyWorld.js?v=57';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=26';
+} from './villagers.js?v=27';
 import { evaluateNightBurglar } from './burglar.js?v=5';
 
 /**
@@ -457,6 +459,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     dpr: overrideDpr,
   } = options;
   const night = lighting === 'moonlit';
+  const forceStargaze = Boolean(options.forceStargaze);
   const nightSleep =
     !forceSkating &&
     !forceFishing &&
@@ -464,6 +467,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     !forceSquareDance &&
     !forceSquareRomance &&
     !forceCampfire &&
+    !forceStargaze &&
     isNightSleepHour(hour, lighting);
   const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : timeSec / 360;
   const activeIceHole = getActiveIceFishingHole(parcel, timeSec, {
@@ -1047,6 +1051,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     forceBirthday: Boolean(options.forceBirthday),
     forceLoversBouquet: Boolean(options.forceLoversBouquet),
     forceLoversPicnic: Boolean(options.forceLoversPicnic),
+    forceStargaze,
+    hour,
+    lighting,
     burglarState,
     barnContext: barnAnimals,
     petStates,
@@ -1283,6 +1290,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   }
 
+  // Rare nighttime Lovers stargaze blanket (indigo gingham + cocoa thermos under the stars!)
+  const activeLoversStargaze = getActiveLoversStargaze(parcel);
+  if (activeLoversStargaze && activeLoversStargaze.pos) {
+    const [sgx, sgy] = vp.project(activeLoversStargaze.pos);
+    if (inScreen(sgx, sgy, objMargin)) {
+      drawables.push({
+        kind: 'stargaze_blanket',
+        pos: activeLoversStargaze.pos,
+        depth: cameraDepth([activeLoversStargaze.pos[0], activeLoversStargaze.pos[1], 0]) - 0.16,
+      });
+    }
+  }
+
   // Nighttime Masked Burglar (dressed in all-black with bandit mask sneaking toward the Farm Stand!)
   if (burglarState && burglarState.visible) {
     const [bx, by] = vp.project(burglarState.pos);
@@ -1420,6 +1440,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       drawLowPolyPicnicBlanket(ctx, px, py, vp.scale, pal, { lighting, romantic: Boolean(item.romantic) });
       continue;
     }
+    if (item.kind === 'stargaze_blanket') {
+      const [px, py] = vp.project(item.pos);
+      drawLowPolyStargazeBlanket(ctx, px, py, vp.scale, pal, { lighting, timeSec: renderTimeSec });
+      continue;
+    }
     if (item.kind === 'square_lantern') {
       const [lx, ly] = vp.project(item.pos);
       const res = drawLowPolyFarmSquareLantern(ctx, lx, ly, vp.scale, pal, {
@@ -1517,7 +1542,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           st.state === 'birthday_cheer' ||
           (st.state === 'bouquet_give' && st.loversLead !== false) ||
           (st.state === 'lovers_picnic' && st.loversLead !== false) ||
+          (st.state === 'lovers_stargaze' && st.loversLead !== false) ||
           st.state === 'chatting' ||
+          st.state === 'comforting' ||
           st.state === 'flirting' ||
           st.state === 'kissing' ||
           st.state === 'apologizing' ||

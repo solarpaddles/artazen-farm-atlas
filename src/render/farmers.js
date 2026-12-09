@@ -909,6 +909,25 @@ export function getActiveLoversPicnic(parcel) {
   };
 }
 
+/**
+ * Returns the active nighttime Lovers stargazing blanket (dating/partners on a rare clear night),
+ * or `null` otherwise.
+ */
+export function getActiveLoversStargaze(parcel) {
+  const sim = farmerSimCache.get(parcel);
+  const ld = sim?.loversDetour;
+  if (!ld || ld.mode !== 'stargaze' || !ld.picnicCenter) return null;
+  const anySeated =
+    ld.actorA?.phase === 'celebrating' || ld.actorB?.phase === 'celebrating';
+  if (!anySeated) return null;
+  return {
+    pos: ld.picnicCenter,
+    romantic: true,
+    stargaze: true,
+    coupleNames: ld.coupleNames || null,
+  };
+}
+
 function isDryOpenMeadowSpot(parcel, x, y, extraClear = 1.65) {
   const hw = (parcel?.width || 64) * 0.5 - 3.6;
   const hh = (parcel?.height || 42) * 0.5 - 3.2;
@@ -971,6 +990,96 @@ export function findBirthdayGatheringSpot(parcel) {
     }
   }
   return { center: [anchorX, anchorY], guestSpots: [[anchorX + 1.4, anchorY + 0.4], [anchorX - 1.4, anchorY + 0.4]], isSquare: false };
+}
+
+/**
+ * Builds alternate dance venues farmers (and visitors) can use:
+ * Farm Square ring, open meadow clearing, dockside yard, and barn-yard ring.
+ * Prefer square when present; other kinds unlock dancing on parcels without a square.
+ */
+export function buildFarmDanceVenues(parcel) {
+  if (!parcel) return [];
+  const venues = [];
+  const pushRing = (kind, center, radius, baseSpotIdx, count = 4, phase = 0.35, clear = 1.15) => {
+    if (!center || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) return;
+    const spots = [];
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + phase;
+      const sx = center[0] + Math.cos(a) * radius;
+      const sy = center[1] + Math.sin(a) * radius;
+      if (!isDryOpenMeadowSpot(parcel, sx, sy, clear)) continue;
+      spots.push([sx, sy]);
+    }
+    if (spots.length >= 2) {
+      venues.push({
+        kind,
+        center: [center[0], center[1]],
+        danceSpots: spots,
+        baseSpotIdx,
+      });
+    }
+  };
+
+  if (parcel.farmSquare?.danceSpots?.length >= 2 && parcel.farmSquare.center) {
+    venues.push({
+      kind: 'square',
+      center: [parcel.farmSquare.center[0], parcel.farmSquare.center[1]],
+      danceSpots: parcel.farmSquare.danceSpots.map((p) => [p[0], p[1]]),
+      baseSpotIdx: 0,
+    });
+  }
+
+  // Open meadow clearing — away from the square hub when one exists.
+  let meadowBest = null;
+  let meadowScore = Infinity;
+  const sq = parcel.farmSquare?.center;
+  for (let gx = -18; gx <= 18; gx += 5) {
+    for (let gy = -12; gy <= 12; gy += 4.5) {
+      if (!isDryOpenMeadowSpot(parcel, gx, gy, 1.85)) continue;
+      const nearSq = sq ? Math.hypot(gx - sq[0], gy - sq[1]) : 99;
+      if (nearSq < 7.5) continue;
+      const sc = Math.hypot(gx, gy) * 0.35 - nearSq * 0.08;
+      if (sc < meadowScore) {
+        meadowScore = sc;
+        meadowBest = [gx, gy];
+      }
+    }
+  }
+  if (meadowBest) pushRing('meadow', meadowBest, 2.55, 100, 4, 0.42, 1.05);
+
+  // Dockside yard — ring behind the creek bench so dancers stay off the seat & water.
+  const dock = (parcel.objects || []).find((o) => o.assetId === 'dock_creek' && o.position);
+  if (dock) {
+    const h = dock.heading ?? 0;
+    const back = localToWorld(dock.position, h, [0, -3.4, 0]);
+    pushRing('dock', [back[0], back[1]], 2.35, 300, 4, 0.55, 1.0);
+  }
+
+  // Barn-yard ring just outside the timber barn footprint.
+  const barn = (parcel.objects || []).find((o) => o.assetId === 'barn_timber' && o.position);
+  if (barn) {
+    const h = barn.heading ?? 0;
+    const yard = localToWorld(barn.position, h, [4.8, 1.2, 0]);
+    pushRing('barn_yard', [yard[0], yard[1]], 2.7, 400, 4, 0.2, 1.1);
+  }
+
+  return venues;
+}
+
+function pickFarmDanceVenue(venues, timeSec, options = {}, occupiedSquareSpots = new Set()) {
+  if (!venues?.length) return null;
+  const byKind = (kind) => venues.find((v) => v.kind === kind) || null;
+  const occ = occupiedSquareSpots instanceof Set ? occupiedSquareSpots : new Set(occupiedSquareSpots || []);
+  const occList = [...occ];
+  if (occList.some((i) => i >= 100 && i < 200)) return byKind('meadow') || byKind('square') || venues[0];
+  if (occList.some((i) => i >= 300 && i < 400)) return byKind('dock') || byKind('meadow') || venues[0];
+  if (occList.some((i) => i >= 400 && i < 500)) return byKind('barn_yard') || byKind('meadow') || venues[0];
+  if (occList.some((i) => i < 100) && byKind('square')) return byKind('square');
+  if (options.forceSquareDance || options.forceSquareRomance) return byKind('square') || venues[0];
+  if (options.preferSquare && byKind('square')) return byKind('square');
+  // Natural rotation across available venues so dances don't always claim the square.
+  const bucket = Math.floor(Math.abs(timeSec) / 96);
+  return venues[bucket % venues.length];
 }
 
 export function findLoversPicnicSpot(parcel, anchorPos = null) {
@@ -1044,11 +1153,50 @@ export function isIceSkatingActive(parcel, season, phenology = null, forceSkatin
 }
 
 /**
- * Computes a natural winter pond skating rhythm where farmers glide figure-8s & sweeping ovals
- * on the frozen ice, then periodically skate to the pond edge, step off onto the snowy bank
- * to warm up & wave, lace back up, and glide smoothly back onto the ice!
+ * Finds a dry pond-rim entry point for ice skating (and the matching on-ice entry).
+ * Skaters walk here first — never teleport onto the ice.
  */
-function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
+function findPondSkateShore(parcel, fromPos, skaterSlot = 0) {
+  const pond = parcel?.pond;
+  if (!pond?.center) return null;
+  const [pcx, pcy] = pond.center;
+  const prx = pond.rx || 3.8;
+  const pry = pond.ry || 3.0;
+  const cosA = Math.cos(pond.angle || 0);
+  const sinA = Math.sin(pond.angle || 0);
+  const pondToWorld = (lx, ly) => [pcx + lx * cosA - ly * sinA, pcy + lx * sinA + ly * cosA];
+  const bankSign = skaterSlot === 0 ? 1 : -1;
+  // Prefer a slot-staggered rim so two skaters don't share the same shoreline approach.
+  const preferAng = skaterSlot === 0 ? 0.35 : Math.PI + 0.55;
+  let shorePt = null;
+  let bestScore = Infinity;
+  const rimRx = prx + 0.82;
+  const rimRy = pry + 0.82;
+  for (let a = 0; a < 18; a++) {
+    const ang = preferAng + (a / 18) * Math.PI * 2;
+    const cand = pondToWorld(Math.cos(ang) * rimRx, Math.sin(ang) * rimRy);
+    if (parcel.creek && isPointInWater(parcel.creek, cand, 0.35)) continue;
+    const angPenalty = Math.min(Math.abs(((ang - preferAng + Math.PI) % (Math.PI * 2)) - Math.PI), 1.2) * 2.4;
+    const dist = fromPos ? Math.hypot(cand[0] - fromPos[0], cand[1] - fromPos[1]) : 0;
+    const sc = dist + angPenalty;
+    if (sc < bestScore) {
+      bestScore = sc;
+      shorePt = cand;
+    }
+  }
+  if (!shorePt) shorePt = pondToWorld(bankSign * rimRx * 0.9, pry * 0.15);
+  // First on-ice waypoint — a short step from shore toward the pond center (no teleport).
+  const toCx = pcx - shorePt[0];
+  const toCy = pcy - shorePt[1];
+  const toLen = Math.hypot(toCx, toCy) || 1;
+  const iceEntry = [shorePt[0] + (toCx / toLen) * 1.4, shorePt[1] + (toCy / toLen) * 1.4];
+  return { shorePt, iceEntry, pondToWorld };
+}
+
+/**
+ * Pure on-ice figure-8 / oval pose for an active skating session (after walking to the pond).
+ */
+function sampleOnIceSkatePose(pond, skaterSlot, iceTimeSec, farmer) {
   const [cx, cy] = pond.center;
   const pondRx = pond.rx || 3.8;
   const pondRy = pond.ry || 3.0;
@@ -1068,23 +1216,7 @@ function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
     return [Math.cos(ang) * rx * 0.92, Math.sin(ang) * ry * 0.88];
   };
 
-  // Natural 42s cycle staggered between skater 0 & skater 1 so at least one is always gliding
-  // on the ice while the partner periodically steps off onto the snowy bank and skates back on!
-  const skateDur = 25.0;
-  const exitDur = 3.2;
-  const restDur = 10.6;
-  const enterDur = 3.2;
-  const cycleSec = skateDur + exitDur + restDur + enterDur; // 42s
-  const slotOffset = skaterSlot === 0 ? 0 : 14.5;
-  const ct = (((timeSec + slotOffset) % cycleSec) + cycleSec) % cycleSec;
   const iceZ = pond.kind === 'meadow-pond' ? -0.30 : -0.34;
-
-  // Dry shoreline staging spot just outside the pond's rim (left bank for slot 0, right bank for slot 1)
-  const bankSign = skaterSlot === 0 ? 1 : -1;
-  const bankLocalX = bankSign * (pondRx * 1.18 + 0.55);
-  const bankLocalY = skaterSlot === 0 ? pondRy * 0.35 : -pondRy * 0.28;
-  const shorePt = toWorld(bankLocalX, bankLocalY);
-
   const makeHeadingMetrics = (ux, uy) => {
     const screenDx = 0.866 * ux - 0.5 * uy;
     const screenToward = 0.5 * ux + 0.866 * uy;
@@ -1097,133 +1229,40 @@ function evaluateSkaterState(pond, skaterSlot, timeSec, farmer) {
     };
   };
 
-  // Phase 1: Actively ice skating inside the frozen pond!
-  if (ct < skateDur) {
-    const th = timeSec * omega + phase;
-    const dt = 0.04;
-    const [lx0, ly0] = sampleLocal(th);
-    const [lx1, ly1] = sampleLocal(th + dt);
-    const [lx2, ly2] = sampleLocal(th + dt * 2);
-    const [wx, wy] = toWorld(lx0, ly0);
-    const [nx, ny] = toWorld(lx1, ly1);
-    const [nx2, ny2] = toWorld(lx2, ly2);
+  const th = iceTimeSec * omega + phase;
+  const step = 0.04;
+  const [lx0, ly0] = sampleLocal(th);
+  const [lx1, ly1] = sampleLocal(th + step);
+  const [lx2, ly2] = sampleLocal(th + step * 2);
+  const [wx, wy] = toWorld(lx0, ly0);
+  const [nx, ny] = toWorld(lx1, ly1);
+  const [nx2, ny2] = toWorld(lx2, ly2);
 
-    const vx = (nx - wx) / dt;
-    const vy = (ny - wy) / dt;
-    const speed = Math.hypot(vx, vy) || 1;
-    const ux = vx / speed;
-    const uy = vy / speed;
-    const hm = makeHeadingMetrics(ux, uy);
+  const vx = (nx - wx) / step;
+  const vy = (ny - wy) / step;
+  const speed = Math.hypot(vx, vy) || 1;
+  const ux = vx / speed;
+  const uy = vy / speed;
+  const hm = makeHeadingMetrics(ux, uy);
 
-    const vx2 = (nx2 - nx) / dt;
-    const vy2 = (ny2 - ny) / dt;
-    const cross = (vx * vy2 - vy * vx2) / (speed * speed + 0.5);
-    const skateLean = Math.max(-0.14, Math.min(0.14, cross * 0.16 * hm.facing));
+  const vx2 = (nx2 - nx) / step;
+  const vy2 = (ny2 - ny) / step;
+  const cross = (vx * vy2 - vy * vx2) / (speed * speed + 0.5);
+  const skateLean = Math.max(-0.14, Math.min(0.14, cross * 0.16 * hm.facing));
 
-    return {
-      pos: [wx, wy, iceZ],
-      ...hm,
-      isBridge: false,
-      walkCycle: timeSec * 3.1 + skaterSlot * 1.8,
-      strideAmp: 0.72,
-      speed,
-      state: 'skating',
-      skatePhase: 'on_ice',
-      isSkating: true,
-      skateLean,
-      visible: true,
-      opacity: 1,
-      dwellProgress: 0,
-    };
-  }
-
-  // Exact ice handoff point at the moment the skater breaks out of (or rejoins) their figure-8 loop
-  const cycleStartSec = timeSec - ct;
-  const exitIceAng = (cycleStartSec + skateDur) * omega + phase;
-  const enterIceAng = (cycleStartSec + cycleSec) * omega + phase;
-  const exitIcePt = toWorld(...sampleLocal(exitIceAng));
-  const enterIcePt = toWorld(...sampleLocal(enterIceAng));
-
-  // Phase 2: Gliding off the ice & stepping up onto the snowy shore!
-  if (ct < skateDur + exitDur) {
-    const p = (ct - skateDur) / exitDur;
-    const s = p * p * (3 - 2 * p);
-    const wx = lerp(exitIcePt[0], shorePt[0], s);
-    const wy = lerp(exitIcePt[1], shorePt[1], s);
-    const wz = lerp(iceZ, 0, Math.max(0, (s - 0.35) / 0.65));
-    const dx = shorePt[0] - exitIcePt[0];
-    const dy = shorePt[1] - exitIcePt[1];
-    const dLen = Math.hypot(dx, dy) || 1;
-    const hm = makeHeadingMetrics(dx / dLen, dy / dLen);
-    return {
-      pos: [wx, wy, wz],
-      ...hm,
-      isBridge: false,
-      walkCycle: timeSec * 5.8,
-      strideAmp: 0.68,
-      speed: dLen / exitDur,
-      state: 'walking',
-      skatePhase: 'exiting_ice',
-      isSkating: false,
-      skateLean: 0,
-      visible: true,
-      opacity: 1,
-      dwellProgress: 0,
-    };
-  }
-
-  // Phase 3: Cozy warm-up break on the snowy pond bank (watching the ice & catching their breath!)
-  if (ct < skateDur + exitDur + restDur) {
-    const restP = (ct - skateDur - exitDur) / restDur;
-    // Gentle little two-step sway along the snowy bank while facing the frozen pond!
-    const sway = Math.sin(restP * Math.PI * 2) * 0.42;
-    const wx = shorePt[0] - sinA * sway * 0.5;
-    const wy = shorePt[1] + cosA * sway * 0.5;
-    const dx = cx - wx;
-    const dy = cy - wy;
-    const dLen = Math.hypot(dx, dy) || 1;
-    const hm = makeHeadingMetrics(dx / dLen, dy / dLen);
-    return {
-      pos: [wx, wy, 0],
-      ...hm,
-      isBridge: false,
-      walkCycle: 0,
-      strideAmp: 0,
-      speed: 0,
-      state: 'tending',
-      skatePhase: 'shore_break',
-      isSkating: false,
-      skateLean: 0,
-      visible: true,
-      opacity: 1,
-      dwellProgress: restP,
-    };
-  }
-
-  // Phase 4: Stepping back onto the frozen pond to resume skating!
-  const p = (ct - skateDur - exitDur - restDur) / enterDur;
-  const s = p * p * (3 - 2 * p);
-  const wx = lerp(shorePt[0], enterIcePt[0], s);
-  const wy = lerp(shorePt[1], enterIcePt[1], s);
-  const wz = lerp(0, iceZ, Math.min(1, s / 0.65));
-  const dx = enterIcePt[0] - shorePt[0];
-  const dy = enterIcePt[1] - shorePt[1];
-  const dLen = Math.hypot(dx, dy) || 1;
-  const hm = makeHeadingMetrics(dx / dLen, dy / dLen);
   return {
-    pos: [wx, wy, wz],
+    pos: [wx, wy, iceZ],
     ...hm,
     isBridge: false,
-    walkCycle: timeSec * 5.8,
-    strideAmp: 0.7,
-    speed: dLen / enterDur,
-    state: 'walking',
-    skatePhase: 'entering_ice',
-    isSkating: false,
-    skateLean: 0,
+    walkCycle: iceTimeSec * 3.1 + skaterSlot * 1.8,
+    strideAmp: 0.72,
+    speed,
+    state: 'skating',
+    skatePhase: 'on_ice',
+    isSkating: true,
+    skateLean,
     visible: true,
     opacity: 1,
-    dwellProgress: 0,
   };
 }
 
@@ -2380,6 +2419,15 @@ export function exportFarmerSimSnapshot(parcel) {
       ? {
           ...cloneSquareActor(sim.squareDetour),
           mode: sim.squareDetour.mode || 'dance',
+          venueKind: sim.squareDetour.venueKind || 'square',
+          danceCenter: Array.isArray(sim.squareDetour.danceCenter)
+            ? [...sim.squareDetour.danceCenter]
+            : null,
+          danceSpots: Array.isArray(sim.squareDetour.danceSpots)
+            ? sim.squareDetour.danceSpots.map((p) => [p[0], p[1]])
+            : null,
+          baseSpotIdx: sim.squareDetour.baseSpotIdx || 0,
+          partyBoost: Boolean(sim.squareDetour.partyBoost),
           bigPartyActive: Boolean(sim.squareDetour.bigPartyActive),
           partner: cloneSquareActor(sim.squareDetour.partner),
           extras: Array.isArray(sim.squareDetour.extras)
@@ -2416,6 +2464,7 @@ export function exportFarmerSimSnapshot(parcel) {
           picnicCenter: sim.loversDetour.picnicCenter || null,
           coupleNames: sim.loversDetour.coupleNames || null,
           recorded: Boolean(sim.loversDetour.recorded),
+          bouquetPassed: Boolean(sim.loversDetour.bouquetPassed),
           actorA: sim.loversDetour.actorA ? { ...sim.loversDetour.actorA } : null,
           actorB: sim.loversDetour.actorB ? { ...sim.loversDetour.actorB } : null,
         }
@@ -2982,6 +3031,7 @@ export function resyncFarmerSimClock(parcel, newTimeSec) {
   if (Number.isFinite(sim.nextCampfireAt)) sim.nextCampfireAt += delta;
   if (Number.isFinite(sim.nextBirthdayAt)) sim.nextBirthdayAt += delta;
   if (Number.isFinite(sim.nextLoversAt)) sim.nextLoversAt += delta;
+  if (Number.isFinite(sim.nextStargazeAt)) sim.nextStargazeAt += delta;
   if (Number.isFinite(sim.nextIceFishAt)) sim.nextIceFishAt += delta;
   if (sim.partyBoostUntil > 0) sim.partyBoostUntil += delta;
   if (Array.isArray(sim.petCooldownUntil)) sim.petCooldownUntil = sim.petCooldownUntil.map((t) => t + delta);
@@ -3123,9 +3173,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       nextBirthdayAt: timeSec + 4.0,
       loversDetour: null,
       nextLoversAt: timeSec + 24.0,
+      nextStargazeAt: timeSec + 40.0,
       iceHole: null,
       iceFishDetour: null,
       nextIceFishAt: timeSec + 9.0,
+      skateDetours: [],
+      nextSkateAt: timeSec + 2.0,
     };
     farmerSimCache.set(parcel, sim);
     const bDirFresh = options.burglarState?.farmerDirective || null;
@@ -3155,19 +3208,25 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   }
 
   // Smooth continuous dusk bedtime walk-home (farmers stroll back through the gate & over the bridge to the Cottage door!)
+  // Rare exception: a dating/partners couple may linger on a meadow blanket to stargaze before turning in.
   if (nightSleep && sim) {
     const dtBed = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
     sim.lastTime = timeSec;
     if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
     if (!sim.actualPos) sim.actualPos = farmers.map(() => null);
     if (!sim.petCuddles) sim.petCuddles = farmers.map(() => null);
-    // Cancel active daytime detours cleanly as dusk arrives
+    const weather = options.weather || 'clear';
+    const stargazeWeatherOk =
+      weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard';
+    const keepStargaze = sim.loversDetour?.mode === 'stargaze';
+    // Cancel active daytime detours cleanly as dusk arrives (preserve an in-progress stargaze!)
     sim.benchDetour = null;
     sim.squareDetour = null;
     sim.campfireDetour = null;
     sim.birthdayDetour = null;
-    sim.loversDetour = null;
+    if (!keepStargaze) sim.loversDetour = null;
     sim.iceFishDetour = null;
+    sim.skateDetours = [];
     if (sim.iceHole) sim.iceHole.activeFisher = false;
     sim.socialPair = null;
     for (let i = 0; i < farmers.length; i++) {
@@ -3177,12 +3236,208 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (sim.stuckWatch) sim.stuckWatch[i] = null;
     }
 
+    const relGraphNight = options.relationshipGraph || null;
+    const nightDayKey = Number.isFinite(options.worldHours) ? Math.floor(options.worldHours / 24) : Math.floor(timeSec / 120);
+    const isFollowerNight = Boolean(options.isFollower);
+
+    // Rare stay-up stargaze: once per night, loving couples may spread a blanket under the stars!
+    if (!sim.loversDetour && stargazeWeatherOk && !isFollowerNight && farmers.length >= 2) {
+      if (sim.stargazeNightKey !== nightDayKey) {
+        sim.stargazeNightKey = nightDayKey;
+        let pair = null;
+        let bestScore = -Infinity;
+        if (relGraphNight && typeof relGraphNight.getPair === 'function') {
+          for (let i = 0; i < farmers.length; i++) {
+            for (let j = i + 1; j < farmers.length; j++) {
+              const rel = relGraphNight.getPair(farmers[i].id, farmers[j].id);
+              if (!rel || (rel.stage !== 'partners' && rel.stage !== 'dating')) continue;
+              const sc = (rel.stage === 'partners' ? 1000 : 400) + (rel.romance || 0);
+              if (sc > bestScore) {
+                bestScore = sc;
+                pair = { idxA: i, idxB: j, rel };
+              }
+            }
+          }
+        }
+        if (pair) {
+          const shyA = crewProfiles?.[pair.idxA]?.temperament?.shy ?? 50;
+          const shyB = crewProfiles?.[pair.idxB]?.temperament?.shy ?? 50;
+          const shyAvg = (shyA + shyB) * 0.5;
+          const moodA = crewProfiles?.[pair.idxA]?.mood?.id || '';
+          const moodB = crewProfiles?.[pair.idxB]?.mood?.id || '';
+          const joyful = moodA === 'joyful' || moodB === 'joyful' || moodA === 'content' || moodB === 'content';
+          const chance = Math.max(0.04, 0.13 - (shyAvg / 100) * 0.08 + (joyful ? 0.05 : 0) + (pair.rel.stage === 'partners' ? 0.03 : 0));
+          const roll =
+            Math.abs(Math.sin((nightDayKey + 1) * 12.9898 + (parcel.seed || '').length * 0.17)) % 1;
+          if (roll < chance) {
+            const startA = sim.actualPos?.[pair.idxA] || cottageDoor;
+            const startB = sim.actualPos?.[pair.idxB] || cottageDoor;
+            const midAnchor = [(startA[0] + startB[0]) * 0.5, (startA[1] + startB[1]) * 0.5];
+            const picnicSpot = findLoversPicnicSpot(parcel, midAnchor);
+            if (picnicSpot) {
+              const ptsA = buildDryRouteBetween(parcel, startA, picnicSpot.seatA);
+              const ptsB = buildDryRouteBetween(parcel, startB, picnicSpot.seatB);
+              let distA = 0;
+              let distB = 0;
+              for (let m = 0; m < ptsA.length - 1; m++) distA += Math.hypot(ptsA[m + 1][0] - ptsA[m][0], ptsA[m + 1][1] - ptsA[m][1]);
+              for (let m = 0; m < ptsB.length - 1; m++) distB += Math.hypot(ptsB[m + 1][0] - ptsB[m][0], ptsB[m + 1][1] - ptsB[m][1]);
+              const coupleNames = `${farmers[pair.idxA].shortName || farmers[pair.idxA].name} & ${farmers[pair.idxB].shortName || farmers[pair.idxB].name}`;
+              sim.loversDetour = {
+                mode: 'stargaze',
+                picnicCenter: picnicSpot.center,
+                coupleNames,
+                recorded: false,
+                actorA: {
+                  farmerIdx: pair.idxA,
+                  role: 'stargaze',
+                  pts: ptsA,
+                  totalDist: distA,
+                  spotPos: picnicSpot.seatA,
+                  phase: 'to_lovers',
+                  dist: 0,
+                  dwellTimer: 0,
+                  dwellDur: 18.0,
+                },
+                actorB: {
+                  farmerIdx: pair.idxB,
+                  role: 'stargaze',
+                  pts: ptsB,
+                  totalDist: distB,
+                  spotPos: picnicSpot.seatB,
+                  phase: 'to_lovers',
+                  dist: 0,
+                  dwellTimer: 0,
+                  dwellDur: 18.0,
+                },
+              };
+              sim.bedStates[pair.idxA] = null;
+              sim.bedStates[pair.idxB] = null;
+            }
+          }
+        }
+      }
+    }
+
+    // Advance an active nighttime stargaze before bedtime routing!
+    if (sim.loversDetour?.mode === 'stargaze') {
+      const ld = sim.loversDetour;
+      const lSpeed = 1.34;
+      const bothActors = [ld.actorA, ld.actorB].filter(Boolean);
+      let allDone = true;
+      for (const actor of bothActors) {
+        if (actor.phase === 'to_lovers') {
+          if (!stargazeWeatherOk) {
+            actor.phase = 'from_lovers';
+          } else {
+            actor.dist += lSpeed * dtBed;
+            if (actor.dist >= actor.totalDist) {
+              actor.dist = actor.totalDist;
+              actor.phase = 'celebrating';
+              actor.dwellTimer = 0;
+            }
+          }
+        } else if (actor.phase === 'celebrating') {
+          actor.dwellTimer += dtBed;
+          if (!stargazeWeatherOk || actor.dwellTimer >= actor.dwellDur) {
+            actor.phase = 'from_lovers';
+          }
+        } else if (actor.phase === 'from_lovers') {
+          actor.dist = Math.max(0, actor.dist - lSpeed * dtBed);
+        }
+        if (!(actor.phase === 'from_lovers' && actor.dist <= 0)) allDone = false;
+      }
+      if (
+        !ld.recorded &&
+        ld.actorA?.phase === 'celebrating' &&
+        ld.actorB?.phase === 'celebrating' &&
+        relGraphNight &&
+        typeof relGraphNight.recordMilestone === 'function'
+      ) {
+        ld.recorded = true;
+        const fA = farmers[ld.actorA.farmerIdx];
+        const fB = farmers[ld.actorB.farmerIdx];
+        if (fA && fB) {
+          relGraphNight.recordMilestone(fA.id, fB.id, 'stargaze', {
+            giverName: fA.shortName || fA.name,
+            season: options.season || '',
+            dayKey: Number.isFinite(options.worldHours)
+              ? `wh:${Math.floor(options.worldHours / 24)}`
+              : '',
+          });
+        }
+      }
+      if (allDone) {
+        if (ld.actorA) sim.bedStates[ld.actorA.farmerIdx] = null;
+        if (ld.actorB) sim.bedStates[ld.actorB.farmerIdx] = null;
+        sim.loversDetour = null;
+        sim.nextStargazeAt = timeSec + 110.0;
+      }
+    }
+
+    const stargazeIdx = new Set();
+    if (sim.loversDetour?.mode === 'stargaze') {
+      if (sim.loversDetour.actorA) stargazeIdx.add(sim.loversDetour.actorA.farmerIdx);
+      if (sim.loversDetour.actorB) stargazeIdx.add(sim.loversDetour.actorB.farmerIdx);
+    }
+
     const bDirNight = options.burglarState?.farmerDirective || null;
     return farmers.map((f, i) => {
       if (bDirNight && bDirNight.farmerIdx === i) {
         sim.actualPos[i] = [bDirNight.pos[0], bDirNight.pos[1]];
         return { ...bDirNight };
       }
+
+      // Loving couple lingering under the stars instead of turning in just yet!
+      if (stargazeIdx.has(i) && sim.loversDetour?.mode === 'stargaze') {
+        const ld = sim.loversDetour;
+        const isA = ld.actorA && ld.actorA.farmerIdx === i;
+        const actor = isA ? ld.actorA : ld.actorB;
+        const partner = isA ? ld.actorB : ld.actorA;
+        if (actor.phase === 'celebrating') {
+          const dx = (partner?.spotPos?.[0] ?? actor.spotPos[0] + 1) - actor.spotPos[0];
+          const dy = (partner?.spotPos?.[1] ?? actor.spotPos[1]) - actor.spotPos[1];
+          const dLen = Math.hypot(dx, dy) || 1;
+          const ux = dx / dLen;
+          const uy = dy / dLen;
+          const screenDx = 0.866 * ux - 0.5 * uy;
+          const screenToward = 0.5 * ux + 0.866 * uy;
+          sim.actualPos[i] = [actor.spotPos[0], actor.spotPos[1]];
+          return {
+            pos: [actor.spotPos[0], actor.spotPos[1], 0],
+            // Recline side-by-side: mostly skyward, with a soft glance toward their partner.
+            facing: screenDx >= -0.02 ? 1 : -1,
+            backView: false,
+            profileAmt: 0.72,
+            screenHeading: Math.atan2(screenToward, screenDx) * 0.35 - Math.PI * 0.55,
+            isBridge: false,
+            walkCycle: 0,
+            strideAmp: 0,
+            speed: 0,
+            state: 'lovers_stargaze',
+            stargazeRecline: true,
+            meadowSit: true,
+            romanticMoment: true,
+            loversLead: isA,
+            socialPartnerPos: partner ? [partner.spotPos[0], partner.spotPos[1], 0] : null,
+            happyGlow: 1.0,
+            visible: true,
+            opacity: 1,
+          };
+        }
+        const fwd = actor.phase === 'to_lovers';
+        const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+        sim.actualPos[i] = [s.pos[0], s.pos[1]];
+        return {
+          ...s,
+          walkCycle: timeSec * 6.4 + i * 2.1,
+          strideAmp: 0.88,
+          speed: 1.34,
+          state: 'walking',
+          visible: true,
+          opacity: 1,
+        };
+      }
+
       let bs = sim.bedStates[i];
       if (!bs) {
         const startPt = sim.actualPos?.[i] || null;
@@ -3294,14 +3549,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return Math.max(0.55, Math.min(2.2, 0.38 + share * 1.8));
   };
 
-  const skaterMap = new Map();
-  if (skatingActive) {
-    skaterMap.set(0, 0);
-    if (farmers.length >= 2) {
-      skaterMap.set(farmers.length - 1, 1);
-    }
-  }
-
   // Pick 1–2 farmers most inclined toward a leisurely fishing break (each assigned a distinct unoccupied spot!)
   const fishingSpots = fishingActive ? findFishingSpots(parcel) : [];
   const fisherMap = new Map();
@@ -3369,9 +3616,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       nextBirthdayAt: timeSec + 4.0,
       loversDetour: null,
       nextLoversAt: timeSec + 24.0,
+      nextStargazeAt: timeSec + 40.0,
       iceHole: sim?.iceHole ? { ...sim.iceHole, activeFisher: false } : null,
       iceFishDetour: null,
       nextIceFishAt: timeSec + 9.0,
+      skateDetours: [],
+      nextSkateAt: timeSec + 2.0,
     };
     farmerSimCache.set(parcel, sim);
   }
@@ -3380,7 +3630,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   if (sim.nextCampfireAt === undefined) sim.nextCampfireAt = timeSec + 5.0;
   if (sim.nextBirthdayAt === undefined) sim.nextBirthdayAt = timeSec + 4.0;
   if (sim.nextLoversAt === undefined) sim.nextLoversAt = timeSec + 24.0;
+  if (sim.nextStargazeAt === undefined) sim.nextStargazeAt = timeSec + 40.0;
   if (sim.nextIceFishAt === undefined) sim.nextIceFishAt = timeSec + 9.0;
+  if (!Array.isArray(sim.skateDetours)) sim.skateDetours = [];
+  if (sim.nextSkateAt === undefined) sim.nextSkateAt = timeSec + 2.0;
   if (!sim.poopDodgeToast) sim.poopDodgeToast = farmers.map(() => null);
   if (!sim.dodgedPoopIds) sim.dodgedPoopIds = farmers.map(() => new Set());
   if (!sim.actualPos) {
@@ -3498,6 +3751,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const ic = sim.iceFishDetour;
     if (!ic) return false;
     return ic.farmerIdx === idx && !(ic.phase === 'from_ice' && ic.dist <= 0);
+  };
+  const isOnSkateDetour = (idx) => {
+    if (!Array.isArray(sim.skateDetours)) return false;
+    return sim.skateDetours.some((a) => {
+      if (!a || a.farmerIdx !== idx) return false;
+      if (a.phase !== 'from_pond') return true;
+      if (a.leaveForward) return a.dist < a.totalDist - 0.02;
+      return a.dist > 0;
+    });
   };
   const isOnBirthdayDetour = (idx) => {
     const bd = sim.birthdayDetour;
@@ -3635,7 +3897,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let i = 0; i < farmers.length; i++) {
         if (i === bd.farmerIdx) continue;
         const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-        if (skaterMap.has(i) || isFisher(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+        if (isOnSkateDetour(i) || isFisher(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
         const st = cur[i];
         if (!st || !st.visible || st.isBridge) continue;
         if (!options.forceCoupleBench && st.carryingGood) continue;
@@ -3683,7 +3945,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (skaterMap.has(i) || isFisher(i) || isOnSquareDetour(i) || isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
+      if (isOnSkateDetour(i) || isFisher(i) || isOnSquareDetour(i) || isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
       const curRealPos = sim.actualPos?.[i] || st.pos;
@@ -3770,16 +4032,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
-  // ==================== 1b. FARM SQUARE DANCING & ROMANTIC MOMENTS (ZERO-TELEPORT!) ====================
-  // Only on farms with a Farm Square (`parcel.farmSquare`):
-  //   - When a villager starts dancing in the square (`options.squareDanceActive`), nearby farmers eagerly join!
-  //   - After sharing Vineyard Wine or Greenhouse Sunleaf (`partyBoostActive`), farmers are MUCH more likely
-  //     to throw a festive multi-farmer Dance Party in the Town Square!
-  //   - Romantic farmer pairs/crushes can also share sweet slow-dance moments right in the square!
-  const farmSquare = parcel.farmSquare || null;
-  const squareAllowed = Boolean(
-    farmSquare && !skatingActive && weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard'
-  );
+  // ==================== 1b. FARM DANCING & ROMANTIC MOMENTS (ZERO-TELEPORT!) ====================
+  // Venues: Farm Square (preferred), open meadow, dockside yard, barn yard.
+  //   - Villagers dancing (`options.squareDanceActive`) pull nearby farmers onto the same ring!
+  //   - Wine / Sunleaf (`partyBoostActive`) prefers a festive Farm Square party when one exists.
+  //   - Romantic pairs can also slow-dance at whichever venue the session picked.
+  const danceWeatherOk =
+    !skatingActive && weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard';
+  const danceVenues = danceWeatherOk ? buildFarmDanceVenues(parcel) : [];
+  const danceAllowed = danceVenues.length > 0;
   const partyBoostActive = Boolean(
     (sim.partyBoostUntil && timeSec < sim.partyBoostUntil && timeSec >= sim.partyBoostUntil - 120) ||
       options.forcePartyDance
@@ -3789,6 +4050,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   if (sim.squareDetour) {
     const sd = sim.squareDetour;
+    // Recover venue geometry for older snapshots that only stored Farm Square indices.
+    if (!sd.danceSpots || !sd.danceCenter) {
+      const fallback = danceVenues.find((v) => v.kind === (sd.venueKind || 'square')) || danceVenues[0];
+      if (fallback) {
+        sd.venueKind = fallback.kind;
+        sd.danceCenter = fallback.center;
+        sd.danceSpots = fallback.danceSpots;
+        sd.baseSpotIdx = fallback.baseSpotIdx;
+      } else if (parcel.farmSquare?.danceSpots) {
+        sd.venueKind = 'square';
+        sd.danceCenter = parcel.farmSquare.center;
+        sd.danceSpots = parcel.farmSquare.danceSpots;
+        sd.baseSpotIdx = 0;
+      }
+    }
+    const venueSpots = Array.isArray(sd.danceSpots) ? sd.danceSpots : [];
     const forceSq = Boolean(options.forceSquareDance || options.forceSquareRomance);
     const sqSpeed = forceSq ? 1.95 : 1.32;
     // Allow smooth live switching between Town Square Dance and Town Square Romance in Test Mode!
@@ -3797,13 +4074,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     } else if (options.forceSquareDance && sd.mode === 'romance') {
       sd.mode = 'dance';
     }
-    // Allow other available outdoor crewmates to join an active Farm Square dance party mid-dance!
+    // Allow other available outdoor crewmates to join an active dance party mid-dance!
     if (
-      squareAllowed &&
+      danceAllowed &&
       sd.mode === 'dance' &&
       (partyBoostActive || squareDanceActive || forceSq) &&
       sd.phase !== 'from_square' &&
-      farmSquare.danceSpots?.length >= 2
+      venueSpots.length >= 2
     ) {
       if (!Array.isArray(sd.extras)) sd.extras = [];
       const inSqIdxs = new Set([
@@ -3822,7 +4099,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           if (inSqIdxs.has(fi)) continue;
           const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === fi || sim.socialPair.idxB === fi));
           if (
-            skaterMap.has(fi) ||
+            isOnSkateDetour(fi) ||
             isFisher(fi) ||
             isOnBenchDetour(fi) ||
             isOnCraftShareDetour(fi) ||
@@ -3838,9 +4115,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           const fst = cur[fi];
           if (!fst || !fst.visible || fst.isBridge) continue;
           if (!forceSq && (fst.carryingGood || isInsideEnclosedFarm(fst.pos) || (sim.cowLag?.[fi] || 0) > 0.35)) continue;
-          const freeIdx = farmSquare.danceSpots.findIndex((_, idx) => !usedSpots.has(idx));
-          const spotIdx = freeIdx >= 0 ? freeIdx : inSqIdxs.size % farmSquare.danceSpots.length;
-          const targetPos = farmSquare.danceSpots[spotIdx];
+          const localFree = venueSpots.findIndex((_, idx) => !usedSpots.has((sd.baseSpotIdx || 0) + idx));
+          const localIdx = localFree >= 0 ? localFree : inSqIdxs.size % venueSpots.length;
+          const spotIdx = (sd.baseSpotIdx || 0) + localIdx;
+          const targetPos = venueSpots[localIdx];
           const startPos = sim.actualPos[fi] || fst.pos;
           const pts = buildDryRouteBetween(parcel, startPos, targetPos);
           let totalDist = 0;
@@ -3865,19 +4143,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Count live people dancing in the Farm Square (farmers + villagers):
-    // When >= 3 people are dancing together, extend the dance to ~14–15 in-game minutes (~85–90 real sec)
-    // and switch the Farm Square lanterns into multicolor party mode!
+    // Count live people dancing (farmers + villagers):
+    // When >= 3 people are dancing together, extend the dance and (on Farm Square only) party-lantern mode!
     const allSqActors = [sd, ...(sd.partner ? [sd.partner] : []), ...(Array.isArray(sd.extras) ? sd.extras : [])];
     const liveFarmerDancers = allSqActors.filter((a) => a && a.phase === 'in_square').length;
     const totalSquareDancers = liveFarmerDancers + (options.villagerSquareDancerCount || 0);
     const bigDanceParty = totalSquareDancers >= 3;
-    if (bigDanceParty) sd.bigPartyActive = true;
+    if (bigDanceParty && (sd.venueKind || 'square') === 'square') sd.bigPartyActive = true;
     const dwellRate = bigDanceParty ? 0.14 : 1.0;
 
     const stepActor = (actor) => {
       if (actor.phase === 'to_square') {
-        if (!squareAllowed) {
+        if (!danceAllowed) {
           actor.phase = 'from_square';
         } else {
           actor.dist += sqSpeed * dt;
@@ -3889,7 +4166,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
       } else if (actor.phase === 'in_square') {
         actor.dwellTimer += dt * dwellRate;
-        if (!squareAllowed || (!forceSq && actor.dwellTimer >= actor.dwellDur)) {
+        if (!danceAllowed || (!forceSq && actor.dwellTimer >= actor.dwellDur)) {
           actor.phase = 'from_square';
         }
       } else if (actor.phase === 'from_square') {
@@ -3906,8 +4183,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       sim.nextSquareJoinAt = timeSec + (partyBoostActive ? 6.0 : 14.0);
     }
   } else if (
-    squareAllowed &&
-    farmSquare.danceSpots?.length >= 2 &&
+    danceAllowed &&
     (options.forceSquareDance ||
       options.forceSquareRomance ||
       (!isFollower &&
@@ -3915,12 +4191,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           (squareDanceActive && timeSec >= (sim.nextSquareJoinAt ?? 0)) ||
           timeSec >= sim.nextSquareAt)))
   ) {
-    const [sqCx, sqCy] = farmSquare.center;
+    const venue = pickFarmDanceVenue(danceVenues, timeSec, {
+      forceSquareDance: options.forceSquareDance,
+      forceSquareRomance: options.forceSquareRomance,
+      preferSquare: partyBoostActive || squareDanceActive,
+    }, occupiedSquareSpots);
+    if (venue?.danceSpots?.length >= 2) {
+    const [sqCx, sqCy] = venue.center;
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
       if (
-        skaterMap.has(i) ||
+        isOnSkateDetour(i) ||
         isFisher(i) ||
         isOnBenchDetour(i) ||
         isOnCraftShareDetour(i) ||
@@ -3963,20 +4245,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     eligible.sort((a, b) => a.dist - b.dist);
 
     if (eligible.length > 0) {
-      // Pick unoccupied spots on the Farm Square dance floor
-      const freeSpotIdxs = farmSquare.danceSpots
+      // Pick unoccupied spots on this venue's dance ring
+      const freeLocalIdxs = venue.danceSpots
         .map((_, idx) => idx)
-        .filter((idx) => !occupiedSquareSpots.has(idx));
-      const spotPool = freeSpotIdxs.length > 0 ? freeSpotIdxs : [0, 1];
+        .filter((idx) => !occupiedSquareSpots.has((venue.baseSpotIdx || 0) + idx));
+      const localPool = freeLocalIdxs.length > 0 ? freeLocalIdxs : [0, 1];
+      const spotPool = localPool.map((idx) => (venue.baseSpotIdx || 0) + idx);
 
-      // Decide between romantic couple slow-dance OR joining/starting a cheerful square dance party!
+      // Decide between romantic couple slow-dance OR joining/starting a cheerful dance party!
       let partnerIdx = -1;
       let mode = 'dance';
       if (options.forceSquareRomance && eligible.length >= 2) {
         partnerIdx = eligible[1].idx;
         mode = 'romance';
       } else if ((partyBoostActive || squareDanceActive || options.forceSquareDance) && eligible.length >= 2 && spotPool.length >= 2) {
-        // Festive Wine/Sunleaf dance party or villager dance -> whole crew jumps onto the Town Square!
+        // Festive Wine/Sunleaf dance party or villager dance -> whole crew jumps onto the floor!
         partnerIdx = eligible[1].idx;
         mode = 'dance';
       } else if (!squareDanceActive && !options.forceSquareDance && eligible.length >= 2) {
@@ -3989,7 +4272,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
 
       const buildSqRoute = (fIdx, targetSpotIdx) => {
-        const targetPos = farmSquare.danceSpots[targetSpotIdx];
+        const localIdx = Math.max(0, targetSpotIdx - (venue.baseSpotIdx || 0));
+        const targetPos = venue.danceSpots[localIdx % venue.danceSpots.length];
         const startPos = sim.actualPos[fIdx] || cur[fIdx].pos;
         const pts = buildDryRouteBetween(parcel, startPos, targetPos);
         let totalDist = 0;
@@ -4051,6 +4335,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
       sim.squareDetour = {
         mode,
+        venueKind: venue.kind,
+        danceCenter: venue.center,
+        danceSpots: venue.danceSpots,
+        baseSpotIdx: venue.baseSpotIdx || 0,
         partyBoost: partyBoostActive,
         farmerIdx: eligible[0].idx,
         pts: rA.pts,
@@ -4064,6 +4352,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         partner: partnerObj,
         extras,
       };
+    }
     }
   }
 
@@ -4121,6 +4410,26 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.partyKind = cs.kind;
         sim.nextSquareAt = Math.min(sim.nextSquareAt || timeSec + 6, timeSec + 5.0);
         sim.nextSquareJoinAt = Math.min(sim.nextSquareJoinAt || timeSec + 4, timeSec + 3.5);
+        // Found-family milestone when platonic friends share craft/chores together!
+        if (g && relGraph && typeof relGraph.recordMilestone === 'function' && !cs.recordedFamily) {
+          const hostF = farmers[h.farmerIdx];
+          const guestF = farmers[g.farmerIdx];
+          const pair = hostF && guestF ? relGraph.getPair(hostF.id, guestF.id) : null;
+          const platonic =
+            pair &&
+            !pair.betrayed &&
+            (pair.romance || 0) < 28 &&
+            Math.min(pair.aToB || 0, pair.bToA || 0) >= 22;
+          if (platonic) {
+            cs.recordedFamily = true;
+            relGraph.recordMilestone(hostF.id, guestF.id, 'chore_cover', {
+              timeLabel: '',
+              dayKey: Number.isFinite(options.worldHours)
+                ? `wh:${Math.floor(options.worldHours / 24)}`
+                : '',
+            });
+          }
+        }
       }
       if (!craftShareAllowed || h.timer >= cs.shareDur) {
         h.phase = 'from_share';
@@ -4228,7 +4537,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         for (let i = 0; i < farmers.length; i++) {
           const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
           if (
-            skaterMap.has(i) ||
+            isOnSkateDetour(i) ||
             isFisher(i) ||
             isOnBenchDetour(i) ||
             isOnSquareDetour(i) ||
@@ -4346,6 +4655,30 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       if (!(actor.phase === 'from_fire' && actor.dist <= 0)) allDone = false;
     }
+    // Autumn love language: cocoa by the harvest fire becomes a keepsake milestone.
+    if (
+      !cf.recordedAutumn &&
+      (options.season === 'autumn' || options.season === 'fall') &&
+      relGraph &&
+      typeof relGraph.recordMilestone === 'function'
+    ) {
+      const romActors = (cf.actors || []).filter(
+        (a) => a.actState === 'campfire_romance' && a.phase === 'by_fire' && a.dwellTimer >= 2.5
+      );
+      if (romActors.length >= 2) {
+        const fA = farmers[romActors[0].farmerIdx];
+        const fB = farmers[romActors[1].farmerIdx];
+        if (fA && fB) {
+          cf.recordedAutumn = true;
+          relGraph.recordMilestone(fA.id, fB.id, 'autumn_fire', {
+            season: 'autumn',
+            dayKey: Number.isFinite(options.worldHours)
+              ? `wh:${Math.floor(options.worldHours / 24)}`
+              : '',
+          });
+        }
+      }
+    }
     if (allDone) {
       sim.campfireDetour = null;
       sim.nextCampfireAt = timeSec + 18.0;
@@ -4356,7 +4689,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
       if (
-        skaterMap.has(i) ||
+        isOnSkateDetour(i) ||
         isFisher(i) ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
@@ -4401,6 +4734,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           for (let m = 0; m < pts.length - 1; m++) {
             totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
           }
+          const autumnBias = (options.season === 'autumn' || options.season === 'fall') && hasRomancePair;
           let actState =
             options.forceCampfireActivity === 'smores'
               ? 'campfire_smores'
@@ -4408,7 +4742,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
               ? 'campfire_warm'
               : options.forceCampfireActivity === 'chat'
               ? 'campfire_chat'
-              : hasRomancePair && k < 2
+              : options.forceCampfireActivity === 'romance' || (hasRomancePair && k < 2) || (autumnBias && k < 2)
               ? 'campfire_romance'
               : cycleActivities[(k + Math.floor(timeSec / 25)) % cycleActivities.length];
           return {
@@ -4423,12 +4757,146 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             dwellDur: 15.0 + k * 2.0,
           };
         });
-        sim.campfireDetour = { firePos: [fx, fy], actors };
+        sim.campfireDetour = { firePos: [fx, fy], actors, recordedAutumn: false };
       }
     }
   }
 
   // ==================== 1d. WINTER FROZEN POND ICE FISHING (30-MIN ICE HOLE, SKATING-MUTEX!) ====================
+  // ==================== WINTER ICE SKATING (WALK TO POND → SKATE → WALK BACK) ====================
+  // Farmers never teleport onto the ice: they take a dry route to the shore, step on, skate a session,
+  // then walk back to farm work along the same path.
+  if (!Array.isArray(sim.skateDetours)) sim.skateDetours = [];
+  const forceSkate = Boolean(options.forceSkating);
+  const skateWalkSpeed = forceSkate ? 1.95 : 1.42;
+  if (sim.skateDetours.length > 0) {
+    const stillGoing = [];
+    for (const actor of sim.skateDetours) {
+      if (!actor || actor.farmerIdx < 0 || actor.farmerIdx >= farmers.length) continue;
+      if (actor.phase === 'to_pond') {
+        if (!skatingActive) {
+          actor.phase = 'from_pond';
+        } else {
+          actor.dist += skateWalkSpeed * dt;
+          if (actor.dist >= actor.totalDist) {
+            actor.dist = actor.totalDist;
+            actor.phase = 'skating';
+            actor.skateTimer = 0;
+          }
+        }
+      } else if (actor.phase === 'skating') {
+        actor.skateTimer = (actor.skateTimer || 0) + dt;
+        if (!skatingActive || (!forceSkate && actor.skateTimer >= (actor.skateDur || 28))) {
+          // Leave from the current ice pose → shore → original start (no snap back to entry).
+          const farmer = farmers[actor.farmerIdx];
+          const pose = sampleOnIceSkatePose(parcel.pond, actor.slot || 0, actor.skateTimer || 0, farmer);
+          const home = actor.pts?.[0] || sim.actualPos?.[actor.farmerIdx] || pose.pos;
+          const iceZ = parcel.pond.kind === 'meadow-pond' ? -0.30 : -0.34;
+          const homeDry = buildDryRouteBetween(parcel, actor.shorePt || pose.pos, home);
+          actor.pts = [
+            [pose.pos[0], pose.pos[1], iceZ, 0],
+            [actor.shorePt[0], actor.shorePt[1], 0, 0],
+            ...homeDry.map((p) => [p[0], p[1], p[2] || 0, p[3] || 0]),
+          ];
+          let leaveDist = 0;
+          for (let m = 0; m < actor.pts.length - 1; m++) {
+            leaveDist += Math.hypot(actor.pts[m + 1][0] - actor.pts[m][0], actor.pts[m + 1][1] - actor.pts[m][1]);
+          }
+          actor.totalDist = leaveDist;
+          actor.shoreDist = Math.hypot(pose.pos[0] - actor.shorePt[0], pose.pos[1] - actor.shorePt[1]);
+          actor.phase = 'from_pond';
+          actor.dist = 0;
+          actor.leaveForward = true;
+        }
+      } else if (actor.phase === 'from_pond') {
+        if (actor.leaveForward) {
+          actor.dist = Math.min(actor.totalDist, actor.dist + skateWalkSpeed * dt);
+        } else {
+          actor.dist = Math.max(0, actor.dist - skateWalkSpeed * dt);
+        }
+      }
+      const doneLeaving = actor.leaveForward
+        ? actor.phase === 'from_pond' && actor.dist >= actor.totalDist - 0.02
+        : actor.phase === 'from_pond' && actor.dist <= 0;
+      if (!doneLeaving) stillGoing.push(actor);
+    }
+    sim.skateDetours = stillGoing;
+    if (stillGoing.length === 0) {
+      sim.nextSkateAt = timeSec + (forceSkate ? 4.0 : 18.0);
+    }
+  }
+  if (
+    skatingActive &&
+    !nightSleep &&
+    (forceSkate || (!isFollower && timeSec >= (sim.nextSkateAt ?? 0)))
+  ) {
+    const wantedSlots = [];
+    if (farmers.length >= 1) wantedSlots.push({ farmerIdx: 0, slot: 0 });
+    if (farmers.length >= 2) wantedSlots.push({ farmerIdx: farmers.length - 1, slot: 1 });
+    const busyIdx = new Set(sim.skateDetours.map((a) => a.farmerIdx));
+    const usedSlots = new Set(sim.skateDetours.map((a) => a.slot));
+    for (const want of wantedSlots) {
+      if (busyIdx.has(want.farmerIdx) || usedSlots.has(want.slot)) continue;
+      if (
+        isFisher(want.farmerIdx) ||
+        isOnBenchDetour(want.farmerIdx) ||
+        isOnSquareDetour(want.farmerIdx) ||
+        isOnCraftShareDetour(want.farmerIdx) ||
+        isOnCampfireDetour(want.farmerIdx) ||
+        isOnIceFishDetour(want.farmerIdx) ||
+        isOnBirthdayDetour(want.farmerIdx) ||
+        isOnLoversDetour(want.farmerIdx) ||
+        sim.petCuddles?.[want.farmerIdx] ||
+        sim.heartbreakShock?.[want.farmerIdx] ||
+        sim.poopMad?.[want.farmerIdx]
+      ) {
+        continue;
+      }
+      if (sim.socialPair && (sim.socialPair.idxA === want.farmerIdx || sim.socialPair.idxB === want.farmerIdx)) {
+        continue;
+      }
+      const st = cur[want.farmerIdx];
+      if (!st || !st.visible) continue;
+      const startPos = sim.actualPos?.[want.farmerIdx] || st.pos;
+      // Only skip farmers trapped inside a fenced enclosure — carrying crates / bridges are fine;
+      // they set goods down conceptually and walk the dry route over to the frozen pond.
+      if (!forceSkate && isInsideEnclosedFarm(startPos)) continue;
+      const shore = findPondSkateShore(parcel, startPos, want.slot);
+      if (!shore) continue;
+      const dry = buildDryRouteBetween(parcel, startPos, shore.shorePt);
+      const iceZ = parcel.pond.kind === 'meadow-pond' ? -0.30 : -0.34;
+      const pts = [
+        ...dry.map((p) => [p[0], p[1], p[2] || 0, p[3] || 0]),
+        [shore.iceEntry[0], shore.iceEntry[1], iceZ, 0],
+      ];
+      let totalDist = 0;
+      for (let m = 0; m < pts.length - 1; m++) {
+        totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+      }
+      if (totalDist < 0.4) continue;
+      // Shore crossing distance — used so boots stay dry until the last meters.
+      let shoreDist = 0;
+      for (let m = 0; m < dry.length - 1; m++) {
+        shoreDist += Math.hypot(dry[m + 1][0] - dry[m][0], dry[m + 1][1] - dry[m][1]);
+      }
+      sim.skateDetours.push({
+        farmerIdx: want.farmerIdx,
+        slot: want.slot,
+        pts,
+        totalDist,
+        shoreDist,
+        shorePt: shore.shorePt,
+        iceEntry: shore.iceEntry,
+        phase: 'to_pond',
+        dist: forceSkate ? Math.max(0, totalDist - 3.2) : 0,
+        skateTimer: 0,
+        skateDur: forceSkate ? 36.0 : 28.0 + want.slot * 4.0,
+      });
+      busyIdx.add(want.farmerIdx);
+      usedSlots.add(want.slot);
+    }
+  }
+
   // If no one is currently ice skating on the frozen winter pond, a farmer can stroll onto the ice,
   // drill an ice-fishing hole, fish peacefully, and walk off — leaving the cut ice hole visibly open
   // for 30 in-world minutes before it refreezes and allows ice skating again!
@@ -4517,7 +4985,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     let bestD = Infinity;
     for (let i = 0; i < farmers.length; i++) {
       if (
-        skaterMap.has(i) ||
+        isOnSkateDetour(i) ||
         isFisher(i) ||
         isOnBenchDetour(i) ||
         isOnSquareDetour(i) ||
@@ -4669,7 +5137,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (spot) {
       const starSt = cur[birthdayStarIdxToday];
       const starBusy =
-        skaterMap.has(birthdayStarIdxToday) ||
+        isOnSkateDetour(birthdayStarIdxToday) ||
         isFisher(birthdayStarIdxToday) ||
         isOnBenchDetour(birthdayStarIdxToday) ||
         isOnSquareDetour(birthdayStarIdxToday) ||
@@ -4705,7 +5173,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           const inSoc = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
           if (
             !forceBirthday &&
-            (skaterMap.has(i) ||
+            (isOnSkateDetour(i) ||
               isFisher(i) ||
               isOnBenchDetour(i) ||
               isOnSquareDetour(i) ||
@@ -4749,21 +5217,29 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
-  // ==================== 1f. LOVERS MILESTONES: WILDFLOWER BOUQUET GIFT & LOVERS MEADOW PICNIC ====================
+  // ==================== 1f. LOVERS MILESTONES: WILDFLOWER BOUQUET / MEADOW PICNIC / STARGAZE ====================
   const forceLoversBouquet = Boolean(options.forceLoversBouquet);
   const forceLoversPicnic = Boolean(options.forceLoversPicnic);
-  const forceLoversAny = forceLoversBouquet || forceLoversPicnic;
+  const forceStargaze = Boolean(options.forceStargaze);
+  const forceLoversDay = forceLoversBouquet || forceLoversPicnic;
+  const forceLoversAny = forceLoversDay || forceStargaze;
   const loversWeatherOk =
     forceLoversAny || (weather !== 'rain' && weather !== 'snow' && weather !== 'storm' && weather !== 'blizzard');
-
+  const hourNow = Number.isFinite(options.hour) ? options.hour : null;
+  const lightingNow = options.lighting || 'day';
+  const stargazeSkyOk =
+    forceStargaze ||
+    lightingNow === 'moonlit' ||
+    (typeof hourNow === 'number' && hourNow >= 19.25 && hourNow < 21.0);
   if (sim.loversDetour) {
     const ld = sim.loversDetour;
+    const isStargaze = ld.mode === 'stargaze';
     const lSpeed = forceLoversAny ? 1.95 : 1.34;
     const bothActors = [ld.actorA, ld.actorB].filter(Boolean);
     let allDone = true;
     for (const actor of bothActors) {
       if (actor.phase === 'to_lovers') {
-        if (!loversWeatherOk || nightSleep) {
+        if (!loversWeatherOk || (!isStargaze && nightSleep)) {
           actor.phase = 'from_lovers';
         } else {
           actor.dist += lSpeed * dt;
@@ -4776,8 +5252,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       } else if (actor.phase === 'celebrating') {
         actor.dwellTimer += dt;
         const holdForPreview =
-          (ld.mode === 'bouquet' && forceLoversBouquet) || (ld.mode === 'picnic' && forceLoversPicnic);
-        if (!loversWeatherOk || nightSleep || (!holdForPreview && actor.dwellTimer >= actor.dwellDur)) {
+          (ld.mode === 'bouquet' && forceLoversBouquet) ||
+          (ld.mode === 'picnic' && forceLoversPicnic) ||
+          (isStargaze && forceStargaze);
+        if (
+          !loversWeatherOk ||
+          (!isStargaze && nightSleep) ||
+          (!holdForPreview && actor.dwellTimer >= actor.dwellDur)
+        ) {
           actor.phase = 'from_lovers';
         }
       } else if (actor.phase === 'from_lovers') {
@@ -4796,14 +5278,20 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       const fA = farmers[ld.actorA.farmerIdx];
       const fB = farmers[ld.actorB.farmerIdx];
       if (fA && fB) {
-        relGraph.recordMilestone(fA.id, fB.id, ld.mode === 'picnic' ? 'picnic' : 'bouquet', {
+        const mileKind =
+          ld.mode === 'picnic' ? 'picnic' : ld.mode === 'stargaze' ? 'stargaze' : 'bouquet';
+        relGraph.recordMilestone(fA.id, fB.id, mileKind, {
           giverName: fA.shortName || fA.name,
+          season: options.season || '',
+          dayKey:
+            Number.isFinite(options.worldHours) ? `wh:${Math.floor(options.worldHours / 24)}` : '',
         });
       }
     }
     if (allDone) {
       sim.loversDetour = null;
-      sim.nextLoversAt = timeSec + 46.0;
+      if (isStargaze) sim.nextStargazeAt = timeSec + 110.0;
+      else sim.nextLoversAt = timeSec + 46.0;
     }
   } else if (
     farmers.length >= 2 &&
@@ -4811,7 +5299,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     !nightSleep &&
     !skatingActive &&
     !sim.birthdayDetour &&
-    (forceLoversAny || (!isFollower && timeSec >= sim.nextLoversAt))
+    forceStargaze === false &&
+    (forceLoversDay || (!isFollower && timeSec >= sim.nextLoversAt))
   ) {
     // Find an active Lovers pair (stage === 'partners'), or top-chemistry pair in Test Mode preview!
     let pair = null;
@@ -4821,7 +5310,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         for (let j = i + 1; j < farmers.length; j++) {
           const rel = relGraph.getPair(farmers[i].id, farmers[j].id);
           const isLovers = rel && rel.stage === 'partners';
-          if (!isLovers && !forceLoversAny) continue;
+          if (!isLovers && !forceLoversDay) continue;
           const sc = isLovers ? 1000 + (rel.romance || 0) : (rel?.romance || 0) + (rel?.affinity || 0);
           if (sc > bestScore) {
             bestScore = sc;
@@ -4829,15 +5318,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           }
         }
       }
-    } else if (forceLoversAny) {
+    } else if (forceLoversDay) {
       pair = { idxA: 0, idxB: 1, rel: null };
     }
 
     if (pair) {
       const { idxA, idxB, rel } = pair;
       const busyA =
-        !forceLoversAny &&
-        (skaterMap.has(idxA) ||
+        !forceLoversDay &&
+        (isOnSkateDetour(idxA) ||
           isFisher(idxA) ||
           isOnBenchDetour(idxA) ||
           isOnSquareDetour(idxA) ||
@@ -4847,8 +5336,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.petCuddles[idxA] ||
           sim.heartbreakShock?.[idxA]);
       const busyB =
-        !forceLoversAny &&
-        (skaterMap.has(idxB) ||
+        !forceLoversDay &&
+        (isOnSkateDetour(idxB) ||
           isFisher(idxB) ||
           isOnBenchDetour(idxB) ||
           isOnSquareDetour(idxB) ||
@@ -4859,15 +5348,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.heartbreakShock?.[idxB]);
       const stA = cur[idxA];
       const stB = cur[idxB];
-      const bridgeOk = forceLoversAny || (!stA?.isBridge && !stB?.isBridge);
+      const bridgeOk = forceLoversDay || (!stA?.isBridge && !stB?.isBridge);
       if (!busyA && !busyB && stA?.visible && stB?.visible && bridgeOk) {
-        const wantMode = forceLoversPicnic
+        // Seasonal love languages bias the daytime ritual (spring flowers, summer picnic).
+        const seasonNow = options.season || 'summer';
+        let wantMode = forceLoversPicnic
           ? 'picnic'
           : forceLoversBouquet
           ? 'bouquet'
-          : (rel?.bouquetCount || 0) <= (rel?.picnicCount || 0)
-          ? 'bouquet'
-          : 'picnic';
+          : null;
+        if (!wantMode) {
+          if (seasonNow === 'spring') wantMode = 'bouquet';
+          else if (seasonNow === 'summer') wantMode = 'picnic';
+          else
+            wantMode =
+              (rel?.bouquetCount || 0) <= (rel?.picnicCount || 0) ? 'bouquet' : 'picnic';
+        }
         const startA = [
           (sim.actualPos?.[idxA]?.[0] ?? stA.pos[0]),
           (sim.actualPos?.[idxA]?.[1] ?? stA.pos[1]),
@@ -4921,8 +5417,151 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             picnicCenter: null,
             coupleNames,
             recorded: false,
+            bouquetPassed: false,
             actorA: { farmerIdx: idxA, role: 'giver', pts: ptsA, totalDist: distA, spotPos: [spotA[0], spotA[1]], phase: 'to_lovers', dist: 0, dwellTimer: 0, dwellDur: 8.0 },
             actorB: { farmerIdx: idxB, role: 'receiver', pts: ptsB, totalDist: distB, spotPos: [spotB[0], spotB[1]], phase: 'to_lovers', dist: 0, dwellTimer: 0, dwellDur: 8.0 },
+          };
+        }
+      }
+    }
+  } else if (
+    farmers.length >= 2 &&
+    loversWeatherOk &&
+    stargazeSkyOk &&
+    !skatingActive &&
+    !sim.birthdayDetour &&
+    (forceStargaze || (!isFollower && !nightSleep && timeSec >= sim.nextStargazeAt))
+  ) {
+    // Rare moonlit meadow stargaze for dating or partnered couples!
+    let pair = null;
+    if (relGraph && typeof relGraph.getPair === 'function') {
+      let bestScore = -Infinity;
+      for (let i = 0; i < farmers.length; i++) {
+        for (let j = i + 1; j < farmers.length; j++) {
+          const rel = relGraph.getPair(farmers[i].id, farmers[j].id);
+          const inLove = rel && (rel.stage === 'partners' || rel.stage === 'dating');
+          if (!inLove && !forceStargaze) continue;
+          const sc =
+            rel?.stage === 'partners'
+              ? 1000 + (rel.romance || 0)
+              : rel?.stage === 'dating'
+              ? 500 + (rel.romance || 0)
+              : (rel?.romance || 0) + (rel?.affinity || 0);
+          if (sc > bestScore) {
+            bestScore = sc;
+            pair = { idxA: i, idxB: j, rel };
+          }
+        }
+      }
+    } else if (forceStargaze) {
+      pair = { idxA: 0, idxB: 1, rel: null };
+    }
+
+    if (pair) {
+      const { idxA, idxB, rel } = pair;
+      if (!forceStargaze) {
+        const duskDayKey = Number.isFinite(options.worldHours)
+          ? Math.floor(options.worldHours / 24)
+          : Math.floor(timeSec / 120);
+        if (sim.stargazeDuskKey === duskDayKey) {
+          sim.nextStargazeAt = timeSec + 80.0;
+          pair = null;
+        } else {
+          const shyA = crewProfiles?.[idxA]?.temperament?.shy ?? 50;
+          const shyB = crewProfiles?.[idxB]?.temperament?.shy ?? 50;
+          const shyAvg = (shyA + shyB) * 0.5;
+          const moodA = crewProfiles?.[idxA]?.mood?.id || '';
+          const moodB = crewProfiles?.[idxB]?.mood?.id || '';
+          const joyful = moodA === 'joyful' || moodB === 'joyful' || moodA === 'content' || moodB === 'content';
+          const chance =
+            Math.max(0.05, 0.16 - (shyAvg / 100) * 0.09 + (joyful ? 0.05 : 0) + (rel?.stage === 'partners' ? 0.04 : 0));
+          const roll = Math.abs(Math.sin((duskDayKey + 3) * 9.173 + idxA * 1.7 + idxB * 2.3)) % 1;
+          sim.stargazeDuskKey = duskDayKey;
+          if (roll >= chance) {
+            sim.nextStargazeAt = timeSec + 80.0;
+            pair = null;
+          }
+        }
+      }
+    }
+
+    if (pair) {
+      const { idxA, idxB } = pair;
+      const busyA =
+        !forceStargaze &&
+        (isOnSkateDetour(idxA) ||
+          isFisher(idxA) ||
+          isOnBenchDetour(idxA) ||
+          isOnSquareDetour(idxA) ||
+          isOnCraftShareDetour(idxA) ||
+          isOnCampfireDetour(idxA) ||
+          isOnIceFishDetour(idxA) ||
+          sim.petCuddles[idxA] ||
+          sim.heartbreakShock?.[idxA]);
+      const busyB =
+        !forceStargaze &&
+        (isOnSkateDetour(idxB) ||
+          isFisher(idxB) ||
+          isOnBenchDetour(idxB) ||
+          isOnSquareDetour(idxB) ||
+          isOnCraftShareDetour(idxB) ||
+          isOnCampfireDetour(idxB) ||
+          isOnIceFishDetour(idxB) ||
+          sim.petCuddles[idxB] ||
+          sim.heartbreakShock?.[idxB]);
+      const stA = cur[idxA];
+      const stB = cur[idxB];
+      const bridgeOk = forceStargaze || (!stA?.isBridge && !stB?.isBridge);
+      if (!busyA && !busyB && stA?.visible && stB?.visible && bridgeOk) {
+        const startA = [
+          (sim.actualPos?.[idxA]?.[0] ?? stA.pos[0]),
+          (sim.actualPos?.[idxA]?.[1] ?? stA.pos[1]),
+          stA.pos[2] || 0,
+          stA.isBridge ? 1 : 0,
+        ];
+        const startB = [
+          (sim.actualPos?.[idxB]?.[0] ?? stB.pos[0]),
+          (sim.actualPos?.[idxB]?.[1] ?? stB.pos[1]),
+          stB.pos[2] || 0,
+          stB.isBridge ? 1 : 0,
+        ];
+        const coupleNames = `${farmers[idxA].shortName || farmers[idxA].name} & ${farmers[idxB].shortName || farmers[idxB].name}`;
+        const midAnchor = [(startA[0] + startB[0]) * 0.5, (startA[1] + startB[1]) * 0.5];
+        const picnicSpot = findLoversPicnicSpot(parcel, midAnchor);
+        if (picnicSpot) {
+          const ptsA = buildDryRouteBetween(parcel, startA, picnicSpot.seatA);
+          const ptsB = buildDryRouteBetween(parcel, startB, picnicSpot.seatB);
+          let distA = 0;
+          let distB = 0;
+          for (let m = 0; m < ptsA.length - 1; m++) distA += Math.hypot(ptsA[m + 1][0] - ptsA[m][0], ptsA[m + 1][1] - ptsA[m][1]);
+          for (let m = 0; m < ptsB.length - 1; m++) distB += Math.hypot(ptsB[m + 1][0] - ptsB[m][0], ptsB[m + 1][1] - ptsB[m][1]);
+          sim.loversDetour = {
+            mode: 'stargaze',
+            picnicCenter: picnicSpot.center,
+            coupleNames,
+            recorded: false,
+            actorA: {
+              farmerIdx: idxA,
+              role: 'stargaze',
+              pts: ptsA,
+              totalDist: distA,
+              spotPos: picnicSpot.seatA,
+              phase: 'to_lovers',
+              dist: 0,
+              dwellTimer: 0,
+              dwellDur: 18.0,
+            },
+            actorB: {
+              farmerIdx: idxB,
+              role: 'stargaze',
+              pts: ptsB,
+              totalDist: distB,
+              spotPos: picnicSpot.seatB,
+              phase: 'to_lovers',
+              dist: 0,
+              dwellTimer: 0,
+              dwellDur: 18.0,
+            },
           };
         }
       }
@@ -4983,7 +5622,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     for (let i = 0; i < farmers.length; i++) {
       const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
       if (
-        skaterMap.has(i) ||
+        isOnSkateDetour(i) ||
         isFisher(i) ||
         sim.petCuddles[i] ||
         inSocial ||
@@ -5073,7 +5712,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   for (let i = 0; i < farmers.length; i++) {
     const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
     if (
-      skaterMap.has(i) ||
+      isOnSkateDetour(i) ||
       isFisher(i) ||
       sim.petCuddles[i] ||
       inSocialI ||
@@ -5088,7 +5727,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     for (let j = 0; j < farmers.length; j++) {
       if (
         i === j ||
-        skaterMap.has(j) ||
+        isOnSkateDetour(j) ||
         isFisher(j) ||
         sim.petCuddles[j] ||
         isOnBenchDetour(j) ||
@@ -5181,7 +5820,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   if (activePoops.length > 0 && !nightSleep) {
     for (let k = 0; k < farmers.length; k++) {
       if (
-        skaterMap.has(k) ||
+        isOnSkateDetour(k) ||
         isFisher(k) ||
         sim.bedStates[k] ||
         sim.poopMad[k] ||
@@ -5258,53 +5897,56 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   if (sim.socialPair) {
     const sp = sim.socialPair;
     sp.timer += dt;
-    // During a kiss, check if any 3rd farmer who is romantically involved with A or B witnesses it!
-    if (sp.kind === 'kiss' && relGraph) {
+    // During a kiss (or soft flirt), check if a romantic partner of A or B witnesses it!
+    if ((sp.kind === 'kiss' || sp.kind === 'flirt') && relGraph) {
       const fA = farmers[sp.idxA];
       const fB = farmers[sp.idxB];
       const midX = (sp.posA[0] + sp.posB[0]) * 0.5;
       const midY = (sp.posA[1] + sp.posB[1]) * 0.5;
+      const witnessR = sp.kind === 'flirt' ? 9.5 : 11.5;
       for (let k = 0; k < farmers.length; k++) {
         if (k === sp.idxA || k === sp.idxB) continue;
         if (sp.witnessIdxs.includes(k)) continue;
         if (
-          skaterMap.has(k) ||
+          isOnSkateDetour(k) ||
           isFisher(k) ||
           sim.petCuddles[k] ||
           isOnBenchDetour(k) ||
           isOnSquareDetour(k) ||
           isOnCraftShareDetour(k) ||
           isOnCampfireDetour(k) ||
-        isOnIceFishDetour(k)
+          isOnIceFishDetour(k)
         ) {
           continue;
         }
         const wk = cur[k];
         if (!wk || !wk.visible) continue;
         const dW = Math.hypot(wk.pos[0] - midX, wk.pos[1] - midY);
-        if (dW > 11.5) continue;
+        if (dW > witnessR) continue;
         const pA = relGraph.findRomanticPartnerOf(fA.id, fB.id);
         const pB = relGraph.findRomanticPartnerOf(fB.id, fA.id);
         const isPartner =
           pA.some((p) => p.partnerId === farmers[k].id) || pB.some((p) => p.partnerId === farmers[k].id);
         if (isPartner) {
           sp.witnessIdxs.push(k);
-          // Turn the heartbroken witness sharply away in visible shock!
-          const awayDx = wk.pos[0] - midX;
-          const awayDy = wk.pos[1] - midY;
-          const aLen = Math.hypot(awayDx, awayDy) || 1;
-          const sDx = 0.866 * (awayDx / aLen) - 0.5 * (awayDy / aLen);
-          const sTow = 0.5 * (awayDx / aLen) + 0.866 * (awayDy / aLen);
-          sim.heartbreakShock[k] = {
-            timer: 0,
-            dur: 4.8,
-            pos: [...wk.pos],
-            facing: sDx >= -0.02 ? 1 : -1,
-            backView: sTow < -0.58,
-            profileAmt: Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55)),
-            screenHeading: Math.atan2(sTow, sDx),
-            cheaterIdx: pA.some((p) => p.partnerId === farmers[k].id) ? sp.idxA : sp.idxB,
-          };
+          if (sp.kind === 'kiss') {
+            // Turn the heartbroken witness sharply away in visible shock!
+            const awayDx = wk.pos[0] - midX;
+            const awayDy = wk.pos[1] - midY;
+            const aLen = Math.hypot(awayDx, awayDy) || 1;
+            const sDx = 0.866 * (awayDx / aLen) - 0.5 * (awayDy / aLen);
+            const sTow = 0.5 * (awayDx / aLen) + 0.866 * (awayDy / aLen);
+            sim.heartbreakShock[k] = {
+              timer: 0,
+              dur: 4.8,
+              pos: [...wk.pos],
+              facing: sDx >= -0.02 ? 1 : -1,
+              backView: sTow < -0.58,
+              profileAmt: Math.max(0, Math.min(1, (Math.abs(sDx) - 0.35) / 0.55)),
+              screenHeading: Math.atan2(sTow, sDx),
+              cheaterIdx: pA.some((p) => p.partnerId === farmers[k].id) ? sp.idxA : sp.idxB,
+            };
+          }
         }
       }
     }
@@ -5316,6 +5958,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         kind: sp.kind,
         witnessIdxs: [...sp.witnessIdxs],
         midpoint: [(sp.posA[0] + sp.posB[0]) * 0.5, (sp.posA[1] + sp.posB[1]) * 0.5, 0],
+        tellerHumor: sp.tellerHumor,
+        listenerHumor: sp.listenerHumor,
+        tellerShy: sp.tellerShy,
+        listenerShy: sp.listenerShy,
+        tellerJokeNudge: sp.tellerJokeNudge,
+        listenerJokeNudge: sp.listenerJokeNudge,
+        tellerRomanceNudge: sp.tellerRomanceNudge,
+        listenerRomanceNudge: sp.listenerRomanceNudge,
       };
       sim.socialCooldownUntil[sp.idxA] = timeSec + 18;
       sim.socialCooldownUntil[sp.idxB] = timeSec + 18;
@@ -5325,7 +5975,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     // Detect friendly, flirty, or romantic encounters when two farmers meet on dry ground!
     for (let i = 0; i < farmers.length && !sim.socialPair; i++) {
       if (
-        skaterMap.has(i) ||
+        isOnSkateDetour(i) ||
         isFisher(i) ||
         sim.petCuddles[i] ||
         sim.heartbreakShock[i] ||
@@ -5344,7 +5994,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
       for (let j = i + 1; j < farmers.length; j++) {
         if (
-          skaterMap.has(j) ||
+          isOnSkateDetour(j) ||
           isFisher(j) ||
           sim.petCuddles[j] ||
           sim.heartbreakShock[j] ||
@@ -5369,11 +6019,45 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           if (encInfo && encInfo.segmentHitsWall(stA.pos, stB.pos, 0.05)) continue;
         }
 
-        let kind = relGraph ? relGraph.pickInteractionKind(farmers[i].id, farmers[j].id) : 'chat';
+        const crewA = crewProfiles?.[i];
+        const crewB = crewProfiles?.[j];
+        const tellerHumor = (crewA?.temperament?.funny ?? 50) / 100;
+        const listenerHumor = (crewB?.temperament?.funny ?? 50) / 100;
+        const tellerShy = (crewA?.temperament?.shy ?? 50) / 100;
+        const listenerShy = (crewB?.temperament?.shy ?? 50) / 100;
+        const behA = crewA?.behavior || {};
+        const behB = crewB?.behavior || {};
+        // Glum / shy farmers sometimes skip chatting even when nearby.
+        const meetChance = Math.max(
+          0.18,
+          Math.min(0.96, 0.55 + (behA.talk || 0) + (behB.talk || 0) * 0.5 - tellerShy * 0.28 - listenerShy * 0.16)
+        );
+        if (!options.forceSocial && !options.forceDrama && Math.random() > meetChance) continue;
+        const hapA = crewA?.happiness ?? 55;
+        const hapB = crewB?.happiness ?? 55;
+        let kind = relGraph
+          ? relGraph.pickInteractionKind(farmers[i].id, farmers[j].id, Math.random(), {
+              tellerHumor,
+              listenerHumor,
+              tellerShy,
+              listenerShy,
+              tellerMoodNudge: behA.talk || 0,
+              listenerMoodNudge: behB.talk || 0,
+              tellerJokeNudge: behA.joke || 0,
+              listenerRomanceNudge: behB.romance || 0,
+              tellerHappiness: hapA,
+              listenerHappiness: hapB,
+              careNeeded: hapA <= 34 || hapB <= 34,
+            })
+          : 'chat';
         if (options.forceDrama === 'kiss' || options.forceDrama === 'heartbreak') {
           kind = 'kiss';
         } else if (options.forceDrama === 'apologize') {
           kind = 'apologize';
+        } else if (options.forceDrama === 'joke') {
+          kind = 'joke';
+        } else if (options.forceDrama === 'comfort') {
+          kind = 'comfort';
         }
         if (kind === 'avoid') continue;
 
@@ -5386,8 +6070,27 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           posA: [...stA.pos],
           posB: [...stB.pos],
           timer: 0,
-          dur: kind === 'kiss' ? 3.8 : kind === 'apologize' ? 4.2 : kind === 'flirt' ? 3.8 : 4.0,
+          dur:
+            kind === 'kiss'
+              ? 3.8
+              : kind === 'apologize'
+              ? 4.2
+              : kind === 'comfort'
+              ? 4.4
+              : kind === 'flirt'
+              ? 3.8
+              : kind === 'joke'
+              ? 3.6
+              : 4.0,
           witnessIdxs: [],
+          tellerHumor,
+          listenerHumor,
+          tellerShy,
+          listenerShy,
+          tellerJokeNudge: behA.joke || 0,
+          listenerJokeNudge: behB.joke || 0,
+          tellerRomanceNudge: behA.romance || 0,
+          listenerRomanceNudge: behB.romance || 0,
         };
         break;
       }
@@ -5460,8 +6163,56 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (bDirAwake && bDirAwake.farmerIdx === i) {
       return { ...bDirAwake };
     }
-    if (skaterMap.has(i)) {
-      return evaluateSkaterState(parcel.pond, skaterMap.get(i), timeSec, f);
+    if (isOnSkateDetour(i)) {
+      const actor = (sim.skateDetours || []).find((a) => a && a.farmerIdx === i);
+      if (actor) {
+        if (actor.phase === 'skating') {
+          const pose = sampleOnIceSkatePose(parcel.pond, actor.slot || 0, actor.skateTimer || 0, f);
+          // Ease from the shore entry onto the figure-8 for the first second so boots never jump.
+          const blend = Math.min(1, (actor.skateTimer || 0) / 1.0);
+          if (blend < 0.999 && actor.iceEntry) {
+            const iceZ = pose.pos[2];
+            pose.pos = [
+              lerp(actor.iceEntry[0], pose.pos[0], blend),
+              lerp(actor.iceEntry[1], pose.pos[1], blend),
+              iceZ,
+            ];
+          }
+          return {
+            ...pose,
+            dwellProgress: Math.min(1, (actor.skateTimer || 0) / (actor.skateDur || 28)),
+          };
+        }
+        const fwd = actor.phase === 'to_pond' || Boolean(actor.leaveForward);
+        const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+        const onIceApproach =
+          actor.phase === 'to_pond'
+            ? actor.dist >= (actor.shoreDist || actor.totalDist) - 0.35
+            : actor.dist <= (actor.shoreDist || 1.2) + 0.2;
+        return {
+          ...s,
+          pos: [
+            s.pos[0],
+            s.pos[1],
+            onIceApproach ? (parcel.pond.kind === 'meadow-pond' ? -0.30 : -0.34) : s.pos[2] || 0,
+          ],
+          walkCycle: timeSec * 6.4 + i * 1.7,
+          strideAmp: 0.9,
+          speed: skateWalkSpeed,
+          state: 'walking',
+          skatePhase:
+            actor.phase === 'to_pond'
+              ? onIceApproach
+                ? 'entering_ice'
+                : 'walk_to_pond'
+              : 'walk_from_pond',
+          isSkating: false,
+          onFrozenIce: onIceApproach,
+          visible: true,
+          opacity: 1,
+          dwellProgress: 0,
+        };
+      }
     }
     if (isFisher(i)) {
       const fState = evaluateFishingState(parcel, timeSec, f, {
@@ -5531,6 +6282,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           ? 'flirting'
           : sp.kind === 'apologize'
           ? 'apologizing'
+          : sp.kind === 'comfort'
+          ? 'comforting'
+          : sp.kind === 'joke'
+          ? 'joking'
           : 'chatting';
       return {
         pos: [...myPos],
@@ -5664,7 +6419,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       };
     }
 
-    // Active Lovers Milestone state (Wildflower Bouquet Gift OR Lovers Meadow Picnic!)
+    // Active Lovers Milestone state (Wildflower Bouquet, Meadow Picnic, or Night Stargaze!)
     if (isOnLoversDetour(i)) {
       const ld = sim.loversDetour;
       const isA = ld.actorA && ld.actorA.farmerIdx === i;
@@ -5679,19 +6434,56 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const screenDx = 0.866 * ux - 0.5 * uy;
         const screenToward = 0.5 * ux + 0.866 * uy;
         const isPicnic = ld.mode === 'picnic';
-        const isGiver = ld.mode === 'bouquet' && actor.role === 'giver';
+        const isStargaze = ld.mode === 'stargaze';
+        const isBouquet = ld.mode === 'bouquet';
+        const isGiver = isBouquet && actor.role === 'giver';
+        // Bouquet handoff: giver holds, then passes once both have settled into the moment.
+        if (
+          isBouquet &&
+          !ld.bouquetPassed &&
+          ld.actorA?.phase === 'celebrating' &&
+          ld.actorB?.phase === 'celebrating' &&
+          Math.min(ld.actorA.dwellTimer || 0, ld.actorB.dwellTimer || 0) >= 3.1
+        ) {
+          ld.bouquetPassed = true;
+        }
+        const dwell = actor.dwellTimer || 0;
+        const passing = isBouquet && !ld.bouquetPassed && dwell >= 2.35;
+        const holdingBouquet = isBouquet
+          ? ld.bouquetPassed
+            ? !isGiver
+            : isGiver
+          : false;
+        // Picnic / stargaze: sit on the blanket facing each other like a cozy chat.
+        const facePartnerHeading = Math.atan2(screenToward, screenDx);
         return {
           pos: [actor.spotPos[0], actor.spotPos[1], 0],
           facing: screenDx >= -0.02 ? 1 : -1,
-          backView: isPicnic ? false : screenToward < -0.58,
-          profileAmt: isPicnic ? 0.35 : Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
-          screenHeading: isPicnic ? Math.PI * 0.5 : Math.atan2(screenToward, screenDx),
+          backView: isPicnic || isStargaze ? screenToward < -0.42 : screenToward < -0.58,
+          profileAmt: Math.max(
+            0.18,
+            Math.min(1, isPicnic || isStargaze ? 0.55 + Math.abs(screenDx) * 0.2 : (Math.abs(screenDx) - 0.35) / 0.55)
+          ),
+          screenHeading: isStargaze
+            ? facePartnerHeading * 0.35 - Math.PI * 0.55
+            : facePartnerHeading,
           isBridge: false,
           walkCycle: 0,
           strideAmp: 0,
           speed: 0,
-          state: isPicnic ? 'lovers_picnic' : isGiver ? 'bouquet_give' : 'bouquet_receive',
-          carryingBouquet: ld.mode === 'bouquet',
+          state: isStargaze
+            ? 'lovers_stargaze'
+            : isPicnic
+            ? 'lovers_picnic'
+            : isGiver
+            ? 'bouquet_give'
+            : 'bouquet_receive',
+          carryingBouquet: holdingBouquet,
+          bouquetOffering: Boolean(passing && isGiver),
+          bouquetReceiving: Boolean(passing && !isGiver),
+          meadowSit: Boolean(isPicnic || isStargaze),
+          stargazeRecline: Boolean(isStargaze),
+          romanticTalk: Boolean(isPicnic),
           romanticMoment: true,
           loversLead: isA,
           socialPartnerPos: partner ? [partner.spotPos[0], partner.spotPos[1], 0] : null,
@@ -5764,10 +6556,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       const extraActor = Array.isArray(sd.extras) ? sd.extras.find((ex) => ex.farmerIdx === i) : null;
       const actor = extraActor || (isPartner ? sd.partner : sd);
       if (actor.phase === 'in_square') {
+        const venueCenter = sd.danceCenter || parcel.farmSquare?.center || actor.spotPos;
         const lookTarget =
           sd.partner && sd.mode === 'romance' && !extraActor
             ? (isPartner ? sd.spotPos : sd.partner.spotPos)
-            : parcel.farmSquare.center;
+            : venueCenter;
         const dx = lookTarget[0] - actor.spotPos[0];
         const dy = lookTarget[1] - actor.spotPos[1];
         const dLen = Math.hypot(dx, dy) || 1;
@@ -5776,6 +6569,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const screenDx = 0.866 * ux - 0.5 * uy;
         const screenToward = 0.5 * ux + 0.866 * uy;
         const isRomance = sd.mode === 'romance' && !extraActor;
+        const venueKind = sd.venueKind || 'square';
         return {
           pos: [actor.spotPos[0], actor.spotPos[1], 0],
           facing: screenDx >= -0.02 ? 1 : -1,
@@ -5789,7 +6583,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           state: isRomance ? 'square_romance' : 'dancing',
           dancing: true,
           partyDance: Boolean(sd.partyBoost || sd.bigPartyActive),
-          squarePartyMode: Boolean(sd.bigPartyActive),
+          squarePartyMode: Boolean(sd.bigPartyActive && venueKind === 'square'),
+          danceVenue: venueKind,
+          meadowDance: venueKind === 'meadow' || venueKind === 'dock' || venueKind === 'barn_yard',
           romanticMoment: isRomance,
           squareSpotIdx: actor.spotIdx,
           happyGlow: 1.0,
@@ -11774,25 +12570,36 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
       }
       ctx.restore();
     }
-  } else if (kind === 'chatting') {
-    // Cozy rounded speech bubble with animated conversation dots!
+  } else if (kind === 'chatting' || kind === 'comforting') {
+    // Cozy rounded speech bubble (soup heart for comfort check-ins!)
     const bob = Math.sin(timeSec * 4.2 + phase * 3) * u * 1.1;
     const bx = sx + facing * u * 3.0;
     const by = sy - u * 26.5 + bob;
     ctx.globalAlpha = opacity * 0.96;
-    ctx.fillStyle = '#fffdf6';
+    ctx.fillStyle = kind === 'comforting' ? '#fff6ee' : '#fffdf6';
     ctx.strokeStyle = ink;
     ctx.lineWidth = Math.max(0.75, u * 0.38);
     ctx.beginPath();
     ctx.roundRect(bx - u * 4.4, by - u * 3.0, u * 8.8, u * 5.2, u * 2.2);
     ctx.fill();
     ctx.stroke();
-    const activeDot = Math.floor(timeSec * 3.2) % 3;
-    for (let d = 0; d < 3; d++) {
-      ctx.fillStyle = d === activeDot ? '#3a7a4c' : '#96a89c';
+    if (kind === 'comforting') {
+      ctx.fillStyle = '#c45a28';
       ctx.beginPath();
-      ctx.arc(bx + (d - 1) * u * 2.1, by - u * 0.4, u * 0.65, 0, Math.PI * 2);
+      ctx.ellipse(bx, by - u * 0.15, u * 1.7, u * 1.15, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = '#f0c48a';
+      ctx.beginPath();
+      ctx.ellipse(bx, by - u * 0.55, u * 1.15, u * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const activeDot = Math.floor(timeSec * 3.2) % 3;
+      for (let d = 0; d < 3; d++) {
+        ctx.fillStyle = d === activeDot ? '#3a7a4c' : '#96a89c';
+        ctx.beginPath();
+        ctx.arc(bx + (d - 1) * u * 2.1, by - u * 0.4, u * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   } else if (kind === 'flirting') {
     // Twinkling blush sparkles & tiny warm heart!
@@ -12032,12 +12839,17 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.fill();
       ctx.restore();
     }
-  } else if (kind === 'bouquet_give' || kind === 'bouquet_receive' || kind === 'lovers_picnic') {
-    // Romantic rose-gold floating hearts + flower petals drifting between Lovers!
+  } else if (
+    kind === 'bouquet_give' ||
+    kind === 'bouquet_receive' ||
+    kind === 'lovers_picnic' ||
+    kind === 'lovers_stargaze'
+  ) {
+    // Romantic rose-gold floating hearts (+ soft star sparkles while stargazing!)
     const midX = opts.partnerScreenPos ? (sx + opts.partnerScreenPos[0]) * 0.5 : sx;
     const midY = opts.partnerScreenPos ? Math.min(sy, opts.partnerScreenPos[1]) : sy;
     const rate = timeSec * 0.92 + phase * 1.9;
-    const count = kind === 'lovers_picnic' ? 3 : 2;
+    const count = kind === 'lovers_picnic' || kind === 'lovers_stargaze' ? 3 : 2;
     for (let h = 0; h < count; h++) {
       const hp = (rate + h / count) % 1;
       const hx = midX + Math.sin(hp * Math.PI * 2 + h * 2.3) * u * 3.6;
@@ -12062,6 +12874,31 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.fill();
       ctx.stroke();
       ctx.restore();
+    }
+    if (kind === 'lovers_stargaze') {
+      for (let s = 0; s < 5; s++) {
+        const sp = (rate * 1.15 + s / 5) % 1;
+        const sxStar = midX + Math.cos(sp * Math.PI * 2 + s * 1.4) * u * (4.2 + s);
+        const syStar = midY - u * (26.0 + sp * 10.0 + (s % 2) * 3.0);
+        const a = Math.sin(sp * Math.PI) * 0.9;
+        if (a <= 0.05) continue;
+        const r = u * (0.55 + (s % 2) * 0.25);
+        ctx.save();
+        ctx.globalAlpha = opacity * a;
+        ctx.fillStyle = s % 2 === 0 ? '#fff6d0' : '#dce9ff';
+        ctx.beginPath();
+        ctx.moveTo(sxStar, syStar - r);
+        ctx.lineTo(sxStar + r * 0.3, syStar - r * 0.3);
+        ctx.lineTo(sxStar + r, syStar);
+        ctx.lineTo(sxStar + r * 0.3, syStar + r * 0.3);
+        ctx.lineTo(sxStar, syStar + r);
+        ctx.lineTo(sxStar - r * 0.3, syStar + r * 0.3);
+        ctx.lineTo(sxStar - r, syStar);
+        ctx.lineTo(sxStar - r * 0.3, syStar - r * 0.3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
     }
   }
 

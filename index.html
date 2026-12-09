@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=66" />
+  <link rel="stylesheet" href="css/atlas.css?v=76" />
 </head>
 <body>
   <header class="topbar">
@@ -67,6 +67,16 @@
       <canvas id="canvas-illustrated"></canvas>
 
       <aside id="farmer-focus-card" class="farmer-focus-card follow-chip-card" aria-label="Following character" hidden></aside>
+      <aside id="farmer-summary-float" class="farmer-summary-float" aria-label="Farmer summary" hidden></aside>
+
+      <aside id="live-gossip-dock" class="live-gossip-dock" aria-label="Farm gossip" hidden>
+        <div class="live-gossip-head">
+          <span class="live-gossip-title">💌 Gossip</span>
+          <div id="live-gossip-pills" class="farm-gossip-pills live-gossip-pills"></div>
+          <button type="button" id="btn-live-gossip-close" class="live-gossip-close" aria-label="Hide gossip" title="Hide gossip">×</button>
+        </div>
+        <div id="live-gossip-list" class="live-gossip-list"></div>
+      </aside>
 
       <section id="almanac-drawer" class="almanac-drawer" aria-label="Farm Collector Hub: Almanac, Farmers, Economy, Farm Details & Test Mode" hidden>
         <div class="alm-head">
@@ -136,14 +146,16 @@
               <span id="farmers-crew-sub">Personalities, today's mood &amp; live harvest pace</span>
             </div>
           </div>
-          <div id="farmers-split-grid" class="farmers-split-grid">
+          <div id="farmers-split-grid" class="farmers-split-grid is-solo">
             <div id="wallet-crew-list" class="farmers-crew-col"></div>
-            <div id="farm-relationships-col" class="farmers-rel-col"></div>
           </div>
-          <div id="farm-gossip-box" class="farm-gossip-box">
+          <div id="farm-gossip-box" class="farm-gossip-box is-hub">
             <div class="farm-gossip-head">
-              <span class="farm-gossip-title">💌 Farm Relationships &amp; Gossip</span>
-              <div id="farm-gossip-pills" class="farm-gossip-pills"></div>
+              <span class="farm-gossip-title">💌 Gossip</span>
+              <div class="farm-gossip-head-right">
+                <div id="farm-gossip-pills" class="farm-gossip-pills"></div>
+                <button type="button" id="btn-pin-gossip-farm" class="farm-gossip-pin-btn" title="Show this gossip feed on the farm view">Show on farm</button>
+              </div>
             </div>
             <div id="farm-gossip-list" class="farm-gossip-list"></div>
           </div>
@@ -337,6 +349,10 @@
               <span>🧺 Lovers Picnic</span>
               <span class="mt-sub">Meadow blanket &amp; roses</span>
             </button>
+            <button type="button" class="test-card-btn" id="btn-test-lovers-stargaze" aria-pressed="false">
+              <span>✨ Lovers Stargaze</span>
+              <span class="mt-sub">Rare night blanket under stars</span>
+            </button>
           </div>
 
           <div class="test-views-row">
@@ -477,6 +493,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=211"></script>
+  <script type="module" src="src/app.js?v=221"></script>
 </body>
 </html>

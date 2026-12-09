@@ -45,6 +45,7 @@ import {
   findRiversideBench,
   getActiveIceFishingHole,
   getActiveLoversPicnic,
+  getActiveLoversStargaze,
   getActivePartyDanceBoost,
   getActivePetCuddles,
   ICE_HOLE_WORLD_HOURS,
@@ -100,6 +101,7 @@ import {
   evaluateFarmerDailyMood,
   evaluateParcelCrewProfile,
   getFarmerPersonality,
+  getFarmerTemperament,
   getFarmGoodsCatalog,
   getNextPaydayInfo,
   isPaydayDay,
@@ -620,10 +622,20 @@ function runChecks() {
       showcasePonds++;
       assert.equal(isIceSkatingActive(parcel, 'summer', null, true), false, 'Skating must never run in Summer');
       assert.equal(isIceSkatingActive(parcel, 'winter', null, true), true, 'Forced Winter skating must activate on pond parcels');
-      for (let t = 0; t < 20; t += 1.25) {
+      let sawSkateTrip = false;
+      let prevSkatePos = new Map();
+      for (let t = 0; t < 48; t += 0.5) {
         const states = evaluateParcelFarmers(parcel, t, { skatingActive: true });
+        const onTrip = states.filter(
+          (s) =>
+            s.state === 'skating' ||
+            s.skatePhase === 'walk_to_pond' ||
+            s.skatePhase === 'entering_ice' ||
+            s.skatePhase === 'walk_from_pond'
+        );
+        if (onTrip.length > 0) sawSkateTrip = true;
         const skaters = states.filter((s) => s.state === 'skating');
-        assert.ok(skaters.length >= 1 && skaters.length <= 2, `${parcel.seed} should have 1–2 winter skaters (got ${skaters.length})`);
+        assert.ok(skaters.length <= 2, `${parcel.seed} should have at most 2 winter skaters (got ${skaters.length})`);
         for (const sk of skaters) {
           assert.ok(
             isPointInPond(parcel.pond, [sk.pos[0], sk.pos[1]], 0.05),
@@ -631,7 +643,20 @@ function runChecks() {
           );
           skaterFrames++;
         }
+        // Zero-teleport: skating trips must walk continuously (no snaps onto the ice).
+        for (let fi = 0; fi < states.length; fi++) {
+          const s = states[fi];
+          if (!s || !(s.state === 'skating' || s.skatePhase)) continue;
+          const key = `${parcel.seed}:${fi}`;
+          const prev = prevSkatePos.get(key);
+          if (prev) {
+            const step = Math.hypot(s.pos[0] - prev[0], s.pos[1] - prev[1]);
+            assert.ok(step < 2.4, `${parcel.seed} skater teleported ${step.toFixed(2)}m at t=${t}`);
+          }
+          prevSkatePos.set(key, [s.pos[0], s.pos[1]]);
+        }
       }
+      assert.ok(sawSkateTrip, `${parcel.seed} should start a walk-to-pond skating trip`);
       // Verify wandering pets stay cleanly outside standalone meadow ponds
       if (parcel.pond.kind === 'meadow-pond') {
         for (const pet of parcel.fauna?.pets || []) {
@@ -656,11 +681,11 @@ function runChecks() {
     `✓ Check 12: Natural Ponds & Winter Ice Skating (${showcasePonds}/11 showcases & ${batchPonds}/120 random farms with ponds, ${skaterFrames} in-bounds skater frames, 0 pet pond hits)`
   );
 
-  // Check 13: Living Farm Economy, Roadside Farm Stands, On/Off Ice Skater Cycles & New Year's Rollover
+  // Check 13: Living Farm Economy, Roadside Farm Stands, On-Ice Skate Sessions & New Year's Rollover
   let standCount = 0;
   let standWorkersTotal = 0;
   let sawSkaterOnIce = false;
-  let sawSkaterOffIce = false;
+  let sawSkaterBackAtWork = false;
   for (const parcel of fixtures) {
     assert.ok(parcel.farmstand && parcel.farmstand.position, `${parcel.seed} must have a Roadside Farm Stand`);
     standCount++;
@@ -684,14 +709,34 @@ function runChecks() {
     assert.ok(goods.some((g) => g.role === 'honey'), `${parcel.seed} must produce Wildflower Honey`);
   }
 
-  // Verify winter ice skaters cycle BOTH onto the ice AND back off onto the snowy bank
+  // Verify winter ice skaters walk over, stay ON the pond while skating, then walk back to work
+  // (sim dt is capped ~0.12s/frame, so step finely over a long window.)
   const pondParcel = generateParcel('WILLOW-07');
-  for (let t = 0; t < 44; t += 1.0) {
+  let sawSkateWalkToPond = false;
+  for (let t = 0; t < 160; t += 0.1) {
     const sts = evaluateParcelFarmers(pondParcel, t, { skatingActive: true });
-    if (sts[0].skatePhase === 'on_ice') sawSkaterOnIce = true;
-    if (sts[0].skatePhase === 'shore_break' || sts[0].skatePhase === 'exiting_ice') sawSkaterOffIce = true;
+    for (const st of sts) {
+      if (!st) continue;
+      if (st.skatePhase === 'walk_to_pond' || st.skatePhase === 'entering_ice') {
+        sawSkateWalkToPond = true;
+      }
+      if (st.skatePhase === 'on_ice' || st.state === 'skating') {
+        sawSkaterOnIce = true;
+        assert.ok(
+          isPointInPond(pondParcel.pond, [st.pos[0], st.pos[1]], 0.05),
+          `Skater left frozen pond bounds during session at t=${t}`
+        );
+      } else if (st.skatePhase === 'walk_from_pond') {
+        sawSkaterBackAtWork = true;
+      } else if (sawSkaterOnIce && !st.isSkating && !st.skatePhase && st.state !== 'skating') {
+        sawSkaterBackAtWork = true;
+      }
+    }
   }
-  assert.ok(sawSkaterOnIce && sawSkaterOffIce, 'Ice skating farmers must naturally cycle on & off the frozen pond');
+  assert.ok(
+    sawSkateWalkToPond && sawSkaterOnIce && sawSkaterBackAtWork,
+    'Ice skating farmers must walk to the pond, skate, then return to farm work'
+  );
 
   // Verify Farm Stand live wallet runtime + weather/event economic modifiers
   const runtime = createFarmEconomyRuntime(pondParcel, 2026);
@@ -1710,9 +1755,27 @@ function runChecks() {
   assert.ok(relParcel, 'At least one showcase parcel must have >=3 farmers to test relationship drama');
   const [fA, fB, fC] = relParcel.farmers;
   const rg = createFarmRelationshipGraph(relParcel, { ignoreStorage: true });
-  // Build A <-> C into a romantic dating couple!
-  for (let n = 0; n < 3; n++) rg.recordSocialMoment({ farmerA: fA, farmerB: fC, kind: 'chat' });
-  for (let n = 0; n < 3; n++) rg.recordSocialMoment({ farmerA: fA, farmerB: fC, kind: 'flirt' });
+  // Build A <-> C into a romantic dating couple (outgoing temperaments so romance can bloom quickly in the setup)!
+  for (let n = 0; n < 3; n++) {
+    rg.recordSocialMoment({
+      farmerA: fA,
+      farmerB: fC,
+      kind: 'chat',
+      tellerShy: 0.15,
+      listenerShy: 0.15,
+    });
+  }
+  for (let n = 0; n < 4; n++) {
+    rg.recordSocialMoment({
+      farmerA: fA,
+      farmerB: fC,
+      kind: 'flirt',
+      tellerShy: 0.15,
+      listenerShy: 0.15,
+      tellerRomanceNudge: 0.2,
+      listenerRomanceNudge: 0.2,
+    });
+  }
   const relACBefore = rg.getPair(fA.id, fC.id);
   assert.ok(relACBefore.stage === 'dating' || relACBefore.stage === 'partners', `Expected A & C to be dating, got ${relACBefore.stage}`);
   const affBefore = relACBefore.affinity;
@@ -1765,8 +1828,144 @@ function runChecks() {
     prevRelSts = sts;
   }
   assert.ok(socialFrames > 10, `Expected live on-farm farmer social encounters, got ${socialFrames} frames`);
+
+  // Temperament bars + joke land/flop friendship swings
+  const temper = getFarmerTemperament(relParcel, fA);
+  assert.ok(temper.work >= 6 && temper.work <= 96, 'Work temperament must be a 0–100 bar');
+  assert.ok(temper.shy >= 6 && temper.shy <= 96, 'Shy temperament must be a 0–100 bar');
+  assert.ok(temper.funny >= 6 && temper.funny <= 96, 'Funny temperament must be a 0–100 bar');
+  const crewMood = evaluateFarmerDailyMood(relParcel, fA, { year: 2026, dayOfYear: 150, weather: 'clear' });
+  assert.ok(crewMood.temperament?.funny >= 6, 'Daily mood profile must include temperament');
+  assert.ok(['joyful', 'happy', 'content', 'sluggish', 'glum'].includes(crewMood.mood.id), 'Farmer moods must resolve');
+  const jokeRg = createFarmRelationshipGraph(relParcel, { ignoreStorage: true });
+  const jokePair = jokeRg.getPair(fA.id, fB.id);
+  const affJokeBefore = jokePair.affinity;
+  const land = jokeRg.recordSocialMoment({
+    farmerA: fA,
+    farmerB: fB,
+    kind: 'joke',
+    tellerHumor: 0.95,
+    listenerHumor: 0.9,
+    jokeRoll: 0.05,
+  });
+  assert.equal(land.jokeLanded, true, 'High-humor joke with lucky roll must land');
+  assert.ok(jokeRg.getPair(fA.id, fB.id).affinity > affJokeBefore, 'Landed joke must raise friendship');
+  const flop = jokeRg.recordSocialMoment({
+    farmerA: fA,
+    farmerB: fB,
+    kind: 'joke',
+    tellerHumor: 0.85,
+    listenerHumor: 0.12,
+    jokeRoll: 0.99,
+  });
+  assert.equal(flop.jokeLanded, false, 'Serious listener with unlucky roll must flop a funny teller');
+  const dryDuo = jokeRg.recordSocialMoment({
+    farmerA: fA,
+    farmerB: fB,
+    kind: 'joke',
+    tellerHumor: 0.22,
+    listenerHumor: 0.2,
+    jokeRoll: 0.2,
+  });
+  assert.equal(dryDuo.jokeLanded, true, 'Two unfunny/serious farmers can still bond over a dry joke');
+  const wakeMoods = [];
+  for (let d = 1; d <= 40; d++) {
+    wakeMoods.push(evaluateFarmerDailyMood(relParcel, fA, { year: 2026, dayOfYear: d, weather: 'clear' }).happiness);
+  }
+  assert.ok(Math.max(...wakeMoods) - Math.min(...wakeMoods) >= 18, 'Overnight wake-up mood should vary day to day');
+  const shyFlirt = createFarmRelationshipGraph(relParcel, { ignoreStorage: true });
+  const openFlirt = createFarmRelationshipGraph(relParcel, { ignoreStorage: true });
+  shyFlirt.recordSocialMoment({
+    farmerA: fA,
+    farmerB: fB,
+    kind: 'flirt',
+    tellerShy: 0.92,
+    listenerShy: 0.9,
+  });
+  openFlirt.recordSocialMoment({
+    farmerA: fA,
+    farmerB: fB,
+    kind: 'flirt',
+    tellerShy: 0.12,
+    listenerShy: 0.1,
+  });
+  assert.ok(
+    openFlirt.getPair(fA.id, fB.id).romance > shyFlirt.getPair(fA.id, fB.id).romance,
+    'Outgoing farmers should gain romance faster than shy ones'
+  );
+  const picked = jokeRg.pickInteractionKind(fA.id, fB.id, 0.35, {
+    tellerHumor: 0.95,
+    listenerHumor: 0.5,
+    tellerShy: 0.15,
+    listenerShy: 0.15,
+    tellerJokeNudge: 0.2,
+  });
+  assert.ok(
+    ['joke', 'flirt', 'chat', 'kiss', 'comfort'].includes(picked),
+    `pickInteractionKind returned unexpected ${picked}`
+  );
+
+  // Depth pack: comfort care, private language, keepsakes, soft jealousy, found-family milestone
+  const depthRg = createFarmRelationshipGraph(generateParcel('WILLOW-07'), { persist: false });
+  const dParcel = generateParcel('WILLOW-07');
+  const depthGraph = createFarmRelationshipGraph(dParcel, { persist: false });
+  const dA = dParcel.farmers[0];
+  const dB = dParcel.farmers[1];
+  const dC = dParcel.farmers[2] || dParcel.farmers[1];
+  const dPair = depthGraph.getPair(dA.id, dB.id);
+  dPair.aToB = 55;
+  dPair.bToA = 55;
+  dPair.aRomance = 20;
+  dPair.bRomance = 18;
+  dPair.daysShared = 16;
+  dPair.stage = 'close_friends';
+  const comfortKind = depthGraph.pickInteractionKind(dA.id, dB.id, 0.2, {
+    tellerHappiness: 28,
+    listenerHappiness: 60,
+    careNeeded: true,
+  });
+  assert.equal(comfortKind, 'comfort', 'Low-happiness friend meet should prefer comfort');
+  depthGraph.recordSocialMoment({ farmerA: dA, farmerB: dB, kind: 'comfort', timeLabel: '4:00 PM' });
+  assert.ok((dPair.careCount || 0) >= 1, 'Comfort moment should increment careCount');
+  depthGraph.recordSocialMoment({
+    farmerA: dA,
+    farmerB: dB,
+    kind: 'chat',
+    year: 2026,
+    dayOfYear: 40,
+    timeLabel: '5:00 PM',
+  });
+  assert.ok(dPair.privateLanguage?.phrase, 'Private language should unlock after enough shared days');
+  depthGraph.recordMilestone(dA.id, dB.id, 'picnic', { season: 'summer', dayKey: '2026:40' });
+  assert.ok((dPair.keepsakes || []).some((k) => k.kind === 'picnic'), 'Picnic should leave a keepsake');
+  depthGraph.recordMilestone(dA.id, dB.id, 'chore_cover', { dayKey: '2026:41' });
+  assert.ok((dPair.choreCoverCount || 0) >= 1, 'Found-family chore cover should record');
+
+  // Soft jealousy from witnessed flirt (not full heartbreak)
+  const lovePair = depthGraph.getPair(dA.id, dC.id);
+  if (dC && dC.id !== dB.id && lovePair) {
+    lovePair.aToB = 70;
+    lovePair.bToA = 70;
+    lovePair.aRomance = 80;
+    lovePair.bRomance = 80;
+    lovePair.stage = 'partners';
+    const flirtRes = depthGraph.recordSocialMoment({
+      farmerA: dB,
+      farmerB: dC,
+      kind: 'flirt',
+      witnessFarmers: [dA],
+      year: 2026,
+      dayOfYear: 42,
+      timeLabel: '6:00 PM',
+    });
+    assert.ok((flirtRes.jealousies || []).length >= 1, 'Witnessed flirt should create soft jealousy');
+    assert.equal(lovePair.uneasy, true, 'Partner should feel uneasy after witnessing a flirt');
+    assert.ok(!lovePair.betrayed, 'Flirt jealousy must not mark full betrayal');
+  }
+  void depthRg;
+
   console.log(
-    `✓ Check 23: Visiting Villagers (+$${purchase.revenue} Maya sale, 266 browse/1517 bag frames, 0 creek hits), Low-Poly 3D Holidays (5/5) & Relationships/Heartbreak (${fC.shortName} witnessed ${fA.shortName}&${fB.shortName} kiss: affinity ${affBefore}→${relACAfter.affinity}, ${socialFrames} live social frames)`
+    `✓ Check 23: Visiting Villagers (+$${purchase.revenue} Maya sale, 266 browse/1517 bag frames, 0 creek hits), Low-Poly 3D Holidays (5/5) & Relationships/Heartbreak (${fC.shortName} witnessed ${fA.shortName}&${fB.shortName} kiss: affinity ${affBefore}→${relACAfter.affinity}, ${socialFrames} live social frames; jokes land/flop + temperament bars + depth pack)`
   );
 
   // 24. Relationship Depth: Apology & Reconciliation, Couple Bench Dates (Zero-Teleport) & Villager Waves
@@ -3637,8 +3836,47 @@ function runChecks() {
   const picMirror = generateParcel('WILLOW-07');
   assert.equal(applyLiveFarmerSync(picMirror, picSnap, 36), true, 'Follower screen must sync active Lovers Picnic');
 
+  const lovStarParcel = generateParcel('WILLOW-07');
+  const starRel = createFarmRelationshipGraph(lovStarParcel, { persist: false });
+  const sPair = starRel.getPair(lovStarParcel.farmers[0].id, lovStarParcel.farmers[1].id);
+  sPair.aToB = 70;
+  sPair.bToA = 70;
+  sPair.aRomance = 55;
+  sPair.bRomance = 55;
+  sPair.stage = 'dating';
+
+  let stargazeFrames = 0;
+  let sawStarBlanket = false;
+  let stargazeWaterHits = 0;
+  for (let t = 0; t <= 40; t += 0.2) {
+    const sts = evaluateParcelFarmers(lovStarParcel, t, {
+      season: 'summer',
+      weather: 'clear',
+      lighting: 'moonlit',
+      hour: 20.2,
+      forceStargaze: t >= 1,
+      relationshipGraph: starRel,
+    });
+    if (sts.some((s) => s.state === 'lovers_stargaze')) stargazeFrames++;
+    const blanket = getActiveLoversStargaze(lovStarParcel);
+    if (blanket && blanket.stargaze) sawStarBlanket = true;
+    for (const s of sts) {
+      if (!s || !s.visible || s.isBridge) continue;
+      if (
+        isPointInWater(lovStarParcel.creek, s.pos, -0.25) ||
+        (lovStarParcel.pond?.center && isPointInPond(lovStarParcel.pond, s.pos, -0.25))
+      ) {
+        stargazeWaterHits++;
+      }
+    }
+  }
+  assert.ok(stargazeFrames > 5, `Lovers Stargaze must activate (got ${stargazeFrames} frames)`);
+  assert.equal(sawStarBlanket, true, 'Lovers Stargaze must unfold the night meadow blanket');
+  assert.equal(stargazeWaterHits, 0, `Lovers Stargaze must have 0 water hits (got ${stargazeWaterHits})`);
+  assert.ok((sPair.stargazeCount || 0) >= 1, 'Lovers Stargaze milestone must be recorded on relationship pair');
+
   console.log(
-    `✓ Check 43: Farmer Birthdays (12/12 unique dates, party hat + ${bdayStarFrames}f star / ${bdayCheerFrames}f cheer, max step ${bdayMaxStep.toFixed(3)}m) & Lovers Milestones (Bouquet ${bouquetFrames}f, Meadow Picnic ${picnicFrames}f + romantic blanket, 0 water hits)`
+    `✓ Check 43: Farmer Birthdays (12/12 unique dates, party hat + ${bdayStarFrames}f star / ${bdayCheerFrames}f cheer, max step ${bdayMaxStep.toFixed(3)}m) & Lovers Milestones (Bouquet ${bouquetFrames}f, Meadow Picnic ${picnicFrames}f, Stargaze ${stargazeFrames}f + night blanket, 0 water hits)`
   );
 
   // Check 44: Clean Instant Initial Load (No Cross-Yard Glide on Welcome/Stale Sync) & Automatic Unstuck Bridge Recovery!

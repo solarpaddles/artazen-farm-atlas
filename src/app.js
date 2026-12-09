@@ -28,12 +28,12 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=25';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
+} from './core/economy.js?v=28';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=12';
 import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=170';
+import { generateParcel } from './generator/parcel.js?v=53';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=174';
 import {
   getActiveCampfirePos,
   getActiveCiderStandPos,
@@ -56,7 +56,7 @@ import {
   isNightSleepHour,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=100';
+} from './render/farmers.js?v=105';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -74,7 +74,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=26';
+} from './render/villagers.js?v=27';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -135,6 +135,7 @@ const elBtnTestCampfire = document.getElementById('btn-test-campfire');
 const elBtnTestBirthday = document.getElementById('btn-test-birthday');
 const elBtnTestLoversBouquet = document.getElementById('btn-test-lovers-bouquet');
 const elBtnTestLoversPicnic = document.getElementById('btn-test-lovers-picnic');
+const elBtnTestLoversStargaze = document.getElementById('btn-test-lovers-stargaze');
 const elBtnTestStand = document.getElementById('btn-test-stand');
 const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
 const elBtnTestNewYear = document.getElementById('btn-test-newyear');
@@ -194,13 +195,18 @@ const elAlmViewTest = document.getElementById('alm-view-test');
 const elFarmersCrewTitle = document.getElementById('farmers-crew-title');
 const elFarmersCrewSub = document.getElementById('farmers-crew-sub');
 const elFarmersSplitGrid = document.getElementById('farmers-split-grid');
-const elFarmRelationshipsCol = document.getElementById('farm-relationships-col');
+const elLiveGossipDock = document.getElementById('live-gossip-dock');
+const elLiveGossipPills = document.getElementById('live-gossip-pills');
+const elLiveGossipList = document.getElementById('live-gossip-list');
+const elBtnLiveGossipClose = document.getElementById('btn-live-gossip-close');
+const elBtnPinGossipFarm = document.getElementById('btn-pin-gossip-farm');
 const elFarmCompassWrap = document.getElementById('farm-compass-wrap');
 const elFarmLocCoords = document.getElementById('farm-loc-coords');
 const elFarmLocMeta = document.getElementById('farm-loc-meta');
 const elBtnDockFollow = document.getElementById('btn-dock-follow');
 const elBtnMoreGallery = document.getElementById('btn-more-gallery');
 const elFarmerFocusCard = document.getElementById('farmer-focus-card');
+const elFarmerSummaryFloat = document.getElementById('farmer-summary-float');
 const elAlmWxIcon = document.getElementById('alm-wx-icon');
 const elAlmWxTitle = document.getElementById('alm-wx-title');
 const elAlmWxSub = document.getElementById('alm-wx-sub');
@@ -329,6 +335,7 @@ let forceCampfire = false;
 let forceBirthday = false;
 let forceLoversBouquet = false;
 let forceLoversPicnic = false;
+let forceStargaze = false;
 let forceBench = false;
 let forceCoupleBench = false;
 let forceDrama = null;
@@ -472,9 +479,12 @@ const farmerLoveBoostUntil = new Map();
 const farmerBirthdayBoostUntil = new Map();
 const farmerBouquetBoostUntil = new Map();
 const farmerPicnicBoostUntil = new Map();
+const farmerStargazeBoostUntil = new Map();
 const farmerPieBoostUntil = new Map();
 const farmerCiderBoostUntil = new Map();
 const farmerHeartbreakUntil = new Map();
+const farmerUneasyUntil = new Map();
+const farmerComfortBoostUntil = new Map();
 const farmerPoopPenaltyUntil = new Map();
 const lastPoopStepSeen = new Map();
 const lastPieGiftSeen = new Map();
@@ -483,11 +493,20 @@ let lastSocialSeqSeen = -1;
 let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
 let selectedCharacter = null; // { kind: 'farmer' | 'pet' | 'villager' | 'guest', idx?: number, key?: string }
+let focusedFarmerIdx = -1; // Farmers hub card highlight / floating summary idx
+let farmerSummaryOpen = false;
 let hoveredCharacter = null;
+let liveGossipPinned = false;
 
 function setSelectedCharacter(next) {
   selectedCharacter = next || null;
   selectedFarmerIdx = selectedCharacter && selectedCharacter.kind === 'farmer' ? selectedCharacter.idx : -1;
+  if (!selectedCharacter || selectedCharacter.kind !== 'farmer') {
+    closeFarmerSummaryFloat();
+  } else if (farmerSummaryOpen) {
+    focusedFarmerIdx = selectedCharacter.idx;
+    renderFarmerSummaryFloat();
+  }
 }
 // Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
 // pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
@@ -1169,6 +1188,7 @@ function updateUI() {
   if (typeof document !== 'undefined') {
     document.body.classList.toggle('has-almanac-open', Boolean(almanacState.open));
   }
+  updateLiveGossipDockVisibility();
   updateAlmanacReadout();
 
   if (elBtnViewGallery) elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
@@ -1224,6 +1244,10 @@ function updateUI() {
   if (elBtnTestLoversPicnic) {
     elBtnTestLoversPicnic.classList.toggle('is-active', !!forceLoversPicnic);
     elBtnTestLoversPicnic.setAttribute('aria-pressed', String(!!forceLoversPicnic));
+  }
+  if (elBtnTestLoversStargaze) {
+    elBtnTestLoversStargaze.classList.toggle('is-active', !!forceStargaze);
+    elBtnTestLoversStargaze.setAttribute('aria-pressed', String(!!forceStargaze));
   }
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
@@ -1455,6 +1479,10 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     if (exp > nowSec) picnicBoostIds.add(fid);
     else farmerPicnicBoostUntil.delete(fid);
   }
+  for (const [fid, exp] of farmerStargazeBoostUntil.entries()) {
+    if (exp > nowSec) picnicBoostIds.add(fid);
+    else farmerStargazeBoostUntil.delete(fid);
+  }
   const pieBoostIds = new Set();
   for (const [fid, exp] of farmerPieBoostUntil.entries()) {
     if (exp > nowSec) pieBoostIds.add(fid);
@@ -1469,6 +1497,16 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
   for (const [fid, exp] of farmerHeartbreakUntil.entries()) {
     if (exp > nowSec) heartbreakPenaltyIds.add(fid);
     else farmerHeartbreakUntil.delete(fid);
+  }
+  const uneasyPenaltyIds = new Set();
+  for (const [fid, exp] of farmerUneasyUntil.entries()) {
+    if (exp > nowSec) uneasyPenaltyIds.add(fid);
+    else farmerUneasyUntil.delete(fid);
+  }
+  const comfortBoostIds = new Set();
+  for (const [fid, exp] of farmerComfortBoostUntil.entries()) {
+    if (exp > nowSec) comfortBoostIds.add(fid);
+    else farmerComfortBoostUntil.delete(fid);
   }
   const poopPenaltyIds = new Set();
   for (const [fid, exp] of farmerPoopPenaltyUntil.entries()) {
@@ -1485,8 +1523,56 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     pieBoostIds,
     ciderBoostIds,
     heartbreakPenaltyIds,
+    uneasyPenaltyIds,
+    comfortBoostIds,
     poopPenaltyIds,
   };
+}
+
+/** Last farmer states from the illustrated frame — used for mood contagion without recursive crew eval. */
+let lastContagionFarmerStates = [];
+
+function rememberFarmerStatesForContagion(states) {
+  lastContagionFarmerStates = Array.isArray(states) ? states : [];
+}
+
+/** Nearby farmers gently lift or dim each other's mood (one-shot blend from live positions). */
+function computeNearbyMoodContagion() {
+  const byId = Object.create(null);
+  if (!currentParcel?.farmers?.length) return byId;
+  const states = lastContagionFarmerStates;
+  if (!states.length) return byId;
+  const farmers = currentParcel.farmers;
+  const baseHap = farmers.map((f, i) => {
+    const st = states[i];
+    if (!st?.visible || st.indoors || st.state === 'sleeping') return null;
+    let h = 55;
+    if (st.happyGlow) h += 12;
+    if (st.state === 'heartbroken_shock') h -= 22;
+    if (st.state === 'kissing' || st.state === 'lovers_picnic' || st.state === 'lovers_stargaze') h += 16;
+    if (st.state === 'comforting') h += 10;
+    if (st.state === 'stepped_in_poop') h -= 12;
+    return { id: f.id, pos: st.pos, h };
+  });
+  for (let i = 0; i < baseHap.length; i++) {
+    const me = baseHap[i];
+    if (!me) continue;
+    let sum = 0;
+    let n = 0;
+    for (let j = 0; j < baseHap.length; j++) {
+      if (i === j || !baseHap[j]) continue;
+      const d = Math.hypot(me.pos[0] - baseHap[j].pos[0], me.pos[1] - baseHap[j].pos[1]);
+      if (d <= 5.5) {
+        sum += baseHap[j].h;
+        n += 1;
+      }
+    }
+    if (n <= 0) continue;
+    const avg = sum / n;
+    const delta = Math.max(-8, Math.min(8, Math.round((avg - 55) * 0.22)));
+    if (delta !== 0) byId[me.id] = delta;
+  }
+  return byId;
 }
 
 function getCurrentCrewProfile() {
@@ -1504,8 +1590,11 @@ function getCurrentCrewProfile() {
     pieBoostIds,
     ciderBoostIds,
     heartbreakPenaltyIds,
+    uneasyPenaltyIds,
+    comfortBoostIds,
     poopPenaltyIds,
   } = getActiveBoostSets();
+  const nearbyMoodById = computeNearbyMoodContagion();
   return evaluateParcelCrewProfile(currentParcel, {
     year: almanacState.year,
     dayOfYear: almanacState.dayOfYear,
@@ -1517,6 +1606,9 @@ function getCurrentCrewProfile() {
     benchRelaxBoostIds,
     loveBoostIds,
     birthdayBoostIds,
+    uneasyPenaltyIds,
+    comfortBoostIds,
+    nearbyMoodById,
     bouquetBoostIds,
     picnicBoostIds,
     pieBoostIds,
@@ -1531,7 +1623,7 @@ function getHeroFarmerTarget(timeSec) {
   if (!currentParcel || !currentParcel.farmers?.length) return null;
   const currentWorldHours =
     almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
   const skatingActive =
     !nightSleep &&
     !forceIceFishing &&
@@ -1557,6 +1649,7 @@ function getHeroFarmerTarget(timeSec) {
     forceBirthday,
     forceLoversBouquet,
     forceLoversPicnic,
+    forceStargaze,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -1853,27 +1946,125 @@ function buildFarmerAvatarSvg(assetId) {
   </svg>`;
 }
 
-function renderHappinessDriversHtml(member, maxItems = 3) {
-  const drivers = (member?.happinessDrivers || []).slice(0, maxItems);
+function temperPips(val) {
+  return Math.max(1, Math.min(5, Math.round((Number(val) || 50) / 20)));
+}
+
+function temperDriveLabel(val) {
+  if (val >= 78) return 'Hard-working';
+  if (val >= 58) return 'Steady';
+  if (val >= 38) return 'Easygoing';
+  return 'Laid-back';
+}
+
+function temperShyLabel(val) {
+  if (val >= 78) return 'Very shy';
+  if (val >= 58) return 'Shy';
+  if (val >= 42) return 'Balanced';
+  if (val >= 25) return 'Outgoing';
+  return 'Very outgoing';
+}
+
+function temperFunnyLabel(val) {
+  if (val >= 78) return 'Hilarious';
+  if (val >= 58) return 'Funny';
+  if (val >= 42) return 'Balanced';
+  if (val >= 25) return 'Serious';
+  return 'Very serious';
+}
+
+function temperSummaryLine(t) {
+  const drive = temperDriveLabel(t.work).toLowerCase();
+  const social = temperShyLabel(t.shy).toLowerCase();
+  const humor = temperFunnyLabel(t.funny).toLowerCase();
+  return `${drive.replace(/^\w/, (c) => c.toUpperCase())}, ${social}, and ${humor}.`;
+}
+
+function renderMoodBlockHtml(member) {
   const hap = Number.isFinite(member?.happiness) ? member.happiness : 50;
   const hapClass = hap >= 72 ? 'is-high' : hap <= 35 ? 'is-low' : '';
+  const drivers = (member?.happinessDrivers || []).slice(0, 2);
   return `
-    <div class="wcrew-hap-block">
-      <div class="wcrew-g-head">
-        <span>Happiness</span>
-        <span class="wcrew-g-val ${hapClass}">${member.mood.emoji} ${hap}/100</span>
+    <div class="fc-sec fc-mood">
+      <div class="fc-sec-head">
+        <span class="fc-kicker">Mood</span>
+        <span class="fc-mood-val ${hapClass}">${member.mood?.label || 'Content'} · ${hap}/100</span>
       </div>
-      <div class="wcrew-g-track"><div class="wcrew-g-fill is-happiness ${hapClass}" style="width:${Math.max(8, hap)}%"></div></div>
+      <div class="fc-mood-track"><div class="fc-mood-fill ${hapClass}" style="width:${Math.max(6, hap)}%"></div></div>
       ${
         drivers.length
-          ? `<div class="wcrew-drivers">${drivers
+          ? `<div class="fc-mood-drivers">${drivers
               .map(
                 (d) =>
-                  `<span class="wcrew-driver ${d.delta >= 0 ? 'is-pos' : 'is-neg'}" title="${d.label} (${d.delta >= 0 ? '+' : ''}${d.delta})">${d.icon} ${d.label} ${d.delta >= 0 ? '+' : ''}${d.delta}</span>`
+                  `<span class="fc-chip ${d.delta >= 0 ? 'is-pos' : 'is-neg'}">${d.icon} ${d.label.split(' ')[0]} ${d.delta >= 0 ? '+' : ''}${d.delta}</span>`
               )
               .join('')}</div>`
           : ''
       }
+    </div>
+  `;
+}
+
+function renderTemperamentBarsHtml(member) {
+  const t = member?.temperament || { work: 50, shy: 50, funny: 50 };
+  const rows = [
+    { key: 'work', label: 'Drive', val: t.work, cls: 'is-work', tip: 'Laid-back' },
+    { key: 'shy', label: 'Shy', val: t.shy, cls: 'is-shy', tip: 'Outgoing' },
+    { key: 'funny', label: 'Funny', val: t.funny, cls: 'is-funny', tip: 'Serious' },
+  ];
+  return `
+    <div class="fc-sec fc-personality">
+      <div class="fc-sec-head"><span class="fc-kicker">Personality</span></div>
+      <p class="fc-pers-blurb">${temperSummaryLine(t)}</p>
+      <div class="fc-temp">
+        ${rows
+          .map((r) => {
+            const pips = temperPips(r.val);
+            return `
+              <div class="fc-temp-row">
+                <span class="fc-temp-label">${r.label}</span>
+                <div class="fc-temp-pips ${r.cls}" aria-label="${r.label} ${pips} of 5">
+                  ${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= pips ? 'is-on' : ''}"></i>`).join('')}
+                </div>
+                <span class="fc-temp-tip">${r.tip}</span>
+              </div>`;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderFarmerBondBarsHtml(farmerId) {
+  if (!relationshipGraph || !farmerId) return '';
+  const rels = relationshipGraph.getSummariesForFarmer(farmerId) || [];
+  if (!rels.length) return '';
+  return `
+    <div class="fc-sec fc-bonds">
+      <div class="fc-sec-head">
+        <span class="fc-kicker">Relationships</span>
+        <span class="fc-bond-legend">Enemy ← → Lover</span>
+      </div>
+      ${rels
+        .map((r) => {
+          const stageLabel = r.myTag?.label || r.badge?.label || 'Acquaintance';
+          const stageColor = r.myTag?.color || r.badge?.color || '#5c6b5e';
+          const pct = Math.max(2, Math.min(98, r.mySpectrumPct ?? 50));
+          const initial = (r.otherName || '?').charAt(0).toUpperCase();
+          return `
+            <div class="fc-bond-row" title="${r.myName} → ${r.otherName}: ${stageLabel}">
+              <div class="fc-bond-head">
+                <span class="fc-bond-av" aria-hidden="true">${initial}</span>
+                <span class="fc-bond-name">${r.otherName}</span>
+                <span class="fc-bond-stage" style="color:${stageColor};border-color:${stageColor}33;background:${stageColor}14">${stageLabel}</span>
+              </div>
+              <div class="rel-spec-track fc-bond-track" aria-hidden="true">
+                <span class="rel-spec-mid"></span>
+                <span class="rel-marker is-me" style="left:${pct}%;background:${stageColor}"></span>
+              </div>
+            </div>`;
+        })
+        .join('')}
     </div>
   `;
 }
@@ -1917,7 +2108,12 @@ function renderRelationshipSpectrumHtml(rels, { compact = false } = {}) {
                   ${!compact ? `<span class="rel-asym-tag">${asymHint}</span>` : ''}
                 </div>
                 ${
-                  r.bouquetCount > 0 || r.picnicCount > 0
+                  r.bouquetCount > 0 ||
+                  r.picnicCount > 0 ||
+                  r.stargazeCount > 0 ||
+                  r.choreCoverCount > 0 ||
+                  r.privateLanguage ||
+                  (r.keepsakes && r.keepsakes.length)
                     ? `<div class="ffc-milestones-row">${
                         r.bouquetCount > 0
                           ? `<span class="ffc-milestone-chip">💐 Bouquet${r.bouquetCount > 1 ? ` ×${r.bouquetCount}` : ''}</span>`
@@ -1926,6 +2122,23 @@ function renderRelationshipSpectrumHtml(rels, { compact = false } = {}) {
                         r.picnicCount > 0
                           ? `<span class="ffc-milestone-chip">🧺 Lovers Picnic${r.picnicCount > 1 ? ` ×${r.picnicCount}` : ''}</span>`
                           : ''
+                      }${
+                        r.stargazeCount > 0
+                          ? `<span class="ffc-milestone-chip">✨ Stargaze${r.stargazeCount > 1 ? ` ×${r.stargazeCount}` : ''}</span>`
+                          : ''
+                      }${
+                        r.choreCoverCount > 0
+                          ? `<span class="ffc-milestone-chip">🌾 Covered chores${r.choreCoverCount > 1 ? ` ×${r.choreCoverCount}` : ''}</span>`
+                          : ''
+                      }${
+                        r.privateLanguage
+                          ? `<span class="ffc-milestone-chip">${r.privateLanguage.icon || '🍃'} ${r.privateLanguage.phrase || 'Private habit'}</span>`
+                          : ''
+                      }${
+                        (r.keepsakes || [])
+                          .slice(0, 3)
+                          .map((k) => `<span class="ffc-milestone-chip">${k.icon || '🕯️'} ${k.label}</span>`)
+                          .join('')
                       }</div>`
                     : ''
                 }
@@ -2089,7 +2302,7 @@ function renderAlmanacRolloverAndWallet() {
     const timeSec = getWorldTimeSec();
     const currentWorldHours =
       almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-    const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+    const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
     const skatingNow =
       !nightSleep &&
       !forceIceFishing &&
@@ -2133,259 +2346,155 @@ function renderAlmanacRolloverAndWallet() {
       elFarmersCrewTitle.textContent = `${n} ${n === 1 ? 'Farmer' : 'Farmers'} on ${currentParcel.title}`;
     }
     if (elFarmersCrewSub) {
-      elFarmersCrewSub.textContent = `Avg ${crewProfile.avgHarvestMult.toFixed(2)}× harvest pace today · Personalities, happiness & unique bonds`;
+      elFarmersCrewSub.textContent = `Avg ${crewProfile.avgHarvestMult.toFixed(2)}× harvest · mood, personality & bonds`;
     }
     elWalletCrewList.innerHTML = crewProfile.crew
-      .map((member, idx) => {
-        const fObj = currentParcel.farmers?.[idx];
-        const st = liveStates[idx];
-        const actLabel =
-          st?.state === 'sleeping'
-            ? '💤 Sleeping'
-            : st?.state === 'indoors'
-            ? '🏠 In House'
-            : st?.state === 'ice_drilling'
-            ? '⛏️ Cutting Ice Hole'
-            : st?.state === 'ice_fishing'
-            ? '🧊🎣 Ice Fishing'
-            : st?.state === 'fishing'
-            ? '🎣 Fishing'
-            : st?.fishingPhase === 'walk_to_pond'
-            ? '🎣 To Pond'
-            : st?.carryingGood === 'fish'
-            ? '🐟 To Stand'
-            : st?.state === 'skating'
-            ? '⛸ Skating'
-            : st?.state === 'dancing'
-            ? (st?.partyDance ? '🎉 Dance Party!' : '💃 Square Dance')
-            : st?.state === 'square_romance'
-            ? '💞 Slow-Dancing'
-            : st?.state === 'calling_out_burglar'
-            ? '📣 Calling Out Burglar!'
-            : st?.state === 'fleeing_burglar'
-            ? '😱 Running from Burglar!'
-            : st?.state === 'making_wine'
-            ? '🍷 Pressing Wine'
-            : st?.state === 'sharing_wine'
-            ? '🍷 Sharing Wine'
-            : st?.state === 'sharing_sunleaf'
-            ? '🌿 Sharing Sunleaf'
-            : st?.carryingGood === 'wine'
-            ? '🍷 Wine to Stand'
-            : st?.state === 'campfire_smores'
-            ? '🔥 Roasting S\'mores'
-            : st?.state === 'campfire_warm'
-            ? '🔥 By Campfire'
-            : st?.state === 'milling'
-            ? '⚙️ Milling Flour'
-            : st?.state === 'checking_wheel' || st?.state === 'entering_mill' || st?.state === 'exiting_mill'
-            ? '🔧 Millwheel'
-            : st?.state === 'inside_barn' || st?.state === 'entering_barn' || st?.state === 'exiting_barn'
-            ? '🏚 Inside Barn'
-            : st?.state === 'feeding_chickens'
-            ? '🐔 Feeding Hens'
-            : st?.state === 'tending_animals'
-            ? '🐑 Tending Flock'
-            : st?.state === 'barn_chores'
-            ? '🌾 Barn Chores'
-            : st?.state === 'harvesting'
-            ? '🌾 Harvesting'
-            : st?.state === 'kissing'
-            ? '💕 Kissing'
-            : st?.state === 'flirting'
-            ? '✨ Flirting'
-            : st?.state === 'apologizing'
-            ? '🕊️ Making Up'
-            : st?.state === 'chatting'
-            ? '💬 Chatting'
-            : st?.state === 'heartbroken_shock'
-            ? '💔 Heartbroken'
-            : st?.state === 'bench_date'
-            ? '🪑💕 Bench Date'
-            : st?.state === 'bench_relaxing'
-            ? '🪑 Relaxing'
-            : st?.state === 'petting_pet'
-            ? '🐾 Petting'
-            : st?.carryingGood
-            ? '🧺 Carrying'
-            : '🌿 Tending';
-        const effClass =
-          member.effectiveHarvestMult >= 1.12
-            ? 'is-high'
-            : member.effectiveHarvestMult <= 0.88
-            ? 'is-low'
-            : '';
-        // Map harvest effectiveness (0.65×..1.45×) and break tendency (0.2..0.9) cleanly to 0..100% gauges!
-        const harvestPct = Math.max(12, Math.min(100, Math.round(((member.effectiveHarvestMult - 0.55) / 0.90) * 100)));
-        const breakVal = Number.isFinite(member.breakShare) ? member.breakShare : (member.personality?.breakTendency ?? 0.5);
-        const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
-        const isFollowingMe = camState.followFarmer && camState.followIdx === idx;
-        const titleTip = `${member.personality.summary || ''} · Today: ${member.mood.label} (${member.happiness}/100, ${member.effectiveHarvestMult.toFixed(2)}×)`;
-        const traitsHtml = (member.traits || [])
-          .map((tr) => `<span class="wcrew-trait">${tr.icon} ${tr.label}</span>`)
-          .join('');
-        return `
-          <div class="wcrew-card" title="${titleTip}">
-            <div class="wcrew-top">
-              <span class="wcrew-avatar">${buildFarmerAvatarSvg(fObj?.assetId)}</span>
-              <div class="wcrew-meta">
-                <div class="wcrew-title-row">
-                  <span class="wcrew-name">${member.name}</span>
-                  <div class="wcrew-head-actions">
-                    <span class="wcrew-act">${actLabel}</span>
-                    <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-follow-idx="${idx}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
-                  </div>
-                </div>
-                <div class="wcrew-sub-row">
-                  <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
-                  <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
-                  <span class="wcrew-wage" title="Biweekly wage paid every 14 days">$${member.biweeklyWage}/2wk</span>
-                  ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
-                  ${member.paydayBadge ? `<span class="wcrew-pay-badge ${member.paydayBadge.includes('IOU') ? 'is-iou' : ''}">${member.paydayBadge}</span>` : ''}
-                </div>
-                ${traitsHtml ? `<div class="wcrew-traits-row">${traitsHtml}</div>` : ''}
-              </div>
-            </div>
-            ${renderHappinessDriversHtml(member, 3)}
-            <div class="wcrew-gauges">
-              <div class="wcrew-gauge">
-                <div class="wcrew-g-head">
-                  <span>Harvest</span>
-                  <span class="wcrew-g-val ${effClass}">${member.effectiveHarvestMult.toFixed(2)}×</span>
-                </div>
-                <div class="wcrew-g-track"><div class="wcrew-g-fill is-harvest ${effClass}" style="width:${harvestPct}%"></div></div>
-              </div>
-              <div class="wcrew-gauge">
-                <div class="wcrew-g-head">
-                  <span>Breaks</span>
-                  <span class="wcrew-g-val">${breakPct}%</span>
-                </div>
-                <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
-              </div>
-            </div>
-          </div>
-        `;
-      })
+      .map((member, idx) =>
+        buildFarmerSummaryCardHtml(idx, {
+          member,
+          liveState: liveStates[idx],
+          focused: focusedFarmerIdx === idx,
+        })
+      )
       .join('');
-
-    // Render unique pairwise Relationships & Friendships Summary column (zero duplication!)
-    const farmersArr = currentParcel.farmers || [];
-    if (elFarmersSplitGrid) {
-      elFarmersSplitGrid.classList.toggle('is-solo', farmersArr.length < 2);
-    }
-    if (elFarmRelationshipsCol) {
-      if (!relationshipGraph || farmersArr.length < 2) {
-        elFarmRelationshipsCol.hidden = true;
-      } else {
-        elFarmRelationshipsCol.hidden = false;
-        const farmerById = new Map(farmersArr.map((f) => [f.id, f]));
-        const uniquePairs = [];
-        const seenKeys = new Set();
-        for (let i = 0; i < farmersArr.length; i++) {
-          const fA = farmersArr[i];
-          const relsA = relationshipGraph.getSummariesForFarmer(fA.id) || [];
-          for (const r of relsA) {
-            const pairKey = fA.id < r.otherId ? `${fA.id}|${r.otherId}` : `${r.otherId}|${fA.id}`;
-            if (seenKeys.has(pairKey)) continue;
-            seenKeys.add(pairKey);
-            uniquePairs.push({ ...r, myId: fA.id });
-          }
-        }
-        const fmtNum = (n) => (n > 0 ? `+${n}` : `${n}`);
-        elFarmRelationshipsCol.innerHTML = `
-          <div class="farmers-rel-head">
-            <span class="farmers-rel-title">🤝 Relationships &amp; Friendships</span>
-            <span class="farmers-rel-count">${uniquePairs.length} ${uniquePairs.length === 1 ? 'Bond' : 'Bonds'}</span>
-          </div>
-          ${
-            uniquePairs.length
-              ? uniquePairs
-                  .map((r) => {
-                    const fA = farmerById.get(r.myId);
-                    const fB = farmerById.get(r.otherId);
-                    const gap = Math.abs(r.mySpectrum - r.theirSpectrum);
-                    const asymHint =
-                      gap >= 14
-                        ? r.mySpectrum > r.theirSpectrum
-                          ? `${r.myName} feels warmer`
-                          : `${r.otherName} feels warmer`
-                        : 'Balanced';
-                    return `
-                      <div class="rel-pair-card" title="${r.myName} → ${r.otherName}: ${r.myTag.label} (${fmtNum(r.myFeeling)}, romance ${r.myRomance}) | ${r.otherName} → ${r.myName}: ${r.theirTag.label} (${fmtNum(r.theirFeeling)}, romance ${r.theirRomance}) · Pace: ${r.paceLabel} (${r.estTime})">
-                        <div class="rel-pair-head">
-                          <span class="rel-pair-avatars">
-                            <span class="rel-pair-av">${buildFarmerAvatarSvg(fA?.assetId)}</span>
-                            <span class="rel-pair-av">${buildFarmerAvatarSvg(fB?.assetId)}</span>
-                          </span>
-                          <span class="rel-pair-names">${r.myName} ↔ ${r.otherName}</span>
-                          <span class="rel-bond-stage" style="border-color:${r.badge.color}44;color:${r.badge.color}">${r.badge.emoji} ${r.dynamicLabel}</span>
-                          <span class="rel-bond-pace">${r.paceLabel}</span>
-                        </div>
-                        <div class="rel-spec-wrap">
-                          <div class="rel-spec-track">
-                            <span class="rel-spec-mid"></span>
-                            <span class="rel-marker is-me" style="left:${r.mySpectrumPct}%;background:${r.myTag.color}" title="${r.myName} → ${r.otherName}: ${r.myTag.label} (${fmtNum(r.mySpectrum)})"></span>
-                            <span class="rel-marker is-them" style="left:${r.theirSpectrumPct}%;border-color:${r.theirTag.color}" title="${r.otherName} → ${r.myName}: ${r.theirTag.label} (${fmtNum(r.theirSpectrum)})"></span>
-                          </div>
-                          <div class="rel-spec-legend">
-                            <span>Enemies</span>
-                            <span>Friends</span>
-                            <span>Lovers</span>
-                          </div>
-                          <div class="rel-spec-scores">
-                            <span class="rel-dir-pill is-me"><i class="rel-dot-me" style="background:${r.myTag.color}"></i>${r.myName}→ ${r.myTag.emoji} ${r.myTag.label}</span>
-                            <span class="rel-dir-pill is-them"><i class="rel-dot-them" style="border-color:${r.theirTag.color}"></i>${r.otherName}→ ${r.theirTag.emoji} ${r.theirTag.label}</span>
-                            <span class="rel-asym-tag">${asymHint}</span>
-                          </div>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : '<div class="rel-pair-empty">Crew members will form friendships &amp; bonds as they work together.</div>'
-          }
-        `;
-      }
+    if (focusedFarmerIdx >= 0 && almanacState.open && almanacState.tab === 'farmers') {
+      requestAnimationFrame(() => {
+        const card = elWalletCrewList?.querySelector(`[data-farmer-card-idx="${focusedFarmerIdx}"]`);
+        card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
     }
 
-    // Render live Farm Relationships & Gossip Feed!
-    if (elFarmGossipPills && elFarmGossipList) {
-      if (!relationshipGraph || (currentParcel.farmers?.length || 0) < 2) {
-        elFarmGossipPills.innerHTML = '';
-        elFarmGossipList.innerHTML =
-          '<div class="farm-gossip-empty">Solo steward farm — visiting townsfolk still stop by the Farm Stand to chat &amp; wave!</div>';
-      } else {
-        const sum = relationshipGraph.getRelationshipSummary();
-        const pills = [];
-        if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💞 ${sum.couples} Couple${sum.couples > 1 ? 's' : ''}</span>`);
-        if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">💘 ${sum.crushes} Crush${sum.crushes > 1 ? 'es' : ''}</span>`);
-        if (sum.friends > 0) pills.push(`<span class="gossip-pill">🤝 ${sum.friends} Friend${sum.friends > 1 ? 's' : ''}</span>`);
-        if (sum.rivals > 0) pills.push(`<span class="gossip-pill is-drama">⚡ ${sum.rivals} Rival${sum.rivals > 1 ? 's' : ''}</span>`);
-        if (sum.heartbroken > 0) pills.push(`<span class="gossip-pill is-drama">💔 ${sum.heartbroken} Heartbroken</span>`);
-        if (!pills.length) pills.push('<span class="gossip-pill">👋 Getting to know each other</span>');
-        elFarmGossipPills.innerHTML = pills.join('');
-
-        const entries = (relationshipGraph.log || []).slice(0, 12);
-        if (!entries.length) {
-          elFarmGossipList.innerHTML =
-            '<div class="farm-gossip-empty">Watch the crew cross paths — chats, flirts, kisses, bench dates &amp; heartbreaks appear here live!</div>';
-        } else {
-          elFarmGossipList.innerHTML = entries
-            .map(
-              (ev) => `
-              <div class="farm-gossip-row is-${ev.kind || 'chat'}">
-                <span>${ev.icon || '💬'} ${ev.text}</span>
-                ${ev.time ? `<span class="farm-gossip-time">${ev.time}</span>` : ''}
-              </div>
-            `
-            )
-            .join('');
-        }
-      }
-    }
+    if (elFarmersSplitGrid) elFarmersSplitGrid.classList.add('is-solo');
+    renderFarmGossipFeeds();
   }
   renderSelectedFarmerCard();
+  renderFarmerSummaryFloat({ statusOnly: true });
+  updateLiveGossipDockVisibility();
   lastRenderedWalletVersion = economyRuntime.version;
+}
+
+function buildFarmerSummaryCardHtml(idx, { member = null, liveState = null, focused = false, showClose = false } = {}) {
+  const crewProfile = member ? null : getCurrentCrewProfile();
+  const m = member || crewProfile?.crew?.[idx];
+  if (!m) return '';
+  const fObj = currentParcel?.farmers?.[idx];
+  const st = liveState;
+  const actLabel = getFarmerActivityLabel(st) || '🌿 Tending';
+  const actShort = actLabel.replace(/^[^\s]+\s/, '');
+  const effClass =
+    m.effectiveHarvestMult >= 1.12 ? 'is-high' : m.effectiveHarvestMult <= 0.88 ? 'is-low' : '';
+  const breakVal = Number.isFinite(m.breakShare) ? m.breakShare : m.personality?.breakTendency ?? 0.5;
+  const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
+  const isFollowingMe = camState.followFarmer && camState.followKind === 'farmer' && camState.followIdx === idx;
+  const moodDot = m.happiness >= 72 ? 'is-good' : m.happiness <= 35 ? 'is-low' : 'is-mid';
+  const harvestHint =
+    m.effectiveHarvestMult >= 1.12 ? '↑ strong' : m.effectiveHarvestMult <= 0.88 ? '↓ below avg' : 'on pace';
+  const breakHint = breakPct >= 70 ? 'rested' : breakPct <= 40 ? 'busy' : 'balanced';
+  const titleTip = `${m.personality?.summary || ''} · ${m.mood?.label} (${m.happiness}/100, ${m.effectiveHarvestMult.toFixed(2)}×)`;
+  return `
+    <div class="wcrew-card fc-card ${focused ? 'is-focused' : ''}" data-farmer-card-idx="${idx}" title="${titleTip}">
+      <div class="fc-head">
+        <span class="fc-avatar wcrew-avatar">
+          ${buildFarmerAvatarSvg(fObj?.assetId)}
+          <i class="fc-status-dot ${moodDot}" aria-hidden="true"></i>
+        </span>
+        <div class="fc-head-copy">
+          <div class="fc-title-row">
+            <span class="wcrew-name fc-name">${m.name}</span>
+            <div class="fc-head-actions">
+              <button type="button" class="wcrew-follow-btn fc-follow ${isFollowingMe ? 'is-following' : ''}" data-follow-idx="${idx}" title="${isFollowingMe ? 'Unfollow' : 'Follow'}">${isFollowingMe ? 'Following' : '⌖ Follow'}</button>
+              ${showClose ? '<button type="button" class="fc-float-close" data-summary-close aria-label="Close summary">×</button>' : ''}
+            </div>
+          </div>
+          <div class="fc-sub">${actShort} · $${m.biweeklyWage} / 2 wk${m.cozyBadge ? ` · ${m.cozyBadge}` : ''}${m.paydayBadge ? ` · ${m.paydayBadge}` : ''}</div>
+        </div>
+      </div>
+      ${renderMoodBlockHtml(m)}
+      <div class="fc-stat-grid">
+        <div class="fc-stat ${effClass}">
+          <span class="fc-stat-label">Harvest</span>
+          <strong class="fc-stat-val">${m.effectiveHarvestMult.toFixed(2)}×</strong>
+          <span class="fc-stat-hint ${effClass}">${harvestHint}</span>
+        </div>
+        <div class="fc-stat">
+          <span class="fc-stat-label">Breaks</span>
+          <strong class="fc-stat-val">${breakPct}%</strong>
+          <span class="fc-stat-hint is-breaks">${breakHint}</span>
+        </div>
+      </div>
+      ${renderTemperamentBarsHtml(m)}
+      ${renderFarmerBondBarsHtml(m.farmerId)}
+    </div>
+  `;
+}
+
+function buildGossipPillsHtml() {
+  if (!relationshipGraph || (currentParcel?.farmers?.length || 0) < 2) return '';
+  const sum = relationshipGraph.getRelationshipSummary();
+  const pills = [];
+  if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💞 ${sum.couples}</span>`);
+  if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">💘 ${sum.crushes}</span>`);
+  if (sum.friends > 0) pills.push(`<span class="gossip-pill">🤝 ${sum.friends}</span>`);
+  if (sum.rivals > 0) pills.push(`<span class="gossip-pill is-drama">⚡ ${sum.rivals}</span>`);
+  if (sum.heartbroken > 0) pills.push(`<span class="gossip-pill is-drama">💔 ${sum.heartbroken}</span>`);
+  if (!pills.length) pills.push('<span class="gossip-pill">👋</span>');
+  return pills.join('');
+}
+
+function buildGossipListHtml({ maxRows = 12, emptyHub = false } = {}) {
+  if (!relationshipGraph || (currentParcel?.farmers?.length || 0) < 2) {
+    return emptyHub
+      ? '<div class="farm-gossip-empty">Solo steward farm — townsfolk still stop by to chat!</div>'
+      : '<div class="farm-gossip-empty">Solo farm for now</div>';
+  }
+  const entries = (relationshipGraph.log || []).slice(0, maxRows);
+  if (!entries.length) {
+    return emptyHub
+      ? '<div class="farm-gossip-empty">Watch the crew cross paths — chats, jokes, flirts &amp; kisses appear here live!</div>'
+      : '<div class="farm-gossip-empty">Waiting for farm chatter…</div>';
+  }
+  return entries
+    .map(
+      (ev) => `
+      <div class="farm-gossip-row is-${ev.kind || 'chat'}">
+        <span>${ev.icon || '💬'} ${ev.text}</span>
+        ${ev.time ? `<span class="farm-gossip-time">${ev.time}</span>` : ''}
+      </div>`
+    )
+    .join('');
+}
+
+function renderFarmGossipFeeds() {
+  const pillsHtml = buildGossipPillsHtml();
+  if (elFarmGossipPills) elFarmGossipPills.innerHTML = pillsHtml;
+  if (elFarmGossipList) elFarmGossipList.innerHTML = buildGossipListHtml({ maxRows: 10, emptyHub: true });
+  if (elLiveGossipPills) elLiveGossipPills.innerHTML = pillsHtml;
+  if (elLiveGossipList) elLiveGossipList.innerHTML = buildGossipListHtml({ maxRows: 4, emptyHub: false });
+}
+
+function updateLiveGossipDockVisibility() {
+  const onFarm = viewMode === 'illustrated' || viewMode === 'split';
+  const hubOpen = Boolean(almanacState?.open);
+  const showDock = onFarm && !hubOpen && liveGossipPinned;
+  if (elLiveGossipDock) elLiveGossipDock.hidden = !showDock;
+  if (typeof document !== 'undefined') {
+    document.body.classList.toggle('has-live-gossip', showDock);
+    document.body.classList.remove('gossip-dock-collapsed');
+  }
+}
+
+function pinGossipToFarm() {
+  liveGossipPinned = true;
+  renderFarmGossipFeeds();
+  if (almanacState.open) toggleAlmanac(false);
+  updateLiveGossipDockVisibility();
+  showToast('Gossip feed pinned to farm — close it with × when you\'re done');
+}
+
+function dismissLiveGossip() {
+  if (!liveGossipPinned) return;
+  liveGossipPinned = false;
+  updateLiveGossipDockVisibility();
 }
 
 function getFarmerActivityLabel(st) {
@@ -2401,16 +2510,22 @@ function getFarmerActivityLabel(st) {
     ? '💐 Wildflower Bouquet'
     : st?.state === 'lovers_picnic'
     ? '🧺 Lovers Picnic'
+    : st?.state === 'lovers_stargaze'
+    ? '✨ Stargazing'
     : st?.state === 'bench_date'
     ? '🪑💕 Bench Date'
     : st?.state === 'bench_relaxing'
     ? '🪑 Relaxing by Creek'
     : st?.state === 'apologizing'
     ? '🕊️ Making Up'
+    : st?.state === 'comforting'
+    ? '🍲 Checking In'
     : st?.state === 'kissing'
     ? '💕 Kissing'
     : st?.state === 'flirting'
     ? '✨ Flirting'
+    : st?.state === 'joking'
+    ? '😂 Joking'
     : st?.state === 'chatting'
     ? '💬 Chatting'
     : st?.state === 'heartbroken_shock'
@@ -2458,7 +2573,7 @@ function getLiveFarmerStatesNow() {
   const crewProfile = getCurrentCrewProfile();
   const currentWorldHours =
     almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
   const skatingNow =
     !nightSleep &&
     !forceIceFishing &&
@@ -2488,7 +2603,7 @@ function getLiveFarmerStatesNow() {
     isFollower: isWorldSyncFollower(),
   });
   const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
-  return evaluateParcelFarmers(currentParcel, tSec, {
+  const states = evaluateParcelFarmers(currentParcel, tSec, {
     season,
     worldHours: currentWorldHours,
     skatingActive: skatingNow,
@@ -2503,6 +2618,7 @@ function getLiveFarmerStatesNow() {
     forceBirthday,
     forceLoversBouquet,
     forceLoversPicnic,
+    forceStargaze,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -2517,6 +2633,8 @@ function getLiveFarmerStatesNow() {
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     isFollower: isWorldSyncFollower(),
   });
+  rememberFarmerStatesForContagion(states);
+  return states;
 }
 
 const DOG_BREED_NAMES = ['Golden Farm Retriever', 'Border Collie', 'Spotted Barn Hound'];
@@ -2526,7 +2644,7 @@ function getLivePetsAndVillagersNow(farmerStates = null) {
   if (!currentParcel) return { petStates: [], villagers: [] };
   const tSec = getWorldTimeSec();
   const currentWorldHours = almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
   const rawFC = getActivePetCuddles(currentParcel);
   const petStates = evaluateParcelPets(currentParcel, tSec, {
     activePetCuddles: [
@@ -2696,10 +2814,17 @@ function getSelectedCharacterChipInfo() {
   if (!fObj) return null;
   const crewProfile = getCurrentCrewProfile();
   const member = crewProfile.crew?.[selectedFarmerIdx];
+  const mood = member?.mood;
+  const hap = Number.isFinite(member?.happiness) ? member.happiness : null;
+  const moodLabel = mood
+    ? `${mood.emoji || ''} ${mood.label || 'Mood'}${hap != null ? ` · ${hap}` : ''}`.trim()
+    : member?.personality?.label || 'Farmer';
   return {
     iconHtml: buildFarmerAvatarSvg(fObj.assetId),
     name: fObj.shortName || fObj.name || member?.shortName || 'Farmer',
-    kindLabel: member?.personality?.label || 'Farmer',
+    kindLabel: moodLabel,
+    moodId: mood?.id || null,
+    happiness: hap,
   };
 }
 
@@ -2727,7 +2852,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     (selectedCharacter.kind === 'villager' || selectedCharacter.kind === 'guest'
       ? camState.followKey === selectedCharacter.key
       : camState.followIdx === selectedCharacter.idx);
-  const renderKey = `chip:${selectedCharacter.kind}:${selectedCharacter.key || selectedCharacter.idx}:${isFollowingMe ? 1 : 0}:${info.name}`;
+  const renderKey = `chip:${selectedCharacter.kind}:${selectedCharacter.key || selectedCharacter.idx}:${isFollowingMe ? 1 : 0}:${info.name}:${info.kindLabel || ''}:${info.happiness ?? ''}`;
   if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
     return;
   }
@@ -2736,18 +2861,92 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   elFarmerFocusCard.hidden = false;
   elFarmerFocusCard.dataset.renderedKey = renderKey;
   const avatarInner = info.iconHtml || info.icon || '👤';
+  const moodClass = info.moodId ? ` is-mood-${info.moodId}` : '';
+  const openHint =
+    selectedCharacter.kind === 'farmer'
+      ? 'Open farmer profile'
+      : isFollowingMe
+      ? 'Click to unfollow'
+      : 'Click to follow';
   elFarmerFocusCard.innerHTML = `
-    <button type="button" class="follow-chip ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${
-      isFollowingMe ? 'Click to unfollow' : 'Click to follow'
-    }">
+    <button type="button" class="follow-chip ${isFollowingMe ? 'is-following' : ''}${moodClass}" data-focus-open-profile title="${openHint}">
       <span class="follow-chip-avatar">${avatarInner}</span>
       <span class="follow-chip-copy">
         <strong class="follow-chip-name">${info.name}</strong>
-        <span class="follow-chip-meta">${isFollowingMe ? 'Following' : info.kindLabel || ''}</span>
+        <span class="follow-chip-meta">${info.kindLabel || ''}</span>
       </span>
     </button>
     <button type="button" class="follow-chip-close" data-focus-close aria-label="Clear selection">×</button>
   `;
+}
+
+function closeFarmerSummaryFloat() {
+  farmerSummaryOpen = false;
+  focusedFarmerIdx = -1;
+  if (elFarmerSummaryFloat) {
+    elFarmerSummaryFloat.hidden = true;
+    elFarmerSummaryFloat.innerHTML = '';
+  }
+  if (typeof document !== 'undefined') document.body.classList.remove('has-farmer-summary');
+}
+
+function renderFarmerSummaryFloat({ statusOnly = false } = {}) {
+  if (!elFarmerSummaryFloat) return;
+  if (
+    !farmerSummaryOpen ||
+    viewMode === 'gallery' ||
+    viewMode === 'workbench' ||
+    !currentParcel ||
+    focusedFarmerIdx < 0 ||
+    !currentParcel.farmers?.[focusedFarmerIdx]
+  ) {
+    if (elFarmerSummaryFloat && !elFarmerSummaryFloat.hidden) {
+      elFarmerSummaryFloat.hidden = true;
+      elFarmerSummaryFloat.innerHTML = '';
+    }
+    if (typeof document !== 'undefined') document.body.classList.remove('has-farmer-summary');
+    return;
+  }
+  const liveStates = getLiveFarmerStatesNow();
+  const html = buildFarmerSummaryCardHtml(focusedFarmerIdx, {
+    liveState: liveStates[focusedFarmerIdx],
+    focused: true,
+    showClose: true,
+  });
+  const key = `${focusedFarmerIdx}:${camState.followIdx}:${liveStates[focusedFarmerIdx]?.state || ''}`;
+  if (statusOnly && elFarmerSummaryFloat.dataset.renderedKey === key && !elFarmerSummaryFloat.hidden) {
+    return;
+  }
+  elFarmerSummaryFloat.hidden = false;
+  elFarmerSummaryFloat.dataset.renderedKey = key;
+  elFarmerSummaryFloat.innerHTML = html;
+  if (typeof document !== 'undefined') document.body.classList.add('has-farmer-summary');
+}
+
+function openFarmerProfileFromBadge(target = selectedCharacter) {
+  if (!target) return;
+  if (target.kind === 'farmer' && Number.isFinite(target.idx)) {
+    if (farmerSummaryOpen && focusedFarmerIdx === target.idx) {
+      closeFarmerSummaryFloat();
+      renderSelectedFarmerCard();
+      return;
+    }
+    focusedFarmerIdx = target.idx;
+    farmerSummaryOpen = true;
+    if (!camState.followFarmer || camState.followKind !== 'farmer' || camState.followIdx !== target.idx) {
+      camState.followFarmer = true;
+      camState.followKind = 'farmer';
+      camState.followIdx = target.idx;
+      camState.followKey = null;
+      updateCamUI();
+    }
+    renderFarmerSummaryFloat();
+    renderSelectedFarmerCard();
+    return;
+  }
+  // Pets / villagers / guests: badge still toggles follow.
+  toggleFollowForSelected(target);
+  renderSelectedFarmerCard();
 }
 
 function hitTestCharacterAtClientPoint(clientX, clientY, isTouch = false) {
@@ -3094,12 +3293,15 @@ function toggleAlmanac(forceOpen = null) {
   almanacState.open = nextOpen;
   if (!nextOpen) {
     almanacState.playing = false;
+    focusedFarmerIdx = -1;
     updateUI();
+    updateLiveGossipDockVisibility();
     syncHash();
     return;
   }
   // Opening the Almanac snaps cleanly into this plot's deterministic 365-day year!
   applyAlmanacMomentToScene({ syncUrl: true });
+  updateLiveGossipDockVisibility();
   requestAnimationFrame(() => {
     if (almanacGrid && currentAlmanac) {
       almanacGrid.setData(currentAlmanac, almanacState.dayOfYear);
@@ -3175,6 +3377,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceBirthday = false;
   forceLoversBouquet = false;
   forceLoversPicnic = false;
+  forceStargaze = false;
   forceBench = false;
   forceCoupleBench = false;
   forceDrama = null;
@@ -3185,9 +3388,12 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   farmerBirthdayBoostUntil.clear();
   farmerBouquetBoostUntil.clear();
   farmerPicnicBoostUntil.clear();
+  farmerStargazeBoostUntil.clear();
   farmerPieBoostUntil.clear();
   farmerCiderBoostUntil.clear();
   farmerHeartbreakUntil.clear();
+  farmerUneasyUntil.clear();
+  farmerComfortBoostUntil.clear();
   farmerPoopPenaltyUntil.clear();
   lastPoopStepSeen.clear();
   lastPieGiftSeen.clear();
@@ -3368,6 +3574,9 @@ function setViewMode(mode) {
     galleryController.cancelQueue();
   }
   updateUI();
+  updateLiveGossipDockVisibility();
+  if (mode === 'gallery' || mode === 'workbench') closeFarmerSummaryFloat();
+  else renderFarmerSummaryFloat({ statusOnly: true });
   syncHash();
   if (mode === 'gallery') {
     renderGalleryView();
@@ -3395,7 +3604,7 @@ function stepFarmEconomy(timeSec) {
   if (!currentParcel || !currentAlmanac || !economyRuntime || !currentParcel.farmstand) return;
   const currentWorldHours =
     almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && isNightSleepHour(almanacState.hour, lighting);
+  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
   const skatingActive =
     !nightSleep &&
     !forceIceFishing &&
@@ -3460,6 +3669,7 @@ function stepFarmEconomy(timeSec) {
     forceBirthday,
     forceLoversBouquet,
     forceLoversPicnic,
+    forceStargaze,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -3478,6 +3688,7 @@ function stepFarmEconomy(timeSec) {
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     isFollower: isWorldSyncFollower(),
   });
+  rememberFarmerStatesForContagion(states);
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
   const dayInfo = currentAlmanac.days[dayIdx];
@@ -3622,6 +3833,8 @@ function stepFarmEconomy(timeSec) {
       farmerBouquetBoostUntil.set(f.id, timeSec + 150);
     } else if (st && st.state === 'lovers_picnic') {
       farmerPicnicBoostUntil.set(f.id, timeSec + 180);
+    } else if (st && st.state === 'lovers_stargaze') {
+      farmerStargazeBoostUntil.set(f.id, timeSec + 200);
     }
 
     // 1e-pie. Village Pie Baker hands out warm fair pie — farmers get happier!
@@ -3712,6 +3925,14 @@ function stepFarmEconomy(timeSec) {
       const fA = currentParcel.farmers[sc.idxA];
       const fB = currentParcel.farmers[sc.idxB];
       const witnessFarmers = (sc.witnessIdxs || []).map((wi) => currentParcel.farmers[wi]).filter(Boolean);
+      const crewNow = getCurrentCrewProfile()?.crew || [];
+      const tellerHumor =
+        sc.tellerHumor != null ? sc.tellerHumor : (crewNow[sc.idxA]?.temperament?.funny ?? 50) / 100;
+      const listenerHumor =
+        sc.listenerHumor != null ? sc.listenerHumor : (crewNow[sc.idxB]?.temperament?.funny ?? 50) / 100;
+      const tellerShy = sc.tellerShy != null ? sc.tellerShy : (crewNow[sc.idxA]?.temperament?.shy ?? 50) / 100;
+      const listenerShy =
+        sc.listenerShy != null ? sc.listenerShy : (crewNow[sc.idxB]?.temperament?.shy ?? 50) / 100;
       const res = relationshipGraph.recordSocialMoment({
         farmerA: fA,
         farmerB: fB,
@@ -3721,6 +3942,14 @@ function stepFarmEconomy(timeSec) {
         year: almanacState.year,
         dayOfYear: almanacState.dayOfYear,
         holidayBoost: Boolean(effectiveEv?.kind === 'holiday'),
+        tellerHumor,
+        listenerHumor,
+        tellerShy,
+        listenerShy,
+        tellerJokeNudge: sc.tellerJokeNudge ?? crewNow[sc.idxA]?.behavior?.joke ?? 0,
+        listenerJokeNudge: sc.listenerJokeNudge ?? crewNow[sc.idxB]?.behavior?.joke ?? 0,
+        tellerRomanceNudge: sc.tellerRomanceNudge ?? crewNow[sc.idxA]?.behavior?.romance ?? 0,
+        listenerRomanceNudge: sc.listenerRomanceNudge ?? crewNow[sc.idxB]?.behavior?.romance ?? 0,
       });
       if (sc.kind === 'kiss') {
         farmerLoveBoostUntil.set(fA.id, timeSec + 110);
@@ -3733,12 +3962,39 @@ function stepFarmEconomy(timeSec) {
           color: '#b82458',
           kind: 'cozy',
         });
+      } else if (sc.kind === 'joke') {
+        const landed = res.jokeLanded !== false;
+        economyRuntime.popups.push({
+          text: landed
+            ? `😂 ${fA.shortName} → ${fB.shortName}`
+            : `😬 ${fA.shortName}'s joke flopped`,
+          bornAt: timeSec,
+          worldPos: [sc.midpoint[0], sc.midpoint[1], 3.3],
+          bg: landed ? 'rgba(255, 248, 230, 0.96)' : 'rgba(245, 238, 232, 0.96)',
+          color: landed ? '#8a5a18' : '#6e4a3a',
+          kind: 'cozy',
+        });
+      } else if (sc.kind === 'comfort') {
+        farmerComfortBoostUntil.set(fA.id, timeSec + 140);
+        farmerComfortBoostUntil.set(fB.id, timeSec + 160);
+        farmerUneasyUntil.delete(fA.id);
+        farmerUneasyUntil.delete(fB.id);
+        economyRuntime.popups.push({
+          text: `🍲 ${fA.shortName} checked in on ${fB.shortName}`,
+          bornAt: timeSec,
+          worldPos: [sc.midpoint[0], sc.midpoint[1], 3.3],
+          bg: 'rgba(255, 246, 236, 0.96)',
+          color: '#9a4a1c',
+          kind: 'cozy',
+        });
       } else if (sc.kind === 'apologize') {
         const reconciled = res.rel && !res.rel.betrayed;
         if (reconciled) {
           farmerHeartbreakUntil.delete(fA.id);
           farmerHeartbreakUntil.delete(fB.id);
         }
+        farmerUneasyUntil.delete(fA.id);
+        farmerUneasyUntil.delete(fB.id);
         economyRuntime.popups.push({
           text: reconciled ? `🌈 ${fA.shortName} & ${fB.shortName} made up!` : `🕊️ ${fA.shortName} apologized`,
           bornAt: timeSec,
@@ -3756,6 +4012,17 @@ function stepFarmEconomy(timeSec) {
           worldPos: [sc.midpoint[0], sc.midpoint[1] + 0.6, 3.9],
           bg: 'rgba(255, 226, 230, 0.98)',
           color: '#9e1c2b',
+          kind: 'cozy',
+        });
+      }
+      for (const j of res.jealousies || []) {
+        farmerUneasyUntil.set(j.witnessId, timeSec + 120);
+        economyRuntime.popups.push({
+          text: `😟 ${j.witnessName} looked uneasy`,
+          bornAt: timeSec,
+          worldPos: [sc.midpoint[0], sc.midpoint[1] + 0.45, 3.7],
+          bg: 'rgba(255, 244, 236, 0.96)',
+          color: '#8a4a28',
           kind: 'cozy',
         });
       }
@@ -3968,6 +4235,7 @@ function drawIllustratedFrame() {
     forceBirthday,
     forceLoversBouquet,
     forceLoversPicnic,
+    forceStargaze,
     forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
     forceBench,
     forceCoupleBench,
@@ -4131,13 +4399,32 @@ function focusCameraOnWorldPoint(pt, targetZoom = 2.05) {
   updateCamUI();
 }
 
+function jumpToLiveToday({ openDrawer = false, toast = true } = {}) {
+  forceSkating = false;
+  forceIceFishing = false;
+  forceFishing = false;
+  almanacState.playing = false;
+  almanacState.inspectDay = null;
+  const farmNow = currentAlmanac
+    ? getFarmNowMoment(currentAlmanac, new Date(), currentFarmBirth)
+    : getTodayDayAndHour();
+  setAlmanacMoment(farmNow.dayOfYear, farmNow.hour, {
+    openDrawer,
+    syncUrl: true,
+    isLiveNow: true,
+  });
+  resetCamera(false);
+  if (toast) {
+    showToast(`Jumped to live Today on ${currentParcel?.title || 'this farm'} (${currentAlmanac?.timezoneLabel || 'local'})`);
+  }
+}
+
 function previewIceSkating(toggle = true) {
   if (toggle && forceSkating && season === 'winter' && currentParcel?.pond) {
-    forceSkating = false;
-    resetCamera(false);
+    jumpToLiveToday({ openDrawer: false, toast: false });
     updateUI();
     drawIllustratedFrame();
-    showToast('Ice skating preview off');
+    showToast('Ice skating preview off — back to live Today');
     return;
   }
   const needsPondParcel = viewMode === 'gallery' || !currentParcel?.pond;
@@ -4365,6 +4652,7 @@ function previewBirthdayParty(toggle = true) {
   forceCoupleBench = false;
   forceLoversBouquet = false;
   forceLoversPicnic = false;
+  forceStargaze = false;
   forceBirthday = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -4426,6 +4714,7 @@ function previewLoversBouquet(toggle = true) {
   forceCoupleBench = false;
   forceBirthday = false;
   forceLoversPicnic = false;
+  forceStargaze = false;
   forceLoversBouquet = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -4470,6 +4759,7 @@ function previewLoversPicnic(toggle = true) {
   forceCoupleBench = false;
   forceBirthday = false;
   forceLoversBouquet = false;
+  forceStargaze = false;
   forceLoversPicnic = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -4490,6 +4780,61 @@ function previewLoversPicnic(toggle = true) {
   }
   if (pair) {
     showToast(`🧺 ${pair.fA.shortName || pair.fA.name} & ${pair.fB.shortName || pair.fB.name} are spreading a Lovers Meadow Picnic!`);
+  }
+}
+
+function previewLoversStargaze(toggle = true) {
+  if (!currentParcel || (currentParcel.farmers?.length || 0) < 2) {
+    showToast('Need at least 2 farmers on this farm for a Lovers Stargaze!');
+    return;
+  }
+  if (toggle && forceStargaze) {
+    forceStargaze = false;
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Lovers Stargaze preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceBirthday = false;
+  forceLoversBouquet = false;
+  forceLoversPicnic = false;
+  forceStargaze = true;
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  const pair = ensurePreviewLoversPair();
+  weather = 'clear';
+  // Park the clock in moonlit dusk so the blanket reads under starlight!
+  if (typeof almanacState.hour === 'number') {
+    almanacState.hour = Math.max(19.6, Math.min(20.8, almanacState.hour < 19.5 ? 20.2 : almanacState.hour));
+  } else {
+    almanacState.hour = 20.2;
+  }
+  transitionLightingTo('moonlit', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  const live = getLiveFarmerStatesNow();
+  const midAnchor =
+    live[0]?.pos && live[1]?.pos
+      ? [(live[0].pos[0] + live[1].pos[0]) * 0.5, (live[0].pos[1] + live[1].pos[1]) * 0.5]
+      : null;
+  const spot = findLoversPicnicSpot(currentParcel, midAnchor);
+  if (spot?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(spot.center, 2.4));
+  }
+  if (pair) {
+    showToast(`✨ ${pair.fA.shortName || pair.fA.name} & ${pair.fB.shortName || pair.fB.name} are stargazing on a meadow blanket!`);
   }
 }
 
@@ -4791,6 +5136,12 @@ if (elBtnTestLoversPicnic) {
     previewLoversPicnic(true);
   });
 }
+if (elBtnTestLoversStargaze) {
+  elBtnTestLoversStargaze.addEventListener('click', () => {
+    closeExportMenu();
+    previewLoversStargaze(true);
+  });
+}
 if (elBtnWalletShuffleMoods) {
   elBtnWalletShuffleMoods.addEventListener('click', () => {
     shuffleCrewMoods();
@@ -4977,7 +5328,7 @@ if (elBtnTestPayday) {
   elBtnTestPayday.addEventListener('click', () => {
     if (!currentParcel || !economyRuntime) return;
     const timeSec = getWorldTimeSec();
-    const nightSleep = !forceSkating && !forceFishing && isNightSleepHour(almanacState.hour, lighting);
+    const nightSleep = !forceSkating && !forceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
     const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
     const fishingNow =
       !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
@@ -5234,11 +5585,7 @@ if (elBtnAlmClose) {
 }
 if (elBtnAlmToday) {
   elBtnAlmToday.addEventListener('click', () => {
-    almanacState.playing = false;
-    almanacState.inspectDay = null;
-    const farmNow = currentAlmanac ? getFarmNowMoment(currentAlmanac, new Date(), currentFarmBirth) : getTodayDayAndHour();
-    setAlmanacMoment(farmNow.dayOfYear, farmNow.hour, { openDrawer: true, syncUrl: true, isLiveNow: true });
-    showToast(`Jumped to live Today on ${currentParcel.title} (${currentAlmanac?.timezoneLabel || 'local'})`);
+    jumpToLiveToday({ openDrawer: true, toast: true });
   });
 }
 if (elTestDaySlider) {
@@ -5454,6 +5801,7 @@ canvasIllustrated.addEventListener('dblclick', (e) => {
 if (elFarmerFocusCard) {
   elFarmerFocusCard.addEventListener('click', (e) => {
     if (e.target.closest('[data-focus-close]')) {
+      closeFarmerSummaryFloat();
       setSelectedCharacter(null);
       if (camState.followFarmer) {
         camState.followFarmer = false;
@@ -5473,17 +5821,75 @@ if (elFarmerFocusCard) {
       cycleSelectedCharacter(1);
       return;
     }
-    if (e.target.closest('[data-focus-follow-sel]')) {
-      toggleFollowForSelected(selectedCharacter);
+    if (e.target.closest('[data-focus-open-profile]') || e.target.closest('[data-focus-follow-sel]')) {
+      openFarmerProfileFromBadge(selectedCharacter);
       return;
     }
   });
+}
+
+if (elFarmerSummaryFloat) {
+  elFarmerSummaryFloat.addEventListener('click', (e) => {
+    if (e.target.closest('[data-summary-close]')) {
+      closeFarmerSummaryFloat();
+      return;
+    }
+    const btn = e.target.closest('[data-follow-idx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.followIdx);
+    if (!Number.isFinite(idx)) return;
+    if (camState.followFarmer && camState.followKind === 'farmer' && camState.followIdx === idx) {
+      camState.followFarmer = false;
+      camState.followIdx = -1;
+      camState.followKey = null;
+      updateCamUI();
+      renderFarmerSummaryFloat();
+      renderSelectedFarmerCard();
+      showToast('Unfollowed');
+    } else {
+      camState.followFarmer = true;
+      camState.followKind = 'farmer';
+      camState.followIdx = idx;
+      camState.followKey = currentParcel?.farmers?.[idx]?.id || String(idx);
+      setSelectedCharacter({ kind: 'farmer', idx, key: camState.followKey });
+      if (camState.targetZoom < 2.2) camState.targetZoom = 2.6;
+      updateCamUI();
+      renderFarmerSummaryFloat();
+      renderSelectedFarmerCard();
+      const fName = currentParcel?.farmers?.[idx]?.shortName || 'farmer';
+      showToast(`Following ${fName}`);
+    }
+  });
+}
+
+if (elBtnLiveGossipClose) {
+  elBtnLiveGossipClose.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dismissLiveGossip();
+  });
+}
+if (elBtnPinGossipFarm) {
+  elBtnPinGossipFarm.addEventListener('click', (e) => {
+    e.stopPropagation();
+    pinGossipToFarm();
+  });
+}
+if (elLiveGossipDock) {
+  elLiveGossipDock.addEventListener('click', (e) => e.stopPropagation());
 }
 
 document.addEventListener('keydown', (e) => {
   const tag = e.target?.tagName;
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
   if (e.key === 'Escape') {
+    // Gossip stays open until the × close button — Escape does not dismiss it.
+    if (liveGossipPinned) {
+      return;
+    }
+    if (farmerSummaryOpen) {
+      closeFarmerSummaryFloat();
+      return;
+    }
     if (selectedCharacter || camState.followFarmer) {
       setSelectedCharacter(null);
       if (camState.followFarmer) {
@@ -5811,6 +6217,7 @@ window.__ATLAS__ = {
   previewBirthdayParty,
   previewLoversBouquet,
   previewLoversPicnic,
+  previewLoversStargaze,
   getEffectiveCanvasDpr,
   previewTownSquareRomance,
   previewCampfire,

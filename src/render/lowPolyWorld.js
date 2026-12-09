@@ -3158,7 +3158,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const skating = st.state === 'skating';
-  const benchSittingTop = st.state === 'bench_relaxing' || st.state === 'bench_date' || st.state === 'lovers_picnic';
+  const stargazeRecline = st.state === 'lovers_stargaze' || Boolean(st.stargazeRecline);
+  const benchSittingTop =
+    st.state === 'bench_relaxing' ||
+    st.state === 'bench_date' ||
+    st.state === 'lovers_picnic' ||
+    stargazeRecline;
   const pettingPetTop = st.state === 'petting_pet';
   const wearsScarf = skating || season === 'winter' || weather === 'blizzard';
   const wearsRainGear = weather === 'rain' || weather === 'storm';
@@ -3167,7 +3172,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     if (!st.wearingPartyHat && !st.carryingBouquet) return;
     const facing = st.facing ?? 1;
     const ink = pal?.ink || '#1d2b20';
-    const sitDrop = benchSittingTop ? uScale * 4.2 : 0;
+    const sitDrop = stargazeRecline ? uScale * 11.5 : benchSittingTop ? uScale * 4.2 : 0;
     ctx.save();
     ctx.globalAlpha *= st.opacity ?? 1;
     ctx.lineJoin = 'round';
@@ -3285,7 +3290,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       variant,
       forceLantern,
       wearsScarf,
-      sitting: benchSittingTop,
+      sitting: benchSittingTop && !stargazeRecline,
+      reclining: stargazeRecline,
       benchBackFacing: Boolean(opts.benchBackFacing),
       pettingPet: pettingPetTop,
     });
@@ -3339,7 +3345,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
-  const benchSitting = st.state === 'bench_relaxing' || st.state === 'bench_date' || st.state === 'lovers_picnic';
+  const benchSitting =
+    st.state === 'bench_relaxing' || st.state === 'bench_date' || st.state === 'lovers_picnic';
+  const reclining = stargazeRecline;
+  const meadowChat = Boolean(st.romanticTalk) && benchSitting;
   const pettingPet = st.state === 'petting_pet';
   const kissing = st.state === 'kissing';
   const flirting = st.state === 'flirting';
@@ -3355,11 +3364,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     st.state === 'exiting_mill' ||
     skating ||
     fleeingSprint ||
-    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !dancing && !pettingPet && !kissing);
+    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !reclining && !dancing && !pettingPet && !kissing);
   const t = st.walkCycle || timeSec * 5.2;
   const u = (scale * 1.52) / 30.0;
   const night = lighting === 'moonlit';
-  const carriesLantern = forceLantern || night;
+  // Lanterns stay pocketed while reclining under the stars — hands free to rest on the blanket.
+  const carriesLantern = (forceLantern || night) && !reclining;
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
   const campfireSmores = st.state === 'campfire_smores';
@@ -3388,7 +3398,9 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
   const petWave = pettingPet ? Math.sin(timeSec * 7.8 + (farmerObj.phase || 0) * 4) : 0;
   const danceBeat = timeSec * 6.4 + (farmerObj.phase || 0) * 5;
-  const bob = benchSitting
+  const bob = reclining
+    ? Math.sin(timeSec * 1.05 + (farmerObj.phase || 0) * 4) * 0.1
+    : benchSitting
     ? Math.sin(timeSec * 1.45 + (farmerObj.phase || 0) * 5) * 0.22
     : squareRomance
     ? Math.abs(Math.sin(timeSec * 3.1 + (farmerObj.phase || 0) * 3)) * 0.52
@@ -3400,7 +3412,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ? Math.abs(Math.sin(timeSec * 15.5)) * 1.25
     : heartbrokenShock
     ? Math.abs(Math.sin(timeSec * 11.5)) * 0.65
-    : chatting || flirting
+    : chatting || flirting || meadowChat
     ? Math.sin(timeSec * 4.4 + (farmerObj.phase || 0) * 3) * 0.35
     : pettingPet
     ? -0.45 + Math.sin(timeSec * 3.9) * 0.28
@@ -3411,8 +3423,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : harvesting
     ? -Math.max(0, harvestWave) * 1.15
     : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
-  const hipTwist = benchSitting || pettingPet || kissing || heartbrokenShock
-    ? 0
+  const hipTwist = reclining || benchSitting || pettingPet || kissing || heartbrokenShock
+    ? reclining
+      ? Math.sin(timeSec * 0.55 + (farmerObj.phase || 0)) * 0.04
+      : 0
     : squareRomance
     ? Math.sin(timeSec * 2.4 + (farmerObj.phase || 0) * 2) * 0.22
     : dancing
@@ -3422,8 +3436,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : walking
     ? Math.cos(t) * 0.15
     : 0;
-  const shTwist = benchSitting
-    ? Math.sin(timeSec * 0.72 + (farmerObj.phase || 0) * 4) * 0.14
+  const shTwist = reclining
+    ? Math.sin(timeSec * 0.6 + (farmerObj.phase || 0) * 3) * 0.08
+    : benchSitting
+    ? Math.sin(timeSec * 0.72 + (farmerObj.phase || 0) * 4) * (meadowChat ? 0.22 : 0.14)
     : squareRomance
     ? Math.sin(timeSec * 2.4 + (farmerObj.phase || 0) * 2) * 0.26
     : dancing
@@ -3441,21 +3457,28 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : harvesting
     ? harvestWave * 0.16
     : 0;
-  const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * (skating ? 0.22 : 0.36) : 0;
+  const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * (skating ? 0.22 : 0.36) : reclining ? Math.sin(timeSec * 0.9) * 0.12 : 0;
 
   const faces = [];
   const skateRoll = skating ? (st.skateLean ?? 0) * 1.1 : 0;
   // When bench-sitting, seatPt sits at the front edge of the bench (ly = 0.36) so walking farmers never step
   // ONTO the wooden bench; shift the seated pelvis back (-5.4 = -0.28m) & to seat height (8.4) so the farmer's
   // butt rests squarely ON the wooden seat plank while knees bend over the front lip & boots hang in front!
+  // Stargaze recline: tip nearly flat on the blanket, gaze soft toward the sky.
   const benchBackFacing = Boolean(opts.benchBackFacing);
-  const pelvisY = benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
-  const seatBackX = benchSitting ? -2.0 : 0;
-  const root = matMul(matT(0, bob, 0), matMul(matRY(-headingRad), matRX(skateRoll)));
+  const reclinePitch = reclining ? 1.28 + Math.sin(timeSec * 0.7) * 0.025 : 0;
+  const pelvisY = reclining ? 2.35 : benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
+  const seatBackX = reclining ? 1.2 : benchSitting ? -2.0 : 0;
+  const root = matMul(
+    matT(0, bob, 0),
+    matMul(matRY(-headingRad), matMul(matRX(skateRoll), matRZ(reclinePitch)))
+  );
   const pelvis = matMul(root, matMul(matT(seatBackX, pelvisY, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
-  const torsoLean = benchSitting
+  const torsoLean = reclining
+    ? 0.08 + Math.sin(timeSec * 0.85) * 0.02
+    : benchSitting
     ? 0.16 + Math.sin(timeSec * 1.1) * 0.03
     : kissing
     ? -0.26 - Math.sin(timeSec * 2.4) * 0.04
@@ -3555,6 +3578,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       !campfireWarm &&
       (opts.showProp || !!st.carryingGood) &&
       side === 1;
+    const holdsBouquet = Boolean(st.carryingBouquet) && side === (st.facing >= 0 ? 1 : -1);
+    const offeringBouquet = Boolean(st.bouquetOffering) && holdsBouquet;
     const swing =
       holdsSmores
         ? 1.18 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 4) * 0.08
@@ -3562,6 +3587,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 1.52 + Math.sin(timeSec * 3.8 + (farmerObj.phase || 0) * 3) * 0.16
         : holdsSunleaf
         ? 1.32 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 3) * 0.14
+        : offeringBouquet
+        ? 1.55 + Math.sin(timeSec * 3.2) * 0.08
+        : holdsBouquet
+        ? 1.05 + Math.sin(timeSec * 2.1) * 0.05
+        : Boolean(st.bouquetReceiving) && side === (st.facing >= 0 ? 1 : -1)
+        ? 1.22 + Math.sin(timeSec * 3.6) * 0.1
         : callingOutBurglar && side === 1
         ? 2.48 + Math.sin(timeSec * 14.0) * 0.32
         : fleeingBurglar
@@ -3576,8 +3607,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? side === 1
           ? 0.96 + petWave * 0.26
           : 0.38
+        : reclining
+        ? 0.22 + side * 0.12 + Math.sin(timeSec * 0.9 + side) * 0.05
         : benchSitting
-        ? 0.46 + side * 0.06 + Math.sin(timeSec * 1.4 + side) * 0.04
+        ? (meadowChat ? 0.62 : 0.46) + side * 0.06 + Math.sin(timeSec * 1.4 + side) * (meadowChat ? 0.1 : 0.04)
         : harvesting
         ? 0.58 + side * harvestWave * 0.34
         : skating
@@ -3589,7 +3622,22 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matMul(matRX(armRoll), matRZ(swing))));
     pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 3.0, 3.7, 3.0, shirt);
     pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
-    if (holdsWineCup) {
+    if (holdsBouquet) {
+      // Low-poly kraft wrap + chunky blossom cubes (hand-held, then passed off!)
+      const bqM = matMul(armM, matMul(matT(0.35, offeringBouquet ? -7.2 : -6.6, 0.15), matRZ(-swing * 0.35)));
+      pushBox(faces, matMul(bqM, matT(0, 0.2, 0)), 2.4, 3.4, 2.4, [214, 176, 118], { topX: 1.25, topZ: 1.25, botX: 0.55, botZ: 0.55 });
+      const blooms = [
+        [-0.9, 2.4, -0.5, [255, 94, 134]],
+        [0.95, 2.5, 0.4, [255, 212, 72]],
+        [0.05, 3.3, -0.15, [255, 142, 178]],
+        [-0.35, 2.1, 0.85, [108, 196, 255]],
+        [0.55, 2.0, -0.9, [198, 138, 255]],
+      ];
+      for (const [bx, by, bz, col] of blooms) {
+        pushBox(faces, matMul(bqM, matT(bx, by, bz)), 1.55, 1.55, 1.55, col);
+      }
+      pushBox(faces, matMul(bqM, matT(0.1, 1.5, 0.1)), 0.55, 2.2, 0.55, [62, 128, 72]);
+    } else if (holdsWineCup) {
       // Gleaming ruby Estate Wine goblet raised in a festive toast!
       const cupM = matMul(armM, matMul(matT(0.4, -6.4, 0), matRZ(-swing)));
       pushBox(faces, matMul(cupM, matT(0, -0.3, 0)), 1.5, 0.55, 1.5, [224, 198, 132]);
@@ -3667,7 +3715,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   for (let li = 0; li < 2; li++) {
     const side = li ? 1 : -1;
     const ph = t + li * Math.PI;
-    const hipSwing = benchSitting
+    // Stargaze: one knee bent skyward, the other loosely stretched — a classic blanket sprawl.
+    const bentSkyLeg = reclining && li === (st.loversLead ? 0 : 1);
+    const hipSwing = reclining
+      ? bentSkyLeg
+        ? 0.55 + Math.sin(timeSec * 1.1 + li) * 0.04
+        : 0.18
+      : benchSitting
       ? 1.54
       : pettingPet
       ? 0.30
@@ -3678,7 +3732,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       : walking
       ? Math.sin(ph) * 0.44
       : 0;
-    const kneeBend = benchSitting
+    const kneeBend = reclining
+      ? bentSkyLeg
+        ? -1.72 + Math.sin(timeSec * 1.35 + li) * 0.06
+        : -0.42 + Math.sin(timeSec * 0.9 + li) * 0.04
+      : benchSitting
       ? -1.48 + Math.sin(timeSec * 1.85 + li * Math.PI) * 0.08
       : pettingPet
       ? -0.36
@@ -3689,7 +3747,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       : walking
       ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06
       : -0.04;
-    const thighLen = benchSitting ? 4.8 : 4.1;
+    const thighLen = reclining ? (bentSkyLeg ? 5.1 : 4.6) : benchSitting ? 4.8 : 4.1;
     const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.0), matRZ(hipSwing)));
     pushBox(faces, matMul(hipM, matT(0, -thighLen * 0.52, 0)), 3.3, thighLen + 0.2, 3.3, pants);
     // On a back-facing bench viewed from behind the backrest, the solid wooden seat plank cleanly hides
@@ -3723,10 +3781,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       );
     }
   }
-  if (!benchSitting) {
+  if (!benchSitting && !reclining) {
     ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
     ctx.beginPath();
     ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);
+    ctx.fill();
+  } else if (reclining) {
+    ctx.fillStyle = 'rgba(12, 18, 28, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + u * 1.2, u * 9.2, u * 4.8 * SIN_P * 0.72, 0.12, 0, TAU);
     ctx.fill();
   }
   flushFaces(ctx, faces, sx, sy, u, lighting, {
@@ -5330,7 +5393,7 @@ export function drawLowPolyPicnicBlanket(ctx, sx, sy, scale, pal, opts = {}) {
   pushBox(faces, matMul(root, matMul(matT(-1.5, 1.8, 8.2), matRY(0.45))), 6.8, 1.9, 2.2, bread);
   pushBox(faces, matMul(root, matT(4.5, 3.2, -7.2)), 3.2, 4.8, 3.2, lemonGold, { topX: 0.78, topZ: 0.78 });
 
-  if (opts.romantic) {
+  if (opts.romantic && !opts.stargaze) {
     // Romantic Lovers Picnic centerpiece: ceramic bud vase with blooming red & blush roses!
     pushBox(faces, matMul(root, matT(0, 2.3, 0)), 2.6, 3.4, 2.6, [242, 236, 224], { topX: 0.72, topZ: 0.72 });
     pushBox(faces, matMul(root, matT(-0.9, 4.5, 0.4)), 2.1, 2.0, 2.1, [224, 52, 92]);
@@ -5339,6 +5402,107 @@ export function drawLowPolyPicnicBlanket(ctx, sx, sy, scale, pal, opts = {}) {
   }
 
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.50 });
+
+  if (opts.stargaze) {
+    // Soft twinkling stars hovering just above the night blanket!
+    const twinkle = opts.timeSec ?? 0;
+    for (let s = 0; s < 7; s++) {
+      const ang = s * 0.95 + 0.2;
+      const rad = u * (10 + (s % 3) * 4.2);
+      const px = sx + Math.cos(ang) * rad * 0.72;
+      const py = sy - u * (8 + (s % 4) * 3.1) + Math.sin(twinkle * 2.1 + s) * u * 0.55;
+      const a = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(twinkle * 3.4 + s * 1.7));
+      const r = u * (0.55 + (s % 2) * 0.35);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = s % 3 === 0 ? '#fff8d6' : s % 3 === 1 ? '#dce9ff' : '#ffe6f2';
+      ctx.beginPath();
+      ctx.moveTo(px, py - r);
+      ctx.lineTo(px + r * 0.28, py - r * 0.28);
+      ctx.lineTo(px + r, py);
+      ctx.lineTo(px + r * 0.28, py + r * 0.28);
+      ctx.lineTo(px, py + r);
+      ctx.lineTo(px - r * 0.28, py + r * 0.28);
+      ctx.lineTo(px - r, py);
+      ctx.lineTo(px - r * 0.28, py - r * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Low-Poly nighttime stargazing blanket — deep indigo gingham, cocoa thermos, tiny lantern glow.
+ * Used for rare dating/partners meadow stargaze moments after dusk!
+ */
+export function drawLowPolyStargazeBlanket(ctx, sx, sy, scale, pal, opts = {}) {
+  const { lighting = 'moonlit', timeSec = 0 } = opts;
+  const u = (scale * 1.48) / 30.0;
+  const faces = [];
+
+  const indigo = [48, 58, 112];
+  const midnight = [28, 34, 72];
+  const lilac = [118, 132, 186];
+  const cream = [232, 228, 246];
+  const copper = [176, 118, 64];
+  const copperDark = [128, 78, 40];
+  const cocoa = [92, 58, 36];
+  const lanternGlass = [255, 214, 128];
+
+  const root = matRY(-0.18);
+
+  ctx.save();
+  ctx.fillStyle = pal?.ao || 'rgba(8, 12, 28, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 1.0, u * 26.5, u * 25.5 * SIN_P * 0.74, -0.06, 0, TAU);
+  ctx.fill();
+
+  const tile = 9.4;
+  for (let gx = 0; gx < 4; gx++) {
+    for (let gz = 0; gz < 4; gz++) {
+      const cx = (gx - 1.5) * tile;
+      const cz = (gz - 1.5) * tile;
+      const col = (gx + gz) % 2 === 0 ? indigo : gx % 2 === 0 ? midnight : cream;
+      pushBox(faces, matMul(root, matT(cx, 0.45, cz)), tile - 0.15, 0.75, tile - 0.15, col);
+    }
+  }
+
+  // Shared cocoa thermos + tiny brass lantern for reading the constellations
+  const thermosM = matMul(root, matMul(matT(7.4, 0.9, 5.8), matRY(0.4)));
+  pushBox(faces, matMul(thermosM, matT(0, 3.4, 0)), 3.2, 6.2, 3.2, copper, { topX: 0.82, topZ: 0.82 });
+  pushBox(faces, matMul(thermosM, matT(0, 6.8, 0)), 3.6, 1.0, 3.6, copperDark);
+  pushBox(faces, matMul(root, matT(-6.8, 2.4, 6.4)), 2.8, 3.6, 2.8, cocoa, { topX: 0.78, topZ: 0.78 });
+  pushBox(faces, matMul(root, matT(-2.2, 2.8, -7.0)), 3.0, 4.2, 3.0, [62, 52, 40], { topX: 0.7, topZ: 0.7 });
+  pushBox(faces, matMul(root, matT(-2.2, 5.6, -7.0)), 2.4, 2.2, 2.4, lanternGlass, { topX: 0.85, topZ: 0.85 });
+  pushBox(faces, matMul(root, matT(0.6, 1.2, 0.2)), 4.8, 0.7, 3.2, lilac);
+
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.42 });
+
+  for (let s = 0; s < 8; s++) {
+    const ang = s * 0.85 + 0.35;
+    const rad = u * (9 + (s % 4) * 3.6);
+    const px = sx + Math.cos(ang) * rad * 0.7;
+    const py = sy - u * (9 + (s % 5) * 2.8) + Math.sin(timeSec * 2.2 + s) * u * 0.5;
+    const a = 0.4 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 3.6 + s * 1.4));
+    const r = u * (0.5 + (s % 3) * 0.28);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = s % 2 === 0 ? '#fff6d0' : '#e8f0ff';
+    ctx.beginPath();
+    ctx.moveTo(px, py - r);
+    ctx.lineTo(px + r * 0.3, py - r * 0.3);
+    ctx.lineTo(px + r, py);
+    ctx.lineTo(px + r * 0.3, py + r * 0.3);
+    ctx.lineTo(px, py + r);
+    ctx.lineTo(px - r * 0.3, py + r * 0.3);
+    ctx.lineTo(px - r, py);
+    ctx.lineTo(px - r * 0.3, py - r * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
   ctx.restore();
 }
 

@@ -4199,7 +4199,7 @@ body {
   width: var(--live-corner-stack-w);
   max-width: var(--live-corner-stack-w);
   box-sizing: border-box;
-  max-height: 112px;
+  max-height: 168px;
   z-index: 21;
   display: flex;
   flex-direction: column;
@@ -4229,7 +4229,7 @@ body {
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.02em;
-  color: #6e1c2b;
+  color: #2f5a3c;
   flex-shrink: 0;
 }
 
@@ -4266,7 +4266,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 78px;
+  max-height: 132px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;

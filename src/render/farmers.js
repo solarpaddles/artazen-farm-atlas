@@ -5708,6 +5708,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   const nextYielding = farmers.map(() => false);
   const greetTarget = farmers.map(() => null);
+  const visitorGreetByFarmer = farmers.map(() => null);
+  if (!sim.visitorGreetCooldown) sim.visitorGreetCooldown = farmers.map(() => timeSec + 2.5);
+  if (sim.visitorGreetCooldown.length !== farmers.length) {
+    sim.visitorGreetCooldown = farmers.map((_, i) => sim.visitorGreetCooldown[i] ?? timeSec + 2.5);
+  }
+  if (!Number.isFinite(sim.visitorGreetSeq)) sim.visitorGreetSeq = 0;
 
   for (let i = 0; i < farmers.length; i++) {
     const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
@@ -5760,6 +5766,69 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         nextYielding[i] = true;
         greetTarget[i] = cur[j].pos;
         break;
+      }
+    }
+  }
+
+  // Rule 3: Reciprocal townsfolk hello — pause, face the waving visitor, and tip a friendly wave back!
+  const wavingVillagers = Array.isArray(options.wavingVillagers) ? options.wavingVillagers : [];
+  if (wavingVillagers.length > 0) {
+    for (let i = 0; i < farmers.length; i++) {
+      if (nextYielding[i]) continue;
+      const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
+      if (
+        isOnSkateDetour(i) ||
+        isFisher(i) ||
+        sim.petCuddles[i] ||
+        inSocialI ||
+        sim.heartbreakShock?.[i] ||
+        (sim.benchDetour && sim.benchDetour.farmerIdx === i) ||
+        isOnSquareDetour(i) ||
+        isOnCraftShareDetour(i) ||
+        isOnCampfireDetour(i) ||
+        isOnIceFishDetour(i) ||
+        !cur[i].visible ||
+        cur[i].state !== 'walking'
+      ) {
+        continue;
+      }
+
+      const farmerId = farmers[i].id;
+      let best = null;
+      let bestD = sim.yielding[i] ? 3.55 : 3.25;
+      for (const wv of wavingVillagers) {
+        if (!wv?.pos || !wv.waving || !wv.villagerId) continue;
+        if (wv.wavingAtFarmerId && wv.wavingAtFarmerId !== farmerId) continue;
+        if (
+          Number.isFinite(wv.wavingAtFarmerIdx) &&
+          wv.wavingAtFarmerIdx >= 0 &&
+          wv.wavingAtFarmerIdx !== i &&
+          !wv.wavingAtFarmerId
+        ) {
+          continue;
+        }
+        const d = Math.hypot(cur[i].pos[0] - wv.pos[0], cur[i].pos[1] - wv.pos[1]);
+        if (d <= bestD) {
+          bestD = d;
+          best = wv;
+        }
+      }
+      if (!best) continue;
+      nextYielding[i] = true;
+      greetTarget[i] = best.pos;
+      if (timeSec >= (sim.visitorGreetCooldown[i] || 0)) {
+        sim.visitorGreetCooldown[i] = timeSec + 52;
+        sim.visitorGreetSeq = (sim.visitorGreetSeq || 0) + 1;
+        visitorGreetByFarmer[i] = {
+          seq: sim.visitorGreetSeq,
+          farmerIdx: i,
+          visitorId: best.villagerId,
+          visitorName: best.villagerName || 'Visitor',
+          midpoint: [
+            (cur[i].pos[0] + best.pos[0]) * 0.5,
+            (cur[i].pos[1] + best.pos[1]) * 0.5,
+          ],
+        };
       }
     }
   }
@@ -6798,7 +6867,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     });
 
     if (nextYielding[i]) {
-      // Face politely toward the passing farmer!
+      // Face politely toward the passing farmer or waving townsfolk!
       let facing = st.facing;
       let backView = st.backView;
       let profileAmt = st.profileAmt ?? 0.45;
@@ -6823,6 +6892,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         walkCycle: 0,
         speed: 0,
         state: 'yielding',
+        greetingVisitor: Boolean(visitorGreetByFarmer[i]),
+        ...(visitorGreetByFarmer[i] ? { visitorGreetCompleted: visitorGreetByFarmer[i] } : {}),
       };
     }
     if (completedSocial && i === completedSocial.idxA) {

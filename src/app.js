@@ -30,7 +30,14 @@ import {
   incrementYearRollNonce,
   isPaydayDay,
 } from './core/economy.js?v=28';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=12';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=13';
+import {
+  isFarmFeedPinnedByDefault,
+  mergeFarmFeedEntries,
+  pushFarmDiaryEntry,
+  setFarmFeedPinnedPreference,
+  clearFarmDiary,
+} from './core/farmDiary.js?v=1';
 import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=54';
@@ -57,7 +64,7 @@ import {
   isNightSleepHour,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=105';
+} from './render/farmers.js?v=106';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -75,7 +82,8 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=28';
+  getLastWavingVillagerHints,
+} from './render/villagers.js?v=29';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -496,13 +504,15 @@ const lastPoopStepSeen = new Map();
 const lastPieGiftSeen = new Map();
 const lastCiderGiftSeen = new Map();
 let lastSocialSeqSeen = -1;
+let lastVisitorGreetSeqSeen = -1;
 let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
 let selectedCharacter = null; // { kind: 'farmer' | 'pet' | 'villager' | 'guest', idx?: number, key?: string }
 let focusedFarmerIdx = -1; // Farmers hub card highlight / floating summary idx
 let farmerSummaryOpen = false;
 let hoveredCharacter = null;
-let liveGossipPinned = false;
+let liveGossipPinned = isFarmFeedPinnedByDefault();
+let lastDancePartyDayKey = '';
 
 function setSelectedCharacter(next) {
   selectedCharacter = next || null;
@@ -1143,6 +1153,7 @@ function purgeLocalFarmData(seed) {
   } catch {
     // ignore
   }
+  clearFarmDiary(norm);
   resetFarmBirth(norm);
   const stripSeedKeys = (storageKey) => {
     try {
@@ -1722,6 +1733,7 @@ function getHeroFarmerTarget(timeSec) {
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     isFollower: isWorldSyncFollower(),
+    wavingVillagers: getLastWavingVillagerHints(currentParcel),
   });
   // Support smooth Follow-Cam on Farmers, Farm Pets (dogs & cats), AND Visiting Villagers!
   if (camState.followKind === 'pet') {
@@ -2403,6 +2415,7 @@ function renderAlmanacRolloverAndWallet() {
       relationshipGraph,
       campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
       isFollower: isWorldSyncFollower(),
+      wavingVillagers: getLastWavingVillagerHints(currentParcel),
     });
     if (elFarmersCrewTitle) {
       const n = crewProfile.crew.length;
@@ -2492,35 +2505,45 @@ function buildFarmerSummaryCardHtml(idx, { member = null, liveState = null, focu
 }
 
 function buildGossipPillsHtml() {
-  if (!relationshipGraph || (currentParcel?.farmers?.length || 0) < 2) return '';
+  if (!relationshipGraph) return '';
   const sum = relationshipGraph.getRelationshipSummary();
   const pills = [];
   if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💞 ${sum.couples}</span>`);
   if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">💘 ${sum.crushes}</span>`);
   if (sum.friends > 0) pills.push(`<span class="gossip-pill">🤝 ${sum.friends}</span>`);
+  if (sum.visitorBonds > 0) pills.push(`<span class="gossip-pill">👋 ${sum.visitorBonds}</span>`);
   if (sum.rivals > 0) pills.push(`<span class="gossip-pill is-drama">⚡ ${sum.rivals}</span>`);
   if (sum.heartbroken > 0) pills.push(`<span class="gossip-pill is-drama">💔 ${sum.heartbroken}</span>`);
   if (!pills.length) pills.push('<span class="gossip-pill">👋</span>');
   return pills.join('');
 }
 
+function noteFarmDiary(partial) {
+  if (!currentParcel?.seed || !partial?.text) return null;
+  const entry = pushFarmDiaryEntry(currentParcel.seed, {
+    ...partial,
+    time: partial.time || formatHour12(almanacState.hour),
+  });
+  if (entry) renderFarmGossipFeeds();
+  return entry;
+}
+
 function buildGossipListHtml({ maxRows = 12, emptyHub = false } = {}) {
-  if (!relationshipGraph || (currentParcel?.farmers?.length || 0) < 2) {
-    return emptyHub
-      ? '<div class="farm-gossip-empty">Solo steward farm — townsfolk still stop by to chat!</div>'
-      : '<div class="farm-gossip-empty">Solo farm for now</div>';
-  }
-  const entries = (relationshipGraph.log || []).slice(0, maxRows);
+  const entries = mergeFarmFeedEntries(
+    currentParcel?.seed,
+    relationshipGraph?.log || [],
+    maxRows
+  );
   if (!entries.length) {
     return emptyHub
-      ? '<div class="farm-gossip-empty">Watch the crew cross paths — chats, jokes, flirts &amp; kisses appear here live!</div>'
-      : '<div class="farm-gossip-empty">Waiting for farm chatter…</div>';
+      ? '<div class="farm-gossip-empty">Farm Feed logs hellos, dances, bandits, mishaps &amp; shared moments as they happen.</div>'
+      : '<div class="farm-gossip-empty">Waiting for today’s farm stories…</div>';
   }
   return entries
     .map(
       (ev) => `
-      <div class="farm-gossip-row is-${ev.kind || 'chat'}">
-        <span>${ev.icon || '💬'} ${ev.text}</span>
+      <div class="farm-gossip-row is-${ev.kind || 'life'}">
+        <span>${ev.icon || '🌾'} ${ev.text}</span>
         ${ev.time ? `<span class="farm-gossip-time">${ev.time}</span>` : ''}
       </div>`
     )
@@ -2530,9 +2553,9 @@ function buildGossipListHtml({ maxRows = 12, emptyHub = false } = {}) {
 function renderFarmGossipFeeds() {
   const pillsHtml = buildGossipPillsHtml();
   if (elFarmGossipPills) elFarmGossipPills.innerHTML = pillsHtml;
-  if (elFarmGossipList) elFarmGossipList.innerHTML = buildGossipListHtml({ maxRows: 10, emptyHub: true });
+  if (elFarmGossipList) elFarmGossipList.innerHTML = buildGossipListHtml({ maxRows: 16, emptyHub: true });
   if (elLiveGossipPills) elLiveGossipPills.innerHTML = pillsHtml;
-  if (elLiveGossipList) elLiveGossipList.innerHTML = buildGossipListHtml({ maxRows: 4, emptyHub: false });
+  if (elLiveGossipList) elLiveGossipList.innerHTML = buildGossipListHtml({ maxRows: 8, emptyHub: false });
   requestAnimationFrame(() => updateLiveCornerStack());
 }
 
@@ -2569,15 +2592,17 @@ function updateLiveGossipDockVisibility() {
 
 function pinGossipToFarm() {
   liveGossipPinned = true;
+  setFarmFeedPinnedPreference(true);
   renderFarmGossipFeeds();
   if (almanacState.open) toggleAlmanac(false);
   updateLiveGossipDockVisibility();
-  showToast('Gossip feed pinned to farm — close it with × when you\'re done');
+  showToast('Farm Feed pinned — close with × anytime');
 }
 
 function dismissLiveGossip() {
   if (!liveGossipPinned) return;
   liveGossipPinned = false;
+  setFarmFeedPinnedPreference(false);
   updateLiveGossipDockVisibility();
 }
 
@@ -2716,6 +2741,7 @@ function getLiveFarmerStatesNow() {
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     isFollower: isWorldSyncFollower(),
+    wavingVillagers: getLastWavingVillagerHints(currentParcel),
   });
   rememberFarmerStatesForContagion(states);
   return states;
@@ -2886,7 +2912,21 @@ function getSelectedCharacterChipInfo() {
     const { villagers } = getLivePetsAndVillagersNow();
     const vst = villagers.find((v) => !v.isBurglar && (v.visitKey || v.villager?.id) === selectedCharacter.key);
     if (!vst) return null;
-    return { icon: '🚶', name: vst.villager?.name || 'Townsfolk', kindLabel: 'Visitor' };
+    const castId = vst.villager?.id;
+    const bonds =
+      castId && relationshipGraph?.getSummariesForVisitor
+        ? relationshipGraph.getSummariesForVisitor(castId)
+        : [];
+    const top = bonds[0];
+    const activity = getVillagerActivityLabel(vst);
+    let kindLabel = activity || 'Visitor';
+    if (top) {
+      const tag = top.myTag?.label || top.badge?.label || 'Acquaintance';
+      kindLabel = `👋 Knows ${top.otherName} · ${tag}`;
+    } else if (vst.waving) {
+      kindLabel = '👋 Waving hello';
+    }
+    return { icon: '🚶', name: vst.villager?.name || 'Townsfolk', kindLabel };
   }
   if (selectedCharacter.kind === 'guest') {
     const guests = getFollowableEventGuests(currentParcel, activeEvent, getWorldTimeSec());
@@ -3490,6 +3530,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   lastPetCuddleSeen.clear();
   lastBenchRelaxSeen.clear();
   lastSocialSeqSeen = -1;
+  lastVisitorGreetSeqSeen = -1;
   lastBenchDateSeqSeen = -1;
   setSelectedCharacter(null);
   hoveredCharacter = null;
@@ -3789,6 +3830,7 @@ function stepFarmEconomy(timeSec) {
     relationshipGraph,
     campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
     isFollower: isWorldSyncFollower(),
+    wavingVillagers: getLastWavingVillagerHints(currentParcel),
   });
   rememberFarmerStatesForContagion(states);
   const standPos = currentParcel.farmstand.position;
@@ -4016,6 +4058,12 @@ function stepFarmEconomy(timeSec) {
           kind: 'cozy',
         });
         economyRuntime.version += 1;
+        noteFarmDiary({
+          icon: '💩',
+          text: `${f.shortName || f.name} stepped in pet poop`,
+          kind: 'poop',
+          dedupeKey: `poop:${f.id}:${st.steppedPoopId}`,
+        });
       }
     }
 
@@ -4129,6 +4177,38 @@ function stepFarmEconomy(timeSec) {
         });
       }
       economyRuntime.version += 1;
+      renderFarmGossipFeeds();
+    }
+
+    // 1f2. Reciprocal townsfolk hello → visitor↔farmer acquaintance edge
+    if (
+      st?.visitorGreetCompleted &&
+      relationshipGraph &&
+      st.visitorGreetCompleted.seq !== lastVisitorGreetSeqSeen
+    ) {
+      const vg = st.visitorGreetCompleted;
+      lastVisitorGreetSeqSeen = vg.seq;
+      const farmer = currentParcel.farmers[vg.farmerIdx] || f;
+      const dayKey = `${almanacState.year}:${almanacState.dayOfYear}`;
+      const res = relationshipGraph.recordVisitorGreeting({
+        visitorCastId: vg.visitorId,
+        visitorName: vg.visitorName,
+        farmer,
+        timeLabel: formatHour12(almanacState.hour),
+        dayKey,
+      });
+      if (res.recorded && economyRuntime) {
+        economyRuntime.popups.push({
+          text: `👋 ${vg.visitorName} & ${farmer.shortName || farmer.name}`,
+          bornAt: timeSec,
+          worldPos: [vg.midpoint[0], vg.midpoint[1], 3.25],
+          bg: 'rgba(236, 248, 240, 0.96)',
+          color: '#2b6b45',
+          kind: 'cozy',
+        });
+        economyRuntime.version += 1;
+        renderFarmGossipFeeds();
+      }
     }
 
     // 1g. Cozy Couple Bench Date completion!
@@ -4159,6 +4239,7 @@ function stepFarmEconomy(timeSec) {
           kind: 'cozy',
         });
         economyRuntime.version += 1;
+        renderFarmGossipFeeds();
       }
     }
   });
@@ -4204,6 +4285,12 @@ function stepFarmEconomy(timeSec) {
         standPos: v.standPos || currentParcel.farmstand.position,
         modifiers: mods,
       });
+      noteFarmDiary({
+        icon: '🛍️',
+        text: `${v.villager?.name || 'A visitor'} bought fresh goods at the stand`,
+        kind: 'visit',
+        dedupeKey: `buy:${v.visitKey}`,
+      });
     }
   }
 
@@ -4217,6 +4304,12 @@ function stepFarmEconomy(timeSec) {
         hour: almanacState.hour,
         standPos: burglarState.standPos || currentParcel.farmstand?.position,
       });
+      noteFarmDiary({
+        icon: '🥷',
+        text: `A masked bandit emptied the stand (−$${Math.round(burglarState.robberyAmount || 0)})`,
+        kind: 'bandit',
+        dedupeKey: `bandit-rob:${burglarState.eventKey}`,
+      });
     } else if (burglarState.foiledReady) {
       const heroFarmer =
         burglarState.responderFarmerIdx >= 0 ? currentParcel.farmers?.[burglarState.responderFarmerIdx] : null;
@@ -4226,6 +4319,34 @@ function stepFarmEconomy(timeSec) {
         timeSec,
         hour: almanacState.hour,
         standPos: burglarState.standPos || currentParcel.farmstand?.position,
+      });
+      noteFarmDiary({
+        icon: '🛡️',
+        text: `${heroFarmer?.shortName || heroFarmer?.name || 'A farmer'} foiled a nighttime bandit`,
+        kind: 'bandit',
+        dedupeKey: `bandit-foil:${burglarState.eventKey}`,
+      });
+    }
+  }
+
+  // Dance party diary — when square/meadow dancers gather into a lively crew
+  {
+    const farmerDancers = states.filter(
+      (s) => s && s.visible && (s.state === 'dancing' || s.state === 'square_romance')
+    ).length;
+    const villagerDancers = villagers.filter((v) => v && v.dancing).length;
+    const totalDancers = farmerDancers + villagerDancers;
+    const dayKey = `${almanacState.year}:${almanacState.dayOfYear}`;
+    if (totalDancers >= 3 && lastDancePartyDayKey !== dayKey) {
+      lastDancePartyDayKey = dayKey;
+      noteFarmDiary({
+        icon: '🎶',
+        text:
+          villagerDancers > 0
+            ? `Dance party! ${farmerDancers} farmers & ${villagerDancers} townsfolk joined in`
+            : `Dance party! ${farmerDancers} farmers lit up the square`,
+        kind: 'dance',
+        dedupeKey: `dance:${dayKey}`,
       });
     }
   }

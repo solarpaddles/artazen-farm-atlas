@@ -85,7 +85,7 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=105';
+} from './farmers.js?v=106';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -112,7 +112,8 @@ import {
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=28';
+  getLastWavingVillagerHints,
+} from './villagers.js?v=29';
 import { evaluateNightBurglar } from './burglar.js?v=5';
 
 /**
@@ -1060,6 +1061,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petPoops: activePoops,
     relationshipGraph: options.relationshipGraph || null,
     isFollower: Boolean(options.isFollower),
+    wavingVillagers: getLastWavingVillagerHints(parcel),
   });
 
   // Cute Swinging Blue Gate Animation: smoothly swings both gate leaves inward whenever a farmer or pet passes through!

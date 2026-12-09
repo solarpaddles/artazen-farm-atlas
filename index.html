@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=78" />
+  <link rel="stylesheet" href="css/atlas.css?v=79" />
 </head>
 <body>
   <header class="topbar">
@@ -70,11 +70,11 @@
       <aside id="farmer-focus-card" class="farmer-focus-card follow-chip-card" aria-label="Following character" hidden></aside>
       <aside id="farmer-summary-float" class="farmer-summary-float" aria-label="Farmer summary" hidden></aside>
 
-      <aside id="live-gossip-dock" class="live-gossip-dock" aria-label="Farm gossip" hidden>
+      <aside id="live-gossip-dock" class="live-gossip-dock" aria-label="Farm feed" hidden>
         <div class="live-gossip-head">
-          <span class="live-gossip-title">💌 Gossip</span>
+          <span class="live-gossip-title">🌾 Farm Feed</span>
           <div id="live-gossip-pills" class="farm-gossip-pills live-gossip-pills"></div>
-          <button type="button" id="btn-live-gossip-close" class="live-gossip-close" aria-label="Hide gossip" title="Hide gossip">×</button>
+          <button type="button" id="btn-live-gossip-close" class="live-gossip-close" aria-label="Hide farm feed" title="Hide farm feed">×</button>
         </div>
         <div id="live-gossip-list" class="live-gossip-list"></div>
       </aside>
@@ -152,10 +152,10 @@
           </div>
           <div id="farm-gossip-box" class="farm-gossip-box is-hub">
             <div class="farm-gossip-head">
-              <span class="farm-gossip-title">💌 Gossip</span>
+              <span class="farm-gossip-title">🌾 Farm Feed</span>
               <div class="farm-gossip-head-right">
                 <div id="farm-gossip-pills" class="farm-gossip-pills"></div>
-                <button type="button" id="btn-pin-gossip-farm" class="farm-gossip-pin-btn" title="Show this gossip feed on the farm view">Show on farm</button>
+                <button type="button" id="btn-pin-gossip-farm" class="farm-gossip-pin-btn" title="Show this farm feed on the farm view">Show on farm</button>
               </div>
             </div>
             <div id="farm-gossip-list" class="farm-gossip-list"></div>
@@ -494,6 +494,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=225"></script>
+  <script type="module" src="src/app.js?v=227"></script>
 </body>
 </html>

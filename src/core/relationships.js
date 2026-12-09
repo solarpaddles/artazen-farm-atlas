@@ -7,6 +7,91 @@ export function relPairKey(idA, idB) {
   return idA < idB ? `${idA}::${idB}` : `${idB}::${idA}`;
 }
 
+const VISITOR_REL_PREFIX = 'visitor:';
+
+/** Stable relationship-graph id for a townsfolk cast member (Maya → visitor:maya). */
+export function visitorRelId(castId) {
+  if (!castId) return null;
+  const raw = String(castId);
+  if (raw.startsWith(VISITOR_REL_PREFIX)) return raw;
+  return `${VISITOR_REL_PREFIX}${raw}`;
+}
+
+export function isVisitorRelId(id) {
+  return Boolean(id) && String(id).startsWith(VISITOR_REL_PREFIX);
+}
+
+export function visitorCastIdFromRelId(id) {
+  if (!isVisitorRelId(id)) return null;
+  return String(id).slice(VISITOR_REL_PREFIX.length);
+}
+
+function makeVisitorFarmerRel(visitorId, visitorName, farmer) {
+  return syncPairMetrics({
+    aId: visitorId,
+    bId: farmer.id,
+    aName: visitorName || visitorCastIdFromRelId(visitorId) || 'Visitor',
+    bName: farmer.shortName || farmer.name || 'Farmer',
+    aToB: 2,
+    bToA: 4,
+    aRomance: 0,
+    bRomance: 0,
+    affinity: 0,
+    romance: 0,
+    betrayed: false,
+    chatCount: 0,
+    kissCount: 0,
+    betrayalCount: 0,
+    daysShared: 0,
+    lastDayKey: null,
+    momentsToday: 0,
+    greetCount: 0,
+    greetCountToday: 0,
+    lastGreetDayKey: null,
+    paceId: 'neighborly',
+    paceLabel: 'Neighborly',
+    estTime: 'a few visits',
+    paceMult: 1.12,
+    paceAtoB: 1.08,
+    paceBtoA: 1.04,
+    kind: 'visitor_farmer',
+    stage: 'acquaintances',
+  });
+}
+
+function restoreVisitorFarmerRel(s) {
+  return syncPairMetrics({
+    aId: s.aId,
+    bId: s.bId,
+    aName: s.aName || 'Visitor',
+    bName: s.bName || 'Farmer',
+    aToB: Number(s.aToB ?? s.affinity ?? 4),
+    bToA: Number(s.bToA ?? s.affinity ?? 4),
+    aRomance: 0,
+    bRomance: 0,
+    affinity: Number(s.affinity ?? 0),
+    romance: 0,
+    betrayed: false,
+    chatCount: Number(s.chatCount || 0),
+    kissCount: 0,
+    betrayalCount: 0,
+    daysShared: Number(s.daysShared || 0),
+    lastDayKey: s.lastDayKey || null,
+    momentsToday: Number(s.momentsToday || 0),
+    greetCount: Number(s.greetCount || 0),
+    greetCountToday: Number(s.greetCountToday || 0),
+    lastGreetDayKey: s.lastGreetDayKey || null,
+    paceId: s.paceId || 'neighborly',
+    paceLabel: s.paceLabel || 'Neighborly',
+    estTime: s.estTime || 'a few visits',
+    paceMult: Number(s.paceMult || 1.12),
+    paceAtoB: Number(s.paceAtoB || 1.08),
+    paceBtoA: Number(s.paceBtoA || 1.04),
+    kind: 'visitor_farmer',
+    stage: 'acquaintances',
+  });
+}
+
 export function clampScore(val, min = -100, max = 100) {
   return Math.max(min, Math.min(max, Math.round(val * 10) / 10));
 }
@@ -387,6 +472,17 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
     }
   }
 
+  // Restore visitor↔farmer acquaintance edges (created lazily as townsfolk greet the crew).
+  if (saved?.pairs) {
+    for (const [key, s] of Object.entries(saved.pairs)) {
+      if (pairs[key] || !s) continue;
+      const isVisitorPair =
+        s.kind === 'visitor_farmer' || isVisitorRelId(s.aId) || isVisitorRelId(s.bId);
+      if (!isVisitorPair) continue;
+      pairs[key] = restoreVisitorFarmerRel(s);
+    }
+  }
+
   return {
     seed: parcel?.seed || '',
     pairs,
@@ -396,6 +492,80 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
 
     getPair(idA, idB) {
       return this.pairs[relPairKey(idA, idB)] || null;
+    },
+
+    ensureVisitorFarmerPair(visitorCastId, visitorName, farmer) {
+      if (!farmer?.id || !visitorCastId) return null;
+      const vId = visitorRelId(visitorCastId);
+      const key = relPairKey(vId, farmer.id);
+      if (this.pairs[key]) return this.pairs[key];
+      const rel = makeVisitorFarmerRel(vId, visitorName, farmer);
+      this.pairs[key] = rel;
+      return rel;
+    },
+
+    /**
+     * Records a reciprocal roadside hello between a townsfolk cast member and a farmer.
+     * Soft acquaintance → friend pacing; no romance. At most one recorded greet per farm-day.
+     */
+    recordVisitorGreeting({
+      visitorCastId,
+      visitorName = null,
+      farmer,
+      timeLabel = '',
+      dayKey = null,
+    } = {}) {
+      if (!farmer?.id || !visitorCastId) return { rel: null, recorded: false };
+      const rel = this.ensureVisitorFarmerPair(visitorCastId, visitorName, farmer);
+      if (!rel) return { rel: null, recorded: false };
+
+      const key = dayKey != null ? String(dayKey) : null;
+      if (key && rel.lastGreetDayKey === key && (rel.greetCountToday || 0) >= 1) {
+        return { rel, recorded: false };
+      }
+      if (key && rel.lastDayKey !== key) {
+        rel.daysShared = (rel.daysShared || 0) + 1;
+        rel.lastDayKey = key;
+        rel.momentsToday = 0;
+      }
+      if (key) {
+        if (rel.lastGreetDayKey !== key) rel.greetCountToday = 0;
+        rel.lastGreetDayKey = key;
+        rel.greetCountToday = (rel.greetCountToday || 0) + 1;
+      }
+
+      const nameV = visitorName || rel.aName || 'Visitor';
+      const nameF = farmer.shortName || farmer.name || rel.bName || 'Farmer';
+      // Visitor warms a touch faster; farmer is friendly but a little reserved.
+      rel.aToB = clampScore(rel.aToB + 10);
+      rel.bToA = clampScore(rel.bToA + 8);
+      rel.greetCount = (rel.greetCount || 0) + 1;
+      rel.chatCount = (rel.chatCount || 0) + 1;
+      rel.momentsToday = (rel.momentsToday || 0) + 1;
+      syncPairMetrics(rel);
+
+      const badge = getRelationshipBadge(rel.stage);
+      this.log.unshift({
+        icon: '👋',
+        text:
+          rel.stage === 'friends' || rel.stage === 'close_friends'
+            ? `${nameV} & ${nameF} waved like old friends`
+            : `${nameV} waved hello to ${nameF} — they paused to greet back!`,
+        time: timeLabel,
+        kind: 'visitor_greet',
+        stage: rel.stage,
+        badgeLabel: badge.label,
+      });
+      if (this.log.length > 20) this.log.length = 20;
+      this.version += 1;
+      if (this.persist) saveRelationshipGraph(this.seed, this);
+      return { rel, recorded: true };
+    },
+
+    getSummariesForVisitor(visitorCastId) {
+      const vId = visitorRelId(visitorCastId);
+      if (!vId) return [];
+      return this.getSummariesForFarmer(vId);
     },
 
     /**
@@ -599,14 +769,30 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       let friends = 0;
       let rivals = 0;
       let heartbroken = 0;
+      let visitorBonds = 0;
       for (const rel of Object.values(this.pairs)) {
+        if (rel.kind === 'visitor_farmer' || isVisitorRelId(rel.aId) || isVisitorRelId(rel.bId)) {
+          if ((rel.greetCount || 0) > 0 || rel.stage === 'friends' || rel.stage === 'close_friends') {
+            visitorBonds++;
+          }
+          if (rel.stage === 'friends' || rel.stage === 'close_friends') friends++;
+          continue;
+        }
         if (rel.stage === 'partners' || rel.stage === 'dating') couples++;
         else if (rel.stage === 'flirting' || rel.stage === 'one_sided_crush') crushes++;
         else if (rel.stage === 'friends' || rel.stage === 'close_friends') friends++;
         else if (rel.stage === 'heartbroken') heartbroken++;
         else if (rel.stage === 'enemies' || rel.stage === 'rivals' || rel.stage === 'strained') rivals++;
       }
-      return { couples, crushes, friends, rivals, heartbroken, totalPairs: Object.keys(this.pairs).length };
+      return {
+        couples,
+        crushes,
+        friends,
+        rivals,
+        heartbroken,
+        visitorBonds,
+        totalPairs: Object.keys(this.pairs).length,
+      };
     },
 
     /**
@@ -1139,6 +1325,7 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         else if (theirGrudgeOneSided) dynamicLabel = `${otherName} holds a grudge`;
         else if (isFoundFamilyBond(rel) && (rel.choreCoverCount || 0) > 0) dynamicLabel = `Ride-or-die with ${otherName}`;
 
+        const otherIsVisitor = isVisitorRelId(otherId);
         list.push({
           otherId,
           otherName,
@@ -1157,7 +1344,12 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           romance: rel.romance,
           stage: rel.stage,
           badge,
-          dynamicLabel,
+          dynamicLabel:
+            otherIsVisitor && !rel.uneasy
+              ? rel.stage === 'friends' || rel.stage === 'close_friends'
+                ? `Friends with visitor ${otherName}`
+                : `Met visitor ${otherName}`
+              : dynamicLabel,
           myCrushUnrequited,
           theirCrushUnrequited,
           paceId: rel.paceId,
@@ -1176,6 +1368,8 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           keepsakes: Array.isArray(rel.keepsakes) ? rel.keepsakes.slice(0, 6) : [],
           seasonRituals: rel.seasonRituals || null,
           foundFamily: isFoundFamilyBond(rel),
+          isVisitorBond: rel.kind === 'visitor_farmer' || otherIsVisitor || isVisitorRelId(farmerId),
+          greetCount: rel.greetCount || 0,
         });
       }
       // Prioritize dramatic/romantic/closest/most asymmetric bonds first!
@@ -1215,7 +1409,14 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
     applyRemoteState(remote) {
       if (!remote || typeof remote !== 'object' || !remote.pairs) return false;
       for (const [k, s] of Object.entries(remote.pairs)) {
-        if (!this.pairs[k] || !s) continue;
+        if (!s) continue;
+        if (!this.pairs[k]) {
+          const isVisitorPair =
+            s.kind === 'visitor_farmer' || isVisitorRelId(s.aId) || isVisitorRelId(s.bId);
+          if (!isVisitorPair) continue;
+          this.pairs[k] = restoreVisitorFarmerRel(s);
+          continue;
+        }
         const target = this.pairs[k];
         if (s.aToB != null) target.aToB = Number(s.aToB);
         if (s.bToA != null) target.bToA = Number(s.bToA);
@@ -1228,6 +1429,9 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         if (s.daysShared != null) target.daysShared = Number(s.daysShared);
         if (s.lastDayKey !== undefined) target.lastDayKey = s.lastDayKey;
         if (s.momentsToday != null) target.momentsToday = Number(s.momentsToday);
+        if (s.greetCount != null) target.greetCount = Number(s.greetCount);
+        if (s.greetCountToday != null) target.greetCountToday = Number(s.greetCountToday);
+        if (s.lastGreetDayKey !== undefined) target.lastGreetDayKey = s.lastGreetDayKey;
         syncPairMetrics(target);
       }
       if (Array.isArray(remote.log)) this.log = remote.log.slice(0, 20);

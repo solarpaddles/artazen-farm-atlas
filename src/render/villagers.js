@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { buildFarmDanceVenues, findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=103';
+import { buildFarmDanceVenues, findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=106';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -177,6 +177,7 @@ const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
 const visitPicnicSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotIdx>
 const visitSquarePlanCache = new WeakMap(); // parcel -> Map<visitKey, { activity, spotIdx }>
 const treeObsCache = new WeakMap();
+const lastWavingHintsByParcel = new WeakMap(); // parcel -> waving visitor hints for farmer reciprocal greets
 
 /**
  * Returns active villager-to-pet cuddle holds on a parcel so `evaluateParcelPets`
@@ -184,6 +185,11 @@ const treeObsCache = new WeakMap();
  */
 export function getActiveVillagerPetCuddles(parcel) {
   return villagerPetCuddlesByParcel.get(parcel) || [];
+}
+
+/** Prior-frame waving visitors (pos + cast id) so farmers can pause & greet them back. */
+export function getLastWavingVillagerHints(parcel) {
+  return lastWavingHintsByParcel.get(parcel) || [];
 }
 
 const TREE_ASSET_RADII = {
@@ -1579,13 +1585,20 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
 
     // Cheerfully wave hello whenever passing near an outdoor farmer along the lane or stand!
     let waving = false;
+    let wavingAtFarmerId = null;
+    let wavingAtFarmerIdx = -1;
     if (!sitting && !fishing && !pettingDog && !steppedInPoop && Array.isArray(farmerStates) && farmerStates.length > 0) {
-      for (const fst of farmerStates) {
+      let bestD = 3.35;
+      for (let fi = 0; fi < farmerStates.length; fi++) {
+        const fst = farmerStates[fi];
         if (!fst || !fst.visible || fst.indoors) continue;
+        if (fst.state === 'sleeping' || fst.state === 'indoors' || fst.state === 'inside_barn') continue;
         const df = Math.hypot(fst.pos[0] - sampled.pos[0], fst.pos[1] - sampled.pos[1]);
-        if (df <= 3.35) {
+        if (df <= bestD) {
+          bestD = df;
           waving = true;
-          break;
+          wavingAtFarmerIdx = fi;
+          wavingAtFarmerId = fst.farmerId || parcel.farmers?.[fi]?.id || null;
         }
       }
     }
@@ -1647,6 +1660,10 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       carryingBag,
       purchaseReady,
       waving: steppedInPoop || dancing || holdingPie || holdingMug ? false : waving,
+      wavingAtFarmerId:
+        steppedInPoop || dancing || holdingPie || holdingMug ? null : wavingAtFarmerId,
+      wavingAtFarmerIdx:
+        steppedInPoop || dancing || holdingPie || holdingMug ? -1 : wavingAtFarmerIdx,
       steppedInPoop,
       gotPie,
       holdingPie,
@@ -1714,6 +1731,20 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   }
 
   villagerPetCuddlesByParcel.set(parcel, activePetCuddles);
+  lastWavingHintsByParcel.set(
+    parcel,
+    out
+      .filter((v) => v.waving && v.pos && v.villager?.id)
+      .map((v) => ({
+        villagerId: v.villager.id,
+        villagerName: v.villager.name || 'Visitor',
+        visitKey: v.visitKey,
+        wavingAtFarmerId: v.wavingAtFarmerId || null,
+        wavingAtFarmerIdx: v.wavingAtFarmerIdx ?? -1,
+        pos: [v.pos[0], v.pos[1], v.pos[2] || 0],
+        waving: true,
+      }))
+  );
   return out;
 }
 

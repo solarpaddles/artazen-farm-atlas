@@ -40,7 +40,7 @@ import {
 } from './core/farmDiary.js?v=1';
 import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=54';
+import { generateParcel } from './generator/parcel.js?v=55';
 import { renderIllustratedView } from './render/illustratedRenderer.js?v=175';
 import {
   getActiveCampfirePos,
@@ -64,7 +64,7 @@ import {
   isNightSleepHour,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=111';
+} from './render/farmers.js?v=112';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -102,7 +102,7 @@ import {
   isSeedPinned,
   isUserManagedFarm,
   togglePinnedSeed,
-} from './studio/gallery.js?v=22';
+} from './studio/gallery.js?v=23';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,

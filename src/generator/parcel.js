@@ -494,9 +494,10 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyl
     const gv = hd;
     gatePos = toWorld(gu, gv);
     gateHeading = heading;
-    gateOutside = toWorld(gu, gv + 1.55);
-    gateInside = toWorld(gu, gv - 1.55);
-    cratePos = toWorld(gu + 2.15, gv + 0.85);
+    gateOutside = toWorld(gu, gv + 1.85);
+    gateInside = toWorld(gu, gv - 1.7);
+    // Park the harvest crate well clear of the gate throat so walkers aren't pinched into the post
+    cratePos = toWorld(gu + Math.max(3.35, gateSpan * 0.55 + 2.15), gv + 1.55);
 
     edges.push([cNW, cNE, 'n'], [cNE, cSE, 'e'], [cSW, cNW, 'w']);
     edges.push([cSW, toWorld(gu - gateSpan * 0.5, gv), 's1']);
@@ -506,9 +507,9 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyl
     const gv = -hd;
     gatePos = toWorld(gu, gv);
     gateHeading = heading + Math.PI;
-    gateOutside = toWorld(gu, gv - 1.55);
-    gateInside = toWorld(gu, gv + 1.55);
-    cratePos = toWorld(gu - 2.15, gv - 0.85);
+    gateOutside = toWorld(gu, gv - 1.85);
+    gateInside = toWorld(gu, gv + 1.7);
+    cratePos = toWorld(gu - Math.max(3.35, gateSpan * 0.55 + 2.15), gv - 1.55);
 
     edges.push([cSW, cSE, 's'], [cNE, cSE, 'e'], [cSW, cNW, 'w']);
     edges.push([cNW, toWorld(gu - gateSpan * 0.5, gv), 'n1']);
@@ -518,9 +519,9 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyl
     const gv = hd * 0.24;
     gatePos = toWorld(gu, gv);
     gateHeading = heading - Math.PI * 0.5;
-    gateOutside = toWorld(gu + 1.55, gv);
-    gateInside = toWorld(gu - 1.55, gv);
-    cratePos = toWorld(gu + 0.85, gv - 2.1);
+    gateOutside = toWorld(gu + 1.85, gv);
+    gateInside = toWorld(gu - 1.7, gv);
+    cratePos = toWorld(gu + 1.55, gv - Math.max(3.35, gateSpan * 0.55 + 2.15));
 
     edges.push([cNW, cNE, 'n'], [cSW, cSE, 's'], [cSW, cNW, 'w']);
     edges.push([cNE, toWorld(gu, gv - gateSpan * 0.5), 'e1']);

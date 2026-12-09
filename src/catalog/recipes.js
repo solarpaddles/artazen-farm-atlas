@@ -58,7 +58,7 @@ export const FARM_RECIPES = {
     enclosure: {
       wallAsset: 'fence_timber',
       gateAsset: 'gate_timber',
-      gateWidth: 2.8,
+      gateWidth: 3.35,
       segmentStep: 2.05,
       wallDepth: 0.42,
     },

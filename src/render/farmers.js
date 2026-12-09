@@ -22,7 +22,7 @@ const SOLID_COW_AVOID_BUILDINGS = new Set([
   'farmstand_wood',
 ]);
 const SOLID_PROP_RADII = {
-  crate_apples: 1.32,
+  crate_apples: 1.12,
   barrel_wine: 1.05,
   trough_water: 1.24,
   hay_bale: 1.40,
@@ -1806,7 +1806,55 @@ function getPrimaryEnclosureInfo(parcel) {
     (o) => (o.assetId === 'gate_orchard' || o.assetId === 'gate_timber') && o.position
   );
 
+  // Gate throat: wall OBBs intentionally overlap the opening visually; carve a walkable corridor
+  // so steering / dry routes thread the blue gate instead of clipping the corner posts.
+  let inGateCorridor = () => false;
+  if (fa && gateObj?.position) {
+    const h0 = fa.heading || 0;
+    const cosH0 = Math.cos(-h0);
+    const sinH0 = Math.sin(-h0);
+    const hw0 = fa.w * 0.5;
+    const hd0 = fa.d * 0.5;
+    const cx0 = fa.center[0];
+    const cy0 = fa.center[1];
+    const gdx = gateObj.position[0] - cx0;
+    const gdy = gateObj.position[1] - cy0;
+    const gu0 = gdx * cosH0 - gdy * sinH0;
+    const gv0 = gdx * sinH0 + gdy * cosH0;
+    const dN0 = Math.abs(gv0 + hd0);
+    const dS0 = Math.abs(gv0 - hd0);
+    const dE0 = Math.abs(gu0 - hw0);
+    const dW0 = Math.abs(gu0 + hw0);
+    const min0 = Math.min(dN0, dS0, dE0, dW0);
+    let outU0 = 0;
+    let outV0 = 1;
+    if (min0 === dN0) {
+      outU0 = 0;
+      outV0 = -1;
+    } else if (min0 === dS0) {
+      outU0 = 0;
+      outV0 = 1;
+    } else if (min0 === dE0) {
+      outU0 = 1;
+      outV0 = 0;
+    } else {
+      outU0 = -1;
+      outV0 = 0;
+    }
+    const halfOpen = Math.max(1.25, (gateObj.width ?? 2.8) * 0.5);
+    inGateCorridor = (px, py) => {
+      const dx = px - cx0;
+      const dy = py - cy0;
+      const u = dx * cosH0 - dy * sinH0;
+      const v = dx * sinH0 + dy * cosH0;
+      const depth = (u - gu0) * outU0 + (v - gv0) * outV0;
+      const along = Math.abs((u - gu0) * -outV0 + (v - gv0) * outU0);
+      return along <= halfOpen && depth >= -2.45 && depth <= 3.15;
+    };
+  }
+
   const pointHitsWall = (px, py, extraPad = 0) => {
+    if (inGateCorridor(px, py)) return false;
     for (const w of wallSegments) {
       const dx = px - w.cx;
       const dy = py - w.cy;
@@ -1845,6 +1893,7 @@ function getPrimaryEnclosureInfo(parcel) {
 
   const pushPointOffWalls = (pt, extraPad = 0.1) => {
     if (!pt) return pt;
+    if (inGateCorridor(pt[0], pt[1])) return [pt[0], pt[1], pt[2] || 0, pt[3] || 0];
     let x = pt[0];
     let y = pt[1];
     for (let iter = 0; iter < 5; iter++) {
@@ -1879,6 +1928,7 @@ function getPrimaryEnclosureInfo(parcel) {
     segmentHitsWall,
     openSegmentHitsWall,
     pushPointOffWalls,
+    inGateCorridor,
     hasBox: false,
   };
 
@@ -1928,8 +1978,10 @@ function getPrimaryEnclosureInfo(parcel) {
       outV = 0;
     }
     const gatePt = [gPos[0], gPos[1], 0, 0];
-    const gateOutside = toWorld(gu + outU * 1.75, gv + outV * 1.75);
-    const gateInside = toWorld(gu - outU * 1.65, gv - outV * 1.65);
+    // Long approach on the gate axis so walkers square up before the posts (not the corner + crate pinch)
+    const gateApproachOutside = toWorld(gu + outU * 3.15, gv + outV * 3.15);
+    const gateOutside = toWorld(gu + outU * 2.05, gv + outV * 2.05);
+    const gateInside = toWorld(gu - outU * 1.85, gv - outV * 1.85);
 
     // Generous exterior clearance so corner/mid waypoints sit past overlapping wall OBBs + tree trunks
     const pad = 2.45;
@@ -1946,7 +1998,7 @@ function getPrimaryEnclosureInfo(parcel) {
       toWorld(0, hd + midPad), // S
       toWorld(-(hw + midPad), 0), // W
     ];
-    const ringPts = [...extCorners, ...extMids, gateOutside];
+    const ringPts = [...extCorners, ...extMids, gateOutside, gateApproachOutside];
 
     const routeAroundOutside = (fromPt, toPt) => {
       const a0 = pushPointOffWalls(fromPt, 0.12);
@@ -2034,6 +2086,8 @@ function getPrimaryEnclosureInfo(parcel) {
       gatePt,
       gateOutside,
       gateInside,
+      gateApproachOutside,
+      inGateCorridor,
       extCorners,
       extMids,
       routeAroundOutside,
@@ -2409,12 +2463,14 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
         pushDirectSafe(fromPt, enc.gateInside);
         pts.push(enc.gatePt);
         pts.push(enc.gateOutside);
-        pushExteriorSafe(enc.gateOutside, toPt);
+        if (enc.gateApproachOutside) pts.push(enc.gateApproachOutside);
+        pushExteriorSafe(enc.gateApproachOutside || enc.gateOutside, toPt);
         return;
       }
       if (!fromIn && toIn) {
-        // Entering the stone-walled / fenced farm: walk around outside to the blue gate, then step inside!
-        pushExteriorSafe(fromPt, enc.gateOutside);
+        // Entering: square up on the long approach, then thread the gate corridor (never the corner post)
+        pushExteriorSafe(fromPt, enc.gateApproachOutside || enc.gateOutside);
+        if (enc.gateApproachOutside) pts.push(enc.gateOutside);
         pts.push(enc.gatePt);
         pts.push(enc.gateInside);
         pushDirectSafe(enc.gateInside, toPt);
@@ -7260,7 +7316,17 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const pr = SOLID_PROP_RADII[obj.assetId];
     if (pr) {
       const isTree = obj.assetId?.startsWith('tree_');
-      const effR = isTree ? pr * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)) : pr;
+      let effR = isTree ? pr * Math.max(0.85, Math.min(1.25, obj.scale ?? 1)) : pr;
+      // Harvest crate by the gate: shrink so the gate throat stays walkable
+      if (obj.assetId === 'crate_apples') {
+        const gate = (parcel.objects || []).find(
+          (o) => (o.assetId === 'gate_orchard' || o.assetId === 'gate_timber') && o.position
+        );
+        if (gate?.position) {
+          const dGate = Math.hypot(obj.position[0] - gate.position[0], obj.position[1] - gate.position[1]);
+          if (dGate < 4.2) effR *= 0.62;
+        }
+      }
       activeObstacles.push({
         id: obj.id || `${obj.assetId}_${obj.position[0].toFixed(1)}`,
         x: obj.position[0],
@@ -7465,7 +7531,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const nomAreaFlags = fencedAreas.map((fa) => ({
       fa,
       nomIn: inAreaLocal(fa, nomX, nomY, 0),
-      nearGate: Math.hypot(nomX - fa.accessPoint[0], nomY - fa.accessPoint[1]) < 1.85,
+      nearGate: Math.hypot(nomX - fa.accessPoint[0], nomY - fa.accessPoint[1]) < 2.45,
     }));
 
     const isSafePt = (px, py) => {
@@ -7489,7 +7555,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       // Respect fenced paddock & stone wall boundaries so cow avoidance NEVER pushes a farmer through a fence!
       for (const { fa, nomIn, nearGate } of nomAreaFlags) {
-        const ptNearGate = Math.hypot(px - fa.accessPoint[0], py - fa.accessPoint[1]) < 1.38;
+        const ptNearGate =
+          Math.hypot(px - fa.accessPoint[0], py - fa.accessPoint[1]) < 1.85 ||
+          (encInfo?.inGateCorridor && encInfo.inGateCorridor(px, py));
         if (ptNearGate) continue;
         if (!nearGate) {
           const ptIn = inAreaLocal(fa, px, py, nomIn ? 0.38 : -0.25);
@@ -8024,7 +8092,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     // Step 3c: Hard Stone-Wall & Timber-Fence OBB Slide — farmers NEVER walk or clip through walls!
     // When walking into a face, also slide along the perimeter toward the nearer open end / goal
     // so they round corners instead of vibrating / glitching along the same wall hitbox.
-    if (solidWalls.length > 0) {
+    // Skip while inside the carved gate corridor so walkers aren't shoved into the corner posts.
+    if (solidWalls.length > 0 && !(encInfo?.inGateCorridor && encInfo.inGateCorridor(candX, candY))) {
       for (const w of solidWalls) {
         const pdx0 = prevX - w.cx;
         const pdy0 = prevY - w.cy;

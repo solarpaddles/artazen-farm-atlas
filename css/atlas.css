@@ -4362,13 +4362,8 @@ body {
   animation: focusCardPop 0.16s ease-out;
 }
 
-/* Corner stack offsets are measured live in JS so the farmer chip sits snug above gossip. */
-body.has-live-gossip,
-body.has-farmer-summary {
-  /* defaults only — updateLiveCornerStack() overwrites these to actual heights */
-  --live-stack-below-badge: 0px;
-  --live-stack-below-summary: 56px;
-}
+/* Corner stack offsets are measured live in JS (on :root) so the farmer chip sits snug above Farm Feed.
+   Do not redefine --live-stack-* on body — that would override the measured :root values. */
 
 .farmer-focus-card[hidden] {
   display: none;

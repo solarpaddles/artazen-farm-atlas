@@ -2567,14 +2567,24 @@ function updateLiveCornerStack() {
   const summaryVisible = Boolean(elFarmerSummaryFloat && !elFarmerSummaryFloat.hidden);
   const gossipH = gossipVisible ? Math.ceil(elLiveGossipDock.getBoundingClientRect().height || 0) : 0;
   const badgeH = badgeVisible ? Math.ceil(elFarmerFocusCard.getBoundingClientRect().height || 0) : 0;
-  // Farmer chip sits just above gossip (no reserved empty gap when gossip is short).
+  // Farmer chip sits just above Farm Feed (measured height — no reserved empty gap when feed is short).
   const belowBadge = gossipH > 0 ? gossipH + gap : 0;
-  // Summary sits above chip + gossip.
+  // Summary sits above chip + feed.
   const belowSummary =
     (gossipH > 0 ? gossipH + gap : 0) + (badgeH > 0 ? badgeH + gap : summaryVisible ? 48 : 0);
   const root = document.documentElement;
   root.style.setProperty('--live-stack-below-badge', `${belowBadge}px`);
   root.style.setProperty('--live-stack-below-summary', `${belowSummary}px`);
+  // Remeasure once after layout if the badge just appeared — first paint can be 0-height.
+  if (badgeVisible && badgeH < 8) {
+    requestAnimationFrame(() => {
+      const h = Math.ceil(elFarmerFocusCard.getBoundingClientRect().height || 0);
+      if (h > 0) {
+        const nextSummary = (gossipH > 0 ? gossipH + gap : 0) + h + gap;
+        root.style.setProperty('--live-stack-below-summary', `${nextSummary}px`);
+      }
+    });
+  }
 }
 
 function updateLiveGossipDockVisibility() {

@@ -102,7 +102,7 @@ import {
   isSeedPinned,
   isUserManagedFarm,
   togglePinnedSeed,
-} from './studio/gallery.js?v=21';
+} from './studio/gallery.js?v=22';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,

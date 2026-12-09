@@ -12,7 +12,7 @@ import {
 import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=27';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=54';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=169';
+import { renderIllustratedView } from '../render/illustratedRenderer.js?v=175';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 const CREATED_STORAGE_KEY = 'artazen_created_seeds_v1';

@@ -300,7 +300,8 @@ export const RARE_EVENTS = {
     shortName: 'Scarecrow Fair',
     recommendedHour: 17.25,
     accent: '#cc6428',
-    description: 'A straw-hat scarecrow, warm rising autumn embers & the village pie baker visit the farm.',
+    description:
+      'Patchwork scarecrows fill the meadow, a warm cider booth pours mugs that spark happy dances (in the Farm Square or right in the grass!), open-grass picnics & Farm Stand shopping around a crackling bonfire — and the Village Pie Baker hands warm slices to everyone!',
   },
   winter_starlight: {
     id: 'winter_starlight',

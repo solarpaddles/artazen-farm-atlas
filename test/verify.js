@@ -17,6 +17,7 @@ import {
   evaluateChristmasSantaVisit,
   evaluateHalloweenRoamers,
   evaluateHalloweenWitchVisit,
+  getActiveCiderStandPos,
 } from '../src/render/events.js';
 import {
   applyLiveVillagerSync,
@@ -1576,10 +1577,133 @@ function runChecks() {
 
   // Verify upgraded Low-Poly 3D Holidays & Wildlife render drawables cleanly
   const vpEv = createIllustratedViewport(pondParcel.bounds, 1280, 720);
-  for (const evId of ['blossom_festival', 'harvest_moon', 'stargazer_visit', 'white_stag', 'midsummer_solstice']) {
+  for (const evId of [
+    'blossom_festival',
+    'harvest_moon',
+    'stargazer_visit',
+    'white_stag',
+    'midsummer_solstice',
+    'maypole_day',
+    'kite_day',
+    'new_years_dawn',
+    'traveling_merchant',
+    'village_postman',
+    'meadow_painter',
+    'harvest_supper',
+  ]) {
     const bun = collectEventDrawables(pondParcel, { id: evId }, vpEv, {}, 18.0, false, true);
     assert.ok(bun.drawables.length >= 1, `Upgraded Low-Poly 3D event "${evId}" must collect drawables`);
   }
+  // Scarecrow & Cider Fair: Low-Poly scarecrows + denser fair-day villager leisure (dance / picnic / shop)
+  const fairBun = collectEventDrawables(pondParcel, { id: 'harvest_moon' }, vpEv, {}, 18.0, false, true);
+  assert.ok(fairBun.drawables.length >= 4, 'Scarecrow Fair must place bonfire + multi scarecrows (+ picnic blankets)');
+  const fairParcel =
+    fixtures.find((p) => p.farmstand && (p.farmers || []).length > 0 && buildVillagerStandRoute(p)?.totalDist >= 2) ||
+    pondParcel;
+  let fairFrames = 0;
+  let calmFrames = 0;
+  let fairVisit = [];
+  const fairActCounts = { square_dance: 0, picnic: 0, shop: 0 };
+  for (let t = 0; t < 240; t += 3) {
+    const fair = evaluateParcelVillagers(fairParcel, t, {
+      weather: 'clear',
+      activeEvent: { id: 'harvest_moon' },
+      forceFairDay: true,
+    });
+    const calm = evaluateParcelVillagers(fairParcel, t, {
+      weather: 'clear',
+      activeEvent: null,
+    });
+    fairFrames += fair.length;
+    calmFrames += calm.length;
+    if (fair.length >= fairVisit.length) fairVisit = fair;
+    for (const v of fair) {
+      if (v.activity === 'square_dance') fairActCounts.square_dance++;
+      else if (v.activity === 'picnic' || v.picnicking) fairActCounts.picnic++;
+      else if (v.activity === 'shop') fairActCounts.shop++;
+    }
+  }
+  assert.ok(fairFrames > 0, 'Scarecrow Fair must invite visiting townsfolk');
+  assert.ok(fairFrames > calmFrames, 'Scarecrow Fair must pack denser visitor traffic than a calm day');
+  assert.ok(
+    fairActCounts.square_dance + fairActCounts.picnic + fairActCounts.shop > 0,
+    'Scarecrow Fair villagers should bias toward square dancing, picnics, or Farm Stand shopping'
+  );
+  // Village Pie Baker hands warm slices to fair visitors — townsfolk get happy!
+  const pieVisit = evaluateParcelVillagers(fairParcel, 20.0, {
+    weather: 'clear',
+    activeEvent: { id: 'harvest_moon' },
+    forceFairDay: true,
+    bakerPos: fairParcel.farmstand?.position || null,
+  });
+  assert.ok(
+    pieVisit.some((v) => v.gotPie || v.holdingPie || (v.happyGlow || 0) > 0),
+    'Scarecrow Fair pie baker must share pie that makes villagers happy'
+  );
+  // Cider booth: villagers can sip cider, get happy, and dance even without a Farm Square
+  const ciderPos = getActiveCiderStandPos(fairParcel, { id: 'harvest_moon' });
+  assert.ok(ciderPos, 'Scarecrow Fair must place a cider stand');
+  const noSquareParcel =
+    fixtures.find((p) => p.farmstand && !p.farmSquare && buildVillagerStandRoute(p)?.totalDist >= 2) || fairParcel;
+  const noSquareCider = getActiveCiderStandPos(noSquareParcel, { id: 'harvest_moon' });
+  let sawCider = false;
+  let sawMeadowDance = false;
+  for (const t of [18, 36, 54, 72, 96, 120, 150, 180]) {
+    const ciderVisit = evaluateParcelVillagers(fairParcel, t, {
+      weather: 'clear',
+      activeEvent: { id: 'harvest_moon' },
+      forceFairDay: true,
+      forceActivity: 'cider',
+      ciderStandPos: ciderPos,
+    });
+    if (ciderVisit.some((v) => v.gotCider || v.holdingMug || v.drinkingCider || v.activity === 'cider')) {
+      sawCider = true;
+    }
+    const meadowVisit = evaluateParcelVillagers(noSquareParcel, t, {
+      weather: 'clear',
+      activeEvent: { id: 'harvest_moon' },
+      forceFairDay: true,
+      forceActivity: 'square_dance',
+      ciderStandPos: noSquareCider,
+    });
+    if (meadowVisit.some((v) => v.dancing || v.activity === 'square_dance' || v.meadowDance)) {
+      sawMeadowDance = true;
+    }
+  }
+  assert.ok(sawCider, 'Scarecrow Fair cider stand must attract sipping villagers');
+  assert.ok(sawMeadowDance, 'Without a Farm Square, fair visitors must still be able to dance in the meadow');
+  // Farmer daily mood rises after receiving baker pie / fair cider
+  const pieFarmer = fairParcel.farmers[0];
+  const moodCalm = evaluateFarmerDailyMood(fairParcel, pieFarmer, {
+    year: 2026,
+    dayOfYear: 280,
+    weather: 'clear',
+    activeEvent: { id: 'harvest_moon', kind: 'holiday', name: 'Scarecrow & Cider Fair' },
+  });
+  const moodPie = evaluateFarmerDailyMood(fairParcel, pieFarmer, {
+    year: 2026,
+    dayOfYear: 280,
+    weather: 'clear',
+    activeEvent: { id: 'harvest_moon', kind: 'holiday', name: 'Scarecrow & Cider Fair' },
+    pieBoostIds: new Set([pieFarmer.id]),
+  });
+  const moodCider = evaluateFarmerDailyMood(fairParcel, pieFarmer, {
+    year: 2026,
+    dayOfYear: 280,
+    weather: 'clear',
+    activeEvent: { id: 'harvest_moon', kind: 'holiday', name: 'Scarecrow & Cider Fair' },
+    ciderBoostIds: new Set([pieFarmer.id]),
+  });
+  assert.ok(moodPie.happiness > moodCalm.happiness, 'Baker pie must raise farmer happiness');
+  assert.ok(moodCider.happiness > moodCalm.happiness, 'Fair cider must raise farmer happiness');
+  assert.ok(
+    (moodPie.happinessDrivers || []).some((d) => /pie/i.test(d.label) || d.icon === '🥧'),
+    'Baker pie must appear as a happiness driver'
+  );
+  assert.ok(
+    (moodCider.happinessDrivers || []).some((d) => /cider/i.test(d.label) || d.icon === '🍎'),
+    'Fair cider must appear as a happiness driver'
+  );
 
   // Verify Farmer Relationships: Chat -> Flirt -> Dating -> Kiss + Witnessed-Kiss Heartbreak Drama!
   const relParcel = fixtures.find((p) => (p.farmers || []).length >= 3);

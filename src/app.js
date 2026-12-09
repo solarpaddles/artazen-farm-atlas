@@ -17,7 +17,7 @@ import {
   isWeatherAllowedInSeason,
   sanitizeWeatherForSeason,
   saveFarmBirth,
-} from './core/almanac.js?v=35';
+} from './core/almanac.js?v=37';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -28,13 +28,18 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=22';
+} from './core/economy.js?v=25';
 import { createFarmRelationshipGraph } from './core/relationships.js?v=8';
 import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=52';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=166';
-import { getActiveCampfirePos } from './render/events.js?v=49';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=170';
+import {
+  getActiveCampfirePos,
+  getActiveCiderStandPos,
+  getActivePieBakerPos,
+  getFollowableEventGuests,
+} from './render/events.js?v=54';
 import {
   ARTAZEN_FARMERS,
   applyLiveFarmerSync,
@@ -69,7 +74,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=22';
+} from './render/villagers.js?v=26';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -381,7 +386,7 @@ const camState = {
   targetPanU: 0,
   targetPanV: 0,
   followFarmer: false,
-  followKind: 'farmer', // 'farmer' | 'pet' | 'villager'
+  followKind: 'farmer', // 'farmer' | 'pet' | 'villager' | 'guest'
   followIdx: -1,
   followKey: null,
   dragging: false,
@@ -467,13 +472,17 @@ const farmerLoveBoostUntil = new Map();
 const farmerBirthdayBoostUntil = new Map();
 const farmerBouquetBoostUntil = new Map();
 const farmerPicnicBoostUntil = new Map();
+const farmerPieBoostUntil = new Map();
+const farmerCiderBoostUntil = new Map();
 const farmerHeartbreakUntil = new Map();
 const farmerPoopPenaltyUntil = new Map();
 const lastPoopStepSeen = new Map();
+const lastPieGiftSeen = new Map();
+const lastCiderGiftSeen = new Map();
 let lastSocialSeqSeen = -1;
 let lastBenchDateSeqSeen = -1;
 let selectedFarmerIdx = -1;
-let selectedCharacter = null; // { kind: 'farmer' | 'pet' | 'villager', idx?: number, key?: string }
+let selectedCharacter = null; // { kind: 'farmer' | 'pet' | 'villager' | 'guest', idx?: number, key?: string }
 let hoveredCharacter = null;
 
 function setSelectedCharacter(next) {
@@ -1446,6 +1455,16 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     if (exp > nowSec) picnicBoostIds.add(fid);
     else farmerPicnicBoostUntil.delete(fid);
   }
+  const pieBoostIds = new Set();
+  for (const [fid, exp] of farmerPieBoostUntil.entries()) {
+    if (exp > nowSec) pieBoostIds.add(fid);
+    else farmerPieBoostUntil.delete(fid);
+  }
+  const ciderBoostIds = new Set();
+  for (const [fid, exp] of farmerCiderBoostUntil.entries()) {
+    if (exp > nowSec) ciderBoostIds.add(fid);
+    else farmerCiderBoostUntil.delete(fid);
+  }
   const heartbreakPenaltyIds = new Set();
   for (const [fid, exp] of farmerHeartbreakUntil.entries()) {
     if (exp > nowSec) heartbreakPenaltyIds.add(fid);
@@ -1463,6 +1482,8 @@ function getActiveBoostSets(nowSec = getWorldTimeSec()) {
     birthdayBoostIds,
     bouquetBoostIds,
     picnicBoostIds,
+    pieBoostIds,
+    ciderBoostIds,
     heartbreakPenaltyIds,
     poopPenaltyIds,
   };
@@ -1480,6 +1501,8 @@ function getCurrentCrewProfile() {
     birthdayBoostIds,
     bouquetBoostIds,
     picnicBoostIds,
+    pieBoostIds,
+    ciderBoostIds,
     heartbreakPenaltyIds,
     poopPenaltyIds,
   } = getActiveBoostSets();
@@ -1496,6 +1519,8 @@ function getCurrentCrewProfile() {
     birthdayBoostIds,
     bouquetBoostIds,
     picnicBoostIds,
+    pieBoostIds,
+    ciderBoostIds,
     heartbreakPenaltyIds,
     poopPenaltyIds,
     relationshipGraph,
@@ -1577,6 +1602,9 @@ function getHeroFarmerTarget(timeSec) {
       petStates,
       petPoops: getParcelPetPoops(currentParcel, currentWorldHours),
       forceActivity: forceSquareDance ? 'square_dance' : null,
+      activeEvent,
+      bakerPos: getActivePieBakerPos(currentParcel, activeEvent, timeSec)?.pos || null,
+      ciderStandPos: getActiveCiderStandPos(currentParcel, activeEvent),
     });
     const vst = villagers.find((v) => (v.visitKey || v.villager?.id) === camState.followKey);
     if (!vst || !vst.pos) {
@@ -1592,6 +1620,23 @@ function getHeroFarmerTarget(timeSec) {
       return null;
     }
     const [u, v] = worldToCameraSpace([vst.pos[0], vst.pos[1], (vst.pos[2] || 0) + 0.72]);
+    return { u, v };
+  }
+  if (camState.followKind === 'guest') {
+    const guests = getFollowableEventGuests(currentParcel, activeEvent, timeSec);
+    const guest = guests.find((g) => g.key === camState.followKey);
+    if (!guest?.pos) {
+      camState.followFarmer = false;
+      camState.followKind = 'farmer';
+      camState.followKey = null;
+      updateCamUI();
+      if (selectedCharacter?.kind === 'guest') {
+        setSelectedCharacter(null);
+        renderSelectedFarmerCard();
+      }
+      return null;
+    }
+    const [u, v] = worldToCameraSpace([guest.pos[0], guest.pos[1], (guest.pos[2] || 0) + 0.72]);
     return { u, v };
   }
   // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
@@ -2500,6 +2545,9 @@ function getLivePetsAndVillagersNow(farmerStates = null) {
     petStates,
     petPoops: getParcelPetPoops(currentParcel, currentWorldHours),
     forceActivity: forceSquareDance ? 'square_dance' : null,
+    activeEvent,
+    bakerPos: getActivePieBakerPos(currentParcel, activeEvent, tSec)?.pos || null,
+    ciderStandPos: getActiveCiderStandPos(currentParcel, activeEvent),
   });
   return { petStates, villagers };
 }
@@ -2517,10 +2565,13 @@ function getPetActivityLabel(pet, st) {
 
 function getVillagerActivityLabel(vst) {
   if (!vst) return '🚶 Visiting';
-  if (vst.dancing) return '🎶 Dancing in Farm Square';
+  if (vst.dancing) return vst.meadowDance ? '🎶 Dancing in the Meadow' : '🎶 Dancing in Farm Square';
   if (vst.fishing) return '🎣 Fishing by the Water';
   if (vst.picnicking) return '🧺 Enjoying a Meadow Picnic';
   if (vst.pettingPet) return '💛 Petting a Farm Pet';
+  if (vst.drinkingCider || vst.holdingMug) return '🍎 Sipping Fair Cider';
+  if (vst.gotCider && vst.dancing) return '🎶 Cider-Happy Dancing';
+  if (vst.holdingPie || vst.gotPie) return '🥧 Enjoying Fair Pie';
   if (vst.activity === 'bench' && vst.phase === 'sitting_bench') return '🪑 Relaxing on the Bench';
   if (vst.browsing) return '🛍️ Browsing Farm Stand';
   if (vst.carryingBag) return '🛍️ Carrying Fresh Harvest';
@@ -2548,7 +2599,16 @@ function getAllInspectableCharacters() {
     if (!vst || vst.isBurglar) continue;
     list.push({ kind: 'villager', idx: -1, key: vst.visitKey || vst.villager?.id });
   }
+  for (const g of getFollowableEventGuests(currentParcel, activeEvent, getWorldTimeSec())) {
+    list.push({ kind: 'guest', idx: -1, key: g.key, name: g.name, icon: g.icon });
+  }
   return list;
+}
+
+function characterMatchKey(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'villager' || a.kind === 'guest') return a.key === b.key;
+  return a.idx === b.idx;
 }
 
 function cycleSelectedCharacter(delta = 1) {
@@ -2556,11 +2616,7 @@ function cycleSelectedCharacter(delta = 1) {
   if (all.length === 0) return;
   let curIdx = -1;
   if (selectedCharacter) {
-    curIdx = all.findIndex(
-      (c) =>
-        c.kind === selectedCharacter.kind &&
-        (c.kind === 'villager' ? c.key === selectedCharacter.key : c.idx === selectedCharacter.idx)
-    );
+    curIdx = all.findIndex((c) => characterMatchKey(c, selectedCharacter));
   }
   const next = all[(curIdx + delta + all.length) % all.length];
   setSelectedCharacter(next);
@@ -2599,7 +2655,9 @@ function toggleFollowForSelected(target = selectedCharacter) {
   const isSame =
     camState.followFarmer &&
     camState.followKind === target.kind &&
-    (target.kind === 'villager' ? camState.followKey === target.key : camState.followIdx === target.idx);
+    (target.kind === 'villager' || target.kind === 'guest'
+      ? camState.followKey === target.key
+      : camState.followIdx === target.idx);
   if (isSame) {
     // Gently unlock Follow-Cam right where you are so you can pan freely without snapping out!
     stopFollowCharacter();
@@ -2610,6 +2668,41 @@ function toggleFollowForSelected(target = selectedCharacter) {
   renderAlmanacRolloverAndWallet();
 }
 
+function getSelectedCharacterChipInfo() {
+  if (!selectedCharacter || !currentParcel) return null;
+  if (selectedCharacter.kind === 'pet') {
+    const pets = currentParcel.fauna?.pets || [];
+    const pet = pets[selectedCharacter.idx];
+    if (!pet) return null;
+    const isDog = pet.assetId === 'dog_farm';
+    const breed = isDog
+      ? DOG_BREED_NAMES[(pet.variant ?? 0) % DOG_BREED_NAMES.length]
+      : CAT_BREED_NAMES[(pet.variant ?? 0) % CAT_BREED_NAMES.length];
+    return { icon: isDog ? '🐶' : '🐱', name: breed, kindLabel: isDog ? 'Farm Dog' : 'Barn Cat' };
+  }
+  if (selectedCharacter.kind === 'villager') {
+    const { villagers } = getLivePetsAndVillagersNow();
+    const vst = villagers.find((v) => !v.isBurglar && (v.visitKey || v.villager?.id) === selectedCharacter.key);
+    if (!vst) return null;
+    return { icon: '🚶', name: vst.villager?.name || 'Townsfolk', kindLabel: 'Visitor' };
+  }
+  if (selectedCharacter.kind === 'guest') {
+    const guests = getFollowableEventGuests(currentParcel, activeEvent, getWorldTimeSec());
+    const guest = guests.find((g) => g.key === selectedCharacter.key);
+    if (!guest) return null;
+    return { icon: guest.icon || '⭐', name: guest.name || 'Guest', kindLabel: 'Guest' };
+  }
+  const fObj = currentParcel.farmers?.[selectedFarmerIdx];
+  if (!fObj) return null;
+  const crewProfile = getCurrentCrewProfile();
+  const member = crewProfile.crew?.[selectedFarmerIdx];
+  return {
+    iconHtml: buildFarmerAvatarSvg(fObj.assetId),
+    name: fObj.shortName || fObj.name || member?.shortName || 'Farmer',
+    kindLabel: member?.personality?.label || 'Farmer',
+  };
+}
+
 function renderSelectedFarmerCard({ statusOnly = false } = {}) {
   if (!elFarmerFocusCard) return;
   if (viewMode !== 'illustrated' || !currentParcel || !selectedCharacter) {
@@ -2618,204 +2711,42 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     if (typeof document !== 'undefined') document.body.classList.remove('has-focus-card');
     return;
   }
-  if (typeof document !== 'undefined') document.body.classList.add('has-focus-card');
 
-  const headActionsHtml = `
-    <div class="ffc-head-actions">
-      <button type="button" class="ffc-nav-btn" data-focus-prev title="Previous character" aria-label="Previous character">‹</button>
-      <button type="button" class="ffc-nav-btn" data-focus-next title="Next character" aria-label="Next character">›</button>
-      <button type="button" class="ffc-close" data-focus-close aria-label="Close character card">×</button>
-    </div>
-  `;
-
-  if (selectedCharacter.kind === 'pet') {
-    const pets = currentParcel.fauna?.pets || [];
-    const pet = pets[selectedCharacter.idx];
-    if (!pet) {
-      setSelectedCharacter(null);
-      elFarmerFocusCard.hidden = true;
-      return;
-    }
-    const { petStates } = getLivePetsAndVillagersNow();
-    const pst = petStates[selectedCharacter.idx];
-    const isDog = pet.assetId === 'dog_farm';
-    const breed = isDog
-      ? DOG_BREED_NAMES[(pet.variant ?? 0) % DOG_BREED_NAMES.length]
-      : CAT_BREED_NAMES[(pet.variant ?? 0) % CAT_BREED_NAMES.length];
-    const actLabel = getPetActivityLabel(pet, pst);
-    const happyPct = Math.round(Math.max(18, Math.min(100, 40 + (pst?.happyGlow ?? 0) * 60)));
-    const isFollowingMe =
-      camState.followFarmer && camState.followKind === 'pet' && camState.followIdx === selectedCharacter.idx;
-    const renderKey = `pet:${currentParcel.seed}:${selectedCharacter.idx}:${isFollowingMe ? '1' : '0'}:${happyPct}`;
-    if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
-      const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
-      if (actEl && actEl.textContent !== actLabel) actEl.textContent = actLabel;
-      return;
-    }
-    elFarmerFocusCard.hidden = false;
-    elFarmerFocusCard.dataset.renderedKey = renderKey;
-    elFarmerFocusCard.innerHTML = `
-      <div class="ffc-top">
-        <span class="ffc-avatar is-pet">${isDog ? '🐶' : '🐱'}</span>
-        <div class="ffc-head-main">
-          <div class="ffc-name-row">
-            <strong class="ffc-name">${breed}</strong>
-            ${headActionsHtml}
-          </div>
-          <div class="ffc-meta-row">
-            <span class="ffc-kind-pill">${isDog ? 'Farm Dog' : 'Barn Cat'}</span>
-            <span class="wcrew-act">${actLabel}</span>
-          </div>
-        </div>
-      </div>
-      <div class="ffc-stat-row">
-        <span>${isDog ? 'Tail-Wag Happiness' : 'Cozy Purr Meter'}</span>
-        <strong>${happyPct}%</strong>
-      </div>
-      <div class="ffc-foot">
-        <span class="ffc-bio">Sleeps indoors at night · loves cuddles from farmers &amp; visitors.</span>
-        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${isFollowingMe ? 'Click to unfollow' : 'Follow this pet'}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
-      </div>
-    `;
-    return;
-  }
-
-  if (selectedCharacter.kind === 'villager') {
-    const { villagers } = getLivePetsAndVillagersNow();
-    const vst = villagers.find((v) => !v.isBurglar && (v.visitKey || v.villager?.id) === selectedCharacter.key);
-    if (!vst) {
-      setSelectedCharacter(null);
-      elFarmerFocusCard.hidden = true;
-      return;
-    }
-    const v = vst.villager || { name: 'Visitor', coat: [120, 140, 118] };
-    const coatRgb = Array.isArray(v.coat) ? `rgb(${v.coat[0]},${v.coat[1]},${v.coat[2]})` : '#6c8d74';
-    const actLabel = getVillagerActivityLabel(vst);
-    const isFollowingMe =
-      camState.followFarmer && camState.followKind === 'villager' && camState.followKey === selectedCharacter.key;
-    const roadLabel = vst.entrySide === 'east' ? 'East Country Road' : 'West Country Road';
-    const renderKey = `vill:${currentParcel.seed}:${selectedCharacter.key}:${isFollowingMe ? '1' : '0'}:${vst.carryingBag ? '1' : '0'}`;
-    if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
-      const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
-      if (actEl && actEl.textContent !== actLabel) actEl.textContent = actLabel;
-      return;
-    }
-    elFarmerFocusCard.hidden = false;
-    elFarmerFocusCard.dataset.renderedKey = renderKey;
-    elFarmerFocusCard.innerHTML = `
-      <div class="ffc-top">
-        <span class="ffc-avatar is-villager" style="background:${coatRgb};color:#fff;">🚶</span>
-        <div class="ffc-head-main">
-          <div class="ffc-name-row">
-            <strong class="ffc-name">${v.name || 'Townsfolk'}</strong>
-            ${headActionsHtml}
-          </div>
-          <div class="ffc-meta-row">
-            <span class="ffc-kind-pill">Townsfolk Visitor</span>
-            <span class="wcrew-act">${actLabel}</span>
-          </div>
-        </div>
-      </div>
-      <div class="ffc-stat-row">
-        <span>Arrived via ${roadLabel}</span>
-        <strong>${vst.carryingBag ? '🛍️ Purchased!' : '👀 Browsing'}</strong>
-      </div>
-      <div class="ffc-foot">
-        <span class="ffc-bio">Stopped by the Farm Stand &amp; meadow while passing through.</span>
-        <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${isFollowingMe ? 'Click to unfollow' : 'Follow this visitor'}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
-      </div>
-    `;
-    return;
-  }
-
-  // Farmer inspector card
-  if (selectedFarmerIdx < 0 || selectedFarmerIdx >= (currentParcel.farmers?.length || 0)) {
+  const info = getSelectedCharacterChipInfo();
+  if (!info) {
+    setSelectedCharacter(null);
     elFarmerFocusCard.hidden = true;
     elFarmerFocusCard.dataset.renderedKey = '';
+    if (typeof document !== 'undefined') document.body.classList.remove('has-focus-card');
     return;
   }
-  const fObj = currentParcel.farmers[selectedFarmerIdx];
-  const crewProfile = getCurrentCrewProfile();
-  const member = crewProfile.crew?.[selectedFarmerIdx];
-  if (!fObj || !member) {
-    elFarmerFocusCard.hidden = true;
-    elFarmerFocusCard.dataset.renderedKey = '';
-    return;
-  }
-  const liveStates = getLiveFarmerStatesNow();
-  const st = liveStates[selectedFarmerIdx];
-  const actLabel = getFarmerActivityLabel(st);
+
   const isFollowingMe =
-    camState.followFarmer && camState.followKind === 'farmer' && camState.followIdx === selectedFarmerIdx;
-  const renderKey = `${currentParcel.seed}:${selectedFarmerIdx}:${lowPoly3D ? 'lp' : 'cl'}:${isFollowingMe ? '1' : '0'}:${member.mood.label}:${member.happiness}:${member.cozyBadge || ''}:${member.effectiveHarvestMult.toFixed(2)}:${relationshipGraph?.version ?? 0}`;
-
+    camState.followFarmer &&
+    camState.followKind === selectedCharacter.kind &&
+    (selectedCharacter.kind === 'villager' || selectedCharacter.kind === 'guest'
+      ? camState.followKey === selectedCharacter.key
+      : camState.followIdx === selectedCharacter.idx);
+  const renderKey = `chip:${selectedCharacter.kind}:${selectedCharacter.key || selectedCharacter.idx}:${isFollowingMe ? 1 : 0}:${info.name}`;
   if (statusOnly && elFarmerFocusCard.dataset.renderedKey === renderKey && !elFarmerFocusCard.hidden) {
-    const actEl = elFarmerFocusCard.querySelector('.wcrew-act');
-    if (actEl && actEl.textContent !== actLabel) actEl.textContent = actLabel;
     return;
   }
 
-  const effClass =
-    member.effectiveHarvestMult >= 1.12
-      ? 'is-high'
-      : member.effectiveHarvestMult <= 0.88
-      ? 'is-low'
-      : '';
-  const harvestPct = Math.max(12, Math.min(100, Math.round(((member.effectiveHarvestMult - 0.55) / 0.90) * 100)));
-  const breakVal = Number.isFinite(member.breakShare) ? member.breakShare : (member.personality?.breakTendency ?? 0.5);
-  const breakPct = Math.max(14, Math.min(100, Math.round(breakVal * 100)));
-  const traitsHtml = (member.traits || [])
-    .map((tr) => `<span class="wcrew-trait">${tr.icon} ${tr.label}</span>`)
-    .join('');
-  const focusRels = relationshipGraph ? relationshipGraph.getSummariesForFarmer(fObj.id) : [];
-
+  if (typeof document !== 'undefined') document.body.classList.add('has-focus-card');
   elFarmerFocusCard.hidden = false;
   elFarmerFocusCard.dataset.renderedKey = renderKey;
+  const avatarInner = info.iconHtml || info.icon || '👤';
   elFarmerFocusCard.innerHTML = `
-    <div class="ffc-top">
-      <span class="ffc-avatar">${buildFarmerAvatarSvg(fObj.assetId)}</span>
-      <div class="ffc-head-main">
-        <div class="ffc-name-row">
-          <strong class="ffc-name">${fObj.name || member.shortName}</strong>
-          ${headActionsHtml}
-        </div>
-        <div class="ffc-meta-row">
-          <span class="wcrew-pers">${member.personality.badge || ''} ${member.personality.label}</span>
-          <span class="wcrew-mood">${member.mood.emoji} ${member.mood.label}</span>
-          ${
-            member.birthday
-              ? `<span class="ffc-bday-chip${member.isBirthdayToday ? ' is-today' : ''}" title="Annual Farm Birthday on the Almanac">🎂 ${member.isBirthdayToday ? 'Birthday Today!' : member.birthday.dateLabel}</span>`
-              : ''
-          }
-          ${member.cozyBadge ? `<span class="wcrew-pay-badge">${member.cozyBadge}</span>` : ''}
-          <span class="wcrew-wage">$${member.biweeklyWage}/2wk</span>
-          <span class="wcrew-act">${actLabel}</span>
-        </div>
-        ${traitsHtml ? `<div class="wcrew-traits-row">${traitsHtml}</div>` : ''}
-      </div>
-    </div>
-    ${renderHappinessDriversHtml(member, 2)}
-    <div class="ffc-gauges">
-      <div class="wcrew-gauge">
-        <div class="wcrew-g-head">
-          <span>Harvest</span>
-          <span class="wcrew-g-val ${effClass}">${member.effectiveHarvestMult.toFixed(2)}×</span>
-        </div>
-        <div class="wcrew-g-track"><div class="wcrew-g-fill is-harvest ${effClass}" style="width:${harvestPct}%"></div></div>
-      </div>
-      <div class="wcrew-gauge">
-        <div class="wcrew-g-head">
-          <span>Breaks</span>
-          <span class="wcrew-g-val">${breakPct}%</span>
-        </div>
-        <div class="wcrew-g-track"><div class="wcrew-g-fill is-breaks" style="width:${breakPct}%"></div></div>
-      </div>
-    </div>
-    ${renderRelationshipSpectrumHtml(focusRels, { compact: true })}
-    <div class="ffc-foot">
-      <span class="ffc-bio">${member.personality.summary || ''}</span>
-      <button type="button" class="wcrew-follow-btn ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${isFollowingMe ? 'Click to unfollow' : 'Follow this farmer'}">${isFollowingMe ? 'Following ✓' : 'Follow'}</button>
-    </div>
+    <button type="button" class="follow-chip ${isFollowingMe ? 'is-following' : ''}" data-focus-follow-sel title="${
+      isFollowingMe ? 'Click to unfollow' : 'Click to follow'
+    }">
+      <span class="follow-chip-avatar">${avatarInner}</span>
+      <span class="follow-chip-copy">
+        <strong class="follow-chip-name">${info.name}</strong>
+        <span class="follow-chip-meta">${isFollowingMe ? 'Following' : info.kindLabel || ''}</span>
+      </span>
+    </button>
+    <button type="button" class="follow-chip-close" data-focus-close aria-label="Clear selection">×</button>
   `;
 }
 
@@ -2889,6 +2820,21 @@ function hitTestCharacterAtClientPoint(clientX, clientY, isTouch = false) {
       if (d < bestDist) {
         bestDist = d;
         best = { kind: 'pet', idx: i, key: currentParcel.fauna?.pets?.[i]?.id || `pet_${i}` };
+      }
+    }
+  }
+
+  // 4. Holiday / guest characters (Village Pie Baker, Bell Ringer, Peddler, …)
+  for (const guest of getFollowableEventGuests(currentParcel, activeEvent, getWorldTimeSec())) {
+    if (!guest?.pos) continue;
+    const [gx, gy] = vp.project([guest.pos[0], guest.pos[1], guest.pos[2] || 0]);
+    const dx = px - gx;
+    const dy = py - (gy - headH * 0.42);
+    if (Math.abs(dx) <= halfW && py >= gy - headH && py <= gy + footPad) {
+      const d = Math.hypot(dx, dy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { kind: 'guest', idx: -1, key: guest.key, name: guest.name, icon: guest.icon };
       }
     }
   }
@@ -3239,9 +3185,13 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   farmerBirthdayBoostUntil.clear();
   farmerBouquetBoostUntil.clear();
   farmerPicnicBoostUntil.clear();
+  farmerPieBoostUntil.clear();
+  farmerCiderBoostUntil.clear();
   farmerHeartbreakUntil.clear();
   farmerPoopPenaltyUntil.clear();
   lastPoopStepSeen.clear();
+  lastPieGiftSeen.clear();
+  lastCiderGiftSeen.clear();
   lastPetCuddleSeen.clear();
   lastBenchRelaxSeen.clear();
   lastSocialSeqSeen = -1;
@@ -3468,11 +3418,15 @@ function stepFarmEconomy(timeSec) {
   });
   const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
   const hasStock = economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);
+  const ciderStandPosEarly = getActiveCiderStandPos(currentParcel, activeEvent);
   const activePicnics = getActiveVillagerPicnics(currentParcel, timeSec, {
     nightSleep,
     weather,
     hasStock,
     petStates,
+    activeEvent,
+    ciderStandPos: ciderStandPosEarly,
+    bakerPos: getActivePieBakerPos(currentParcel, activeEvent, timeSec)?.pos || null,
   });
   const squareDanceInfo = getActiveSquareDancers(currentParcel, timeSec, {
     nightSleep,
@@ -3480,6 +3434,9 @@ function stepFarmEconomy(timeSec) {
     hasStock,
     petStates,
     forceActivity: forceSquareDance ? 'square_dance' : null,
+    activeEvent,
+    ciderStandPos: ciderStandPosEarly,
+    bakerPos: getActivePieBakerPos(currentParcel, activeEvent, timeSec)?.pos || null,
   });
   const burglarState = evaluateNightBurglar(currentParcel, timeSec, {
     nightSleep,
@@ -3533,6 +3490,9 @@ function stepFarmEconomy(timeSec) {
     activeEvent: effectiveEv,
     crewHarvestMult: crewProfile.avgHarvestMult,
   });
+  const pieBakerLive = getActivePieBakerPos(currentParcel, activeEvent, timeSec);
+  const pieBakerPos = pieBakerLive?.pos || null;
+  const ciderStandPos = getActiveCiderStandPos(currentParcel, activeEvent);
 
   // 1. Detect ONLY when a farmer physically carries goods to the Roadside Farm Stand and deposits them!
   (currentParcel.farmers || []).forEach((f, idx) => {
@@ -3662,6 +3622,68 @@ function stepFarmEconomy(timeSec) {
       farmerBouquetBoostUntil.set(f.id, timeSec + 150);
     } else if (st && st.state === 'lovers_picnic') {
       farmerPicnicBoostUntil.set(f.id, timeSec + 180);
+    }
+
+    // 1e-pie. Village Pie Baker hands out warm fair pie — farmers get happier!
+    if (st && st.visible && pieBakerPos && f?.id) {
+      const dPie = Math.hypot(st.pos[0] - pieBakerPos[0], st.pos[1] - pieBakerPos[1]);
+      if (dPie <= 3.5) {
+        const pieKey = `${activeEvent?.id || 'pie'}:${Math.floor(timeSec / 90)}`;
+        if (lastPieGiftSeen.get(f.id) !== pieKey) {
+          lastPieGiftSeen.set(f.id, pieKey);
+          farmerPieBoostUntil.set(f.id, timeSec + 150);
+          st.happyGlow = Math.max(st.happyGlow || 0, 1.0);
+          st.gotPie = true;
+          if (economyRuntime) {
+            economyRuntime.popups.push({
+              text: '🥧 +18',
+              bornAt: timeSec,
+              worldPos: [st.pos[0], st.pos[1], 3.3],
+              bg: 'rgba(255, 248, 230, 0.56)',
+              color: '#b45a1a',
+              kind: 'happiness',
+            });
+            economyRuntime.version += 1;
+          }
+        } else if (farmerPieBoostUntil.has(f.id) && farmerPieBoostUntil.get(f.id) > timeSec) {
+          st.happyGlow = Math.max(st.happyGlow || 0, 0.75);
+          st.gotPie = true;
+        }
+      } else if (farmerPieBoostUntil.has(f.id) && farmerPieBoostUntil.get(f.id) > timeSec) {
+        st.happyGlow = Math.max(st.happyGlow || 0, 0.55);
+        st.gotPie = true;
+      }
+    }
+
+    // 1e-cider. Scarecrow Fair cider booth — a warm mug makes farmers happier (and dance-ready)!
+    if (st && st.visible && ciderStandPos && f?.id) {
+      const dCider = Math.hypot(st.pos[0] - ciderStandPos[0], st.pos[1] - ciderStandPos[1]);
+      if (dCider <= 3.8) {
+        const ciderKey = `cider:${Math.floor(timeSec / 100)}`;
+        if (lastCiderGiftSeen.get(f.id) !== ciderKey) {
+          lastCiderGiftSeen.set(f.id, ciderKey);
+          farmerCiderBoostUntil.set(f.id, timeSec + 160);
+          st.happyGlow = Math.max(st.happyGlow || 0, 1.0);
+          st.gotCider = true;
+          if (economyRuntime) {
+            economyRuntime.popups.push({
+              text: '🍎 +16',
+              bornAt: timeSec,
+              worldPos: [st.pos[0], st.pos[1], 3.35],
+              bg: 'rgba(255, 244, 230, 0.56)',
+              color: '#a34d18',
+              kind: 'happiness',
+            });
+            economyRuntime.version += 1;
+          }
+        } else if (farmerCiderBoostUntil.has(f.id) && farmerCiderBoostUntil.get(f.id) > timeSec) {
+          st.happyGlow = Math.max(st.happyGlow || 0, 0.7);
+          st.gotCider = true;
+        }
+      } else if (farmerCiderBoostUntil.has(f.id) && farmerCiderBoostUntil.get(f.id) > timeSec) {
+        st.happyGlow = Math.max(st.happyGlow || 0, 0.5);
+        st.gotCider = true;
+      }
     }
 
     // 1e-poop. Stepping in pet poop drops the farmer's daily happiness & mood for ~3 real minutes!
@@ -3799,6 +3821,9 @@ function stepFarmEconomy(timeSec) {
     farmerStates: states,
     petStates,
     petPoops,
+    activeEvent,
+    bakerPos: pieBakerPos,
+    ciderStandPos,
   });
   for (const v of villagers) {
     if (v.purchaseReady && !economyRuntime.villagerVisitsSeen.has(v.visitKey)) {
@@ -5696,10 +5721,7 @@ const endPan = (e) => {
     const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY, isTouch);
     if (hit) {
       lastTouchTap = null;
-      const sameAsSelected =
-        selectedCharacter &&
-        selectedCharacter.kind === hit.kind &&
-        (hit.kind === 'villager' ? selectedCharacter.key === hit.key : selectedCharacter.idx === hit.idx);
+      const sameAsSelected = characterMatchKey(selectedCharacter, hit);
       setSelectedCharacter(hit);
       if (sameAsSelected) {
         // Clicking the already-selected character toggles Follow / Unfollow!

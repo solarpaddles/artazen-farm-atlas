@@ -7,10 +7,12 @@ import { renderAtmosphere } from './atmosphere.js?v=33';
 import {
   collectEventDrawables,
   getActiveCampfirePos,
+  getActiveCiderStandPos,
+  getActivePieBakerPos,
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=49';
+} from './events.js?v=54';
 import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
 import {
   drawAppleTree,
@@ -102,13 +104,13 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=52';
+} from './lowPolyWorld.js?v=56';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=19';
+} from './villagers.js?v=26';
 import { evaluateNightBurglar } from './burglar.js?v=5';
 
 /**
@@ -986,12 +988,17 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   const indoorsFarmers = [];
   const barnFarmers = [];
   const millFarmers = [];
+  const ciderStandPosEarly = getActiveCiderStandPos(parcel, activeEvent);
+  const pieBakerEarly = getActivePieBakerPos(parcel, activeEvent, renderTimeSec);
   const activePicnics = getActiveVillagerPicnics(parcel, renderTimeSec, {
     nightSleep,
     weather,
     hasStock: options.standHasStock !== false,
     petStates,
     forceActivity: options.forceVisitorActivity || null,
+    activeEvent,
+    ciderStandPos: ciderStandPosEarly,
+    bakerPos: pieBakerEarly?.pos || null,
   });
   const squareDanceInfo = getActiveSquareDancers(parcel, renderTimeSec, {
     nightSleep,
@@ -999,6 +1006,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     hasStock: options.standHasStock !== false,
     petStates,
     forceActivity: options.forceVisitorActivity || null,
+    activeEvent,
+    ciderStandPos: ciderStandPosEarly,
+    bakerPos: pieBakerEarly?.pos || null,
   });
   const campfirePos = getActiveCampfirePos(parcel, activeEvent);
   const burglarState = evaluateNightBurglar(parcel, renderTimeSec, {
@@ -1226,7 +1236,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     petPoops: activePoops,
     squareDanceBoost: partyBoost.active,
     squarePartyMode: farmerSquareDancers + (squareDanceInfo.spots?.length || 0) >= 3,
+    ciderDanceBoost: Boolean(squareDanceInfo.ciderDanceBoost),
     forceActivity: options.forceVisitorActivity || null,
+    activeEvent: options.activeEvent || null,
+    bakerPos: pieBakerEarly?.pos || null,
+    ciderStandPos: ciderStandPosEarly,
   });
   for (const vst of villagers) {
     const [vx, vy] = vp.project(vst.pos);

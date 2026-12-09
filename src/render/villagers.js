@@ -174,6 +174,7 @@ const dogVisitRouteCache = new WeakMap(); // parcel -> Map<visitKey, { subRoute,
 const villagerPetCuddlesByParcel = new WeakMap(); // parcel -> Array<{ petId, farmerPos, farmerName, phase, progress }>
 const villagerPoopMadCache = new WeakMap(); // parcel -> Map<visitKey, madUntilSec>
 const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
+const visitPicnicSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotIdx>
 const visitSquarePlanCache = new WeakMap(); // parcel -> Map<visitKey, { activity, spotIdx }>
 const treeObsCache = new WeakMap();
 
@@ -303,9 +304,19 @@ function pushOutOfFarmstand(parcel, pt) {
  *  - Outside every fenced/walled `farmArea` enclosure
  *  - Clear of all buildings, trees, rocks, bushes, crops, hives, benches & bridges
  */
-export function findOpenPicnicSpot(parcel) {
-  if (!parcel) return null;
-  if (picnicSpotCache.has(parcel)) return picnicSpotCache.get(parcel);
+/**
+ * Finds up to `maxCount` scenic open-grass picnic clearings (well clear of paths, buildings & water).
+ * Used for everyday single picnic spots AND Scarecrow & Cider Fair multi-blanket meadows!
+ */
+export function findOpenPicnicSpots(parcel, maxCount = 1) {
+  if (!parcel) return [];
+  const cacheKey = Math.max(1, Math.min(6, Math.round(maxCount) || 1));
+  let cacheMap = picnicSpotCache.get(parcel);
+  if (!cacheMap || !(cacheMap instanceof Map)) {
+    cacheMap = new Map();
+    picnicSpotCache.set(parcel, cacheMap);
+  }
+  if (cacheMap.has(cacheKey)) return cacheMap.get(cacheKey);
 
   const b = parcel.bounds || { minX: -32, maxX: 32, minY: -21, maxY: 21 };
   const standPos =
@@ -328,8 +339,7 @@ export function findOpenPicnicSpot(parcel) {
     'coop_chicken',
   ]);
 
-  let best = null;
-  let bestScore = -Infinity;
+  const candidates = [];
 
   for (const minPathDist of [2.95, 2.55, 2.2]) {
     for (let x = b.minX + 4.0; x <= b.maxX - 4.0; x += 2.0) {
@@ -386,21 +396,31 @@ export function findOpenPicnicSpot(parcel) {
         const distScore = -Math.abs(dStand - 9.5) * 0.45;
         const openScore = Math.min(pathDist, 7.0) * 0.65 + Math.min(minObjDist, 6.0) * 0.55;
         const score = sameBank * 6.5 + openScore + distScore;
-        if (score > bestScore) {
-          bestScore = score;
-          best = {
-            pos: [x, y, 0],
-            radius: 1.55,
-            pathClearance: pathDist,
-          };
-        }
+        candidates.push({
+          pos: [x, y, 0],
+          radius: 1.55,
+          pathClearance: pathDist,
+          score,
+        });
       }
     }
-    if (best) break;
+    if (candidates.length >= cacheKey * 4) break;
   }
 
-  picnicSpotCache.set(parcel, best);
-  return best;
+  candidates.sort((a, b) => b.score - a.score);
+  const picked = [];
+  for (const c of candidates) {
+    if (picked.some((p) => Math.hypot(p.pos[0] - c.pos[0], p.pos[1] - c.pos[1]) < 5.4)) continue;
+    picked.push({ pos: c.pos, radius: c.radius, pathClearance: c.pathClearance });
+    if (picked.length >= cacheKey) break;
+  }
+
+  cacheMap.set(cacheKey, picked);
+  return picked;
+}
+
+export function findOpenPicnicSpot(parcel) {
+  return findOpenPicnicSpots(parcel, 1)[0] || null;
 }
 
 function buildPolylineMetrics(pts) {
@@ -737,7 +757,15 @@ export function buildVillagerStandRoute(parcel) {
     }))
     .filter((opt) => opt.route);
   const fishSpot = fishOptions[0]?.spot || findFishingSpot(parcel);
-  const picnicSpot = findOpenPicnicSpot(parcel);
+  const picnicSpots = findOpenPicnicSpots(parcel, 3);
+  const picnicSpot = picnicSpots[0] || null;
+  const picnicOptions = picnicSpots
+    .map((spot, spotIdx) => ({
+      spot,
+      spotIdx,
+      route: spot?.pos ? buildDrySubRoute(parcel, browsePt, spot.pos) : null,
+    }))
+    .filter((opt) => opt.route);
 
   const benchRoute = benchSpot
     ? (() => {
@@ -780,6 +808,14 @@ export function buildVillagerStandRoute(parcel) {
         .filter((o) => o.route)
     : [];
 
+  // Meadow dance ring used when the parcel has no Farm Square — dance wherever the fair is!
+  const meadowDanceSpots = findOpenPicnicSpots(parcel, 4).map((spot, spotIdx) => ({
+    spotIdx: 100 + spotIdx,
+    pos: spot.pos,
+    route: spot?.pos ? buildDrySubRoute(parcel, browsePt, spot.pos) : null,
+    meadow: true,
+  })).filter((o) => o.route);
+
   const built = {
     ...metrics,
     entranceRoutes,
@@ -793,8 +829,11 @@ export function buildVillagerStandRoute(parcel) {
     fishOptions,
     fishRoute: fishOptions[0]?.route || (fishSpot?.bankPt ? buildDrySubRoute(parcel, browsePt, fishSpot.bankPt) : null),
     picnicSpot,
-    picnicRoute: picnicSpot ? buildDrySubRoute(parcel, browsePt, picnicSpot.pos) : null,
+    picnicSpots,
+    picnicOptions,
+    picnicRoute: picnicOptions[0]?.route || (picnicSpot ? buildDrySubRoute(parcel, browsePt, picnicSpot.pos) : null),
     squareOptions,
+    meadowDanceSpots,
   };
   villagerRouteCache.set(parcel, built);
   return built;
@@ -933,6 +972,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     farmerStates = null,
     petStates = null,
     forceActivity = null,
+    activeEvent = null,
   } = options;
   if (nightSleep) {
     villagerPetCuddlesByParcel.set(parcel, []);
@@ -944,8 +984,28 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     return [];
   }
 
+  // Scarecrow & Cider Fair Day: denser crowds, more picnics, square dancing & Farm Stand shopping!
+  const fairDay = activeEvent?.id === 'harvest_moon' || Boolean(options.forceFairDay);
+  const pieDay =
+    fairDay || activeEvent?.id === 'harvest_supper' || Boolean(options.forcePieDay);
+  // Live pie baker stroll (same road cycle as the holiday guest) so townsfolk can receive a slice!
+  let bakerPos = null;
+  if (pieDay && Array.isArray(options.bakerPos) && options.bakerPos.length >= 2) {
+    bakerPos = options.bakerPos;
+  } else if (pieDay && parcel.farmers?.[0]?.waypoints?.length >= 2) {
+    // Approximate baker yard dwell toward the cottage end of the steward road
+    const wps = parcel.farmers[0].waypoints;
+    const tip = wps[Math.max(0, wps.length - 2)];
+    bakerPos = [tip[0], tip[1]];
+  }
+  const ciderStandPos =
+    fairDay && Array.isArray(options.ciderStandPos) && options.ciderStandPos.length >= 2
+      ? options.ciderStandPos
+      : null;
+  const ciderRoute =
+    ciderStandPos && route?.browsePt ? buildDrySubRoute(parcel, route.browsePt, ciderStandPos) : null;
   const rng = createRng(`${parcel.seed}:villager-slots`);
-  const slotCount = parcel.farmSquare ? 3 : 2;
+  const slotCount = fairDay ? (parcel.farmSquare ? 5 : 4) : parcel.farmSquare ? 3 : 2;
   const out = [];
   const activePetCuddles = [];
   const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
@@ -962,12 +1022,40 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const maxLegDist = Math.max(...entranceRoutes.map((r) => r.totalDist || 12));
 
   const fishOptions = route.fishOptions && route.fishOptions.length > 0 ? route.fishOptions : [];
-  const squareOptions = route.squareOptions && route.squareOptions.length > 0 ? route.squareOptions : [];
+  // Prefer Farm Square dance spots; otherwise dance in open meadow clearings (or around the cider stand)!
+  let squareOptions = route.squareOptions && route.squareOptions.length > 0 ? route.squareOptions : [];
+  if (squareOptions.length === 0) {
+    const meadow = route.meadowDanceSpots && route.meadowDanceSpots.length > 0 ? route.meadowDanceSpots : [];
+    if (ciderStandPos) {
+      const ciderRing = [];
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + 0.4;
+        const pos = [ciderStandPos[0] + Math.cos(a) * 3.4, ciderStandPos[1] + Math.sin(a) * 3.4, 0];
+        const r = buildDrySubRoute(parcel, route.browsePt, pos);
+        if (r) ciderRing.push({ spotIdx: 200 + i, pos, route: r, meadow: true });
+      }
+      squareOptions = ciderRing.length > 0 ? ciderRing : meadow;
+    } else {
+      squareOptions = meadow;
+    }
+  }
+  const danceCenter =
+    parcel.farmSquare?.center ||
+    ciderStandPos ||
+    (squareOptions[0]?.pos ? [squareOptions[0].pos[0], squareOptions[0].pos[1]] : route.browsePt);
   // Compute the worst-case excursion length ONCE so `cycleSec` is 100% invariant across frames!
+  const picnicOptions =
+    route.picnicOptions && route.picnicOptions.length > 0
+      ? route.picnicOptions
+      : route.picnicRoute && route.picnicSpot
+        ? [{ spot: route.picnicSpot, spotIdx: 0, route: route.picnicRoute }]
+        : [];
   const maxSubDist = Math.max(
     route.benchRoute?.totalDist || 0,
     ...fishOptions.map((o) => o.route?.totalDist || 0),
     ...squareOptions.map((o) => o.route?.totalDist || 0),
+    ...picnicOptions.map((o) => o.route?.totalDist || 0),
+    ciderRoute?.totalDist || 0,
     route.fishRoute?.totalDist || 0,
     route.picnicRoute?.totalDist || 0,
     24
@@ -1020,22 +1108,33 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     visitFishSpotCache.set(parcel, visitFishCache);
   }
   if (visitFishCache.size > 48) visitFishCache.clear();
+  let visitPicnicCache = visitPicnicSpotCache.get(parcel);
+  if (!visitPicnicCache) {
+    visitPicnicCache = new Map();
+    visitPicnicSpotCache.set(parcel, visitPicnicCache);
+  }
+  if (visitPicnicCache.size > 48) visitPicnicCache.clear();
+  const claimedPicnicIdx = new Set();
 
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
     const castBias = Math.floor(rng() * 8);
     const maxLegSec = Math.max(10.0, maxLegDist / speed);
-    const browseDur = 5.4;
+    const browseDur = fairDay ? 6.8 : 5.4;
 
     // Strictly CONSTANT cycle length regardless of stock, weather, or chosen activity/direction!
     // On Farm Square parcels, reserve room for a full 84s (~14 in-game min) 3+ dancer party!
-    const maxActDwell = parcel.farmSquare ? 84.0 : 18.0;
+    const maxActDwell = parcel.farmSquare ? 84.0 : fairDay ? 22.0 : 18.0;
     const maxExcursionDur = (maxSubDist / (speed * 0.94)) * 2 + maxActDwell;
-    const cycleSec = maxLegSec * 2 + browseDur + maxExcursionDur + 26.0;
+    const cycleSec = maxLegSec * 2 + browseDur + maxExcursionDur + (fairDay ? 18.0 : 26.0);
     const phaseOff =
-      slotCount === 3
-        ? (slot === 0 ? 0.04 : slot === 1 ? 0.14 : 0.54) * cycleSec
-        : (slot === 0 ? 0.04 : 0.52) * cycleSec;
+      slotCount >= 5
+        ? (0.03 + slot * 0.19) * cycleSec
+        : slotCount === 4
+          ? (0.04 + slot * 0.24) * cycleSec
+          : slotCount === 3
+            ? (slot === 0 ? 0.04 : slot === 1 ? 0.14 : 0.54) * cycleSec
+            : (slot === 0 ? 0.04 : 0.52) * cycleSec;
 
     const absT = Math.max(0, timeSec + phaseOff);
     const visitCycle = Math.floor(absT / cycleSec);
@@ -1058,8 +1157,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     if (!rainOrSnow) {
       if (route.benchRoute && route.benchSpot) avail.push('bench');
       if (route.fishRoute && route.fishSpot) avail.push('fish');
-      if (route.picnicRoute && route.picnicSpot) avail.push('picnic');
+      if (picnicOptions.length > 0 || (route.picnicRoute && route.picnicSpot)) avail.push('picnic');
       if (squareOptions.length > 0) avail.push('square_dance');
+      if (ciderRoute && ciderStandPos) avail.push('cider');
     }
     if (hasAnyPets) avail.push('pet_dog');
 
@@ -1069,10 +1169,25 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     if (forceActivity && (forceActivity === 'shop' || avail.includes(forceActivity))) {
       activity = forceActivity;
     } else if (!lockedSquarePlan && avail.length > 1) {
-      // Contagious Farm Square Dancing! If someone (villager or farmer) is ALREADY dancing in the
-      // Farm Square, arriving villagers are MUCH more likely (~82%) to join the dance!
-      if (someoneDancingInSquare && avail.includes('square_dance') && actRng() < 0.82) {
+      // Contagious dancing! If someone is already dancing (square OR meadow), join them.
+      // Scarecrow Fair: cider sipping makes folks even more likely to dance afterward!
+      const ciderHappyBoost = Boolean(options.ciderDanceBoost) || Boolean(lockedSquarePlan?.drankCider);
+      if (
+        someoneDancingInSquare &&
+        avail.includes('square_dance') &&
+        actRng() < (fairDay ? (ciderHappyBoost ? 0.95 : 0.9) : 0.82)
+      ) {
         activity = 'square_dance';
+      } else if (fairDay) {
+        const roll = actRng();
+        if (roll < 0.28 && avail.includes('cider')) activity = 'cider';
+        else if (roll < (ciderHappyBoost ? 0.72 : 0.58) && avail.includes('square_dance')) activity = 'square_dance';
+        else if (roll < 0.78 && avail.includes('picnic')) activity = 'picnic';
+        else if (roll < 0.9) activity = 'shop';
+        else {
+          const leisure = avail.filter((a) => a !== 'shop');
+          activity = leisure.length ? leisure[Math.floor(actRng() * leisure.length)] : 'shop';
+        }
       } else if (actRng() < 0.72) {
         const leisure = avail.filter((a) => a !== 'shop');
         activity = leisure[Math.floor(actRng() * leisure.length)];
@@ -1133,8 +1248,22 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       } else {
         activity = 'shop';
       }
-    } else if (activity === 'square_dance' && squareOptions.length > 0 && parcel.farmSquare) {
-      // Claim an unoccupied dance floor spot on the Farm Square & face the center / dance partner!
+    } else if (activity === 'cider' && ciderRoute && ciderStandPos) {
+      // Sip cider at the booth, then spontaneous happy dancing right beside the stand!
+      subRoute = ciderRoute;
+      actDwell = fairDay ? 26.0 : 14.0;
+      actFacingDir = worldDirToScreen(
+        ciderStandPos[0] - (route.browsePt?.[0] || 0),
+        ciderStandPos[1] - (route.browsePt?.[1] || 0)
+      );
+      extraMeta = { ciderStandPos, drinkingCider: true, ciderDanceAfter: fairDay };
+      squarePlanCache.set(visitKey, {
+        activity: 'cider',
+        spotIdx: null,
+        drankCider: true,
+      });
+    } else if (activity === 'square_dance' && squareOptions.length > 0) {
+      // Claim an unoccupied dance spot (Farm Square floor OR open meadow / cider-ring when no square!)
       const lockedIdx = squarePlanCache.get(visitKey)?.spotIdx;
       let chosenSq =
         typeof lockedIdx === 'number'
@@ -1167,25 +1296,53 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         activity: 'square_dance',
         spotIdx: chosenSq.spotIdx,
         partyExtended: bigPartyDwell,
+        drankCider: Boolean(existingPlan?.drankCider),
       });
       someoneDancingInSquare = true;
       subRoute = chosenSq.route;
-      // When >= 3 people gather to dance in the Farm Square, dance for ~14 in-game minutes (84 real seconds)!
-      actDwell = bigPartyDwell ? 84.0 : 16.0;
-      const [sqCx, sqCy] = parcel.farmSquare.center;
+      // When >= 3 people gather to dance, dance for ~14 in-game minutes (84 real seconds)!
+      actDwell = bigPartyDwell ? 84.0 : fairDay ? 20.0 : 16.0;
+      const [sqCx, sqCy] = danceCenter || chosenSq.pos;
       actFacingDir = worldDirToScreen(sqCx - chosenSq.pos[0], sqCy - chosenSq.pos[1]);
-      extraMeta = { squareSpotIdx: chosenSq.spotIdx, squareCenter: parcel.farmSquare.center };
+      extraMeta = {
+        squareSpotIdx: chosenSq.spotIdx,
+        squareCenter: danceCenter,
+        meadowDance: Boolean(chosenSq.meadow) || !parcel.farmSquare,
+      };
       if (t >= legInSec + browseDur && t < legInSec + browseDur + sqSubLegSec + actDwell) {
         activeVillagerDancersNow++;
       }
-    } else if (activity === 'picnic' && route.picnicRoute && route.picnicSpot) {
-      subRoute = route.picnicRoute;
-      actDwell = 18.0;
-      actFacingDir = { facing: 1, screenHeading: Math.PI * 0.42 };
-      extraMeta = {
-        picnicPos: route.picnicSpot.pos,
-        picnicRadius: route.picnicSpot.radius,
-      };
+    } else if (activity === 'picnic' && picnicOptions.length > 0) {
+      let chosenPic = null;
+      const lockedPicIdx = visitPicnicCache.get(visitKey);
+      if (Number.isInteger(lockedPicIdx)) {
+        const locked = picnicOptions.find((o) => o.spotIdx === lockedPicIdx);
+        if (locked && !claimedPicnicIdx.has(locked.spotIdx)) chosenPic = locked;
+      }
+      if (!chosenPic) {
+        for (let k = 0; k < picnicOptions.length; k++) {
+          const opt = picnicOptions[(slot + k) % picnicOptions.length];
+          if (!claimedPicnicIdx.has(opt.spotIdx)) {
+            chosenPic = opt;
+            break;
+          }
+        }
+        if (!chosenPic) chosenPic = picnicOptions[slot % picnicOptions.length];
+      }
+      if (chosenPic) {
+        claimedPicnicIdx.add(chosenPic.spotIdx);
+        visitPicnicCache.set(visitKey, chosenPic.spotIdx);
+        subRoute = chosenPic.route;
+        actDwell = fairDay ? 22.0 : 18.0;
+        actFacingDir = { facing: 1, screenHeading: Math.PI * 0.42 };
+        extraMeta = {
+          picnicPos: chosenPic.spot.pos,
+          picnicRadius: chosenPic.spot.radius,
+          picnicSpotIdx: chosenPic.spotIdx,
+        };
+      } else {
+        activity = 'shop';
+      }
     } else if (activity === 'pet_dog') {
       // Wait until the villager finishes shopping at the Farm Stand (`t >= legInSec + browseDur`)
       // before locking onto the live pet's exact position so the pet is actually right there when they arrive!
@@ -1312,6 +1469,18 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       } else if (activity === 'square_dance') {
         phase = 'dancing';
         dancing = true;
+      } else if (activity === 'cider') {
+        // First ~8s sip cider with a mug, then cider-happy dance in place beside the booth!
+        const drinkDur = 8.0;
+        const intoAct = t - tSubGoEnd;
+        if (extraMeta.ciderDanceAfter && intoAct >= drinkDur) {
+          phase = 'dancing';
+          dancing = true;
+          someoneDancingInSquare = true;
+          activeVillagerDancersNow++;
+        } else {
+          phase = 'drinking_cider';
+        }
       }
     } else if (subRoute && t < tSubBackEnd) {
       phase = 'walking_from_activity';
@@ -1380,6 +1549,42 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       }
     }
 
+    // Scarecrow Fair / Harvest Supper: Village Pie Baker hands out warm slices — everyone gets happy!
+    let gotPie = false;
+    let holdingPie = false;
+    let gotCider = false;
+    let holdingMug = false;
+    let happyGlow = 0;
+    const browsing = phase === 'browsing';
+    const drinkingCider = phase === 'drinking_cider';
+    if (pieDay && !steppedInPoop) {
+      const nearBaker =
+        bakerPos && Math.hypot(sampled.pos[0] - bakerPos[0], sampled.pos[1] - bakerPos[1]) <= 3.6;
+      const settledFair =
+        browsing ||
+        sitting ||
+        fishing ||
+        picnicking ||
+        dancing ||
+        pettingDog ||
+        drinkingCider ||
+        phase === 'walking_from_activity' ||
+        carryingBag;
+      // Fair day: pie for anyone settled into the festivities; supper/fair also gift anyone near the baker
+      if (nearBaker || (fairDay && settledFair) || (pieDay && browsing)) {
+        gotPie = true;
+        happyGlow = Math.max(happyGlow, nearBaker ? 1.0 : 0.82);
+        // Carry a cute slice while strolling / browsing (hands free for fishing, dancing, petting, sitting, cider)
+        holdingPie = !sitting && !fishing && !dancing && !pettingDog && !drinkingCider && activity !== 'cider';
+      }
+    }
+    if (fairDay && !steppedInPoop && (drinkingCider || activity === 'cider' || squarePlanCache.get(visitKey)?.drankCider)) {
+      gotCider = true;
+      happyGlow = Math.max(happyGlow, drinkingCider ? 1.0 : 0.88);
+      holdingMug = drinkingCider || (activity === 'cider' && !dancing && !sitting && !fishing && !pettingDog);
+      if (holdingMug) holdingPie = false;
+    }
+
     out.push({
       slot,
       visitKey,
@@ -1400,8 +1605,14 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       walkCycle: walking ? timeSec * 5.8 + slot * 3.1 : 0,
       carryingBag,
       purchaseReady,
-      waving: steppedInPoop || dancing ? false : waving,
+      waving: steppedInPoop || dancing || holdingPie || holdingMug ? false : waving,
       steppedInPoop,
+      gotPie,
+      holdingPie,
+      gotCider,
+      holdingMug,
+      drinkingCider,
+      happyGlow,
       hasUmbrella: weather === 'rain' || weather === 'storm',
       standPos: route.standPos,
       entrySide: inRoute.sideTag,
@@ -1409,8 +1620,11 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       ...(picnicking ? { picnicPos: extraMeta.picnicPos, picnicRadius: extraMeta.picnicRadius } : {}),
       ...(fishing ? { bobberPos: extraMeta.bobberPos, fishingSpotId: extraMeta.fishingSpotId } : {}),
       ...(activity === 'fish' && extraMeta.fishingSpotId ? { fishingSpotId: extraMeta.fishingSpotId } : {}),
-      ...(dancing || activity === 'square_dance' ? { squareSpotIdx: extraMeta.squareSpotIdx, squareCenter: extraMeta.squareCenter } : {}),
+      ...(dancing || activity === 'square_dance'
+        ? { squareSpotIdx: extraMeta.squareSpotIdx, squareCenter: extraMeta.squareCenter, meadowDance: extraMeta.meadowDance }
+        : {}),
       ...(pettingDog ? { petPos: extraMeta.petPos } : {}),
+      ...(drinkingCider || activity === 'cider' ? { ciderStandPos: extraMeta.ciderStandPos || ciderStandPos } : {}),
     });
   }
 
@@ -1480,19 +1694,20 @@ export function getActiveVillagerPicnics(parcel, timeSec = 0, options = {}) {
 }
 
 /**
- * Returns whether any visiting villager is currently dancing (or heading to dance) in `parcel.farmSquare`,
+ * Returns whether any visiting villager is currently dancing (Farm Square OR open-meadow/cider-ring),
  * along with the danceSpot indices they have claimed so farmers can smoothly join an unoccupied spot!
  */
 export function getActiveSquareDancers(parcel, timeSec = 0, options = {}) {
-  if (!parcel?.farmSquare) return { active: false, spots: [] };
   const villagers = evaluateParcelVillagers(parcel, timeSec, options);
   const spots = [];
+  let ciderBoost = false;
   for (const v of villagers) {
+    if (v.gotCider || v.drinkingCider || v.holdingMug) ciderBoost = true;
     if (v.dancing || (v.activity === 'square_dance' && v.phase === 'walking_to_activity')) {
       if (typeof v.squareSpotIdx === 'number') spots.push(v.squareSpotIdx);
     }
   }
-  return { active: spots.length > 0, spots };
+  return { active: spots.length > 0, spots, ciderDanceBoost: ciderBoost };
 }
 
 /**

@@ -10,7 +10,7 @@ import {
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   getFarmerBirthday,
-} from './almanac.js?v=35';
+} from './almanac.js?v=37';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 
@@ -419,6 +419,8 @@ export function evaluateFarmerDailyMood(
     birthdayBoostIds = null,
     bouquetBoostIds = null,
     picnicBoostIds = null,
+    pieBoostIds = null,
+    ciderBoostIds = null,
     heartbreakPenaltyIds = null,
     poopPenaltyIds = null,
     relationshipGraph = null,
@@ -515,6 +517,8 @@ export function evaluateFarmerDailyMood(
   const hasLoveBoost = Boolean(farmer?.id && loveBoostIds?.has?.(farmer.id));
   const hasBouquetBoost = Boolean(farmer?.id && bouquetBoostIds?.has?.(farmer.id));
   const hasPicnicBoost = Boolean(farmer?.id && picnicBoostIds?.has?.(farmer.id));
+  const hasPieBoost = Boolean(farmer?.id && pieBoostIds?.has?.(farmer.id));
+  const hasCiderBoost = Boolean(farmer?.id && ciderBoostIds?.has?.(farmer.id));
   const hasHeartbreak = Boolean(farmer?.id && heartbreakPenaltyIds?.has?.(farmer.id));
   const hasPoopMishap = Boolean(farmer?.id && poopPenaltyIds?.has?.(farmer.id));
   if (isBirthdayToday) {
@@ -541,6 +545,16 @@ export function evaluateFarmerDailyMood(
       score += 0.12;
       if (!cozyBadge) cozyBadge = '💐 Bouquet Gift';
       happinessDrivers.push({ icon: '💐', label: 'Wildflower bouquet', delta: 12 });
+    }
+    if (hasPieBoost) {
+      score += 0.18;
+      if (!cozyBadge) cozyBadge = '🥧 Fair Pie';
+      happinessDrivers.push({ icon: '🥧', label: 'Baker shared pie', delta: 18 });
+    }
+    if (hasCiderBoost) {
+      score += 0.16;
+      if (!cozyBadge) cozyBadge = '🍎 Fair Cider';
+      happinessDrivers.push({ icon: '🍎', label: 'Warm fair cider', delta: 16 });
     }
     if (hasLoveBoost) {
       score += 0.22;

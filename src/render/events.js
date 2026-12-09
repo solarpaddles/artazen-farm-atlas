@@ -4,26 +4,38 @@ import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
 import { evaluateDuckState } from './fauna.js';
 import {
+  drawLowPolyBellRinger,
   drawLowPolyBonfire,
+  drawLowPolyCiderStand,
   drawLowPolyFestivalLantern,
   drawLowPolyGhost,
   drawLowPolyHalloweenVisitor,
+  drawLowPolyHarvestFeastTable,
   drawLowPolyHolidayTree,
   drawLowPolyHotAirBalloon,
   drawLowPolyJackOLantern,
+  drawLowPolyKiteMaker,
+  drawLowPolyKiteStake,
   drawLowPolyLuteBard,
+  drawLowPolyMaypole,
+  drawLowPolyMeadowPainter,
+  drawLowPolyPackPony,
+  drawLowPolyPicnicBlanket,
   drawLowPolyPieBaker,
   drawLowPolyRedFox,
   drawLowPolySanta,
+  drawLowPolyScarecrow,
   drawLowPolySkyWitch,
   drawLowPolySleighAndReindeer,
   drawLowPolySnowman,
   drawLowPolySnowySwan,
   drawLowPolyStargazer,
+  drawLowPolyTravelingPeddler,
   drawLowPolyTreeHolidayLights,
+  drawLowPolyVillagePostman,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=49';
+} from './lowPolyWorld.js?v=56';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -3508,8 +3520,14 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
 
   if (id === 'new_years_dawn') {
     const ringer = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.94, phase: 0.24 });
-    pushVisitor(ringer, (ctx, sx, sy, st) =>
-      drawBellRinger(ctx, sx, sy, vp.scale, pal, { ...st, timeSec }), true
+    const nLight = night ? 'moonlit' : 'day';
+    pushVisitor(
+      ringer,
+      (ctx, sx, sy, st) =>
+        lowPoly3D
+          ? drawLowPolyBellRinger(ctx, sx, sy, vp.scale, pal, st, { lighting: nLight, timeSec })
+          : drawBellRinger(ctx, sx, sy, vp.scale, pal, { ...st, timeSec }),
+      true
     );
     if (cottage) {
       drawables.push({
@@ -3548,17 +3566,22 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
   } else if (id === 'kite_day') {
     const { makerPos, stakes } = getKiteFieldAnchors(parcel);
     const [mx, my] = vp.projectGround(makerPos);
+    const kLight = night ? 'moonlit' : 'day';
     drawables.push({
       kind: 'event',
       depth: cameraDepth([makerPos[0], makerPos[1], 0]),
-      draw: (ctx) => drawKiteMaker(ctx, mx, my, vp.scale, pal, { facing: 1, walking: false, timeSec }),
+      draw: (ctx) =>
+        lowPoly3D
+          ? drawLowPolyKiteMaker(ctx, mx, my, vp.scale, pal, { facing: 1, walking: false, screenHeading: 0 }, { lighting: kLight, timeSec })
+          : drawKiteMaker(ctx, mx, my, vp.scale, pal, { facing: 1, walking: false, timeSec }),
     });
     for (const stPos of stakes) {
       const [sx, sy] = vp.projectGround(stPos);
       drawables.push({
         kind: 'event',
         depth: cameraDepth([stPos[0], stPos[1], 0]),
-        draw: (ctx) => drawKiteStake(ctx, sx, sy, vp.scale, pal),
+        draw: (ctx) =>
+          lowPoly3D ? drawLowPolyKiteStake(ctx, sx, sy, vp.scale, pal, kLight) : drawKiteStake(ctx, sx, sy, vp.scale, pal),
       });
     }
   } else if (id === 'maypole_day') {
@@ -3567,7 +3590,10 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
     drawables.push({
       kind: 'event',
       depth: cameraDepth([polePos[0], polePos[1], 0]),
-      draw: (ctx) => drawMaypole(ctx, mx, my, vp.scale, pal, timeSec),
+      draw: (ctx) =>
+        lowPoly3D
+          ? drawLowPolyMaypole(ctx, mx, my, vp.scale, pal, timeSec, night ? 'moonlit' : 'day')
+          : drawMaypole(ctx, mx, my, vp.scale, pal, timeSec),
     });
     const bard = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.94, phase: 0.31 });
     pushVisitor(bard, (ctx, sx, sy, st) =>
@@ -3576,16 +3602,26 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
   } else if (id === 'traveling_merchant') {
     const peddler = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.0, phase: 0.16 });
     const pony = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.0, phase: 0.16, trailBehind: 1.65 });
-    pushVisitor(peddler, (ctx, sx, sy, st) =>
-      drawTravelingPeddler(ctx, sx, sy, vp.scale, pal, { ...st, night }), night
+    const mLight = night ? 'moonlit' : 'day';
+    pushVisitor(
+      peddler,
+      (ctx, sx, sy, st) =>
+        lowPoly3D
+          ? drawLowPolyTravelingPeddler(ctx, sx, sy, vp.scale, pal, { ...st, night }, { lighting: mLight, timeSec })
+          : drawTravelingPeddler(ctx, sx, sy, vp.scale, pal, { ...st, night }),
+      night
     );
     pushVisitor(pony, (ctx, sx, sy, st) =>
-      drawPackPony(ctx, sx, sy, vp.scale, pal, { ...st, night })
+      lowPoly3D
+        ? drawLowPolyPackPony(ctx, sx, sy, vp.scale, pal, { ...st, night }, { lighting: mLight, timeSec })
+        : drawPackPony(ctx, sx, sy, vp.scale, pal, { ...st, night })
     );
   } else if (id === 'village_postman') {
     const post = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.18, phase: 0.18 });
     pushVisitor(post, (ctx, sx, sy, st) =>
-      drawVillagePostman(ctx, sx, sy, vp.scale, pal, st)
+      lowPoly3D
+        ? drawLowPolyVillagePostman(ctx, sx, sy, vp.scale, pal, st, { lighting: night ? 'moonlit' : 'day', timeSec })
+        : drawVillagePostman(ctx, sx, sy, vp.scale, pal, st)
     );
   } else if (id === 'meadow_painter') {
     const paintPos = findDryMeadowClearing(parcel, 'painter', parcel.mirrored ? 1 : -1);
@@ -3593,7 +3629,10 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
     drawables.push({
       kind: 'event',
       depth: cameraDepth([paintPos[0], paintPos[1], 0]),
-      draw: (ctx) => drawMeadowPainterAndEasel(ctx, px, py, vp.scale, pal, timeSec),
+      draw: (ctx) =>
+        lowPoly3D
+          ? drawLowPolyMeadowPainter(ctx, px, py, vp.scale, pal, timeSec, night ? 'moonlit' : 'day')
+          : drawMeadowPainterAndEasel(ctx, px, py, vp.scale, pal, timeSec),
     });
   } else if (id === 'woodland_herbalist') {
     const herb = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 0.90, phase: 0.27 });
@@ -3653,14 +3692,61 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       draw: (ctx) => drawLowPolyBonfire(ctx, bfx, bfy, vp.scale, pal, timeSec, hLight),
     });
     lights.push([bfx, bfy - vp.scale * 0.45]);
-    // Patchwork Scarecrow standing proudly in a sunny meadow clearing!
-    const scarePos = findDryMeadowClearing(parcel, 'scarecrow', parcel.mirrored ? -1 : 1);
-    const [scx, scy] = vp.projectGround(scarePos);
-    drawables.push({
-      kind: 'event',
-      depth: cameraDepth([scarePos[0], scarePos[1], 0]),
-      draw: (ctx) => drawScarecrow(ctx, scx, scy, vp.scale, pal, timeSec),
-    });
+    // A whole patch of Low-Poly 3D Patchwork Scarecrows dotted across the fair meadow!
+    const scareSpecs = [
+      { tag: 'scarecrow', side: parcel.mirrored ? -1 : 1, yaw: 0.22 },
+      { tag: 'scarecrow_b', side: parcel.mirrored ? 1 : -1, yaw: -0.35 },
+      { tag: 'scarecrow_c', side: parcel.mirrored ? -1 : 1, yaw: 0.55 },
+    ];
+    for (const spec of scareSpecs) {
+      const scarePos = findDryMeadowClearing(parcel, spec.tag, spec.side);
+      if (!scarePos) continue;
+      // Keep secondary scarecrows from stacking right on top of the bonfire clearing
+      if (Math.hypot(scarePos[0] - firePos[0], scarePos[1] - firePos[1]) < 4.2) continue;
+      const [scx, scy] = vp.projectGround(scarePos);
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([scarePos[0], scarePos[1], 0]),
+        draw: (ctx) =>
+          lowPoly3D
+            ? drawLowPolyScarecrow(ctx, scx, scy, vp.scale, pal, timeSec, hLight, spec.yaw)
+            : drawScarecrow(ctx, scx, scy, vp.scale, pal, timeSec),
+      });
+    }
+    // Extra fair picnic blankets scattered in the meadow (villagers fill more live ones via Fair Day boost!)
+    if (lowPoly3D) {
+      for (const [tag, side] of [
+        ['fair_picnic_a', parcel.mirrored ? 1 : -1],
+        ['fair_picnic_b', parcel.mirrored ? -1 : 1],
+      ]) {
+        const picPos = findDryMeadowClearing(parcel, tag, side);
+        if (!picPos) continue;
+        if (Math.hypot(picPos[0] - firePos[0], picPos[1] - firePos[1]) < 5.0) continue;
+        const [px, py] = vp.projectGround(picPos);
+        drawables.push({
+          kind: 'event',
+          depth: cameraDepth([picPos[0], picPos[1], 0]) - 0.4,
+          draw: (ctx) => drawLowPolyPicnicBlanket(ctx, px, py, vp.scale * 0.92, pal, { lighting: hLight }),
+        });
+      }
+    }
+    // Warm Low-Poly 3D Cider Stand — townsfolk sip cider here, get happy, and head off to dance!
+    const ciderPos = getActiveCiderStandPos(parcel, { id: 'harvest_moon' });
+    if (ciderPos && lowPoly3D) {
+      const [cx, cy] = vp.projectGround(ciderPos);
+      const standYaw = parcel.farmstand?.position
+        ? (() => {
+            const dx = parcel.farmstand.position[0] - ciderPos[0];
+            const dy = parcel.farmstand.position[1] - ciderPos[1];
+            return -worldDirToScreen(dx, dy).screenHeading;
+          })()
+        : 0.15;
+      drawables.push({
+        kind: 'event',
+        depth: cameraDepth([ciderPos[0], ciderPos[1], 0]),
+        draw: (ctx) => drawLowPolyCiderStand(ctx, cx, cy, vp.scale, pal, timeSec, hLight, standYaw),
+      });
+    }
     // Glowing carved jack-o'-lanterns flanking cottage stoop (facing OUTWARD toward the front path!)
     if (cottage) {
       const h = cottage.heading || 0;
@@ -3789,7 +3875,10 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         drawables.push({
           kind: 'event',
           depth: cameraDepth([tblPos[0], tblPos[1], 0]),
-          draw: (ctx) => drawHarvestFeastTable(ctx, tx, ty, vp.scale, pal, timeSec),
+          draw: (ctx) =>
+            lowPoly3D
+              ? drawLowPolyHarvestFeastTable(ctx, tx, ty, vp.scale, pal, timeSec, hLight)
+              : drawHarvestFeastTable(ctx, tx, ty, vp.scale, pal, timeSec),
         });
         lights.push([tx, ty - vp.scale * 0.55]);
       }
@@ -5096,4 +5185,106 @@ export function getActiveCampfirePos(parcel, activeEvent) {
     return findDryMeadowClearing(parcel, 'bonfire', parcel.mirrored ? 1 : -1);
   }
   return null;
+}
+
+/**
+ * Live Village Pie Baker stroll during Scarecrow & Cider Fair / Harvest Supper.
+ * Returns `{ pos, walking }` so townsfolk & farmers can receive a happy slice of pie!
+ */
+export function getActivePieBakerPos(parcel, activeEvent, timeSec = 0) {
+  if (!parcel || !activeEvent) return null;
+  if (activeEvent.id !== 'harvest_moon' && activeEvent.id !== 'harvest_supper') return null;
+  const speed = activeEvent.id === 'harvest_moon' ? 0.96 : 0.9;
+  const phase = activeEvent.id === 'harvest_moon' ? 0.22 : 0.3;
+  const baker = evaluateVisitorAlongRoad(parcel, timeSec, { speed, phase });
+  if (!baker?.pos) return null;
+  return { pos: [baker.pos[0], baker.pos[1]], walking: Boolean(baker.walking) };
+}
+
+/**
+ * Clickable / followable holiday & guest characters currently on the parcel
+ * (Village Pie Baker, Bell Ringer, Peddler, Postman, etc.).
+ */
+export function getFollowableEventGuests(parcel, activeEvent, timeSec = 0) {
+  if (!parcel || !activeEvent) return [];
+  const id = activeEvent.id;
+  const guests = [];
+  const pushRoad = (key, name, icon, speed, phase) => {
+    const st = evaluateVisitorAlongRoad(parcel, timeSec, { speed, phase });
+    if (!st?.pos) return;
+    guests.push({
+      key,
+      name,
+      icon,
+      pos: [st.pos[0], st.pos[1], st.pos[2] || 0],
+      walking: Boolean(st.walking),
+    });
+  };
+
+  if (id === 'harvest_moon' || id === 'harvest_supper') {
+    const baker = getActivePieBakerPos(parcel, activeEvent, timeSec);
+    if (baker?.pos) {
+      guests.push({
+        key: 'pie_baker',
+        name: 'Village Pie Baker',
+        icon: '🥧',
+        pos: [baker.pos[0], baker.pos[1], 0],
+        walking: Boolean(baker.walking),
+      });
+    }
+  }
+  if (id === 'new_years_dawn') pushRoad('bell_ringer', 'Bell Ringer', '🔔', 0.94, 0.24);
+  if (id === 'maypole_day' || id === 'blossom_festival') pushRoad('lute_bard', 'Lute Bard', '🎶', 0.94, id === 'maypole_day' ? 0.31 : 0.28);
+  if (id === 'traveling_merchant') {
+    pushRoad('peddler', 'Traveling Peddler', '🧳', 1.0, 0.16);
+    const pony = evaluateVisitorAlongRoad(parcel, timeSec, { speed: 1.0, phase: 0.16, trailBehind: 1.65 });
+    if (pony?.pos) {
+      guests.push({
+        key: 'pack_pony',
+        name: 'Pack Pony',
+        icon: '🐴',
+        pos: [pony.pos[0], pony.pos[1], pony.pos[2] || 0],
+        walking: Boolean(pony.walking),
+      });
+    }
+  }
+  if (id === 'village_postman') pushRoad('postman', 'Village Postman', '✉️', 1.18, 0.18);
+  if (id === 'woodland_herbalist') pushRoad('herbalist', 'Woodland Herbalist', '🌿', 0.9, 0.27);
+  if (id === 'stargazer_visit') pushRoad('stargazer', 'Stargazer', '🔭', 0.88, 0.34);
+  if (id === 'kite_day') {
+    const { makerPos } = getKiteFieldAnchors(parcel);
+    if (makerPos) {
+      guests.push({ key: 'kite_maker', name: 'Kite Maker', icon: '🪁', pos: [makerPos[0], makerPos[1], 0], walking: false });
+    }
+  }
+  if (id === 'meadow_painter') {
+    const paintPos = findDryMeadowClearing(parcel, 'painter', parcel.mirrored ? 1 : -1);
+    if (paintPos) {
+      guests.push({ key: 'meadow_painter', name: 'Meadow Painter', icon: '🎨', pos: [paintPos[0], paintPos[1], 0], walking: false });
+    }
+  }
+  return guests;
+}
+
+/**
+ * Scarecrow & Cider Fair booth position — dry meadow clearing near the Farm Stand / bonfire.
+ */
+export function getActiveCiderStandPos(parcel, activeEvent) {
+  if (!parcel || !activeEvent || activeEvent.id !== 'harvest_moon') return null;
+  const firePos = findDryMeadowClearing(parcel, 'bonfire', parcel.mirrored ? 1 : -1);
+  const standSide = parcel.mirrored ? -1 : 1;
+  let ciderPos = findDryMeadowClearing(parcel, 'cider_stand', standSide);
+  if (!ciderPos) return null;
+  // Prefer a clearing that isn't stacked on the bonfire; retry opposite side once if needed
+  if (firePos && Math.hypot(ciderPos[0] - firePos[0], ciderPos[1] - firePos[1]) < 5.2) {
+    const alt = findDryMeadowClearing(parcel, 'cider_stand_alt', -standSide);
+    if (alt && Math.hypot(alt[0] - firePos[0], alt[1] - firePos[1]) >= 5.2) ciderPos = alt;
+  }
+  // Nudge toward the Farm Stand when possible so the fair feels like one market cluster
+  const fs = parcel.farmstand?.position;
+  if (fs) {
+    const toward = [ciderPos[0] * 0.72 + fs[0] * 0.28, ciderPos[1] * 0.72 + fs[1] * 0.28];
+    if (!isPointInWater(parcel.creek, toward, 2.2)) ciderPos = toward;
+  }
+  return ciderPos;
 }

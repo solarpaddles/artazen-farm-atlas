@@ -3377,9 +3377,14 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const campfireChat = st.state === 'campfire_chat';
   const campfireRomance = st.state === 'campfire_romance';
   const squareRomance = st.state === 'square_romance' || campfireRomance || Boolean(st.romanticMoment);
-  const chatting = st.state === 'chatting' || st.state === 'apologizing' || campfireChat;
+  const chatting =
+    st.state === 'chatting' || st.state === 'apologizing' || st.state === 'soft_spat' || campfireChat;
   const heartbrokenShock = st.state === 'heartbroken_shock';
   const steppedInPoop = st.state === 'stepped_in_poop';
+  const moodExpress = st.moodExpress || null;
+  const cryingPose = moodExpress === 'cry' || heartbrokenShock;
+  const singingWalk = moodExpress === 'sing' && !cryingPose;
+  const angryMood = moodExpress === 'angry' || st.state === 'soft_spat' || steppedInPoop;
   const iceDrilling = st.state === 'ice_drilling';
   const iceFishing = st.state === 'ice_fishing';
   const makingWine = st.state === 'making_wine';
@@ -3548,7 +3553,18 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     pushBox(faces, matMul(head, matT(4.32, 3.0, side * 3.0)), 0.55, 1.3, 1.7, cheek, { depthBias: 2.0 });
     pushBox(faces, matMul(head, matT(4.38, 4.8, side * 2.1)), 0.55, 1.9, 1.7, darkEye, { depthBias: 2.2 });
     pushBox(faces, matMul(head, matT(4.62, 5.2, side * 1.8)), 0.3, 0.65, 0.6, white, { depthBias: 2.6 });
-    pushBox(faces, matMul(head, matMul(matT(4.35, 6.25, side * 2.1), matRX(side * -0.08))), 0.45, 0.48, 1.85, hairDark, { depthBias: 2.2 });
+    // Angry / cry brows tip harder; sad brows soften downward.
+    const browTilt =
+      angryMood || cryingPose ? side * -0.22 : moodExpress === 'sad' ? side * 0.12 : side * -0.08;
+    pushBox(
+      faces,
+      matMul(head, matMul(matT(4.35, cryingPose ? 6.05 : 6.25, side * 2.1), matRX(browTilt))),
+      0.45,
+      0.48,
+      1.85,
+      hairDark,
+      { depthBias: 2.2 }
+    );
   }
 
   // Sculpted character-specific Low-Poly 3D hair & hat (or cozy 3D rain hat with peeking hair in rain!)
@@ -3611,10 +3627,17 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 0.22 + side * 0.12 + Math.sin(timeSec * 0.9 + side) * 0.05
         : benchSitting
         ? (meadowChat ? 0.62 : 0.46) + side * 0.06 + Math.sin(timeSec * 1.4 + side) * (meadowChat ? 0.1 : 0.04)
+        : cryingPose
+        ? // Both hands up covering the face — sob / wipe tears
+          2.42 + Math.sin(timeSec * 3.2 + side) * 0.06
         : harvesting
         ? 0.58 + side * harvestWave * 0.34
         : skating
         ? -side * Math.cos(t) * 0.58 + 0.14
+        : singingWalk && side === -1
+        ? 1.55 + Math.sin(timeSec * 5.2 + (farmerObj.phase || 0)) * 0.22
+        : angryMood && walking
+        ? -side * Math.cos(t) * 0.62
         : walking
         ? -side * Math.cos(t) * 0.46
         : 0;

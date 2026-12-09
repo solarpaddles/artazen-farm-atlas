@@ -1296,10 +1296,9 @@ function isValidFishingBank(parcel, bx, by, existingSpots, minSep = 2.8) {
   if (b && (bx < b.minX + 2.0 || bx > b.maxX - 2.0 || by < b.minY + 2.0 || by > b.maxY - 2.0)) {
     return false;
   }
-  if (parcel.creek && isPointInWater(parcel.creek, [bx, by], 0.5)) return false;
-  if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [bx, by], 0.12)) {
-    return false;
-  }
+  if (parcel.creek && isPointInWater(parcel.creek, [bx, by], 0.65)) return false;
+  // Keep feet clear of the raised pond rim (not just meadow ponds).
+  if (parcel.pond && isPointInPond(parcel.pond, [bx, by], 0.72)) return false;
   // Keep clear of bridge approaches
   if (parcel.bridge?.position && Math.hypot(bx - parcel.bridge.position[0], by - parcel.bridge.position[1]) < 4.0) {
     return false;
@@ -1335,17 +1334,25 @@ function isValidFishingBank(parcel, bx, by, existingSpots, minSep = 2.8) {
  * targets (typically 3–5 distinct spots separated by >= 2.8m) so multiple farmers and/or villagers
  * can fish at the same time without ever occupying the same spot!
  */
+const FISH_SPOT_CACHE_V = 2;
+
 export function findFishingSpots(parcel) {
   if (!parcel) return [];
-  if (fishingSpotsCache.has(parcel)) return fishingSpotsCache.get(parcel);
+  const cached = fishingSpotsCache.get(parcel);
+  if (cached && cached.__v === FISH_SPOT_CACHE_V) return cached;
 
   const spots = [];
+  spots.__v = FISH_SPOT_CACHE_V;
   const pushSpot = (bankPt, bobberPt, kind, minSep = 2.8) => {
-    if (!isValidFishingBank(parcel, bankPt[0], bankPt[1], spots, minSep)) return;
+    // Nudge onto truly dry ground so feet never clip the pond/creek rim.
+    const dry = pushPointOffWater(parcel, [bankPt[0], bankPt[1], 0, 0], 0, 0.95);
+    const bx = dry[0];
+    const by = dry[1];
+    if (!isValidFishingBank(parcel, bx, by, spots, minSep)) return;
     spots.push({
       id: `fish_spot_${spots.length}`,
       spotIndex: spots.length,
-      bankPt: [bankPt[0], bankPt[1], 0],
+      bankPt: [bx, by, 0],
       bobberPt: [bobberPt[0], bobberPt[1], bobberPt[2] ?? -0.34],
       kind,
     });
@@ -1361,14 +1368,14 @@ export function findFishingSpots(parcel) {
     const bobZ = parcel.pond.kind === 'meadow-pond' ? -0.32 : -0.36;
     const toWorld = (lx, ly) => [cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA];
 
-    // Candidate angles around the pond rim: sunny front-right, front-left, shady north-right, west, south-east
+    // Stand a little further out from the raised rim so walk-up never wedges into the bank.
     const pondSpecs = [
-      [rx * 1.18 + 0.45, ry * 0.25, rx * 0.18, ry * 0.05],
-      [-rx * 0.35, ry * 1.18 + 0.48, -rx * 0.10, ry * 0.24],
-      [rx * 0.42, -(ry * 1.18 + 0.48), rx * 0.12, -ry * 0.22],
-      [-(rx * 1.18 + 0.48), -ry * 0.18, -rx * 0.20, -ry * 0.05],
-      [rx * 0.92 + 0.42, ry * 0.88 + 0.35, rx * 0.22, ry * 0.22],
-      [-rx * 0.92 - 0.42, ry * 0.82 + 0.35, -rx * 0.22, ry * 0.20],
+      [rx * 1.34 + 0.55, ry * 0.25, rx * 0.18, ry * 0.05],
+      [-rx * 0.35, ry * 1.34 + 0.58, -rx * 0.10, ry * 0.24],
+      [rx * 0.42, -(ry * 1.34 + 0.58), rx * 0.12, -ry * 0.22],
+      [-(rx * 1.34 + 0.58), -ry * 0.18, -rx * 0.20, -ry * 0.05],
+      [rx * 1.05 + 0.5, ry * 1.0 + 0.42, rx * 0.22, ry * 0.22],
+      [-rx * 1.05 - 0.5, ry * 0.95 + 0.42, -rx * 0.22, ry * 0.20],
     ];
     for (const [blx, bly, wlx, wly] of pondSpecs) {
       if (spots.length >= 3) break;
@@ -1378,12 +1385,13 @@ export function findFishingSpots(parcel) {
     }
     // Ultimate single-spot guarantee on tight ponds if all strict checks rejected
     if (spots.length === 0) {
-      const bankPt = toWorld(rx * 1.16 + 0.45, ry * 0.25);
+      const rawBank = toWorld(rx * 1.34 + 0.55, ry * 0.25);
+      const dryBank = pushPointOffWater(parcel, [rawBank[0], rawBank[1], 0, 0], 0, 1.05);
       const bobberPt = toWorld(rx * 0.18, ry * 0.05);
       spots.push({
         id: 'fish_spot_0',
         spotIndex: 0,
-        bankPt: [bankPt[0], bankPt[1], 0],
+        bankPt: [dryBank[0], dryBank[1], 0],
         bobberPt: [bobberPt[0], bobberPt[1], bobZ],
         kind: 'pond',
       });
@@ -1480,9 +1488,9 @@ function buildFishingTripWaypoints(parcel, spot) {
     parcel.farmers?.[0]?.home ||
     [0, 0];
   const a = [standPt[0], standPt[1], 0, 0];
-  const b = [spot.bankPt[0], spot.bankPt[1], 0, 0];
-  const bridge = parcel.bridge;
-  const creek = parcel.creek;
+  // Always route to a dried bank so the last steps never bury feet in the pond rim.
+  const dryBank = pushPointOffWater(parcel, [spot.bankPt[0], spot.bankPt[1], 0, 0], 0, 0.95);
+  const b = [dryBank[0], dryBank[1], 0, 0];
 
   return buildDryRouteBetween(parcel, a, b);
 }
@@ -1537,8 +1545,11 @@ function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, b
   const spots = findFishingSpots(parcel);
   const spot = spots.length > 0 ? spots[spotIndex % spots.length] : null;
   if (!spot) return null;
-  const { bankPt, bobberPt } = spot;
-  const tripPts = buildFishingTripWaypoints(parcel, spot);
+  const bobberPt = spot.bobberPt;
+  // Re-dry every frame so cached / older spots still stand clear of the raised pond rim.
+  const dryBank = pushPointOffWater(parcel, [spot.bankPt[0], spot.bankPt[1], 0, 0], 0, 0.95);
+  const bankPt = [dryBank[0], dryBank[1], 0];
+  const tripPts = buildFishingTripWaypoints(parcel, { ...spot, bankPt });
   let totalDist = 0;
   for (let i = 0; i < tripPts.length - 1; i++) {
     totalDist += Math.hypot(tripPts[i + 1][0] - tripPts[i][0], tripPts[i + 1][1] - tripPts[i][1]);
@@ -3114,12 +3125,46 @@ function sampleBedRoute(pts, distTarget) {
   };
 }
 
+/** Walk / idle mood body language from crew happiness — sing, sad, angry, or cry. */
+export function resolveFarmerMoodExpress(crew, state, farmer, timeSec = 0) {
+  if (!state || state === 'sleeping' || state === 'indoors' || state === 'inside_barn') return null;
+  if (state === 'kissing' || state === 'flirting' || state === 'dancing' || state === 'square_romance') {
+    return null;
+  }
+  if (state === 'heartbroken_shock') return 'cry';
+  if (state === 'stepped_in_poop' || state === 'soft_spat') return 'angry';
+  if (!crew) return null;
+  const hap = Number.isFinite(crew.happiness) ? crew.happiness : 55;
+  const moodId = crew.mood?.id || 'content';
+  const phase = farmer?.phase || 0;
+  const pulse = (Math.sin((timeSec || 0) * 0.65 + phase * 8.2) + 1) * 0.5;
+  if (hap <= 24 || (moodId === 'glum' && hap <= 36)) return pulse > 0.28 ? 'cry' : 'sad';
+  if (hap <= 42 || moodId === 'glum') return pulse > 0.52 ? 'angry' : 'sad';
+  if (moodId === 'sluggish' && hap <= 50) return 'sad';
+  const walking =
+    state === 'walking' ||
+    state === 'entering' ||
+    state === 'exiting' ||
+    state === 'entering_barn' ||
+    state === 'exiting_barn' ||
+    state === 'entering_mill' ||
+    state === 'exiting_mill';
+  if (walking && (hap >= 72 || moodId === 'joyful' || moodId === 'happy')) return 'sing';
+  return null;
+}
+
 export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const farmers = parcel.farmers || [];
   if (farmers.length === 0) return [];
 
   const crewProfiles = options.crewProfiles || null;
   const nightSleep = Boolean(options.nightSleep);
+  const stampMood = (st, i) => {
+    if (!st) return st;
+    if (st.moodExpress) return st;
+    const express = resolveFarmerMoodExpress(crewProfiles?.[i], st.state, farmers[i], timeSec);
+    return express ? { ...st, moodExpress: express } : st;
+  };
   const cottageObj = parcel.objects?.find((o) => o.id === 'cottage_main') || null;
   const cottagePos = cottageObj?.position || farmers[0]?.home || [0, 0];
   const cottageDoor =
@@ -6097,9 +6142,27 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const behA = crewA?.behavior || {};
         const behB = crewB?.behavior || {};
         // Glum / shy farmers sometimes skip chatting even when nearby.
+        const hourNow = Number.isFinite(options.hour) ? options.hour : 12;
+        // Midday + late-afternoon linger windows make human moments more common to watch.
+        const socialHourBoost =
+          (hourNow >= 11 && hourNow < 14) || (hourNow >= 16 && hourNow < 20)
+            ? 0.16
+            : hourNow >= 7 && hourNow < 9
+            ? -0.06
+            : hourNow >= 20 || hourNow < 6
+            ? -0.12
+            : 0;
         const meetChance = Math.max(
           0.18,
-          Math.min(0.96, 0.55 + (behA.talk || 0) + (behB.talk || 0) * 0.5 - tellerShy * 0.28 - listenerShy * 0.16)
+          Math.min(
+            0.96,
+            0.55 +
+              (behA.talk || 0) +
+              (behB.talk || 0) * 0.5 -
+              tellerShy * 0.28 -
+              listenerShy * 0.16 +
+              socialHourBoost
+          )
         );
         if (!options.forceSocial && !options.forceDrama && Math.random() > meetChance) continue;
         const hapA = crewA?.happiness ?? 55;
@@ -6146,6 +6209,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
               ? 4.2
               : kind === 'comfort'
               ? 4.4
+              : kind === 'soft_spat'
+              ? 3.5
+              : kind === 'chore_help'
+              ? 4.6
+              : kind === 'snack_share'
+              ? 3.9
               : kind === 'flirt'
               ? 3.8
               : kind === 'joke'
@@ -6353,8 +6422,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           ? 'apologizing'
           : sp.kind === 'comfort'
           ? 'comforting'
+          : sp.kind === 'soft_spat'
+          ? 'soft_spat'
           : sp.kind === 'joke'
           ? 'joking'
+          : sp.kind === 'chore_help' || sp.kind === 'snack_share'
+          ? 'chatting'
           : 'chatting';
       return {
         pos: [...myPos],
@@ -6369,6 +6442,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         state: stateName,
         socialPartnerPos: [...otherPos],
         socialSeq: sp.seq,
+        socialKind: sp.kind,
+        moodExpress: sp.kind === 'soft_spat' ? 'angry' : null,
         visible: true,
         opacity: 1,
         socialCompleted: isA ? completedSocial : null,
@@ -7098,7 +7173,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
       sim.cowLag[i] = 0;
     }
-    return rawStates.map((s, i) => (s && sim.poopDodgeToast?.[i] ? { ...s, poopDodged: true } : s));
+    return rawStates.map((s, i) => {
+      const stamped = stampMood(s, i);
+      return stamped && sim.poopDodgeToast?.[i] ? { ...stamped, poopDodged: true } : stamped;
+    });
   }
 
   const halfW = (parcel.width || 64) * 0.5 - 1.2;
@@ -7141,7 +7219,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) {
         sim.actualPos[i] = null;
         sim.cowLag[i] = 0;
-        return st;
+        return stampMood(st, i);
       }
       if (st.pos && sim.actualPos[i] && (st.state === 'fishing' || st.state === 'bench_relaxing' || st.state === 'bench_date')) {
         const dx = st.pos[0] - sim.actualPos[i][0];
@@ -7153,14 +7231,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           const ny = sim.actualPos[i][1] + (dy / dist) * maxStep;
           sim.actualPos[i] = [nx, ny];
           sim.cowLag[i] = 0;
-          return { ...st, pos: [nx, ny, st.pos[2] || 0] };
+          return stampMood({ ...st, pos: [nx, ny, st.pos[2] || 0] }, i);
         }
       }
       if (st.pos) {
         sim.actualPos[i] = [st.pos[0], st.pos[1]];
         sim.cowLag[i] = 0;
       }
-      return st;
+      return stampMood(st, i);
     }
 
     const nomX = st.pos[0];
@@ -7882,20 +7960,24 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         : null;
 
     if (lagDist < 1e-4 && !movedVisually) {
-      return poopDodged ? { ...st, state: effectiveState, poopDodged: true } : st;
+      const base = poopDodged ? { ...st, state: effectiveState, poopDodged: true } : { ...st, state: effectiveState };
+      return stampMood(base, i);
     }
-    return {
-      ...st,
-      state: effectiveState,
-      pos: [candX, candY, st.pos[2] || 0],
-      facing,
-      backView,
-      profileAmt,
-      screenHeading,
-      strideAmp,
-      walkCycle,
-      poopDodged,
-    };
+    return stampMood(
+      {
+        ...st,
+        state: effectiveState,
+        pos: [candX, candY, st.pos[2] || 0],
+        facing,
+        backView,
+        profileAmt,
+        screenHeading,
+        strideAmp,
+        walkCycle,
+        poopDodged,
+      },
+      i
+    );
   });
 }
 
@@ -12556,6 +12638,96 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
  * (gentle floating music notes & tranquil sparkles) or petting farm cats & dogs
  * (rising warm pink & golden hearts right between the farmer and their furry friend!).
  */
+/**
+ * Mood body-language overlays while walking: singing notes, sad sighs, angry puffs, or falling tears.
+ */
+export function drawFarmerMoodExpress(ctx, sx, sy, scale, palette, opts = {}) {
+  const express = opts.express || opts.moodExpress;
+  if (!express) return;
+  const opacity = opts.opacity ?? 1;
+  if (opacity <= 0.02) return;
+  const u = scale * 0.056;
+  const facing = opts.facing ?? 1;
+  const timeSec = opts.timeSec ?? 0;
+  const phase = opts.phase ?? 0;
+  const ink = palette?.ink || '#1d2b20';
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  if (express === 'sing') {
+    for (let k = 0; k < 3; k++) {
+      const p = (timeSec * 0.55 + phase * 2.1 + k * 0.34) % 1;
+      const nx = sx + facing * u * (1.8 + p * 4.5) + Math.sin(p * Math.PI * 2 + k) * u * 2.4;
+      const ny = sy - u * (22 + p * 14);
+      const alpha = Math.sin(p * Math.PI) * 0.9;
+      if (alpha <= 0.05) continue;
+      ctx.save();
+      ctx.translate(nx, ny);
+      ctx.globalAlpha = opacity * alpha;
+      const s = u * (1.15 + k * 0.12);
+      ctx.fillStyle = k === 1 ? '#ffe588' : '#ffd9a0';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.55, u * 0.28);
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.3, s * 0.55, s * 0.55, s * 0.38, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(s * 0.16, s * 0.4);
+      ctx.lineTo(s * 0.16, -s * 1.05);
+      ctx.lineTo(s * 0.95, -s * 0.65);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (express === 'cry' || express === 'sad') {
+    const tears = express === 'cry' ? 4 : 2;
+    for (let t = 0; t < tears; t++) {
+      const side = t % 2 === 0 ? -1 : 1;
+      const p = (timeSec * (express === 'cry' ? 1.15 : 0.7) + phase * 3 + t * 0.27) % 1;
+      const tx = sx + facing * u * 0.4 + side * u * (2.4 + (express === 'cry' ? 0.4 : 0));
+      const ty = sy - u * (18.5 - p * 10);
+      const alpha = Math.sin(p * Math.PI) * (express === 'cry' ? 0.95 : 0.7);
+      if (alpha <= 0.05) continue;
+      ctx.save();
+      ctx.globalAlpha = opacity * alpha;
+      ctx.fillStyle = '#7ec8ef';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.45, u * 0.22);
+      ctx.beginPath();
+      ctx.ellipse(tx, ty, u * (0.55 + p * 0.25), u * (0.85 + p * 0.45), 0.15 * side, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (express === 'angry') {
+    for (let k = 0; k < 2; k++) {
+      const p = (timeSec * 1.4 + phase * 2.4 + k * 0.45) % 1;
+      const ax = sx + facing * u * (3.2 + p * 2.2) * (k === 0 ? 1 : -0.2);
+      const ay = sy - u * (20.5 + p * 5);
+      const alpha = Math.sin(p * Math.PI) * 0.85;
+      if (alpha <= 0.05) continue;
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.globalAlpha = opacity * alpha;
+      ctx.fillStyle = '#f2a06a';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.5, u * 0.25);
+      const s = u * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.9, s * 0.2);
+      ctx.quadraticCurveTo(0, -s * 1.1, s * 0.9, s * 0.2);
+      ctx.quadraticCurveTo(0, s * 0.55, -s * 0.9, s * 0.2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
   const opacity = opts.opacity ?? 1;
   if (opacity <= 0.02) return;

@@ -668,9 +668,9 @@ export function evaluateFarmerDailyMood(
       happinessDrivers.push({ icon: '💕', label: 'Romantic moment', delta: 22 });
     }
     if (hasPetBoost) {
-      score += 0.22;
+      score += 0.1;
       if (!cozyBadge) cozyBadge = '🐾 Pet Boost';
-      happinessDrivers.push({ icon: '🐾', label: 'Pet cuddle', delta: 22 });
+      happinessDrivers.push({ icon: '🐾', label: 'Pet cuddle', delta: 10 });
     }
     if (hasBenchBoost) {
       score += 0.12;

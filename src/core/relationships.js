@@ -618,6 +618,16 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
       ) {
         return 'comfort';
       }
+      // Soft spat: both a bit low / strained acquaintances briefly clash, then cool off later.
+      if (
+        minF >= -18 &&
+        minF < 18 &&
+        tellerHappiness <= 48 &&
+        listenerHappiness <= 52 &&
+        roll < 0.16 + (1 - Math.min(tellerHappiness, listenerHappiness) / 100) * 0.12
+      ) {
+        return 'soft_spat';
+      }
       // Shy + low mood: sometimes just nod and keep walking.
       const skipChance = Math.max(0, tellerShy * 0.18 + listenerShy * 0.1 - tellerMoodNudge * 0.35);
       if (roll < skipChance) return 'avoid';
@@ -631,6 +641,11 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         if (r2 < kissChance) return 'kiss';
         return r2 < kissChance + 0.22 ? 'comfort' : 'chat';
       }
+      // Friends help with chores or share a snack — everyday human texture.
+      if (closeForCare && r2 < 0.14) return 'chore_help';
+      if (closeForCare && Math.max(tellerHappiness, listenerHappiness) >= 58 && r2 < 0.24) {
+        return 'snack_share';
+      }
       if (Math.max(rel.aToB, rel.bToA) >= 28) {
         const flirtOpen = Math.max(0.2, 0.72 - tellerShy * 0.4 - listenerShy * 0.22 + listenerRomanceNudge);
         const jokeWhileWarm = Math.max(0.06, 0.1 + tellerHumor * 0.24 + tellerJokeNudge - tellerShy * 0.08);
@@ -642,6 +657,55 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
         0.12 + tellerHumor * 0.36 + listenerHumor * 0.06 + tellerJokeNudge - tellerShy * 0.1
       );
       return r2 < jokeChance ? 'joke' : 'chat';
+    },
+
+    /**
+     * Shared leisure between a townsfolk cast member and a farmer (co-fish / co-dance / co-bench).
+     * Soft friend pacing; once per kind per farm-day.
+     */
+    recordVisitorSharedMoment({
+      visitorCastId,
+      visitorName = null,
+      farmer,
+      kind = 'co_chat',
+      timeLabel = '',
+      dayKey = null,
+    } = {}) {
+      if (!farmer?.id || !visitorCastId) return { rel: null, recorded: false };
+      const rel = this.ensureVisitorFarmerPair(visitorCastId, visitorName, farmer);
+      if (!rel) return { rel: null, recorded: false };
+      const key = dayKey != null ? String(dayKey) : null;
+      const stampField =
+        kind === 'co_fish' ? 'lastCoFishDay' : kind === 'co_dance' ? 'lastCoDanceDay' : kind === 'co_bench' ? 'lastCoBenchDay' : 'lastCoChatDay';
+      if (key && rel[stampField] === key) return { rel, recorded: false };
+      if (key) rel[stampField] = key;
+      if (key && rel.lastDayKey !== key) {
+        rel.daysShared = (rel.daysShared || 0) + 1;
+        rel.lastDayKey = key;
+        rel.momentsToday = 0;
+      }
+      const nameV = visitorName || rel.aName || 'Visitor';
+      const nameF = farmer.shortName || farmer.name || rel.bName || 'Farmer';
+      const boost = kind === 'co_dance' ? 12 : kind === 'co_fish' ? 11 : kind === 'co_bench' ? 10 : 8;
+      rel.aToB = clampScore(rel.aToB + boost);
+      rel.bToA = clampScore(rel.bToA + boost - 1);
+      rel.chatCount = (rel.chatCount || 0) + 1;
+      rel.momentsToday = (rel.momentsToday || 0) + 1;
+      syncPairMetrics(rel);
+      const label =
+        kind === 'co_fish'
+          ? `${nameV} & ${nameF} fished the same bank together`
+          : kind === 'co_dance'
+          ? `${nameV} danced alongside ${nameF}`
+          : kind === 'co_bench'
+          ? `${nameV} shared the riverside bench with ${nameF}`
+          : `${nameV} spent a quiet moment with ${nameF}`;
+      const icon = kind === 'co_fish' ? '🎣' : kind === 'co_dance' ? '🎶' : kind === 'co_bench' ? '🪑' : '👋';
+      this.log.unshift({ icon, text: label, time: timeLabel, kind: 'visitor_leisure' });
+      if (this.log.length > 20) this.log.length = 20;
+      this.version += 1;
+      if (this.persist) saveRelationshipGraph(this.seed, this);
+      return { rel, recorded: true };
     },
 
     /**
@@ -875,6 +939,48 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
             : `${nameA} & ${nameB} had a warm chat`,
           time: timeLabel,
           kind: 'chat',
+        });
+      } else if (kind === 'soft_spat') {
+        rel.aToB = clampScore(rel.aToB - 7 * asymA);
+        rel.bToA = clampScore(rel.bToA - 6 * asymB);
+        rel.chatCount += 1;
+        rel.uneasy = true;
+        rel.uneasyUntilDay = year != null && dayOfYear != null ? `${year}:${dayOfYear}` : rel.uneasyUntilDay;
+        this.log.unshift({
+          icon: '😤',
+          text: `${nameA} & ${nameB} had a soft spat — then walked it off`,
+          time: timeLabel,
+          kind: 'soft_spat',
+        });
+      } else if (kind === 'chore_help') {
+        rel.aToB = clampScore(rel.aToB + 11 * asymA);
+        rel.bToA = clampScore(rel.bToA + 12 * asymB);
+        rel.chatCount += 1;
+        rel.choreCoverCount = (rel.choreCoverCount || 0) + 1;
+        if (rel.uneasy) {
+          rel.uneasy = false;
+          rel.uneasyUntilDay = null;
+        }
+        this.log.unshift({
+          icon: '🌾',
+          text: `${nameA} helped ${nameB} with a chore`,
+          time: timeLabel,
+          kind: 'chore_help',
+        });
+      } else if (kind === 'snack_share') {
+        rel.aToB = clampScore(rel.aToB + 9 * asymA);
+        rel.bToA = clampScore(rel.bToA + 11 * asymB);
+        rel.chatCount += 1;
+        rel.careCount = (rel.careCount || 0) + 1;
+        if (rel.uneasy) {
+          rel.uneasy = false;
+          rel.uneasyUntilDay = null;
+        }
+        this.log.unshift({
+          icon: '🥧',
+          text: `${nameA} shared a snack with ${nameB}`,
+          time: timeLabel,
+          kind: 'snack_share',
         });
       } else if (kind === 'comfort') {
         // Care asymmetry: comforter warms; the low-mood farmer softens faster.

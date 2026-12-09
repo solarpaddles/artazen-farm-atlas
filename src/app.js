@@ -64,7 +64,7 @@ import {
   isNightSleepHour,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=106';
+} from './render/farmers.js?v=107';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -3949,9 +3949,9 @@ function stepFarmEconomy(timeSec) {
       const prevCuddle = lastPetCuddleSeen.get(f.id);
       if (prevCuddle !== st.petCuddleCycle) {
         lastPetCuddleSeen.set(f.id, st.petCuddleCycle);
-        farmerPetBoostUntil.set(f.id, timeSec + 90);
+        farmerPetBoostUntil.set(f.id, timeSec + 70);
         economyRuntime.popups.push({
-          text: '+22',
+          text: '+10',
           bornAt: timeSec,
           worldPos: [st.pos[0], st.pos[1], 3.1],
           bg: 'rgba(232, 252, 238, 0.52)',

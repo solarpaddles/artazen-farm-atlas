@@ -4989,8 +4989,13 @@ body.has-almanac-open .farm-viewport-hud {
   }
   .farm-viewport-hud {
     left: max(10px, env(safe-area-inset-left));
+    /* Must clear desktop `top` — top+bottom together stretches this into a giant white pillar */
+    top: auto;
     bottom: max(10px, env(safe-area-inset-bottom));
     padding: 3px;
+    width: max-content;
+    height: auto;
+    max-height: none;
   }
   .vp-hud-btn {
     min-width: 38px;

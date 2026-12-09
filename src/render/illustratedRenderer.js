@@ -106,13 +106,13 @@ import {
   drawLowPolyPicnicBlanket,
   drawLowPolyStargazeBlanket,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=57';
+} from './lowPolyWorld.js?v=58';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
-} from './villagers.js?v=27';
+} from './villagers.js?v=28';
 import { evaluateNightBurglar } from './burglar.js?v=5';
 
 /**

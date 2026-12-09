@@ -5111,20 +5111,35 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
     depthBias: 1.2,
   });
   if (v.hatStyle === 'beret') {
-    pushBox(faces, matMul(head, matMul(matT(-0.6, 8.85, 0.4), matRZ(0.14))), 9.4, 2.3, 9.6, v.hat, {
-      topX: 0.85,
-      topZ: 0.85,
+    // Soft solid beret that sits into the hairline (no hollow "lid" rim floating above the crown).
+    const beret = matMul(head, matMul(matT(-0.35, 8.15, 0.15), matRZ(0.12)));
+    pushBox(faces, beret, 9.0, 1.15, 9.2, v.hat, { topX: 1.02, topZ: 1.02, depthBias: 1.35 }); // band seals hair
+    pushBox(faces, matMul(beret, matT(-0.35, 1.55, 0.2)), 8.6, 2.55, 8.8, v.hat, {
+      topX: 0.78,
+      topZ: 0.78,
+      botX: 1.04,
+      botZ: 1.04,
+      depthBias: 1.45,
     });
+    // Tiny folded peak so it reads as a beret, not a flat pancake.
+    pushBox(faces, matMul(beret, matT(-2.8, 2.55, 0.1)), 2.4, 0.85, 3.2, v.hat, { depthBias: 1.55 });
   } else if (v.hatStyle === 'sunhat') {
-    pushBox(faces, matMul(head, matT(0, 8.35, 0)), 13.0, 1.1, 13.0, v.hat);
-    pushBox(faces, matMul(head, matT(0, 9.85, 0)), 7.4, 2.6, 7.6, v.hat, { topX: 0.86, topZ: 0.86 });
-    pushBox(faces, matMul(head, matT(0, 8.95, 0)), 7.8, 0.8, 8.0, v.coat, { depthBias: 0.4 });
+    pushBox(faces, matMul(head, matT(0, 8.05, 0)), 13.0, 1.1, 13.0, v.hat);
+    pushBox(faces, matMul(head, matT(0, 9.55, 0)), 7.6, 2.9, 7.8, v.hat, { topX: 0.86, topZ: 0.86 });
+    pushBox(faces, matMul(head, matT(0, 8.65, 0)), 7.9, 0.85, 8.1, v.coat, { depthBias: 0.4 });
   } else if (v.hatStyle === 'cap') {
-    pushBox(faces, matMul(head, matT(-0.2, 8.75, 0)), 8.4, 2.4, 8.6, v.hat);
-    pushBox(faces, matMul(head, matT(3.9, 7.95, 0)), 4.0, 0.8, 6.8, v.hat);
+    // Solid crown + brim — crown sits onto hair so the top never reads as an empty hoop.
+    pushBox(faces, matMul(head, matT(-0.15, 8.05, 0)), 8.6, 1.05, 8.8, v.hat, { depthBias: 1.3 });
+    pushBox(faces, matMul(head, matT(-0.2, 9.35, 0)), 8.2, 2.55, 8.4, v.hat, {
+      topX: 0.88,
+      topZ: 0.88,
+      depthBias: 1.4,
+    });
+    pushBox(faces, matMul(head, matT(4.05, 7.75, 0)), 4.2, 0.85, 6.8, v.hat, { depthBias: 1.35 });
   } else if (v.hatStyle === 'beanie') {
-    pushBox(faces, matMul(head, matT(0, 8.85, 0)), 8.4, 3.2, 8.6, v.hat, { topX: 0.82, topZ: 0.82 });
-    pushBox(faces, matMul(head, matT(-0.4, 11.05, 0)), 2.2, 2.2, 2.2, v.shirt);
+    pushBox(faces, matMul(head, matT(0, 8.15, 0)), 8.6, 1.1, 8.8, v.hat, { depthBias: 1.3 });
+    pushBox(faces, matMul(head, matT(0, 9.55, 0)), 8.2, 3.0, 8.4, v.hat, { topX: 0.82, topZ: 0.82, depthBias: 1.4 });
+    pushBox(faces, matMul(head, matT(-0.35, 11.35, 0)), 2.15, 1.9, 2.15, v.shirt, { depthBias: 1.5 });
   } else {
     // Styled sculpted crown volume for hatless townsfolk (e.g. Kenji)
     pushBox(faces, matMul(head, matT(0.45, 8.85, -0.25)), 6.8, 1.2, 7.3, hairLight, {

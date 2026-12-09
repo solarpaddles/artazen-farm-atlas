@@ -11,10 +11,11 @@ import {
 } from '../core/almanac.js?v=37';
 import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=27';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=53';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=54';
 import { renderIllustratedView } from '../render/illustratedRenderer.js?v=169';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
+const CREATED_STORAGE_KEY = 'artazen_created_seeds_v1';
 
 export const SHOWCASE_GALLERY_SEEDS = Object.keys(SHOWCASE_SEEDS);
 
@@ -28,9 +29,9 @@ function getCachedParcel(seed) {
   return parcelCache.get(norm);
 }
 
-export function loadPinnedSeeds() {
+function readSeedList(storageKey) {
   try {
-    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -47,12 +48,20 @@ export function loadPinnedSeeds() {
   }
 }
 
-export function savePinnedSeeds(seeds) {
+function writeSeedList(storageKey, seeds) {
   try {
-    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(seeds));
+    localStorage.setItem(storageKey, JSON.stringify(seeds));
   } catch {
     // Ignore storage quota / privacy mode errors
   }
+}
+
+export function loadPinnedSeeds() {
+  return readSeedList(PINNED_STORAGE_KEY);
+}
+
+export function savePinnedSeeds(seeds) {
+  writeSeedList(PINNED_STORAGE_KEY, seeds);
 }
 
 export function isSeedPinned(seed) {
@@ -74,6 +83,50 @@ export function togglePinnedSeed(seed) {
   }
   savePinnedSeeds(current);
   return { pinned, seeds: current };
+}
+
+export function loadCreatedSeeds() {
+  return readSeedList(CREATED_STORAGE_KEY).filter((s) => !SHOWCASE_SEEDS[s]);
+}
+
+export function saveCreatedSeeds(seeds) {
+  writeSeedList(
+    CREATED_STORAGE_KEY,
+    seeds.filter((s) => typeof s === 'string' && s.trim() && !SHOWCASE_SEEDS[normalizeSeed(s)])
+  );
+}
+
+export function isSeedCreated(seed) {
+  const norm = normalizeSeed(seed);
+  return loadCreatedSeeds().includes(norm);
+}
+
+export function isUserManagedFarm(seed) {
+  const norm = normalizeSeed(seed);
+  return Boolean(norm) && !SHOWCASE_SEEDS[norm];
+}
+
+/** Remember a user-made / non-showcase farm so it appears in All Farms. */
+export function ensureCreatedSeed(seed) {
+  const norm = normalizeSeed(seed);
+  if (!norm || SHOWCASE_SEEDS[norm]) return false;
+  const current = loadCreatedSeeds();
+  if (current.includes(norm)) return false;
+  current.unshift(norm);
+  saveCreatedSeeds(current);
+  return true;
+}
+
+/** Remove a user farm from gallery lists. Showcase farms cannot be deleted. */
+export function deleteUserFarm(seed) {
+  const norm = normalizeSeed(seed);
+  if (!norm || SHOWCASE_SEEDS[norm]) {
+    return { deleted: false, reason: 'showcase' };
+  }
+  saveCreatedSeeds(loadCreatedSeeds().filter((s) => s !== norm));
+  savePinnedSeeds(loadPinnedSeeds().filter((s) => s !== norm));
+  parcelCache.delete(norm);
+  return { deleted: true, seed: norm };
 }
 
 function seasonMeta(season) {
@@ -153,11 +206,11 @@ export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
 
 /**
  * Progressive, zero-jank Home Page Living Farm Gallery controller.
- * Renders all showcase farms + user-pinned farms at their own live real-world
- * date, local time, season, weather, and temperature.
+ * Renders showcase farms + user-created farms (+ any extra pinned customs)
+ * at their own live real-world date, local time, season, weather, and temperature.
  */
 export function createGalleryController(rootEl, callbacks = {}) {
-  const { onOpenSeed, onNewFarm, onTogglePin } = callbacks;
+  const { onOpenSeed, onNewFarm, onTogglePin, onDeleteFarm } = callbacks;
   const elGrid = rootEl.querySelector('#gallery-grid');
   const elFilters = rootEl.querySelector('#gallery-filters');
   const elSub = rootEl.querySelector('#gallery-live-sub');
@@ -190,16 +243,20 @@ export function createGalleryController(rootEl, callbacks = {}) {
   }
 
   function collectSeeds() {
-    const pinned = loadPinnedSeeds();
-    const customPinned = pinned.filter((s) => !SHOWCASE_SEEDS[s]);
-    // Put custom pinned farms right up front so user discoveries shine beside the showcase collection
-    return [...customPinned, ...SHOWCASE_GALLERY_SEEDS];
+    const created = loadCreatedSeeds();
+    const createdSet = new Set(created);
+    const pinnedCustom = loadPinnedSeeds().filter(
+      (s) => !SHOWCASE_SEEDS[s] && !createdSet.has(s)
+    );
+    // User farms first, then the curated showcase collection
+    return [...created, ...pinnedCustom, ...SHOWCASE_GALLERY_SEEDS];
   }
 
   function renderFilterPills(snapshots, pinnedSet) {
     if (!elFilters) return;
     const counts = {
       all: snapshots.length,
+      mine: snapshots.filter((s) => !s.isShowcase).length,
       pinned: snapshots.filter((s) => pinnedSet.has(s.seed)).length,
       spring: snapshots.filter((s) => s.season === 'spring').length,
       summer: snapshots.filter((s) => s.season === 'summer').length,
@@ -209,6 +266,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
 
     const items = [
       { id: 'all', label: `All Farms (${counts.all})` },
+      ...(counts.mine > 0 ? [{ id: 'mine', label: `Yours (${counts.mine})` }] : []),
       ...(counts.pinned > 0 ? [{ id: 'pinned', label: `★ Saved (${counts.pinned})` }] : []),
       { id: 'spring', label: `✿ Spring (${counts.spring})`, season: 'spring' },
       { id: 'summer', label: `☀ Summer (${counts.summer})`, season: 'summer' },
@@ -216,7 +274,10 @@ export function createGalleryController(rootEl, callbacks = {}) {
       { id: 'winter', label: `❄ Winter (${counts.winter})`, season: 'winter' },
     ];
 
-    if (activeFilter === 'pinned' && counts.pinned === 0) {
+    if (
+      (activeFilter === 'pinned' && counts.pinned === 0) ||
+      (activeFilter === 'mine' && counts.mine === 0)
+    ) {
       activeFilter = 'all';
     }
 
@@ -291,6 +352,27 @@ export function createGalleryController(rootEl, callbacks = {}) {
     });
     media.appendChild(btnPin);
 
+    if (!snap.isShowcase) {
+      const btnDelete = document.createElement('button');
+      btnDelete.type = 'button';
+      btnDelete.className = 'gal-delete-btn';
+      btnDelete.title = 'Delete this farm from your gallery';
+      btnDelete.setAttribute('aria-label', `Delete ${snap.parcel.title}`);
+      btnDelete.textContent = '✕';
+      btnDelete.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const ok = window.confirm(
+          `Delete ${snap.parcel.title}? It will leave your Living Farm Gallery. This can’t be undone.`
+        );
+        if (!ok) return;
+        const res = deleteUserFarm(snap.seed);
+        if (!res.deleted) return;
+        if (onDeleteFarm) onDeleteFarm(snap.seed, snap.parcel.title);
+        render({ ...styleState, activeSeed: activeSeed === snap.seed ? '' : activeSeed });
+      });
+      media.appendChild(btnDelete);
+    }
+
     const body = document.createElement('div');
     body.className = 'gal-body';
     body.innerHTML = `
@@ -352,6 +434,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
 
     const visible = snapshots.filter((s) => {
       if (activeFilter === 'all') return true;
+      if (activeFilter === 'mine') return !s.isShowcase;
       if (activeFilter === 'pinned') return pinnedSet.has(s.seed);
       return s.season === activeFilter;
     });

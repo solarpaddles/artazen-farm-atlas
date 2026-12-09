@@ -1142,6 +1142,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   if (visitPicnicCache.size > 48) visitPicnicCache.clear();
   const claimedPicnicIdx = new Set();
 
+  // Never show two copies of the same townsfolk on-screen at once.
+  const usedCastIds = new Set();
+
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
     const castBias = Math.floor(rng() * 8);
@@ -1167,8 +1170,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const t = absT % cycleSec;
 
     const visitKey = `${parcel.seed}:v${slot}:${visitCycle}`;
-    const castIdx = Math.abs((visitCycle * 3 + slot * 5 + castBias) % VILLAGER_CAST.length);
-    const villager = VILLAGER_CAST[castIdx];
+    // Preferred cast index (resolved to a unique on-screen visitor after the active-window check).
+    const preferredIdx = Math.abs((visitCycle * 3 + slot * 5 + castBias) % VILLAGER_CAST.length);
 
     // Pick entry side (west or east), exit side (same way back OR continue through the far side!),
     // and leisure activity deterministically for this entire visitCycle!
@@ -1395,6 +1398,18 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const activeDur = legInSec + browseDur + excursionDur + legOutSec;
 
     if (t >= activeDur) continue; // Currently peacefully away off-screen
+
+    // Unique on-screen cast: never draw two Mayas (etc.) overlapping at once.
+    let castIdx = preferredIdx;
+    for (let attempt = 0; attempt < VILLAGER_CAST.length; attempt++) {
+      const cand = (preferredIdx + attempt * 3) % VILLAGER_CAST.length;
+      if (!usedCastIds.has(VILLAGER_CAST[cand].id)) {
+        castIdx = cand;
+        break;
+      }
+    }
+    const villager = VILLAGER_CAST[castIdx];
+    usedCastIds.add(villager.id);
 
     let phase = 'walking_in';
     let sampled;

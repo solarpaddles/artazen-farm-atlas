@@ -191,31 +191,34 @@ const PATH_STYLES = ['warm-sand', 'river-gravel', 'flagstone', 'red-clay'];
 const BRIDGE_TYPES = ['bridge_stone', 'bridge_timber'];
 const GROVE_MOTIFS = ['corner-groves', 'north-woods', 'twin-glades', 'classic-glade'];
 
-// One-word homestead names — short, placeful, brand-ready.
+// Evocative one-word homestead brands — never bland place nouns like "Orchard" alone.
 const NAME_SINGLE = [
   'Ember', 'Gloam', 'Lark', 'Moss', 'Hearth', 'Thistle', 'Cinder', 'Briar',
-  'Quill', 'Marrow', 'Sorrel', 'Wren', 'Pebble', 'Nettle', 'Harbor', 'Lumen',
-  'Fennel', 'Clover', 'Juniper', 'Sable', 'Meadow', 'Orchard', 'Harvest', 'Bloom',
+  'Quill', 'Marrow', 'Sorrel', 'Wren', 'Pebble', 'Nettle', 'Lumen', 'Fennel',
+  'Juniper', 'Sable', 'Yarrow', 'Aster', 'Mallow', 'Russet', 'Tallow', 'Pippin',
+  'Bramble', 'Cobble', 'Saffron', 'Mirth', 'Dapple', 'Holloway',
 ];
 // Two-word parts — deliberately disjoint so we never get "Meadow Meadow".
 const NAME_FIRST = [
   'Alder', 'Willow', 'Cedar', 'Rowan', 'Hazel', 'Honey', 'Fern', 'Linden',
   'Poppy', 'Maple', 'Lily', 'Birch', 'Bramble', 'Golden', 'Silver', 'Wild',
-  'Sunny', 'Quiet', 'North', 'River',
+  'Sunny', 'Quiet', 'North', 'River', 'Amber', 'Copper', 'Soft', 'Far',
+  'Little', 'High', 'Low', 'Bright',
 ];
 const NAME_SECOND = [
   'Brook', 'Hollow', 'Bend', 'Glade', 'Patch', 'Crossing', 'Pond', 'Vale',
   'Rise', 'Ridge', 'Haven', 'Acre', 'Field', 'Grove', 'Fold', 'Crest',
+  'Orchard', 'Meadow', 'Harbor', 'Bloom', 'Harvest', 'Pasture', 'Copse', 'Nook',
 ];
 // Soft flavor by primary crop so a dairy farm leans pasture-y, etc.
 const NAME_BY_FARM = {
-  orchard: { singles: ['Orchard', 'Bloom', 'Juniper', 'Lark'], seconds: ['Grove', 'Glade', 'Vale', 'Bend'] },
-  vegetable: { singles: ['Hearth', 'Sorrel', 'Fennel', 'Harvest'], seconds: ['Acre', 'Patch', 'Field', 'Fold'] },
-  flower: { singles: ['Bloom', 'Thistle', 'Poppy', 'Lumen'], seconds: ['Glade', 'Patch', 'Vale', 'Grove'] },
-  vineyard: { singles: ['Ember', 'Cinder', 'Sable', 'Harbor'], seconds: ['Ridge', 'Crest', 'Vale', 'Rise'] },
-  mushroom: { singles: ['Gloam', 'Moss', 'Marrow', 'Nettle'], seconds: ['Hollow', 'Grove', 'Bend', 'Fold'] },
-  dairy: { singles: ['Clover', 'Pebble', 'Meadow', 'Wren'], seconds: ['Fold', 'Field', 'Haven', 'Acre'] },
-  pumpkin: { singles: ['Harvest', 'Briar', 'Ember', 'Quill'], seconds: ['Hollow', 'Patch', 'Acre', 'Field'] },
+  orchard: { singles: ['Pippin', 'Russet', 'Juniper', 'Lark'], seconds: ['Orchard', 'Grove', 'Glade', 'Vale'] },
+  vegetable: { singles: ['Hearth', 'Sorrel', 'Fennel', 'Yarrow'], seconds: ['Acre', 'Patch', 'Field', 'Fold'] },
+  flower: { singles: ['Thistle', 'Aster', 'Mallow', 'Lumen'], seconds: ['Glade', 'Bloom', 'Vale', 'Nook'] },
+  vineyard: { singles: ['Ember', 'Cinder', 'Sable', 'Saffron'], seconds: ['Ridge', 'Crest', 'Vale', 'Rise'] },
+  mushroom: { singles: ['Gloam', 'Moss', 'Marrow', 'Nettle'], seconds: ['Hollow', 'Grove', 'Bend', 'Copse'] },
+  dairy: { singles: ['Clover', 'Pebble', 'Wren', 'Dapple'], seconds: ['Fold', 'Pasture', 'Haven', 'Meadow'] },
+  pumpkin: { singles: ['Briar', 'Ember', 'Quill', 'Russet'], seconds: ['Hollow', 'Patch', 'Harvest', 'Acre'] },
 };
 
 function pickArchetype(seed, rng) {
@@ -229,14 +232,15 @@ function pickPrimaryFarm(seed, rng) {
 }
 
 /**
- * Cool one- or two-word farm names. Showcase seeds keep their hand-picked titles;
- * generated farms get ~45% single-word brands and ~55% two-word places (no repeated words).
+ * Cool one- or two-word farm names. Showcase seeds keep their hand-picked titles.
+ * Generated farms lean two-word (~78%); rare singles are brand-y (Ember, Briar) —
+ * never lone generics like "Orchard" or "Meadow".
  */
 function pickTitle(seed, rng, primaryFarmId = null) {
   if (SHOWCASE_SEEDS[seed]) return SHOWCASE_SEEDS[seed].title;
 
   const flavor = NAME_BY_FARM[primaryFarmId] || null;
-  const wantSingle = rng.chance(0.45);
+  const wantSingle = rng.chance(0.22);
   if (wantSingle) {
     const singles = flavor?.singles?.length
       ? [...NAME_SINGLE, ...flavor.singles, ...flavor.singles]
@@ -244,11 +248,12 @@ function pickTitle(seed, rng, primaryFarmId = null) {
     return rng.pick(singles);
   }
 
-  const first = rng.pick(NAME_FIRST);
-  const seconds = flavor?.seconds?.length
+  const firstPool = NAME_FIRST;
+  const secondPool = flavor?.seconds?.length
     ? [...NAME_SECOND, ...flavor.seconds, ...flavor.seconds]
     : NAME_SECOND;
-  let second = rng.pick(seconds);
+  const first = rng.pick(firstPool);
+  let second = rng.pick(secondPool);
   // Extra guard against any accidental same-token compound.
   if (second.toLowerCase() === first.toLowerCase()) {
     second = rng.pick(NAME_SECOND.filter((w) => w.toLowerCase() !== first.toLowerCase())) || 'Vale';

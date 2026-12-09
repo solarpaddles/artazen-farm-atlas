@@ -15,6 +15,7 @@ import {
   getTodayDayAndHour,
   isNewYearsRolloverHour,
   isWeatherAllowedInSeason,
+  resetFarmBirth,
   sanitizeWeatherForSeason,
   saveFarmBirth,
 } from './core/almanac.js?v=37';
@@ -32,7 +33,7 @@ import {
 import { createFarmRelationshipGraph } from './core/relationships.js?v=12';
 import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=53';
+import { generateParcel } from './generator/parcel.js?v=54';
 import { renderIllustratedView } from './render/illustratedRenderer.js?v=174';
 import {
   getActiveCampfirePos,
@@ -74,7 +75,7 @@ import {
   getActiveSquareDancers,
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
-} from './render/villagers.js?v=27';
+} from './render/villagers.js?v=28';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
 import { preloadAssetSprites } from './render/sprites.js?v=25';
@@ -86,10 +87,14 @@ import {
   renderHourlyWeatherStrip,
 } from './studio/almanacUi.js?v=31';
 import {
+  SHOWCASE_GALLERY_SEEDS,
   createGalleryController,
+  deleteUserFarm,
+  ensureCreatedSeed,
   isSeedPinned,
+  isUserManagedFarm,
   togglePinnedSeed,
-} from './studio/gallery.js?v=20';
+} from './studio/gallery.js?v=21';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
@@ -108,6 +113,7 @@ const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
 const elBtnBrandHome = document.getElementById('btn-brand-home');
 const elBtnPinFarm = document.getElementById('btn-pin-farm');
+const elBtnDeleteFarm = document.getElementById('btn-delete-farm');
 const elBtnBackToFarm = document.getElementById('btn-back-to-farm');
 const elGalleryStyleGroup = document.getElementById('gallery-style-group');
 const elBtnGalPixel = document.getElementById('btn-gal-pixel');
@@ -1117,6 +1123,63 @@ function updatePinButton() {
   elBtnPinFarm.title = pinned
     ? 'Pinned to your Home Page Gallery (click to remove)'
     : 'Pin this farm to your Home Page Gallery';
+  updateDeleteFarmButton();
+}
+
+function updateDeleteFarmButton() {
+  if (!elBtnDeleteFarm) return;
+  const canDelete =
+    viewMode !== 'gallery' && currentParcel && isUserManagedFarm(currentParcel.seed);
+  elBtnDeleteFarm.hidden = !canDelete;
+}
+
+function purgeLocalFarmData(seed) {
+  const norm = normalizeSeed(seed);
+  if (!norm) return;
+  try {
+    localStorage.removeItem(`${FARM_MEM_PREFIX}${norm}`);
+    localStorage.removeItem(`artazen_farm_rel_v1:${norm}`);
+    localStorage.removeItem(`artazen_pet_poops_v1:${norm}`);
+  } catch {
+    // ignore
+  }
+  resetFarmBirth(norm);
+  const stripSeedKeys = (storageKey) => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(storageKey) || '{}');
+      let changed = false;
+      for (const key of Object.keys(raw)) {
+        if (key === norm || key.startsWith(`${norm}:`)) {
+          delete raw[key];
+          changed = true;
+        }
+      }
+      if (changed) localStorage.setItem(storageKey, JSON.stringify(raw));
+    } catch {
+      // ignore
+    }
+  };
+  stripSeedKeys('artazen_farm_wallet_v4');
+  stripSeedKeys('artazen_almanac_rolls_v1');
+  stripSeedKeys('artazen_farm_births_v3');
+}
+
+function deleteCurrentUserFarm() {
+  if (!currentParcel || !isUserManagedFarm(currentParcel.seed)) return false;
+  const title = currentParcel.title;
+  const seed = currentParcel.seed;
+  const ok = window.confirm(
+    `Delete ${title}? It will leave your Living Farm Gallery. This can’t be undone.`
+  );
+  if (!ok) return false;
+  const res = deleteUserFarm(seed);
+  if (!res.deleted) return false;
+  purgeLocalFarmData(seed);
+  showToast(`Deleted ${title}`);
+  const fallback = SHOWCASE_GALLERY_SEEDS[0] || 'WILLOW-07';
+  loadSeed(fallback, { snapToFarmNow: true });
+  setViewMode('gallery');
+  return true;
 }
 
 function updateUI() {
@@ -2470,6 +2533,25 @@ function renderFarmGossipFeeds() {
   if (elFarmGossipList) elFarmGossipList.innerHTML = buildGossipListHtml({ maxRows: 10, emptyHub: true });
   if (elLiveGossipPills) elLiveGossipPills.innerHTML = pillsHtml;
   if (elLiveGossipList) elLiveGossipList.innerHTML = buildGossipListHtml({ maxRows: 4, emptyHub: false });
+  requestAnimationFrame(() => updateLiveCornerStack());
+}
+
+function updateLiveCornerStack() {
+  if (typeof document === 'undefined') return;
+  const gap = 8;
+  const gossipVisible = Boolean(elLiveGossipDock && !elLiveGossipDock.hidden);
+  const badgeVisible = Boolean(elFarmerFocusCard && !elFarmerFocusCard.hidden);
+  const summaryVisible = Boolean(elFarmerSummaryFloat && !elFarmerSummaryFloat.hidden);
+  const gossipH = gossipVisible ? Math.ceil(elLiveGossipDock.getBoundingClientRect().height || 0) : 0;
+  const badgeH = badgeVisible ? Math.ceil(elFarmerFocusCard.getBoundingClientRect().height || 0) : 0;
+  // Farmer chip sits just above gossip (no reserved empty gap when gossip is short).
+  const belowBadge = gossipH > 0 ? gossipH + gap : 0;
+  // Summary sits above chip + gossip.
+  const belowSummary =
+    (gossipH > 0 ? gossipH + gap : 0) + (badgeH > 0 ? badgeH + gap : summaryVisible ? 48 : 0);
+  const root = document.documentElement;
+  root.style.setProperty('--live-stack-below-badge', `${belowBadge}px`);
+  root.style.setProperty('--live-stack-below-summary', `${belowSummary}px`);
 }
 
 function updateLiveGossipDockVisibility() {
@@ -2481,6 +2563,8 @@ function updateLiveGossipDockVisibility() {
     document.body.classList.toggle('has-live-gossip', showDock);
     document.body.classList.remove('gossip-dock-collapsed');
   }
+  // Measure after show/hide so the follow chip stacks tight on top of gossip.
+  requestAnimationFrame(() => updateLiveCornerStack());
 }
 
 function pinGossipToFarm() {
@@ -2834,6 +2918,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     elFarmerFocusCard.hidden = true;
     elFarmerFocusCard.dataset.renderedKey = '';
     if (typeof document !== 'undefined') document.body.classList.remove('has-focus-card');
+    requestAnimationFrame(() => updateLiveCornerStack());
     return;
   }
 
@@ -2843,6 +2928,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     elFarmerFocusCard.hidden = true;
     elFarmerFocusCard.dataset.renderedKey = '';
     if (typeof document !== 'undefined') document.body.classList.remove('has-focus-card');
+    requestAnimationFrame(() => updateLiveCornerStack());
     return;
   }
 
@@ -2878,6 +2964,7 @@ function renderSelectedFarmerCard({ statusOnly = false } = {}) {
     </button>
     <button type="button" class="follow-chip-close" data-focus-close aria-label="Clear selection">×</button>
   `;
+  requestAnimationFrame(() => updateLiveCornerStack());
 }
 
 function closeFarmerSummaryFloat() {
@@ -2888,6 +2975,7 @@ function closeFarmerSummaryFloat() {
     elFarmerSummaryFloat.innerHTML = '';
   }
   if (typeof document !== 'undefined') document.body.classList.remove('has-farmer-summary');
+  requestAnimationFrame(() => updateLiveCornerStack());
 }
 
 function renderFarmerSummaryFloat({ statusOnly = false } = {}) {
@@ -2921,6 +3009,7 @@ function renderFarmerSummaryFloat({ statusOnly = false } = {}) {
   elFarmerSummaryFloat.dataset.renderedKey = key;
   elFarmerSummaryFloat.innerHTML = html;
   if (typeof document !== 'undefined') document.body.classList.add('has-farmer-summary');
+  requestAnimationFrame(() => updateLiveCornerStack());
 }
 
 function openFarmerProfileFromBadge(target = selectedCharacter) {
@@ -3406,6 +3495,7 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   hoveredCharacter = null;
   currentSeed = normalizeSeed(seedStr);
   currentParcel = generateParcel(currentSeed);
+  ensureCreatedSeed(currentSeed);
   relationshipGraph = createFarmRelationshipGraph(currentParcel);
   // First resolve the farm's permanent birth record & always-alive local clock before building the year-seeded Almanac
   const nowMs = Date.now();
@@ -3533,6 +3623,7 @@ function generateAndOpenNewFarm() {
     viewMode = 'illustrated';
   }
   almanacState.playing = false;
+  ensureCreatedSeed(candidate);
   loadSeed(candidate, { snapToFarmNow: true });
 }
 
@@ -3550,6 +3641,17 @@ const galleryController = elPanelGallery
       onTogglePin(seed, pinned) {
         updatePinButton();
         showToast(pinned ? `Pinned ${seed} to your Gallery` : `Removed ${seed} from Saved Farms`);
+      },
+      onDeleteFarm(seed, title) {
+        purgeLocalFarmData(seed);
+        updatePinButton();
+        showToast(`Deleted ${title || seed}`);
+        if (currentParcel && normalizeSeed(currentParcel.seed) === normalizeSeed(seed)) {
+          // Stay on gallery; keep a showcase seed loaded underneath so state stays valid
+          const fallback = SHOWCASE_GALLERY_SEEDS[0] || 'WILLOW-07';
+          loadSeed(fallback, { snapToFarmNow: true });
+          setViewMode('gallery');
+        }
       },
     })
   : null;
@@ -4366,6 +4468,12 @@ if (elBtnPinFarm) {
         ? `Pinned ${currentParcel.title} (${currentParcel.seed}) to your Gallery`
         : `Removed ${currentParcel.title} from Saved Farms`
     );
+  });
+}
+
+if (elBtnDeleteFarm) {
+  elBtnDeleteFarm.addEventListener('click', () => {
+    deleteCurrentUserFarm();
   });
 }
 

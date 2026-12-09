@@ -92,7 +92,8 @@ body {
   gap: 6px;
 }
 
-.brand-pin-btn {
+.brand-pin-btn,
+.brand-delete-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -121,7 +122,15 @@ body {
   color: #b8740c;
 }
 
-.brand-pin-btn[hidden] {
+.brand-delete-btn:hover {
+  border-color: #c45a4a;
+  color: #a83328;
+  background: #fff5f2;
+  transform: scale(1.05);
+}
+
+.brand-pin-btn[hidden],
+.brand-delete-btn[hidden] {
   display: none;
 }
 
@@ -1885,6 +1894,32 @@ body {
   background: rgba(255, 244, 206, 0.95);
   border-color: #d49622;
   color: #b8740c;
+}
+
+.gal-delete-btn {
+  position: absolute;
+  left: 9px;
+  bottom: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(58, 24, 24, 0.55);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.gal-delete-btn:hover {
+  transform: scale(1.1);
+  background: rgba(120, 28, 28, 0.88);
 }
 
 .gal-body {
@@ -4327,12 +4362,11 @@ body {
   animation: focusCardPop 0.16s ease-out;
 }
 
-body.has-live-gossip {
-  --live-stack-below-badge: 120px;
-  --live-stack-below-summary: 176px;
-}
-
-body.has-farmer-summary:not(.has-live-gossip) {
+/* Corner stack offsets are measured live in JS so the farmer chip sits snug above gossip. */
+body.has-live-gossip,
+body.has-farmer-summary {
+  /* defaults only — updateLiveCornerStack() overwrites these to actual heights */
+  --live-stack-below-badge: 0px;
   --live-stack-below-summary: 56px;
 }
 

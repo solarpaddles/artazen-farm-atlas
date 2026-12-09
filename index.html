@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Artazen Farm Atlas</title>
-  <link rel="stylesheet" href="css/atlas.css?v=76" />
+  <link rel="stylesheet" href="css/atlas.css?v=78" />
 </head>
 <body>
   <header class="topbar">
@@ -17,6 +17,7 @@
         <div class="brand-title-row">
           <h1 id="farm-title">Alder Meadow</h1>
           <button type="button" id="btn-pin-farm" class="brand-pin-btn" title="Pin this farm to your Home Page Gallery" aria-pressed="false">☆</button>
+          <button type="button" id="btn-delete-farm" class="brand-delete-btn" title="Delete this farm from your gallery" hidden aria-label="Delete this farm">✕</button>
           <span id="world-sync-pill" class="world-sync-pill" hidden title="Synced live with global persistent farm world">Live</span>
         </div>
         <p id="farm-meta" class="meta">WILLOW-07 · center-creek · 64m × 42m</p>
@@ -493,6 +494,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="src/app.js?v=221"></script>
+  <script type="module" src="src/app.js?v=225"></script>
 </body>
 </html>

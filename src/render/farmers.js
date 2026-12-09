@@ -2203,23 +2203,40 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
       }
       if (wetSamples.length > 0) {
         const hitsPond = wetSamples.some((w) => w.hitP);
+        let lastAdded = fromPt;
+        let shoreAdded = 0;
         if (hitsPond && pond?.center) {
           // Smooth perimeter arc around the pond ellipse (works for both meadow-pond and creek-basin!)
           const arcPts = buildFarmerPondArc(parcel, fromPt, toPt, 1.05, enc);
           if (arcPts && arcPts.length) {
-            let lastAdded = fromPt;
             for (const ap of arcPts) {
               const safeAp =
                 creek && isPointInWater(creek, ap, 0.48) ? pushPointOffWater(parcel, ap, bankSign, 0.72) : ap;
               if (!enc || (!enc.segmentHitsWall(lastAdded, safeAp) && !enc.segmentHitsWall(safeAp, toPt))) {
                 pts.push(safeAp);
                 lastAdded = safeAp;
+                shoreAdded++;
+              }
+            }
+          }
+          // Arc empty / blocked: force dry bank samples — NEVER leave a wet chord through the pond
+          if (shoreAdded === 0) {
+            for (const w of wetSamples) {
+              if (!w.hitP) continue;
+              const dryWp = pushPointOffWater(parcel, w.sp, bankSign, 0.88);
+              if (
+                Math.hypot(dryWp[0] - lastAdded[0], dryWp[1] - lastAdded[1]) >= 0.7 &&
+                Math.hypot(dryWp[0] - toPt[0], dryWp[1] - toPt[1]) >= 0.65 &&
+                (!enc || !enc.segmentHitsWall(lastAdded, dryWp, 0.02))
+              ) {
+                pts.push(dryWp);
+                lastAdded = dryWp;
+                shoreAdded++;
               }
             }
           }
         } else {
           // Creek bend shoreline hug: project wet samples smoothly onto the dry bank!
-          let lastAdded = fromPt;
           for (const w of wetSamples) {
             const dryWp = pushPointOffWater(parcel, w.sp, bankSign, 0.72);
             if (
@@ -2229,6 +2246,7 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
             ) {
               pts.push(dryWp);
               lastAdded = dryWp;
+              shoreAdded++;
             }
           }
         }
@@ -2332,7 +2350,12 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
         for (const wp of chosen.wps) pts.push(wp);
       }
     }
-    pts.push(toPt);
+    // Never finish a dry route on a wet sample — nudge endpoints onto the bank first
+    const endPt =
+      (creek && isPointInWater(creek, toPt, 0.4)) || (pond?.center && isPointInPond(pond, toPt, 0.42))
+        ? pushPointOffWater(parcel, toPt, bankSign, 0.7)
+        : toPt;
+    pts.push(endPt);
   };
 
   const pushExteriorSafe = (fromPt, toPt) => {
@@ -3730,14 +3753,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       barnInsideMode: farmers.map(() => false),
       barnModeCycle: farmers.map(() => -999),
       benchDetour: null,
-      nextBenchAt: timeSec + 6.5,
+      nextBenchAt: timeSec + 14.0,
       benchRelaxCount: farmers.map(() => 0),
       petCuddles: farmers.map(() => null),
       petCooldownUntil: farmers.map(() => timeSec + 2.5),
       petTargetCooldown: new Map(),
       cuddleSeq: 0,
       socialPair: null,
-      socialCooldownUntil: farmers.map(() => timeSec + 4.0),
+      socialCooldownUntil: farmers.map(() => timeSec + 8.0),
+      lastLeisureAt: farmers.map(() => -999),
       heartbreakShock: farmers.map(() => null),
       poopMad: farmers.map(() => null),
       poopDodgeToast: farmers.map(() => null),
@@ -3751,11 +3775,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       squareDetour: null,
       nextSquareAt: timeSec + 125.0,
       craftShareDetour: null,
-      nextCraftShareAt: timeSec + 22.0,
+      nextCraftShareAt: timeSec + 38.0,
       partyBoostUntil: 0,
       partyKind: null,
       campfireDetour: null,
-      nextCampfireAt: timeSec + 5.0,
+      nextCampfireAt: timeSec + 28.0,
       birthdayDetour: null,
       nextBirthdayAt: timeSec + 4.0,
       loversDetour: null,
@@ -3770,8 +3794,27 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     farmerSimCache.set(parcel, sim);
   }
   if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
+  if (!Array.isArray(sim.lastLeisureAt) || sim.lastLeisureAt.length !== farmers.length) {
+    sim.lastLeisureAt = farmers.map(() => -999);
+  }
+  const markLeisure = (...idxs) => {
+    for (const idx of idxs) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < farmers.length) sim.lastLeisureAt[idx] = timeSec;
+    }
+  };
+  const leisureRecencyPenalty = (idx) => {
+    const gap = timeSec - (sim.lastLeisureAt[idx] ?? -999);
+    if (gap < 28) return 16;
+    if (gap < 55) return 8;
+    if (gap < 95) return 3.5;
+    return 0;
+  };
+  const jitterCooldown = (base, spread, salt = 0) => {
+    const t = Math.abs(Math.sin((timeSec + salt * 1.7) * 0.41));
+    return base + (t - 0.5) * 2 * spread;
+  };
   if (sim.nextSquareAt === undefined) sim.nextSquareAt = timeSec + 125.0;
-  if (sim.nextCampfireAt === undefined) sim.nextCampfireAt = timeSec + 5.0;
+  if (sim.nextCampfireAt === undefined) sim.nextCampfireAt = timeSec + 28.0;
   if (sim.nextBirthdayAt === undefined) sim.nextBirthdayAt = timeSec + 4.0;
   if (sim.nextLoversAt === undefined) sim.nextLoversAt = timeSec + 24.0;
   if (sim.nextStargazeAt === undefined) sim.nextStargazeAt = timeSec + 40.0;
@@ -4082,7 +4125,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     if (primaryDone && partnerDone) {
       sim.benchDetour = null;
-      sim.nextBenchAt = timeSec + 34;
+      sim.nextBenchAt = timeSec + jitterCooldown(52, 12, 1.1);
     }
   } else if (bench && (options.forceBench || options.forceCoupleBench || (!isFollower && timeSec >= sim.nextBenchAt))) {
     // Pick the nearest eligible outdoor farmer (preferring same side of creek, not skating/fishing/carrying!)
@@ -4097,7 +4140,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (st.state !== 'walking' && st.state !== 'tending') continue;
       const d = Math.hypot(st.pos[0] - bench.approachPt[0], st.pos[1] - bench.approachPt[1]);
       const breakShare = crewProfiles?.[i]?.breakShare ?? 0.55;
-      eligible.push({ idx: i, score: d - breakShare * 6.5, dist: d, breakShare });
+      // Prefer farmers who haven't just finished another leisure beat — spreads the cast
+      eligible.push({
+        idx: i,
+        score: d - breakShare * 6.5 + leisureRecencyPenalty(i),
+        dist: d,
+        breakShare,
+      });
     }
     eligible.sort((a, b) => a.score - b.score);
 
@@ -4172,6 +4221,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         countedDate: false,
         partner: partnerObj,
       };
+      markLeisure(best.idx, partnerIdx);
       }
     }
   }
@@ -4323,8 +4373,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const exDone = Array.isArray(sd.extras) ? sd.extras.every((ex) => stepActor(ex)) : true;
     if (pDone && bDone && exDone) {
       sim.squareDetour = null;
-      sim.nextSquareAt = timeSec + (partyBoostActive ? 14.0 : 46.0);
-      sim.nextSquareJoinAt = timeSec + (partyBoostActive ? 6.0 : 14.0);
+      sim.nextSquareAt = timeSec + (partyBoostActive ? 18.0 : jitterCooldown(68, 14, 2.4));
+      sim.nextSquareJoinAt = timeSec + (partyBoostActive ? 8.0 : jitterCooldown(22, 6, 2.6));
     }
   } else if (
     danceAllowed &&
@@ -4384,7 +4434,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         continue;
       }
       const d = Math.hypot(st.pos[0] - sqCx, st.pos[1] - sqCy);
-      eligible.push({ idx: i, dist: d });
+      eligible.push({ idx: i, dist: d + leisureRecencyPenalty(i) });
     }
     eligible.sort((a, b) => a.dist - b.dist);
 
@@ -4496,6 +4546,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         partner: partnerObj,
         extras,
       };
+      markLeisure(
+        eligible[0].idx,
+        partnerIdx,
+        ...extras.map((ex) => ex.farmerIdx)
+      );
     }
     }
   }
@@ -4622,7 +4677,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const guestDone = !g || (g.phase === 'from_share' && g.dist <= 0);
     if (hostDone && guestDone) {
       sim.craftShareDetour = null;
-      sim.nextCraftShareAt = timeSec + 56.0;
+      sim.nextCraftShareAt = timeSec + jitterCooldown(72, 16, 3.2);
     }
   } else if (
     craftShareAllowed &&
@@ -4730,7 +4785,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           if (!options.forceCraftShare && st.state !== 'walking' && st.state !== 'tending') continue;
           const dToCraft = Math.hypot(curRealPos[0] - craftPt[0], curRealPos[1] - craftPt[1]);
           if (!options.forceCraftShare && dToCraft > 18.0) continue;
-          elig.push({ idx: i, dist: dToCraft });
+          elig.push({ idx: i, dist: dToCraft + leisureRecencyPenalty(i) });
         }
         elig.sort((a, b) => a.dist - b.dist);
 
@@ -4780,6 +4835,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             },
             guest: guestObj,
           };
+          markLeisure(hostIdx, guestObj?.farmerIdx);
         }
       }
     }
@@ -4843,7 +4899,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
     if (allDone) {
       sim.campfireDetour = null;
-      sim.nextCampfireAt = timeSec + 18.0;
+      sim.nextCampfireAt = timeSec + jitterCooldown(44, 12, 4.1);
     }
   } else if (campfireAllowed && (options.forceCampfire || (!isFollower && timeSec >= sim.nextCampfireAt))) {
     const [fx, fy] = campfirePos;
@@ -4867,7 +4923,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (!st || !st.visible || st.isBridge) continue;
       if (!options.forceCampfire && (st.carryingGood || isInsideEnclosedFarm(st.pos))) continue;
       if (st.state !== 'walking' && st.state !== 'tending') continue;
-      eligible.push({ idx: i, dist: Math.hypot(st.pos[0] - fx, st.pos[1] - fy) });
+      eligible.push({
+        idx: i,
+        dist: Math.hypot(st.pos[0] - fx, st.pos[1] - fy) + leisureRecencyPenalty(i),
+      });
     }
     eligible.sort((a, b) => a.dist - b.dist);
     const chosen = eligible.slice(0, Math.min(3, eligible.length));
@@ -4920,6 +4979,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           };
         });
         sim.campfireDetour = { firePos: [fx, fy], actors, recordedAutumn: false };
+        markLeisure(...actors.map((a) => a.farmerIdx));
       }
     }
   }
@@ -6198,8 +6258,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         tellerRomanceNudge: sp.tellerRomanceNudge,
         listenerRomanceNudge: sp.listenerRomanceNudge,
       };
-      sim.socialCooldownUntil[sp.idxA] = timeSec + 18;
-      sim.socialCooldownUntil[sp.idxB] = timeSec + 18;
+      sim.socialCooldownUntil[sp.idxA] = timeSec + jitterCooldown(28, 8, sp.idxA + 0.3);
+      sim.socialCooldownUntil[sp.idxB] = timeSec + jitterCooldown(28, 8, sp.idxB + 0.7);
+      markLeisure(sp.idxA, sp.idxB);
       sim.socialPair = null;
     }
   } else if (!nightSleep && farmers.length >= 2) {
@@ -7245,7 +7306,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const out = pushPointOffWater(parcel, [px, py, 0, 0], sgn, pad);
     return { x: out[0], y: out[1], moved: true };
   };
-  if (meadowPond && meadowPond.kind === 'meadow-pond') {
+  // Steer around EVERY pond (meadow + creek-basin) — partial meadow-only handling let farmers clip then jump
+  if (meadowPond?.center) {
     const minAxisR = Math.min(meadowPond.rx || 3.8, meadowPond.ry || 3.0) * 1.12 + 0.35;
     activeObstacles.push({
       id: 'meadow_pond_water',
@@ -7283,7 +7345,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     raisedBeds.length === 0 &&
     solidWalls.length === 0 &&
     !anyPoopAvoid &&
-    !anyCowLag
+    !anyCowLag &&
+    !meadowPond?.center &&
+    !parcel.creek
   ) {
     for (let i = 0; i < rawStates.length; i++) {
       const s = rawStates[i];
@@ -7330,7 +7394,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       st.state === 'calling_out_burglar' ||
       st.state === 'fleeing_burglar' ||
       Boolean(st.burglarPhase) ||
-      Boolean(st.onFrozenIce);
+      Boolean(st.onFrozenIce) ||
+      Boolean(st.unstucking);
 
     if (skipAvoid) {
       if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) {
@@ -7338,12 +7403,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.cowLag[i] = 0;
         return stampMood(st, i);
       }
-      if (st.pos && sim.actualPos[i] && (st.state === 'fishing' || st.state === 'bench_relaxing' || st.state === 'bench_date')) {
+      // Soft-catch for fishing/bench/unstuck so recovery never snaps meters across the map
+      if (
+        st.pos &&
+        sim.actualPos[i] &&
+        (st.state === 'fishing' || st.state === 'bench_relaxing' || st.state === 'bench_date' || st.unstucking)
+      ) {
         const dx = st.pos[0] - sim.actualPos[i][0];
         const dy = st.pos[1] - sim.actualPos[i][1];
         const dist = Math.hypot(dx, dy);
-        const maxStep = Math.max(0.28, dt * 2.2);
-        if (dist > maxStep && dist < 4.5) {
+        const maxStep = st.unstucking ? Math.max(0.22, dt * 1.85) : Math.max(0.28, dt * 2.2);
+        // Unstuck always eases in; fishing/bench soft-catch only for nearby gaps (far snaps are rare)
+        if (dist > maxStep && (st.unstucking || dist < 6.5)) {
           const nx = sim.actualPos[i][0] + (dx / dist) * maxStep;
           const ny = sim.actualPos[i][1] + (dy / dist) * maxStep;
           sim.actualPos[i] = [nx, ny];
@@ -7370,7 +7441,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const isSafePt = (px, py) => {
       if (Math.abs(px) > halfW || Math.abs(py) > halfH) return false;
       if (parcel.creek && isPointInWater(parcel.creek, [px, py], 0.34)) return false;
-      if (parcel.pond && parcel.pond.kind === 'meadow-pond' && isPointInPond(parcel.pond, [px, py], 0.38)) {
+      if (parcel.pond?.center && isPointInPond(parcel.pond, [px, py], 0.38)) {
         return false;
       }
       if (raisedBeds.length > 0 && inAnyRaisedBed(px, py, -0.02, skipBenchOBB)) {
@@ -8150,7 +8221,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
 
       if (oppBankSeparated || pinnedTooLong) {
-        let dryStart = pushPointOffWater(parcel, [candX, candY, 0, 0], 0, 0.55);
+        // Seed from the farmer's real feet so the first unstuck sample isn't a teleport
+        let dryStart = pushPointOffWater(parcel, [prevX, prevY, 0, 0], 0, 0.6);
+        dryStart = pushPointOffWater(parcel, dryStart, 0, 0.55);
         if (encInfo?.pushPointOffWalls) dryStart = encInfo.pushPointOffWalls(dryStart, 0.25);
         let dryGoal = pushPointOffWater(parcel, [nomX, nomY, 0, 0], 0, 0.55);
         // From a wall/tree pinch, bail to the blue gate first — open ground — then resume chores
@@ -8159,7 +8232,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           if (Math.hypot(candX - g[0], candY - g[1]) > 1.4) dryGoal = g;
         }
         if (encInfo?.pushPointOffWalls) dryGoal = encInfo.pushPointOffWalls(dryGoal, 0.2);
-        const pts = buildDryRouteBetween(parcel, dryStart, dryGoal);
+        let pts = buildDryRouteBetween(parcel, dryStart, dryGoal);
+        // Keep the walk continuous from the live position when the dry start drifted away
+        if (pts.length && Math.hypot(pts[0][0] - prevX, pts[0][1] - prevY) > 0.55) {
+          pts = [[prevX, prevY, 0, 0], ...pts];
+        }
         let totalDist = 0;
         for (let m = 0; m < pts.length - 1; m++) {
           totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);

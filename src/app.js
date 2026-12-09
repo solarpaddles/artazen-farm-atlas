@@ -41,7 +41,7 @@ import {
 import { connectFarmWorldSync } from './core/worldSync.js?v=6';
 import { getAsset } from './catalog/assets.js?v=34';
 import { generateParcel } from './generator/parcel.js?v=54';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=174';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=175';
 import {
   getActiveCampfirePos,
   getActiveCiderStandPos,

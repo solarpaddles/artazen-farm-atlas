@@ -428,10 +428,16 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       const drawFirefly = (wx, wy, wz, pulse, warmGold = false) => {
-        const [fx, fy] = vp.project([wx, wy, wz]);
+        // Skip during viewport resize / bad camera frames — createRadialGradient throws on NaN/Infinity
+        if (![wx, wy, wz, pulse].every(Number.isFinite)) return;
+        const projected = vp.project([wx, wy, wz]);
+        const fx = projected?.[0];
+        const fy = projected?.[1];
+        if (!Number.isFinite(fx) || !Number.isFinite(fy)) return;
         const rad = lighting === 'moonlit' ? 10.2 : 8.4;
         const g = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, rad);
         const a = (warmGold ? 0.84 : 0.78) * pulse * Math.min(1, pal.emissiveStrength * 1.25);
+        if (!Number.isFinite(a)) return;
         g.addColorStop(0, warmGold ? `rgba(255, 232, 134, ${a.toFixed(3)})` : `rgba(232, 255, 148, ${a.toFixed(3)})`);
         g.addColorStop(1, 'rgba(255, 220, 110, 0)');
         ctx.fillStyle = g;
@@ -506,6 +512,7 @@ export function renderAtmosphere(ctx, parcel, vp, pal, options = {}) {
       const wy = sp.y + Math.cos(timeSec * 0.9 + sp.phase * 5) * 0.7;
       const wz = 0.5 + cyc * 3.2;
       const [sx, sy] = vp.project([wx, wy, wz]);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
       const fade = Math.sin(cyc * Math.PI);
       const rad = lighting === 'moonlit' ? 7.5 : 4.5;
       const g = ctx.createRadialGradient(sx, sy, 0.4, sx, sy, rad);

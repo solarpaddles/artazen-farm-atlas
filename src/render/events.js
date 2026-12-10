@@ -35,7 +35,7 @@ import {
   drawLowPolyVillagePostman,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=56';
+} from './lowPolyWorld.js?v=63';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.

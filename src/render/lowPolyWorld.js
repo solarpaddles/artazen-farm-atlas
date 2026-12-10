@@ -1965,34 +1965,88 @@ export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, light
     for (const [cx, cy, cz, cw, ch, cd, col] of clusters) {
       pushBox(faces, matMul(baseMat, matT(cx, cy, cz)), cw, ch, cd, col, { topX: 0.78, topZ: 0.78, botX: 0.88, botZ: 0.88 });
     }
-  } else {
-    // Oak & Apple Tree: sculpted timber trunk + faceted octahedral/block crown + 3D apple cubes!
-    const isApple = obj.assetId === 'tree_apple';
-    const trunkH = isApple ? 7.6 : 9.6;
-    pushBox(faces, matMul(baseMat, matT(0, trunkH * 0.5, 0)), isApple ? 2.4 : 3.0, trunkH, isApple ? 2.4 : 3.0, trunkCol, {
-      topX: 0.74, topZ: 0.74, botX: 1.15, botZ: 1.15,
+  } else if (obj.assetId === 'tree_apple') {
+    // Pretty orchard apple tree: round leafy crown + bright hanging fruit that reads at farm scale.
+    const trunkH = 6.8;
+    pushBox(faces, matMul(baseMat, matT(0, trunkH * 0.48, 0)), 2.15, trunkH, 2.15, trunkCol, {
+      topX: 0.78,
+      topZ: 0.78,
+      botX: 1.22,
+      botZ: 1.22,
     });
-    const s = isApple ? 0.86 : 1.08;
+    // Soft forked scaffold branches under the crown
+    pushBox(faces, matMul(baseMat, matMul(matT(-1.6, trunkH * 0.92, 0.4), matRZ(-0.55))), 0.7, 3.4, 0.7, trunkCol, {
+      topX: 0.55,
+      topZ: 0.55,
+    });
+    pushBox(faces, matMul(baseMat, matMul(matT(1.7, trunkH * 0.9, -0.35), matRZ(0.52))), 0.7, 3.2, 0.7, trunkCol, {
+      topX: 0.55,
+      topZ: 0.55,
+    });
+
+    // Round dense orchard canopy (distinct from oak crystal clusters)
+    const crownY = trunkH + 3.4;
+    pushBushDome(faces, matMul(baseMat, matT(0, crownY - 1.1, 0)), 6.4, 6.8, 6.2, snowCol || cMid);
+    pushBushDome(faces, matMul(baseMat, matT(-2.6, crownY - 1.6, 1.5)), 3.8, 4.2, 3.6, cDark);
+    pushBushDome(faces, matMul(baseMat, matT(2.7, crownY - 1.5, -1.3)), 3.9, 4.3, 3.7, cDark);
+    pushBushDome(faces, matMul(baseMat, matT(0.4, crownY - 0.35, 0.2)), 4.6, 4.2, 4.4, snowCol || cHi);
+    pushBushDome(faces, matMul(baseMat, matT(-1.2, crownY - 1.9, -2.4)), 3.2, 3.6, 3.1, cMid);
+    pushBushDome(faces, matMul(baseMat, matT(1.8, crownY - 2.0, 2.2)), 3.1, 3.5, 3.0, cMid);
+
+    // Neat ring of apples tucked under the outer canopy rim (skip only deep snow).
+    if (!pal.snowy) {
+      const appleCols = (pal.apples || ['#e04636', '#f26d3d', '#f7c548']).map(hexToRgb);
+      const stemCol = [72, 46, 28];
+      // Even spacing around the crown equator + a few lower hangers — reads tidy at farm scale.
+      const fruitSpots = [
+        [5.05, crownY - 1.35, 0.35, 0],
+        [3.55, crownY - 1.15, 3.55, 1],
+        [0.15, crownY - 1.45, 5.05, 0],
+        [-3.45, crownY - 1.2, 3.65, 2],
+        [-5.05, crownY - 1.4, 0.2, 0],
+        [-3.6, crownY - 1.25, -3.45, 1],
+        [0.05, crownY - 1.5, -5.0, 0],
+        [3.5, crownY - 1.2, -3.55, 2],
+        [4.15, crownY - 2.55, 2.15, 1],
+        [-2.25, crownY - 2.65, 4.05, 0],
+        [-4.05, crownY - 2.5, -2.2, 2],
+        [2.2, crownY - 2.7, -4.0, 1],
+      ];
+      for (const [ax, ay, az, ci] of fruitSpots) {
+        // Short stem tucked into the leaf edge, then a compact plump apple below it
+        const hx = ax * 0.86;
+        const hz = az * 0.86;
+        pushBox(faces, matMul(baseMat, matT(hx, ay + 0.95, hz)), 0.22, 0.55, 0.22, stemCol);
+        pushBox(
+          faces,
+          matMul(baseMat, matT(ax, ay, az)),
+          1.55,
+          1.55,
+          1.55,
+          appleCols[ci % appleCols.length],
+          { topX: 0.9, topZ: 0.9, botX: 0.94, botZ: 0.94 }
+        );
+      }
+    }
+  } else {
+    // Oak: sculpted timber trunk + faceted octahedral crown lobes
+    const trunkH = 9.6;
+    pushBox(faces, matMul(baseMat, matT(0, trunkH * 0.5, 0)), 3.0, trunkH, 3.0, trunkCol, {
+      topX: 0.74,
+      topZ: 0.74,
+      botX: 1.15,
+      botZ: 1.15,
+    });
+    const s = 1.08;
     const lobes = [
       [0, trunkH + 5.8 * s, 0, 7.8 * s, 6.0 * s, 7.8 * s, snowCol || cHi, 0.2],
       [-4.4 * s, trunkH + 3.2 * s, 2.4 * s, 5.6 * s, 4.4 * s, 5.6 * s, cMid, 0.8],
-      [ 4.4 * s, trunkH + 3.5 * s, -2.0 * s, 5.8 * s, 4.5 * s, 5.8 * s, cMid, 1.4],
-      [ 1.2 * s, trunkH + 2.8 * s, 4.2 * s, 5.2 * s, 4.1 * s, 5.2 * s, cDark, 0.5],
+      [4.4 * s, trunkH + 3.5 * s, -2.0 * s, 5.8 * s, 4.5 * s, 5.8 * s, cMid, 1.4],
+      [1.2 * s, trunkH + 2.8 * s, 4.2 * s, 5.2 * s, 4.1 * s, 5.2 * s, cDark, 0.5],
       [-2.2 * s, trunkH + 3.0 * s, -4.0 * s, 5.0 * s, 4.0 * s, 5.0 * s, cDark, 1.1],
     ];
     for (const [lx, ly, lz, rx, ry, rz, col, rot] of lobes) {
       pushCrystal(faces, matMul(baseMat, matMul(matT(lx, ly, lz), matRY(rot))), rx, ry, rz, col);
-    }
-
-    if (isApple && !pal.snowy) {
-      const appleCols = (pal.apples || ['#d94032', '#e86a3a', '#f0b840']).map(hexToRgb);
-      for (let a = 0; a < 5; a++) {
-        const ang = (a / 5) * TAU + 0.35;
-        const ax = Math.cos(ang) * 4.8 * s;
-        const az = Math.sin(ang) * 4.8 * s;
-        const ay = trunkH + (2.6 + (a % 2) * 2.4) * s;
-        pushBox(faces, matMul(baseMat, matT(ax, ay, az)), 1.35, 1.35, 1.35, appleCols[a % appleCols.length]);
-      }
     }
   }
 
@@ -3158,11 +3212,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const skating = st.state === 'skating';
-  const stargazeRecline = st.state === 'lovers_stargaze' || Boolean(st.stargazeRecline);
+  const stargazeRecline = Boolean(st.stargazeRecline);
+  const lawnChairSit = st.state === 'lovers_stargaze' && !stargazeRecline;
   const benchSittingTop =
     st.state === 'bench_relaxing' ||
     st.state === 'bench_date' ||
     st.state === 'lovers_picnic' ||
+    lawnChairSit ||
     stargazeRecline;
   const pettingPetTop = st.state === 'petting_pet';
   const wearsScarf = skating || season === 'winter' || weather === 'blizzard';
@@ -3345,15 +3401,25 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
+  const lawnChairSitPose = st.state === 'lovers_stargaze' && !stargazeRecline;
+  const porchNightcap = st.state === 'porch_nightcap';
+  const greenhouseSmoke = st.state === 'greenhouse_smoke';
   const benchSitting =
-    st.state === 'bench_relaxing' || st.state === 'bench_date' || st.state === 'lovers_picnic';
+    st.state === 'bench_relaxing' ||
+    st.state === 'bench_date' ||
+    st.state === 'lovers_picnic' ||
+    lawnChairSitPose ||
+    porchNightcap;
   const reclining = stargazeRecline;
+  const holdingHands = Boolean(st.holdingHands) && Boolean(st.socialPartnerPos) && lawnChairSitPose;
   const meadowChat = Boolean(st.romanticTalk) && benchSitting;
   const pettingPet = st.state === 'petting_pet';
   const kissing = st.state === 'kissing';
   const flirting = st.state === 'flirting';
   const dancing = st.state === 'dancing' || Boolean(st.dancing);
   const fleeingSprint = st.state === 'fleeing_burglar' && (st.speed || 0) > 0.1;
+  const yieldingPose = st.state === 'yielding';
+  const wavingHello = yieldingPose && Boolean(st.waving);
   const walking =
     st.state === 'walking' ||
     st.state === 'entering' ||
@@ -3364,7 +3430,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     st.state === 'exiting_mill' ||
     skating ||
     fleeingSprint ||
-    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !reclining && !dancing && !pettingPet && !kissing);
+    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !reclining && !dancing && !pettingPet && !kissing && !yieldingPose);
   const t = st.walkCycle || timeSec * 5.2;
   const u = (scale * 1.52) / 30.0;
   const night = lighting === 'moonlit';
@@ -3378,7 +3444,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const campfireRomance = st.state === 'campfire_romance';
   const squareRomance = st.state === 'square_romance' || campfireRomance || Boolean(st.romanticMoment);
   const chatting =
-    st.state === 'chatting' || st.state === 'apologizing' || st.state === 'soft_spat' || campfireChat;
+    st.state === 'chatting' ||
+    st.state === 'apologizing' ||
+    st.state === 'soft_spat' ||
+    campfireChat ||
+    greenhouseSmoke ||
+    porchNightcap;
   const heartbrokenShock = st.state === 'heartbroken_shock';
   const steppedInPoop = st.state === 'stepped_in_poop';
   const moodExpress = st.moodExpress || null;
@@ -3585,12 +3656,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const holdsSmores = campfireSmores && side === 1;
     const holdsWineCup = sharingWine && side === 1;
     const holdsSunleaf = sharingSunleaf && side === 1;
-    const holdsLantern = carriesLantern && !holdsSmores && !holdsWineCup && !holdsSunleaf && !campfireWarm && side === 1;
+    const holdsMug = Boolean(st.holdingMug || porchNightcap) && side === 1 && !holdsWineCup && !holdsSunleaf;
+    const holdsLantern =
+      carriesLantern && !holdsSmores && !holdsWineCup && !holdsSunleaf && !holdsMug && !campfireWarm && side === 1;
     const holdsBasket =
       !carriesLantern &&
       !holdsSmores &&
       !holdsWineCup &&
       !holdsSunleaf &&
+      !holdsMug &&
       !campfireWarm &&
       (opts.showProp || !!st.carryingGood) &&
       side === 1;
@@ -3603,6 +3677,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 1.52 + Math.sin(timeSec * 3.8 + (farmerObj.phase || 0) * 3) * 0.16
         : holdsSunleaf
         ? 1.32 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 3) * 0.14
+        : holdsMug
+        ? 0.98 + Math.sin(timeSec * 1.8 + (farmerObj.phase || 0) * 2) * 0.06
         : offeringBouquet
         ? 1.55 + Math.sin(timeSec * 3.2) * 0.08
         : holdsBouquet
@@ -3613,6 +3689,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 2.48 + Math.sin(timeSec * 14.0) * 0.32
         : fleeingBurglar
         ? 2.25 + Math.sin(timeSec * 16.0 + (side < 0 ? 0 : Math.PI)) * 0.35
+        : wavingHello && side === -1
+        ? 2.35 + Math.sin(timeSec * 6.5) * 0.28
         : campfireWarm
         ? 1.12 + Math.sin(timeSec * 4.2 + side * 1.4) * 0.10
         : dancing && !holdsLantern && !holdsBasket
@@ -3625,8 +3703,16 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
           : 0.38
         : reclining
         ? 0.22 + side * 0.12 + Math.sin(timeSec * 0.9 + side) * 0.05
+        : holdingHands && ((st.loversLead && side === 1) || (!st.loversLead && side === -1))
+        ? // Inner arm reaches across to hold their partner's hand between the lawn chairs!
+          1.12 + Math.sin(timeSec * 1.15 + side) * 0.05
         : benchSitting
-        ? (meadowChat ? 0.62 : 0.46) + side * 0.06 + Math.sin(timeSec * 1.4 + side) * (meadowChat ? 0.1 : 0.04)
+        ? (meadowChat || porchNightcap ? 0.62 : lawnChairSitPose ? 0.4 : 0.46) +
+          side * 0.06 +
+          Math.sin(timeSec * 1.4 + side) * (meadowChat || porchNightcap ? 0.1 : 0.04)
+        : yieldingPose
+        ? 0.28 + side * 0.04
+
         : cryingPose
         ? // Both hands up covering the face — sob / wipe tears
           2.42 + Math.sin(timeSec * 3.2 + side) * 0.06
@@ -3667,6 +3753,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       pushBox(faces, matMul(cupM, matT(0, 0.7, 0)), 0.65, 1.4, 0.65, [228, 214, 182]);
       pushBox(faces, matMul(cupM, matT(0, 2.2, 0)), 2.2, 2.2, 2.2, [142, 34, 72]);
       pushBox(faces, matMul(cupM, matT(0, 3.0, 0)), 1.9, 0.5, 1.9, [186, 52, 92]);
+    } else if (holdsMug) {
+      // Steaming cottage nightcap mug!
+      const mugM = matMul(armM, matMul(matT(0.35, -6.35, 0.15), matRZ(-swing * 0.35)));
+      pushBox(faces, mugM, 2.35, 2.55, 2.35, [255, 236, 210], { topX: 0.92, topZ: 0.92 });
+      pushBox(faces, matMul(mugM, matT(0, 1.05, 0)), 1.85, 0.65, 1.85, [168, 108, 62], { depthBias: 0.8 });
+      pushBox(faces, matMul(mugM, matT(1.55, 0.15, 0)), 0.7, 1.35, 0.5, [255, 236, 210]);
     } else if (holdsSunleaf) {
       // Cozy glowing emerald Greenhouse Sunleaf botanical jar & herbal sprig!
       const jarM = matMul(armM, matMul(matT(0.4, -6.3, 0), matRZ(-swing)));
@@ -5472,12 +5564,46 @@ export function drawLowPolyPicnicBlanket(ctx, sx, sy, scale, pal, opts = {}) {
 }
 
 /**
- * Low-Poly nighttime stargazing blanket — deep indigo gingham, cocoa thermos, tiny lantern glow.
- * Used for rare dating/partners meadow stargaze moments after dusk!
+ * Folding lawn chair for nighttime stargaze dates (seat + tilted back + armrests + legs).
+ */
+function pushLowPolyLawnChair(faces, root, lx, lz, wood, canvas, trim) {
+  const chair = matMul(root, matT(lx, 0, lz));
+  // Seat cushion
+  pushBox(faces, matMul(chair, matT(0, 4.1, 0.6)), 8.4, 1.35, 8.0, canvas);
+  // Tilted backrest
+  pushBox(
+    faces,
+    matMul(chair, matMul(matT(0, 9.2, -3.15), matRX(-0.42))),
+    8.2,
+    9.4,
+    1.15,
+    canvas
+  );
+  // Frame rails / armrests
+  pushBox(faces, matMul(chair, matT(-4.55, 6.4, 0.2)), 1.05, 1.1, 7.8, wood);
+  pushBox(faces, matMul(chair, matT(4.55, 6.4, 0.2)), 1.05, 1.1, 7.8, wood);
+  pushBox(faces, matMul(chair, matT(-4.55, 7.15, 0.2)), 1.35, 0.75, 8.2, trim);
+  pushBox(faces, matMul(chair, matT(4.55, 7.15, 0.2)), 1.35, 0.75, 8.2, trim);
+  // Legs
+  const legY = 1.85;
+  const legH = 3.6;
+  for (const [lx2, lz2] of [
+    [-3.6, 3.1],
+    [3.6, 3.1],
+    [-3.6, -2.6],
+    [3.6, -2.6],
+  ]) {
+    pushBox(faces, matMul(chair, matT(lx2, legY, lz2)), 1.05, legH, 1.05, wood);
+  }
+}
+
+/**
+ * Low-Poly nighttime stargazing setup — roomy indigo blanket, two lawn chairs side-by-side,
+ * cocoa thermos & lantern between them for rare dating/partners meadow stargaze moments!
  */
 export function drawLowPolyStargazeBlanket(ctx, sx, sy, scale, pal, opts = {}) {
   const { lighting = 'moonlit', timeSec = 0 } = opts;
-  const u = (scale * 1.48) / 30.0;
+  const u = (scale * 1.92) / 30.0;
   const faces = [];
 
   const indigo = [48, 58, 112];
@@ -5488,43 +5614,51 @@ export function drawLowPolyStargazeBlanket(ctx, sx, sy, scale, pal, opts = {}) {
   const copperDark = [128, 78, 40];
   const cocoa = [92, 58, 36];
   const lanternGlass = [255, 214, 128];
+  const chairWood = [118, 78, 42];
+  const chairCanvas = [64, 78, 148];
+  const chairTrim = [214, 196, 148];
 
-  const root = matRY(-0.18);
+  const root = matRY(-0.12);
 
   ctx.save();
-  ctx.fillStyle = pal?.ao || 'rgba(8, 12, 28, 0.34)';
+  ctx.fillStyle = pal?.ao || 'rgba(8, 12, 28, 0.36)';
   ctx.beginPath();
-  ctx.ellipse(sx, sy + u * 1.0, u * 26.5, u * 25.5 * SIN_P * 0.74, -0.06, 0, TAU);
+  ctx.ellipse(sx, sy + u * 1.15, u * 34.5, u * 31.5 * SIN_P * 0.74, -0.05, 0, TAU);
   ctx.fill();
 
-  const tile = 9.4;
-  for (let gx = 0; gx < 4; gx++) {
-    for (let gz = 0; gz < 4; gz++) {
-      const cx = (gx - 1.5) * tile;
-      const cz = (gz - 1.5) * tile;
+  // Bigger gingham quilt so two lawn chairs have room to breathe.
+  const tile = 11.2;
+  for (let gx = 0; gx < 5; gx++) {
+    for (let gz = 0; gz < 5; gz++) {
+      const cx = (gx - 2) * tile;
+      const cz = (gz - 2) * tile;
       const col = (gx + gz) % 2 === 0 ? indigo : gx % 2 === 0 ? midnight : cream;
-      pushBox(faces, matMul(root, matT(cx, 0.45, cz)), tile - 0.15, 0.75, tile - 0.15, col);
+      pushBox(faces, matMul(root, matT(cx, 0.42, cz)), tile - 0.18, 0.72, tile - 0.18, col);
     }
   }
 
-  // Shared cocoa thermos + tiny brass lantern for reading the constellations
-  const thermosM = matMul(root, matMul(matT(7.4, 0.9, 5.8), matRY(0.4)));
+  // Twin folding lawn chairs — offsets match widened seatA / seatB (~±0.95 world).
+  pushLowPolyLawnChair(faces, root, -12.2, 1.2, chairWood, chairCanvas, chairTrim);
+  pushLowPolyLawnChair(faces, root, 12.2, 1.2, chairWood, chairCanvas, chairTrim);
+
+  // Shared cocoa thermos + tiny brass lantern tucked between the chairs
+  const thermosM = matMul(root, matMul(matT(0.2, 0.9, 8.4), matRY(0.35)));
   pushBox(faces, matMul(thermosM, matT(0, 3.4, 0)), 3.2, 6.2, 3.2, copper, { topX: 0.82, topZ: 0.82 });
   pushBox(faces, matMul(thermosM, matT(0, 6.8, 0)), 3.6, 1.0, 3.6, copperDark);
-  pushBox(faces, matMul(root, matT(-6.8, 2.4, 6.4)), 2.8, 3.6, 2.8, cocoa, { topX: 0.78, topZ: 0.78 });
-  pushBox(faces, matMul(root, matT(-2.2, 2.8, -7.0)), 3.0, 4.2, 3.0, [62, 52, 40], { topX: 0.7, topZ: 0.7 });
-  pushBox(faces, matMul(root, matT(-2.2, 5.6, -7.0)), 2.4, 2.2, 2.4, lanternGlass, { topX: 0.85, topZ: 0.85 });
-  pushBox(faces, matMul(root, matT(0.6, 1.2, 0.2)), 4.8, 0.7, 3.2, lilac);
+  pushBox(faces, matMul(root, matT(-3.4, 2.4, 8.8)), 2.8, 3.6, 2.8, cocoa, { topX: 0.78, topZ: 0.78 });
+  pushBox(faces, matMul(root, matT(3.6, 2.8, -9.2)), 3.0, 4.2, 3.0, [62, 52, 40], { topX: 0.7, topZ: 0.7 });
+  pushBox(faces, matMul(root, matT(3.6, 5.6, -9.2)), 2.4, 2.2, 2.4, lanternGlass, { topX: 0.85, topZ: 0.85 });
+  pushBox(faces, matMul(root, matT(0.2, 1.15, 0.4)), 5.4, 0.7, 3.4, lilac);
 
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.42 });
 
-  for (let s = 0; s < 8; s++) {
-    const ang = s * 0.85 + 0.35;
-    const rad = u * (9 + (s % 4) * 3.6);
-    const px = sx + Math.cos(ang) * rad * 0.7;
-    const py = sy - u * (9 + (s % 5) * 2.8) + Math.sin(timeSec * 2.2 + s) * u * 0.5;
+  for (let s = 0; s < 10; s++) {
+    const ang = s * 0.72 + 0.28;
+    const rad = u * (12 + (s % 4) * 4.2);
+    const px = sx + Math.cos(ang) * rad * 0.72;
+    const py = sy - u * (11 + (s % 5) * 3.0) + Math.sin(timeSec * 2.2 + s) * u * 0.5;
     const a = 0.4 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 3.6 + s * 1.4));
-    const r = u * (0.5 + (s % 3) * 0.28);
+    const r = u * (0.55 + (s % 3) * 0.3);
     ctx.save();
     ctx.globalAlpha = a;
     ctx.fillStyle = s % 2 === 0 ? '#fff6d0' : '#e8f0ff';
@@ -5540,6 +5674,30 @@ export function drawLowPolyStargazeBlanket(ctx, sx, sy, scale, pal, opts = {}) {
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+  }
+  ctx.restore();
+}
+
+/**
+ * Soft rising smoke plume for a greenhouse night wind-down circle.
+ */
+export function drawLowPolySmokePlume(ctx, sx, sy, scale, pal, opts = {}) {
+  const { lighting = 'day', timeSec = 0 } = opts;
+  const u = (scale * 1.48) / 30.0;
+  ctx.save();
+  for (let i = 0; i < 7; i++) {
+    const drift = Math.sin(timeSec * 1.15 + i * 1.3) * u * (2.2 + i * 0.35);
+    const rise = -u * (4 + i * 5.2) + Math.cos(timeSec * 0.9 + i) * u * 0.8;
+    const r = u * (3.4 + i * 1.55);
+    const a =
+      lighting === 'moonlit'
+        ? 0.16 + 0.1 * (0.5 + 0.5 * Math.sin(timeSec * 2.1 + i))
+        : 0.12 + 0.08 * (0.5 + 0.5 * Math.sin(timeSec * 2.1 + i));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = i % 2 === 0 ? '#c8c2b6' : '#a8a296';
+    ctx.beginPath();
+    ctx.ellipse(sx + drift, sy + rise, r * 1.15, r * 0.72, 0.2 + i * 0.08, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }

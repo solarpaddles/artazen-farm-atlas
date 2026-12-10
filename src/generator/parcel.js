@@ -15,11 +15,11 @@ import {
   headingFacingPoint,
   objectFootprint,
   resolveConnection2D,
-} from '../catalog/assets.js?v=34';
+} from '../catalog/assets.js?v=36';
 import { FARM_RECIPES, PRIMARY_FARM_IDS } from '../catalog/recipes.js';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js?v=3';
 
-export const GENERATOR_VERSION = '1.6.0';
+export const GENERATOR_VERSION = '1.6.6';
 
 export const PARCEL_BOUNDS = {
   minX: -32,
@@ -108,6 +108,8 @@ export const SHOWCASE_SEEDS = {
     pathStyle: 'flagstone',
     farmAngle: -0.10,
     groveMotif: 'corner-groves',
+    // Test swim lake: widen the creek-basin and clear canopy for a dockable swimming pond.
+    bigSwimLake: true,
   },
   'CEDAR-14': {
     archetype: 'edge-creek',
@@ -291,6 +293,7 @@ function pickStyle(seed, archetype, primaryFarmId, rng) {
       enclosureStyle,
       farmAngle: preset.farmAngle,
       groveMotif: preset.groveMotif,
+      bigSwimLake: Boolean(preset.bigSwimLake),
     };
   }
   // Artful farm-affinity weighting for hero companion building
@@ -319,7 +322,7 @@ function pickStyle(seed, archetype, primaryFarmId, rng) {
  * Generates creek centerline & natural bank contours across all 6 watershed shapes.
  * Supports both NS vertical creeks and EW horizontal brooks (`winding-brook`).
  */
-function buildCreek(archetype, terrainRng) {
+function buildCreek(archetype, terrainRng, opts = {}) {
   const phase = terrainRng.range(-1.1, 1.1);
   const bankPhase = terrainRng.range(0, Math.PI * 2);
 
@@ -414,8 +417,12 @@ function buildCreek(archetype, terrainRng) {
       (0.92 + 0.16 * Math.sin(t * 2.8 + bankPhase) + 0.07 * Math.cos(t * 5.7));
 
     if (archetype === 'pond-meadow') {
-      const pondBell = Math.exp(-Math.pow((y - pondCenterY) / 7.2, 2));
-      half += 3.15 * pondBell;
+      // Lily Pond swim-lake test: a wider, longer basin with room for a dock.
+      const bigLake = Boolean(opts.bigSwimLake);
+      const bellW = bigLake ? 8.6 : 7.2;
+      const bellAmp = bigLake ? 5.55 : 3.15;
+      const pondBell = Math.exp(-Math.pow((y - pondCenterY) / bellW, 2));
+      half += bellAmp * pondBell;
     }
 
     const wobbleL = 0.26 * Math.sin(y * 0.45 + bankPhase) + 0.13 * Math.cos(y * 0.9);
@@ -497,7 +504,7 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyl
     gateOutside = toWorld(gu, gv + 1.85);
     gateInside = toWorld(gu, gv - 1.7);
     // Park the harvest crate well clear of the gate throat so walkers aren't pinched into the post
-    cratePos = toWorld(gu + Math.max(3.35, gateSpan * 0.55 + 2.15), gv + 1.55);
+    cratePos = toWorld(gu + Math.max(4.15, gateSpan * 0.55 + 2.85), gv + 2.05);
 
     edges.push([cNW, cNE, 'n'], [cNE, cSE, 'e'], [cSW, cNW, 'w']);
     edges.push([cSW, toWorld(gu - gateSpan * 0.5, gv), 's1']);
@@ -509,7 +516,7 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyl
     gateHeading = heading + Math.PI;
     gateOutside = toWorld(gu, gv - 1.85);
     gateInside = toWorld(gu, gv + 1.7);
-    cratePos = toWorld(gu - Math.max(3.35, gateSpan * 0.55 + 2.15), gv - 1.55);
+    cratePos = toWorld(gu - Math.max(4.15, gateSpan * 0.55 + 2.85), gv - 2.05);
 
     edges.push([cSW, cSE, 's'], [cNE, cSE, 'e'], [cSW, cNW, 'w']);
     edges.push([cNW, toWorld(gu - gateSpan * 0.5, gv), 'n1']);
@@ -521,7 +528,7 @@ function buildPrimaryEnclosure(farmBox, gateSide, recipe, objects, enclosureStyl
     gateHeading = heading - Math.PI * 0.5;
     gateOutside = toWorld(gu + 1.85, gv);
     gateInside = toWorld(gu - 1.7, gv);
-    cratePos = toWorld(gu + 1.55, gv - Math.max(3.35, gateSpan * 0.55 + 2.15));
+    cratePos = toWorld(gu + 2.05, gv - Math.max(4.15, gateSpan * 0.55 + 2.85));
 
     edges.push([cNW, cNE, 'n'], [cSW, cSE, 's'], [cSW, cNW, 'w']);
     edges.push([cNE, toWorld(gu, gv - gateSpan * 0.5), 'e1']);
@@ -722,6 +729,59 @@ function mirrorParcelAcrossX(parcel) {
  * Evaluates whether a perimeter woodland candidate should be kept under the seed's
  * sculptural grove motif (creates painterly negative space & sunlit vistas!).
  */
+/**
+ * True when every corner / edge midpoint of a landmark footprint sits on dry land
+ * (clear of creek AND pond), with a buffer so seats never overhang the shoreline.
+ */
+function landmarkFootprintDry(spec, creek, pond, buffer = 0.85) {
+  if (!spec?.position) return false;
+  const poly = objectFootprint(spec, 0.35);
+  if (!poly?.length) return false;
+  if (!isPolyDry(creek, poly, buffer)) return false;
+  if (pond?.center) {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      if (isPointInPond(pond, a, buffer)) return false;
+      if (isPointInPond(pond, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], buffer)) return false;
+    }
+  }
+  return true;
+}
+
+/** Nudge a creekside/lakeside bench inland until its full footprint is dry. */
+function nudgeBenchOntoDryLand(bench, creek, pond, bounds, maxSteps = 16) {
+  if (!bench?.position) return false;
+  const h = bench.heading || 0;
+  const faceX = -Math.sin(h);
+  const faceY = Math.cos(h);
+  for (let step = 0; step < maxSteps; step++) {
+    if (landmarkFootprintDry(bench, creek, pond, 0.95)) return true;
+    let nx = -faceX;
+    let ny = -faceY;
+    if (pond?.center) {
+      const dx = bench.position[0] - pond.center[0];
+      const dy = bench.position[1] - pond.center[1];
+      const len = Math.hypot(dx, dy) || 1;
+      nx = dx / len;
+      ny = dy / len;
+    } else if (creek) {
+      if (creek.orientation === 'ew') {
+        const row = creekAtX(creek, bench.position[0]);
+        nx = 0;
+        ny = bench.position[1] >= row.y ? 1 : -1;
+      } else {
+        const row = creekAtY(creek, bench.position[1]);
+        nx = bench.position[0] >= row.x ? 1 : -1;
+        ny = 0;
+      }
+    }
+    bench.position = [bench.position[0] + nx * 0.38, bench.position[1] + ny * 0.38];
+    if (!pointInBounds(bench.position, bounds, 2.0)) return false;
+  }
+  return landmarkFootprintDry(bench, creek, pond, 0.95);
+}
+
 function keepInGroveMotif(pt, bounds, motif, rng) {
   const [x, y] = pt;
   // Always keep outer forest skirt outside visible parcel margins well-populated
@@ -756,7 +816,8 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const propRng = rootRng.fork('props');
 
   const bounds = { ...PARCEL_BOUNDS };
-  const creek = buildCreek(archetype, terrainRng);
+  const bigSwimLake = Boolean(style.bigSwimLake) || seed === 'LILY-44';
+  const creek = buildCreek(archetype, terrainRng, { bigSwimLake });
   const objects = [];
   const farmAreas = [];
   const paths = [];
@@ -2058,6 +2119,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       }
     } else if (lm === 'dock_creek') {
       // Quiet creekside cedar bench / lookout facing the water (placed on nearly every farm so farmers can relax!)
+      // Sit well back from the bank so the seat + legs never overhang creek or a later pond swell.
       const spots =
         creek.orientation === 'ew'
           ? [-12, -4, 16, -20, 8, -16, 12, 0, 20]
@@ -2065,7 +2127,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           ? [creek.pondCenterY, creek.pondCenterY - 4, creek.pondCenterY + 4, -10, 10, -14, 14, -6, 6]
           : [-10, -3, 12, -14, 7, -7, 15, -16, 16, 3];
       let placedDock = false;
-      for (const bankOffset of [2.0, 2.65]) {
+      for (const bankOffset of [2.85, 3.55, 4.25, 5.0]) {
         if (placedDock) break;
         for (const coord of spots) {
           if (placedDock) break;
@@ -2083,16 +2145,18 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
               pt = [side > 0 ? row.rightX + bankOffset : row.leftX - bankOffset, coord];
               lookAt = [row.x, coord];
             }
-            if (
-              tryPlaceLandmark({
-                id: 'landmark_dock',
-                assetId: 'dock_creek',
-                position: pt,
-                heading: headingFacingPoint(pt, lookAt),
-                scale: 1,
-                variant: 0,
-              })
-            ) {
+            const heading = headingFacingPoint(pt, lookAt);
+            const spec = {
+              id: 'landmark_dock',
+              assetId: 'dock_creek',
+              position: pt,
+              heading,
+              scale: 1,
+              variant: 0,
+            };
+            // Extra creek buffer: tryPlaceLandmark uses 0.5; benches need more seat clearance.
+            if (!landmarkFootprintDry(spec, creek, null, 1.05)) continue;
+            if (tryPlaceLandmark(spec)) {
               placedDock = true;
               break;
             }
@@ -2115,10 +2179,11 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     pond = {
       kind: 'creek-basin',
       center: [row.x, pY],
-      rx: Math.max(3.1, row.halfWidth * 0.8),
-      ry: 5.2,
+      rx: Math.max(bigSwimLake ? 6.4 : 3.1, row.halfWidth * (bigSwimLake ? 0.94 : 0.8)),
+      ry: bigSwimLake ? 7.35 : 5.2,
       angle: 0,
       outline: null,
+      swim: bigSwimLake,
     };
   } else if (SHOWCASE_POND_SEEDS.has(seed) || pondRng.chance(0.62)) {
     const rx = pondRng.range(3.55, 4.45);
@@ -2252,6 +2317,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       pointInBounds(pt, bounds, 1.5) &&
       !inProtected(pt) &&
       !nearAnyPath(pt, 2.7) &&
+      !(pond && isPointInPond(pond, pt, bigSwimLake ? 2.8 : 1.4)) &&
       dist2(pt, bridgeStart) > 4.6 &&
       dist2(pt, bridgeEnd) > 4.6
     ) {
@@ -2330,18 +2396,28 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     'LILY-44',
     'HARVEST-95',
   ]);
+  // Birch Patch (HAZEL-70): always give the open yard in front of the Farm Stand a town square.
+  const FORCE_SQUARE_SEEDS = new Set(['HAZEL-70']);
   const wantsFarmSquare = SHOWCASE_SEEDS[seed]
     ? SHOWCASE_SQUARE_SEEDS.has(seed)
-    : squareRng.chance(0.58);
+    : FORCE_SQUARE_SEEDS.has(seed) || squareRng.chance(0.58);
   if (wantsFarmSquare && primaryHub) {
     const sqRad = Number((3.05 + squareRng.range(0, 0.35)).toFixed(2));
     const cotCheck = objectFootprint(cottageObj, 0.85);
     const farmCheck = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 0.95);
     const placedLandmarkChecks = objects
       .filter((o) =>
-        ['barn_timber', 'watermill_stone', 'greenhouse_glass', 'greenhouse_large', 'farmstand_wood', 'well_stone', 'cart_wood'].includes(
-          o.assetId
-        )
+        [
+          'barn_timber',
+          'watermill_stone',
+          'greenhouse_glass',
+          'greenhouse_large',
+          'farmstand_timber',
+          'farmstand_wood',
+          'well_stone',
+          'cart_wood',
+          'cart_wooden',
+        ].includes(o.assetId)
       )
       .map((o) => objectFootprint(o, 0.65));
     const sqClear = (pt, r) => {
@@ -2355,7 +2431,23 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       return true;
     };
     let sqCenter = null;
+    // Prefer the open customer yard in front of the Farm Stand (Birch Patch plaza).
+    const standFrontCandidates = [];
+    if (farmstand?.frontPoint || farmstand?.position) {
+      const fp = farmstand.frontPoint || farmstand.position;
+      const sh = farmstand.heading || 0;
+      const fx = -Math.sin(sh);
+      const fy = Math.cos(sh);
+      const sx = Math.cos(sh);
+      const sy = Math.sin(sh);
+      for (const along of [3.6, 4.2, 3.0, 4.8, 2.6]) {
+        for (const side of [0, 1.1, -1.1, 2.0, -2.0]) {
+          standFrontCandidates.push([fp[0] + fx * along + sx * side, fp[1] + fy * along + sy * side]);
+        }
+      }
+    }
     const nudgeCandidates = [
+      ...(FORCE_SQUARE_SEEDS.has(seed) ? standFrontCandidates : []),
       primaryHub,
       [primaryHub[0] + 0.8, primaryHub[1] + 0.5],
       [primaryHub[0] - 0.8, primaryHub[1] + 0.5],
@@ -2363,6 +2455,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       [primaryHub[0] - 0.8, primaryHub[1] - 0.5],
       [primaryHub[0], primaryHub[1] + 1.3],
       [primaryHub[0], primaryHub[1] - 1.3],
+      ...(!FORCE_SQUARE_SEEDS.has(seed) ? standFrontCandidates : []),
     ];
     for (const c of nudgeCandidates) {
       if (sqClear(c, sqRad)) {
@@ -2421,6 +2514,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const addWoodlandTreeIfClear = (id, pt, scale, minSpacing = 5.0) => {
     if (!keepInGroveMotif(pt, bounds, style.groveMotif, propRng)) return;
     if (isPointInWater(creek, pt, 3.0)) return;
+    if (pond && isPointInPond(pond, pt, bigSwimLake ? 2.6 : 1.6)) return;
     if (inTreeProtected(pt)) return;
     if (nearAnyPath(pt, 4.0)) return;
     if (crowdsSightline(pt, 5.6)) return;
@@ -2486,7 +2580,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     const pt = [a[0] + (-dy / len) * off * side, a[1] + (dx / len) * off * side];
     if (!pointInBounds(pt, bounds, 2.2)) continue;
     if (isPointInWater(creek, pt, 2.6)) continue;
-    if (pond && isPointInPond({ pond }, pt[0], pt[1], 3.8)) continue;
+    if (pond && isPointInPond(pond, pt, bigSwimLake ? 3.2 : 2.4)) continue;
     if (nearSpecialSpot(pt)) continue;
     if (inTreeProtected(pt)) continue;
     if (nearAnyPath(pt, 3.35)) continue;
@@ -2508,7 +2602,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   for (let attempt = 0; attempt < 48 && interiorTreesPlaced < maxInteriorTrees; attempt++) {
     const pt = [propRng.range(-29.5, 29.5), propRng.range(-18.5, 18.5)];
     if (isPointInWater(creek, pt, 2.8)) continue;
-    if (pond && isPointInPond({ pond }, pt[0], pt[1], 3.8)) continue;
+    if (pond && isPointInPond(pond, pt, bigSwimLake ? 3.2 : 2.4)) continue;
     if (nearSpecialSpot(pt)) continue;
     if (inTreeProtected(pt)) continue;
     if (nearAnyPath(pt, 3.35)) continue;
@@ -2531,6 +2625,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   for (let i = 0; i < 16; i++) {
     const pt = [propRng.range(-30, 30), propRng.range(-19, 19)];
     if (isPointInWater(creek, pt, 1.5)) continue;
+    if (pond && isPointInPond(pond, pt, bigSwimLake ? 2.2 : 1.1)) continue;
     if (inProtected(pt)) continue;
     if (nearAnyPath(pt, 2.2)) continue;
     if (tooCloseToTree(pt, 2.6)) continue;
@@ -2549,6 +2644,80 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       scale: propRng.range(0.8, 1.18),
       variant: i % 3,
     });
+  }
+
+  // Lily Pond swim-lake polish: clear canopy around the basin and park the cedar bench on a sunny shore.
+  if (pond?.swim && pond.center) {
+    const [pcx, pcy] = pond.center;
+    const clearPad = Math.max(pond.rx || 6, pond.ry || 6) + 1.85;
+    const canopyIds = new Set(['tree_oak', 'tree_pine', 'tree_willow', 'tree_apple', 'shrub_meadow']);
+    for (let oi = objects.length - 1; oi >= 0; oi--) {
+      const o = objects[oi];
+      if (!canopyIds.has(o.assetId) || !o.position) continue;
+      if (isPointInPond(pond, o.position, clearPad * 0.55) || dist2(o.position, [pcx, pcy]) < clearPad) {
+        objects.splice(oi, 1);
+      }
+    }
+    // Drop any leftover pier props from older generator versions.
+    for (let oi = objects.length - 1; oi >= 0; oi--) {
+      if (objects[oi].assetId === 'pier_lake') objects.splice(oi, 1);
+    }
+    for (let li = landmarks.length - 1; li >= 0; li--) {
+      if (landmarks[li].assetId === 'pier_lake') landmarks.splice(li, 1);
+    }
+    // Prefer a sunny south shore for the lakeside bench — far enough inland that the seat never overhangs.
+    const shoreCandidates = [];
+    for (let k = 0; k < 16; k++) {
+      const th = (k / 16) * Math.PI * 2 + 0.22;
+      const ux = Math.cos(th);
+      const uy = Math.sin(th);
+      let pt = null;
+      for (let pad = 1.65; pad <= 4.6; pad += 0.35) {
+        const cand = [pcx + ux * ((pond.rx || 6) + pad), pcy + uy * ((pond.ry || 6) + pad * 0.92)];
+        if (!pointInBounds(cand, bounds, 2.0)) break;
+        const heading = headingFacingPoint(cand, [pcx, pcy]);
+        const probe = { assetId: 'dock_creek', position: cand, heading, scale: 1 };
+        if (!landmarkFootprintDry(probe, creek, pond, 1.0)) continue;
+        pt = cand;
+        break;
+      }
+      if (!pt) continue;
+      if (nearAnyPath(pt, 1.45)) continue;
+      if (dist2(pt, bridgeStart) < 4.2 || dist2(pt, bridgeEnd) < 4.2) continue;
+      const southBias = -pt[1] * 0.6;
+      shoreCandidates.push({ pt, lookAt: [pcx, pcy], score: southBias + propRng.range(-0.35, 0.35) });
+    }
+    shoreCandidates.sort((a, b) => b.score - a.score);
+    const pick = shoreCandidates[0] || null;
+    if (pick) {
+      const benchHeading = headingFacingPoint(pick.pt, pick.lookAt);
+      let bench = objects.find((o) => o.assetId === 'dock_creek');
+      if (!bench) {
+        bench = {
+          id: 'landmark_dock',
+          assetId: 'dock_creek',
+          position: [...pick.pt],
+          heading: benchHeading,
+          scale: 1,
+          variant: 0,
+        };
+        objects.push(bench);
+        landmarks.push('dock_creek');
+      } else {
+        bench.position = [...pick.pt];
+        bench.heading = benchHeading;
+      }
+      nudgeBenchOntoDryLand(bench, creek, pond, bounds);
+    }
+  }
+
+  // Final safety: every cedar bench must sit fully on dry ground (creek + pond), never overhanging water.
+  for (const bench of objects.filter((o) => o.assetId === 'dock_creek')) {
+    if (landmarkFootprintDry(bench, creek, pond, 0.95)) continue;
+    if (!nudgeBenchOntoDryLand(bench, creek, pond, bounds)) {
+      // Last resort: pull farther inland from pond/creek and re-check.
+      nudgeBenchOntoDryLand(bench, creek, pond, bounds, 24);
+    }
   }
 
   // Wildflower clusters around honey apiary + sunny meadow accents
@@ -2706,10 +2875,12 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const isDryPastureSpot = (pt, extraTreeClear = 2.0) =>
     pointInBounds(pt, bounds, 3.6) &&
     !isPointInWater(creek, pt, 2.0) &&
+    !(pond && isPointInPond(pond, pt, 1.7)) &&
     !inProtected(pt) &&
     !nearAnyPath(pt, 2.2) &&
     !tooCloseToTree(pt, extraTreeClear) &&
     (!millObj || dist2(pt, millObj.position) > 4.2) &&
+    (!farmstand || dist2(pt, farmstand.position) > 2.6) &&
     dist2(pt, bridgeStart) > 4.2 &&
     dist2(pt, bridgeEnd) > 4.2;
 
@@ -2804,11 +2975,106 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         ? 'pig_meadow'
         : seed === 'CEDAR-14'
         ? 'cow_dairy'
+        : seed === 'LILY-44'
+        ? 'goat_meadow'
         : faunaRng.pick(pool);
-    const count = chosen === 'cow_dairy' ? 2 : chosen === 'pig_meadow' ? 3 : 4;
+    const count = chosen === 'cow_dairy' ? 2 : chosen === 'pig_meadow' ? 3 : seed === 'LILY-44' ? 4 : 4;
     const minSep = chosen === 'cow_dairy' ? 2.2 : chosen === 'rabbit_cottontail' ? 1.1 : 1.55;
     const variantCount = chosen === 'rabbit_cottontail' ? 6 : chosen === 'goat_meadow' ? 4 : 3;
-    spawnMeadowCluster(chosen, count, minSep, barnSpots, variantCount);
+    // Lily Pond: keep the whole goat flock on the RIGHT / Farm-Square side of the bridge
+    // (east landing meadow — the open gray bank from the bridge screenshot).
+    if (seed === 'LILY-44' && chosen === 'goat_meadow') {
+      const landings = [bridgeStart, bridgeEnd].filter(Boolean);
+      const sqc = farmSquare?.center || null;
+      // Prefer the landing closer to Farm Square (right bank); fall back to +X landing.
+      const goatLanding =
+        landings
+          .slice()
+          .sort((a, b) => {
+            if (sqc) return dist2(a, sqc) - dist2(b, sqc);
+            return b[0] - a[0];
+          })[0] || bridgeEnd || bridgeStart || [0, 10];
+      const clearOfSquare = (pt) =>
+        !sqc || dist2(pt, sqc) > (farmSquare.radius || 3.2) + 2.6;
+      // Push into the open gray meadow: away from pond + slightly up-bank from the landing.
+      let ax = 0;
+      let ay = 1;
+      if (pond?.center) {
+        const dx = goatLanding[0] - pond.center[0];
+        const dy = goatLanding[1] - pond.center[1];
+        const len = Math.hypot(dx, dy) || 1;
+        ax = dx / len;
+        ay = dy / len;
+      }
+      const px = -ay;
+      const py = ax;
+      const bridgeYard = [];
+      for (const [along, side] of [
+        [2.4, 0.0],
+        [3.2, 1.4],
+        [3.2, -1.4],
+        [4.0, 0.6],
+        [4.0, -0.8],
+        [2.8, 2.4],
+        [2.8, -2.2],
+        [4.8, 1.6],
+        [4.8, -1.8],
+        [3.6, 3.0],
+        [5.2, 0.2],
+        [1.8, 1.8],
+      ]) {
+        bridgeYard.push([
+          goatLanding[0] + ax * along + px * side,
+          goatLanding[1] + ay * along + py * side,
+        ]);
+      }
+      let added = 0;
+      for (const pt of bridgeYard) {
+        if (added >= count) break;
+        if (!pointInBounds(pt, bounds, 2.4)) continue;
+        if (isPointInWater(creek, pt, 1.35)) continue;
+        if (pond && isPointInPond(pond, pt, 1.35)) continue;
+        if (!clearOfSquare(pt)) continue;
+        if (dist2(pt, goatLanding) > 6.8) continue;
+        if (nearAnyPath(pt, 0.55)) continue;
+        if (livestock.some((other) => dist2(other.position, pt) < minSep)) continue;
+        livestock.push({
+          id: `goat_meadow_${livestock.length}`,
+          assetId: 'goat_meadow',
+          position: [...pt],
+          facing: faunaRng.chance(0.5) ? 1 : -1,
+          variant: added % variantCount,
+          phase: faunaRng.range(0, Math.PI * 2),
+        });
+        added++;
+      }
+      // Fill any missing goats with a tight ring still on this same landing only.
+      for (let i = 0; i < 28 && added < count; i++) {
+        const ang = (i / 28) * Math.PI * 2;
+        const rad = 2.4 + (i % 4) * 0.7;
+        const pt = [
+          goatLanding[0] + ax * (2.2 + rad * 0.35) + Math.cos(ang) * rad * 0.85,
+          goatLanding[1] + ay * (2.2 + rad * 0.35) + Math.sin(ang) * rad * 0.85,
+        ];
+        if (!pointInBounds(pt, bounds, 2.4)) continue;
+        if (isPointInWater(creek, pt, 1.35)) continue;
+        if (pond && isPointInPond(pond, pt, 1.35)) continue;
+        if (!clearOfSquare(pt)) continue;
+        if (nearAnyPath(pt, 0.55)) continue;
+        if (livestock.some((other) => dist2(other.position, pt) < minSep)) continue;
+        livestock.push({
+          id: `goat_meadow_${livestock.length}`,
+          assetId: 'goat_meadow',
+          position: pt,
+          facing: faunaRng.chance(0.5) ? 1 : -1,
+          variant: added % variantCount,
+          phase: faunaRng.range(0, Math.PI * 2),
+        });
+        added++;
+      }
+    } else {
+      spawnMeadowCluster(chosen, count, minSep, barnSpots, variantCount);
+    }
   }
 
   // Optional Courtyard Fowl (Barnyard Hens OR Waddling Land Geese — NOT on every farm!)

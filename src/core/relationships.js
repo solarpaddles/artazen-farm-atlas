@@ -230,6 +230,8 @@ const KEEPSAKE_LABELS = {
   summer_soak: { icon: '☀️', label: 'Creek-soak afternoon' },
   autumn_fire: { icon: '🔥', label: 'Harvest fire cocoa' },
   winter_stars: { icon: '❄️', label: 'Winter star blanket' },
+  porch_nightcap: { icon: '🍵', label: 'Porch nightcap mug' },
+  greenhouse_smoke: { icon: '🌿', label: 'Greenhouse wind-down' },
 };
 
 export function pickPrivateLanguage(rel) {
@@ -1378,6 +1380,27 @@ export function createFarmRelationshipGraph(parcel, { ignoreStorage = false } = 
           kind: 'found_family',
         });
         pushKeepsake(rel, kind === 'barn_repair' ? 'barn_repair' : 'chore_cover', dayKey);
+      } else if (kind === 'porch_nightcap') {
+        rel.aToB = clampScore(rel.aToB + 6);
+        rel.bToA = clampScore(rel.bToA + 6);
+        // Found-family night ritual — affinity only.
+        this.log.unshift({
+          icon: '🍵',
+          text: `${rel.aName} & ${rel.bName} shared a porch nightcap`,
+          time: timeLabel,
+          kind: 'found_family',
+        });
+        pushKeepsake(rel, 'porch_nightcap', dayKey);
+      } else if (kind === 'greenhouse_smoke') {
+        rel.aToB = clampScore(rel.aToB + 5);
+        rel.bToA = clampScore(rel.bToA + 5);
+        this.log.unshift({
+          icon: '🌿',
+          text: `${rel.aName} & ${rel.bName} lingered by the greenhouse after dark`,
+          time: timeLabel,
+          kind: 'found_family',
+        });
+        pushKeepsake(rel, 'greenhouse_smoke', dayKey);
       } else if (kind === 'birthday_cheer') {
         rel.birthdayCheers = (rel.birthdayCheers || 0) + 1;
         rel.aToB = clampScore(rel.aToB + 4);

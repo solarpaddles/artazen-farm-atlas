@@ -387,12 +387,32 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
       subQuad(0, 0, 1, 1, matColors[2], ink, 1.0);
       subQuad(0.22, 0.22, 0.78, 0.78, night ? '#fffbe0' : '#fff4b8');
     } else if (material === 'fence' && detail === 'deck-plank') {
-      // Crisp crosswise cedar bridge deck planks with board seams
-      const planks = 3;
+      // Crisp crosswise cedar bridge / pier deck planks with warm board seams & grain alternate
+      const planks = 4;
       for (let i = 0; i < planks; i++) {
         const u0 = i / planks;
         const u1 = (i + 1) / planks;
-        subQuad(u0, 0, u1, 1, shadeHex(matColors[2], light * rng.range(0.93, 1.07)), shadeHex(matColors[1], light * 0.82), 0.8);
+        const alt = i % 2 === 0 ? 1.04 : 0.94;
+        subQuad(
+          u0,
+          0,
+          u1,
+          1,
+          shadeHex(matColors[2], light * alt * rng.range(0.95, 1.05)),
+          shadeHex(matColors[1], light * 0.78),
+          0.85
+        );
+        // Soft wood grain tick
+        if (i < planks - 1) {
+          const [gx0, gy0] = uv(u1, 0.12);
+          const [gx1, gy1] = uv(u1, 0.88);
+          ctx.strokeStyle = shadeHex(matColors[0], light * 0.9);
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(gx0, gy0);
+          ctx.lineTo(gx1, gy1);
+          ctx.stroke();
+        }
       }
     } else if (material === 'fence' && detail === 'well-roller') {
       // Rope-wound cedar crank drum with dark hemp coil lines
@@ -556,6 +576,24 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
           : palette.farmstandStripe || '#d95345';
       for (let i = 0; i < stripes; i++) {
         if (i % 2 === 0) subQuad(i / stripes, 0, (i + 1) / stripes, 1, shadeHex(aCol, light));
+      }
+    }
+    // Keep pier / bridge deck boards readable in Low-Poly 3D (normally skipped with other surface treatments)
+    if (lowPoly && material === 'fence' && detail === 'deck-plank') {
+      const planks = Math.max(3, Math.min(6, Math.round(span * 1.8)));
+      for (let i = 0; i < planks; i++) {
+        const u0 = i / planks;
+        const u1 = (i + 1) / planks;
+        const alt = i % 2 === 0 ? 1.06 : 0.9;
+        subQuad(
+          u0 + 0.012,
+          0.02,
+          u1 - 0.012,
+          0.98,
+          shadeHex(matColors[i % 2 === 0 ? 2 : 1], light * alt),
+          shadeHex(matColors[0], light * 0.85),
+          1.05
+        );
       }
     }
     if (detail === 'hive-front-brood') {

@@ -1,6 +1,12 @@
 import { createRng } from '../core/prng.js';
 import { isPointInPond, isPointInWater } from '../generator/validate.js';
-import { buildFarmDanceVenues, findFishingSpot, findFishingSpots, findRiversideBench } from './farmers.js?v=112';
+import {
+  buildFarmDanceVenues,
+  findFishingSpot,
+  findFishingSpots,
+  findRiversideBench,
+  noteBenchSeatClaims,
+} from './farmers.js?v=125';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -175,6 +181,7 @@ const villagerPetCuddlesByParcel = new WeakMap(); // parcel -> Array<{ petId, fa
 const villagerPoopMadCache = new WeakMap(); // parcel -> Map<visitKey, madUntilSec>
 const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
 const visitPicnicSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotIdx>
+const visitBenchSeatCache = new WeakMap(); // parcel -> Map<visitKey, 'left'|'right'>
 const visitSquarePlanCache = new WeakMap(); // parcel -> Map<visitKey, { activity, spotIdx }>
 const treeObsCache = new WeakMap();
 const lastWavingHintsByParcel = new WeakMap(); // parcel -> waving visitor hints for farmer reciprocal greets
@@ -773,36 +780,43 @@ export function buildVillagerStandRoute(parcel) {
     }))
     .filter((opt) => opt.route);
 
-  const benchRoute = benchSpot
-    ? (() => {
-        const approach = buildDrySubRoute(parcel, browsePt, benchSpot.approachPt);
-        if (!approach) return null;
-        // Walk cleanly around either end of the cedar bench to the front edge (never through the backrest!)
-        const rightSeq = benchSpot.deckEntryPts || [
-          benchSpot.sideStepPt,
-          benchSpot.frontCornerPt,
-          benchSpot.frontSeatPt,
-          benchSpot.seatPt,
-        ];
-        const leftSeq = benchSpot.deckEntryLeftPts
-          ? [
-              benchSpot.deckEntryLeftPts[0],
-              benchSpot.deckEntryLeftPts[1],
-              benchSpot.frontSeatPt || benchSpot.deckEntryLeftPts[2],
-              benchSpot.seatPt,
-            ]
-          : null;
-        for (const seq of [rightSeq, leftSeq]) {
-          if (!seq) continue;
-          const pts = [...approach.pts];
-          for (const wp of seq) {
-            if (wp) pushSafePoint(pts, [wp[0], wp[1], wp[2] || 0, 0], parcel);
-          }
-          if (isPolylineDry(parcel, pts)) return buildPolylineMetrics(pts);
-        }
-        return null;
-      })()
-    : null;
+  /** Build a dry walk-up onto one side of the cedar bench (left/right seats — never the shared center). */
+  const buildBenchSeatRoute = (side) => {
+    if (!benchSpot) return null;
+    const approachTarget =
+      side === 'left'
+        ? benchSpot.approachLeftPt || benchSpot.approachPt
+        : benchSpot.approachRightPt || benchSpot.approachPt;
+    const approach = buildDrySubRoute(parcel, browsePt, approachTarget);
+    if (!approach) return null;
+    const seq =
+      side === 'left'
+        ? benchSpot.deckEntryLeftPts
+        : benchSpot.deckEntryRightPts ||
+          benchSpot.deckEntryPts || [
+            benchSpot.sideStepPt,
+            benchSpot.frontCornerPt,
+            benchSpot.frontSeatRightPt || benchSpot.frontSeatPt,
+            benchSpot.seatRightPt || benchSpot.seatPt,
+          ];
+    if (!seq) return null;
+    const pts = [...approach.pts];
+    for (const wp of seq) {
+      if (wp) pushSafePoint(pts, [wp[0], wp[1], wp[2] || 0, 0], parcel);
+    }
+    if (!isPolylineDry(parcel, pts)) return null;
+    const seatPt = side === 'left' ? benchSpot.seatLeftPt : benchSpot.seatRightPt || benchSpot.seatPt;
+    return {
+      side,
+      seatPt,
+      route: buildPolylineMetrics(pts),
+    };
+  };
+  const benchSeatOptions = ['right', 'left']
+    .map((side) => buildBenchSeatRoute(side))
+    .filter(Boolean);
+  // Prefer the right seat for visitors (farmers default to left). Keep a legacy `benchRoute` alias.
+  const benchRoute = benchSeatOptions[0]?.route || null;
 
   const squareOptions = parcel.farmSquare?.danceSpots?.length
     ? parcel.farmSquare.danceSpots
@@ -854,6 +868,7 @@ export function buildVillagerStandRoute(parcel) {
     standPos: stand.position,
     benchSpot,
     benchRoute,
+    benchSeatOptions,
     fishSpot,
     fishSpots,
     fishOptions,
@@ -1140,6 +1155,61 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     visitFishSpotCache.set(parcel, visitFishCache);
   }
   if (visitFishCache.size > 48) visitFishCache.clear();
+
+  // Two-seat cedar bench occupancy (farmers default left; visitors prefer right — never stack on center!)
+  const benchSeatOptions =
+    Array.isArray(route.benchSeatOptions) && route.benchSeatOptions.length > 0
+      ? route.benchSeatOptions
+      : [];
+  const claimedBenchSeats = new Set();
+  if (route.benchSpot && Array.isArray(farmerStates)) {
+    const leftPt = route.benchSpot.seatLeftPt || route.benchSpot.seatPt;
+    const rightPt = route.benchSpot.seatRightPt || route.benchSpot.seatPt;
+    for (const fst of farmerStates) {
+      if (!fst?.pos || !fst.visible) continue;
+      const onBench =
+        fst.state === 'bench_relaxing' ||
+        fst.state === 'bench_date' ||
+        fst.benchPhase === 'sitting' ||
+        fst.benchPhase === 'walk_to_bench' ||
+        fst.onBenchDeck;
+      if (!onBench) continue;
+      const dL = leftPt ? Math.hypot(fst.pos[0] - leftPt[0], fst.pos[1] - leftPt[1]) : Infinity;
+      const dR = rightPt ? Math.hypot(fst.pos[0] - rightPt[0], fst.pos[1] - rightPt[1]) : Infinity;
+      if (dL <= dR) claimedBenchSeats.add('left');
+      else claimedBenchSeats.add('right');
+    }
+  }
+  let visitBenchCache = visitBenchSeatCache.get(parcel);
+  if (!visitBenchCache) {
+    visitBenchCache = new Map();
+    visitBenchSeatCache.set(parcel, visitBenchCache);
+  }
+  if (visitBenchCache.size > 48) visitBenchCache.clear();
+
+  const claimOpenBenchSeat = (visitKey) => {
+    if (benchSeatOptions.length === 0) return null;
+    const lockedSide = visitBenchCache.get(visitKey);
+    if (lockedSide && !claimedBenchSeats.has(lockedSide)) {
+      const locked = benchSeatOptions.find((o) => o.side === lockedSide);
+      if (locked?.route) {
+        claimedBenchSeats.add(locked.side);
+        return locked;
+      }
+    }
+    const ordered = [...benchSeatOptions].sort((a, b) => {
+      if (a.side === b.side) return 0;
+      if (a.side === 'right') return -1;
+      if (b.side === 'right') return 1;
+      return 0;
+    });
+    const free = ordered.find((o) => o?.route && !claimedBenchSeats.has(o.side));
+    if (!free) return null;
+    visitBenchCache.set(visitKey, free.side);
+    claimedBenchSeats.add(free.side);
+    return free;
+  };
+
   let visitPicnicCache = visitPicnicSpotCache.get(parcel);
   if (!visitPicnicCache) {
     visitPicnicCache = new Map();
@@ -1190,7 +1260,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const legOutSec = Math.max(10.0, outRoute.totalDist / speed);
     const avail = ['shop'];
     if (!rainOrSnow) {
-      if (route.benchRoute && route.benchSpot) avail.push('bench');
+      if (benchSeatOptions.some((o) => o?.route && !claimedBenchSeats.has(o.side))) avail.push('bench');
       if (route.fishRoute && route.fishSpot) avail.push('fish');
       if (picnicOptions.length > 0 || (route.picnicRoute && route.picnicSpot)) avail.push('picnic');
       if (squareOptions.length > 0) avail.push('square_dance');
@@ -1236,11 +1306,17 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     let actFacingDir = null;
     let extraMeta = {};
 
-    if (activity === 'bench' && route.benchRoute && route.benchSpot) {
-      subRoute = route.benchRoute;
-      actDwell = 12.0;
-      const bh = route.benchSpot.heading ?? 0;
-      actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
+    if (activity === 'bench' && route.benchSpot) {
+      const seat = claimOpenBenchSeat(visitKey);
+      if (seat?.route) {
+        subRoute = seat.route;
+        actDwell = 12.0;
+        const bh = route.benchSpot.heading ?? 0;
+        actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
+        extraMeta = { benchSeat: seat.side };
+      } else {
+        activity = 'shop';
+      }
     } else if (activity === 'fish' && fishOptions.length > 0) {
       // Pick an UNOCCUPIED fishing spot! Prefer spots 1, 2, 3, ..., 0 so spot 0 stays open for the farm's primary angler
       // by default, while rotating by slot so two fishing visitors naturally fan out across distinct spots!
@@ -1273,15 +1349,19 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
           chosenOpt.spot.bobberPt[1] - chosenOpt.spot.bankPt[1]
         );
         extraMeta = { bobberPos: chosenOpt.spot.bobberPt, fishingSpotId: chosenOpt.spot.id };
-      } else if (route.benchRoute && route.benchSpot) {
-        // Every fishing spot is occupied right now -> smoothly relax on the bench instead of stacking!
-        activity = 'bench';
-        subRoute = route.benchRoute;
-        actDwell = 12.0;
-        const bh = route.benchSpot.heading ?? 0;
-        actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
       } else {
-        activity = 'shop';
+        // Every fishing spot is occupied -> try a free bench seat, else just shop.
+        const seat = claimOpenBenchSeat(visitKey);
+        if (seat?.route) {
+          activity = 'bench';
+          subRoute = seat.route;
+          actDwell = 12.0;
+          const bh = route.benchSpot.heading ?? 0;
+          actFacingDir = worldDirToScreen(-Math.sin(bh), Math.cos(bh));
+          extraMeta = { benchSeat: seat.side };
+        } else {
+          activity = 'shop';
+        }
       }
     } else if (activity === 'cider' && ciderRoute && ciderStandPos) {
       // Sip cider at the booth, then spontaneous happy dancing right beside the stand!
@@ -1583,16 +1663,31 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       });
     }
 
-    // Cheerfully wave hello whenever passing near an outdoor farmer along the lane or stand!
+    // Cheerfully wave hello only when a farmer is truly close by on the lane or stand!
     let waving = false;
     let wavingAtFarmerId = null;
     let wavingAtFarmerIdx = -1;
-    if (!sitting && !fishing && !pettingDog && !steppedInPoop && Array.isArray(farmerStates) && farmerStates.length > 0) {
-      let bestD = 3.35;
+    if (
+      !sitting &&
+      !fishing &&
+      !pettingDog &&
+      !steppedInPoop &&
+      !dancing &&
+      Array.isArray(farmerStates) &&
+      farmerStates.length > 0
+    ) {
+      let bestD = 2.55;
       for (let fi = 0; fi < farmerStates.length; fi++) {
         const fst = farmerStates[fi];
         if (!fst || !fst.visible || fst.indoors) continue;
-        if (fst.state === 'sleeping' || fst.state === 'indoors' || fst.state === 'inside_barn') continue;
+        if (
+          fst.state === 'sleeping' ||
+          fst.state === 'indoors' ||
+          fst.state === 'inside_barn' ||
+          fst.opacity < 0.45
+        ) {
+          continue;
+        }
         const df = Math.hypot(fst.pos[0] - sampled.pos[0], fst.pos[1] - sampled.pos[1]);
         if (df <= bestD) {
           bestD = df;
@@ -1731,6 +1826,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   }
 
   villagerPetCuddlesByParcel.set(parcel, activePetCuddles);
+  // Publish seat occupancy so next farmer frame won't stack onto a visitor.
+  noteBenchSeatClaims(parcel, claimedBenchSeats);
   lastWavingHintsByParcel.set(
     parcel,
     out

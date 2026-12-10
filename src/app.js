@@ -30,7 +30,7 @@ import {
   incrementYearRollNonce,
   isPaydayDay,
 } from './core/economy.js?v=28';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=13';
+import { createFarmRelationshipGraph } from './core/relationships.js?v=14';
 import {
   isFarmFeedPinnedByDefault,
   mergeFarmFeedEntries,
@@ -38,10 +38,10 @@ import {
   setFarmFeedPinnedPreference,
   clearFarmDiary,
 } from './core/farmDiary.js?v=1';
-import { connectFarmWorldSync } from './core/worldSync.js?v=6';
-import { getAsset } from './catalog/assets.js?v=34';
-import { generateParcel } from './generator/parcel.js?v=55';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=175';
+import { connectFarmWorldSync } from './core/worldSync.js?v=12';
+import { getAsset } from './catalog/assets.js?v=36';
+import { generateParcel } from './generator/parcel.js?v=65';
+import { renderIllustratedView } from './render/illustratedRenderer.js?v=179';
 import {
   getActiveCampfirePos,
   getActiveCiderStandPos,
@@ -62,9 +62,12 @@ import {
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
+  findCottagePorchSeats,
+  findGreenhouseSmokeSpots,
+  peekFarmerSimLastTime,
   restoreFarmerSimSnapshot,
   resyncFarmerSimClock,
-} from './render/farmers.js?v=112';
+} from './render/farmers.js?v=125';
 import {
   applyLivePetSync,
   applyRemoteParcelPetPoops,
@@ -83,10 +86,10 @@ import {
   getActiveVillagerPetCuddles,
   getActiveVillagerPicnics,
   getLastWavingVillagerHints,
-} from './render/villagers.js?v=29';
+} from './render/villagers.js?v=30';
 import { evaluateNightBurglar } from './render/burglar.js?v=5';
 import { renderOverheadPlan } from './render/planRenderer.js?v=2';
-import { preloadAssetSprites } from './render/sprites.js?v=25';
+import { preloadAssetSprites } from './render/sprites.js?v=26';
 import { extractParcelTraits } from './studio/traits.js?v=39';
 import {
   buildSolarBarGradient,
@@ -150,6 +153,8 @@ const elBtnTestBirthday = document.getElementById('btn-test-birthday');
 const elBtnTestLoversBouquet = document.getElementById('btn-test-lovers-bouquet');
 const elBtnTestLoversPicnic = document.getElementById('btn-test-lovers-picnic');
 const elBtnTestLoversStargaze = document.getElementById('btn-test-lovers-stargaze');
+const elBtnTestNightcap = document.getElementById('btn-test-nightcap');
+const elBtnTestSmokeCircle = document.getElementById('btn-test-smoke-circle');
 const elBtnTestStand = document.getElementById('btn-test-stand');
 const elBtnTestCropEvent = document.getElementById('btn-test-crop-event');
 const elBtnTestNewYear = document.getElementById('btn-test-newyear');
@@ -350,6 +355,8 @@ let forceBirthday = false;
 let forceLoversBouquet = false;
 let forceLoversPicnic = false;
 let forceStargaze = false;
+let forceNightcap = false;
+let forceSmokeCircle = false;
 let forceBench = false;
 let forceCoupleBench = false;
 let forceDrama = null;
@@ -602,15 +609,24 @@ function attachGlobalFarmSync(parcel) {
     activeWorldSync.disconnect();
     activeWorldSync = null;
   }
+  stopLeaderBackgroundTick();
   updateWorldSyncPill(null);
   worldSyncHydrated = false;
   farmOpenedPerfMs = performance.now();
   if (!parcel?.seed) return;
   lastSyncEconVersion = -1;
   lastSyncRelVersion = -1;
+  let wasWorldSyncLeader = false;
   activeWorldSync = connectFarmWorldSync(parcel.seed, {
     onStatus(st) {
       updateWorldSyncPill(st);
+      syncLeaderBackgroundTick();
+      // Rising-edge leader: push a fresh checkpoint so the handoff doesn't leave followers on stale poses.
+      if (st?.connected && st.isLeader && !wasWorldSyncLeader && currentParcel?.seed === parcel.seed) {
+        const payload = buildGlobalCheckpointPayload();
+        if (payload) activeWorldSync.sendCheckpoint(payload, { force: true });
+      }
+      wasWorldSyncLeader = Boolean(st?.isLeader);
     },
     onRemoteState(remote, meta = {}) {
       if (!currentParcel || currentParcel.seed !== parcel.seed || !remote) return;
@@ -691,6 +707,7 @@ function attachGlobalFarmSync(parcel) {
     },
   });
   syncWorldSyncActiveFlag();
+  syncLeaderBackgroundTick();
 }
 
 function syncWorldSyncActiveFlag() {
@@ -698,6 +715,7 @@ function syncWorldSyncActiveFlag() {
   const isVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
   const inLiveFarmView = viewMode !== 'gallery' && viewMode !== 'workbench';
   activeWorldSync.setActive(isVisible && inLiveFarmView);
+  syncLeaderBackgroundTick();
 }
 
 function getWorldTimeSec(nowPerfMs = performance.now()) {
@@ -768,6 +786,99 @@ function flushFarmStateBeforeLeave() {
   }
 }
 
+/**
+ * Solo / sticky-hidden leader: rAF pauses when the tab is inactive, so we keep stepping
+ * the farm on a timer and checkpointing. Browsers may throttle this (often ~1s, sometimes
+ * worse after long background) — wall-clock time still advances, so focus resumes catch up.
+ */
+let leaderBackgroundTickTimer = null;
+let leaderBackgroundTickGen = 0;
+
+function stopLeaderBackgroundTick() {
+  leaderBackgroundTickGen += 1;
+  if (leaderBackgroundTickTimer) {
+    clearTimeout(leaderBackgroundTickTimer);
+    leaderBackgroundTickTimer = null;
+  }
+}
+
+function runLeaderBackgroundFarmStep() {
+  if (!activeWorldSync?.isLeader?.() || !currentParcel) return false;
+  if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return false;
+  if (viewMode === 'gallery' || viewMode === 'workbench') return false;
+  try {
+    // Farmer sim clamps each eval to ~0.12s. Background timers often fire every 0.5–1s+
+    // (or worse when Chrome throttles) — substep so the world keeps wall-clock pace.
+    const target = getWorldTimeSec();
+    let guard = 0;
+    while (guard++ < 16) {
+      const last = peekFarmerSimLastTime(currentParcel);
+      if (!Number.isFinite(last) || target - last <= 0.13) {
+        stepFarmEconomy(target);
+        break;
+      }
+      const next = Math.min(target, last + 0.12);
+      stepFarmEconomy(next);
+      if (next >= target - 0.001) break;
+    }
+    return true;
+  } catch (err) {
+    console.error('Artazen background farm tick error:', err);
+    return false;
+  }
+}
+
+function syncLeaderBackgroundTick() {
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  const inLiveFarm = viewMode !== 'gallery' && viewMode !== 'workbench';
+  const shouldRun = Boolean(
+    hidden && inLiveFarm && currentParcel && activeWorldSync?.isLeader?.()
+  );
+  if (!shouldRun) {
+    stopLeaderBackgroundTick();
+    return;
+  }
+  if (leaderBackgroundTickTimer) return;
+
+  const gen = leaderBackgroundTickGen;
+  const scheduleNext = (delayMs) => {
+    if (gen !== leaderBackgroundTickGen) return;
+    leaderBackgroundTickTimer = setTimeout(() => {
+      leaderBackgroundTickTimer = null;
+      if (gen !== leaderBackgroundTickGen) return;
+      const ok = runLeaderBackgroundFarmStep();
+      if (!ok) {
+        stopLeaderBackgroundTick();
+        syncLeaderBackgroundTick();
+        return;
+      }
+      // Aim ~2 Hz; browsers may stretch this while the tab is backgrounded.
+      scheduleNext(500);
+    }, delayMs);
+  };
+
+  // Step once immediately so solo-inactive doesn't wait a full interval to move.
+  runLeaderBackgroundFarmStep();
+  scheduleNext(500);
+}
+
+/** When the only watcher returns to the tab, jump the sim to wall-clock "now" immediately. */
+function resumeFarmAfterForeground() {
+  if (!currentParcel || viewMode === 'gallery' || viewMode === 'workbench') return;
+  try {
+    const nowSec = getWorldTimeSec();
+    resyncFarmerSimClock(currentParcel, nowSec);
+    resyncPetSimClock(currentParcel, nowSec);
+    stepFarmEconomy(nowSec);
+    if (activeWorldSync?.isLeader?.()) {
+      const payload = buildGlobalCheckpointPayload();
+      if (payload) activeWorldSync.sendCheckpoint(payload, { force: true });
+    }
+  } catch (err) {
+    console.error('Artazen foreground resume error:', err);
+  }
+}
+
 function restoreFarmShortTermMemory(parcel, nowSec = getWorldTimeSec()) {
   restoredLocalMemServerMs = 0;
   restoredLocalPetSim = false;
@@ -818,7 +929,22 @@ if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => flushFarmStateBeforeLeave());
   document.addEventListener('visibilitychange', () => {
     syncWorldSyncActiveFlag();
-    if (document.visibilityState === 'hidden') flushFarmStateBeforeLeave();
+    if (document.visibilityState === 'hidden') {
+      flushFarmStateBeforeLeave();
+      syncLeaderBackgroundTick();
+    } else {
+      stopLeaderBackgroundTick();
+      resumeFarmAfterForeground();
+    }
+  });
+  // Page Lifecycle: flush before the browser freezes a background tab hard.
+  document.addEventListener('freeze', () => {
+    flushFarmStateBeforeLeave();
+  });
+  document.addEventListener('resume', () => {
+    syncWorldSyncActiveFlag();
+    resumeFarmAfterForeground();
+    syncLeaderBackgroundTick();
   });
 }
 
@@ -1323,6 +1449,14 @@ function updateUI() {
     elBtnTestLoversStargaze.classList.toggle('is-active', !!forceStargaze);
     elBtnTestLoversStargaze.setAttribute('aria-pressed', String(!!forceStargaze));
   }
+  if (elBtnTestNightcap) {
+    elBtnTestNightcap.classList.toggle('is-active', !!forceNightcap);
+    elBtnTestNightcap.setAttribute('aria-pressed', String(!!forceNightcap));
+  }
+  if (elBtnTestSmokeCircle) {
+    elBtnTestSmokeCircle.classList.toggle('is-active', !!forceSmokeCircle);
+    elBtnTestSmokeCircle.setAttribute('aria-pressed', String(!!forceSmokeCircle));
+  }
   elBtnViewIllustrated.classList.toggle('is-active', viewMode === 'illustrated');
   elBtnViewSplit.classList.toggle('is-active', viewMode === 'split');
   elBtnViewPlan.classList.toggle('is-active', viewMode === 'plan');
@@ -1724,6 +1858,8 @@ function getHeroFarmerTarget(timeSec) {
     forceLoversBouquet,
     forceLoversPicnic,
     forceStargaze,
+    forceNightcap,
+    forceSmokeCircle,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -2408,6 +2544,8 @@ function renderAlmanacRolloverAndWallet() {
       forceBench,
       forceCoupleBench,
       forceDrama,
+      forceNightcap,
+      forceSmokeCircle,
       weather,
       nightSleep,
       crewProfiles: crewProfile.crew,
@@ -2738,6 +2876,8 @@ function getLiveFarmerStatesNow() {
     forceLoversBouquet,
     forceLoversPicnic,
     forceStargaze,
+    forceNightcap,
+    forceSmokeCircle,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -3517,6 +3657,8 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceLoversBouquet = false;
   forceLoversPicnic = false;
   forceStargaze = false;
+  forceNightcap = false;
+  forceSmokeCircle = false;
   forceBench = false;
   forceCoupleBench = false;
   forceDrama = null;
@@ -3823,6 +3965,8 @@ function stepFarmEconomy(timeSec) {
     forceLoversBouquet,
     forceLoversPicnic,
     forceStargaze,
+    forceNightcap,
+    forceSmokeCircle,
     forceBench,
     forceCoupleBench,
     forceDrama,
@@ -4469,6 +4613,8 @@ function drawIllustratedFrame() {
     forceLoversBouquet,
     forceLoversPicnic,
     forceStargaze,
+    forceNightcap,
+    forceSmokeCircle,
     forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
     forceBench,
     forceCoupleBench,
@@ -4892,6 +5038,8 @@ function previewBirthdayParty(toggle = true) {
   forceLoversBouquet = false;
   forceLoversPicnic = false;
   forceStargaze = false;
+  forceNightcap = false;
+  forceSmokeCircle = false;
   forceBirthday = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -4954,6 +5102,8 @@ function previewLoversBouquet(toggle = true) {
   forceBirthday = false;
   forceLoversPicnic = false;
   forceStargaze = false;
+  forceNightcap = false;
+  forceSmokeCircle = false;
   forceLoversBouquet = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -4999,6 +5149,8 @@ function previewLoversPicnic(toggle = true) {
   forceBirthday = false;
   forceLoversBouquet = false;
   forceStargaze = false;
+  forceNightcap = false;
+  forceSmokeCircle = false;
   forceLoversPicnic = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -5048,6 +5200,8 @@ function previewLoversStargaze(toggle = true) {
   forceBirthday = false;
   forceLoversBouquet = false;
   forceLoversPicnic = false;
+  forceNightcap = false;
+  forceSmokeCircle = false;
   forceStargaze = true;
   almanacState.playing = false;
   almanacState.liveNow = false;
@@ -5074,6 +5228,117 @@ function previewLoversStargaze(toggle = true) {
   }
   if (pair) {
     showToast(`✨ ${pair.fA.shortName || pair.fA.name} & ${pair.fB.shortName || pair.fB.name} are stargazing on a meadow blanket!`);
+  }
+}
+
+function ensurePreviewFriendsPair() {
+  if (!currentParcel || !relationshipGraph || (currentParcel.farmers?.length || 0) < 2) return null;
+  const fA = currentParcel.farmers[0];
+  const fB = currentParcel.farmers[1];
+  const rel = relationshipGraph.getPair(fA.id, fB.id);
+  if (rel) {
+    // Prefer platonic found-family for nightcap / smoke previews.
+    if (rel.stage === 'dating' || rel.stage === 'partners') {
+      rel.stage = 'close_friends';
+    } else if (rel.stage !== 'close_friends' && rel.stage !== 'friends') {
+      rel.stage = 'friends';
+    }
+    rel.aToB = Math.max(rel.aToB ?? 0, 58);
+    rel.bToA = Math.max(rel.bToA ?? 0, 58);
+    rel.aRomance = Math.min(rel.aRomance ?? 0, 18);
+    rel.bRomance = Math.min(rel.bRomance ?? 0, 18);
+    relationshipGraph.version += 1;
+  }
+  return { fA, fB };
+}
+
+function clearLeisureForceFlagsExcept(keep = null) {
+  forceSkating = false;
+  forceFishing = false;
+  forceIceFishing = false;
+  forceSquareDance = false;
+  forceSquareRomance = false;
+  forceCampfire = false;
+  forceBench = false;
+  forceCoupleBench = false;
+  forceBirthday = false;
+  forceLoversBouquet = false;
+  forceLoversPicnic = false;
+  forceStargaze = false;
+  forceNightcap = false;
+  forceSmokeCircle = false;
+  if (keep === 'nightcap') forceNightcap = true;
+  if (keep === 'smoke') forceSmokeCircle = true;
+  if (keep === 'stargaze') forceStargaze = true;
+}
+
+function previewPorchNightcap(toggle = true) {
+  if (!currentParcel || (currentParcel.farmers?.length || 0) < 2) {
+    showToast('Need at least 2 farmers for a porch nightcap!');
+    return;
+  }
+  if (toggle && forceNightcap) {
+    forceNightcap = false;
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Porch nightcap preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  clearLeisureForceFlagsExcept('nightcap');
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  const pair = ensurePreviewFriendsPair();
+  weather = 'clear';
+  almanacState.hour = 21.4;
+  transitionLightingTo('moonlit', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  const porch = findCottagePorchSeats(currentParcel);
+  if (porch?.center) {
+    requestAnimationFrame(() => focusCameraOnWorldPoint(porch.center, 2.55));
+  }
+  if (pair) {
+    showToast(`🍵 ${pair.fA.shortName || pair.fA.name} & ${pair.fB.shortName || pair.fB.name} are sharing a porch nightcap!`);
+  }
+}
+
+function previewSmokeCircle(toggle = true) {
+  if (!currentParcel || (currentParcel.farmers?.length || 0) < 2) {
+    showToast('Need at least 2 farmers for a greenhouse smoke circle!');
+    return;
+  }
+  const spots = findGreenhouseSmokeSpots(currentParcel, 3);
+  if (!spots) {
+    showToast('This farm needs a greenhouse for the smoke circle!');
+    return;
+  }
+  if (toggle && forceSmokeCircle) {
+    forceSmokeCircle = false;
+    updateUI();
+    drawIllustratedFrame();
+    showToast('Smoke circle preview off');
+    return;
+  }
+  if (viewMode === 'gallery' || viewMode === 'plan' || viewMode === 'workbench') {
+    viewMode = 'illustrated';
+  }
+  clearLeisureForceFlagsExcept('smoke');
+  almanacState.playing = false;
+  almanacState.liveNow = false;
+  const pair = ensurePreviewFriendsPair();
+  weather = 'clear';
+  almanacState.hour = 21.5;
+  transitionLightingTo('moonlit', { animate: true });
+  updateUI();
+  syncHash();
+  drawIllustratedFrame();
+  requestAnimationFrame(() => focusCameraOnWorldPoint(spots.center, 2.45));
+  if (pair) {
+    showToast(`🌿 Friends are lingering by the greenhouse after dark!`);
   }
 }
 
@@ -5379,6 +5644,18 @@ if (elBtnTestLoversStargaze) {
   elBtnTestLoversStargaze.addEventListener('click', () => {
     closeExportMenu();
     previewLoversStargaze(true);
+  });
+}
+if (elBtnTestNightcap) {
+  elBtnTestNightcap.addEventListener('click', () => {
+    closeExportMenu();
+    previewPorchNightcap(true);
+  });
+}
+if (elBtnTestSmokeCircle) {
+  elBtnTestSmokeCircle.addEventListener('click', () => {
+    closeExportMenu();
+    previewSmokeCircle(true);
   });
 }
 if (elBtnWalletShuffleMoods) {
@@ -6457,6 +6734,8 @@ window.__ATLAS__ = {
   previewLoversBouquet,
   previewLoversPicnic,
   previewLoversStargaze,
+  previewPorchNightcap,
+  previewSmokeCircle,
   getEffectiveCanvasDpr,
   previewTownSquareRomance,
   previewCampfire,

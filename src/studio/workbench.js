@@ -1,6 +1,6 @@
 import { createIllustratedViewport } from '../core/camera.js';
 import { localToWorld, localToWorld2D, obbCorners } from '../core/geometry.js';
-import { ASSETS, ARTAZEN_FARMER_ROSTER, getAsset } from '../catalog/assets.js?v=34';
+import { ASSETS, ARTAZEN_FARMER_ROSTER, getAsset } from '../catalog/assets.js?v=36';
 import { getSeasonalPalette } from '../render/palette.js?v=21';
 import { renderStardewSpecimenBuffer } from '../render/pixelArt.js?v=20';
 import {
@@ -28,7 +28,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from '../render/projection3d.js?v=45';
+} from '../render/projection3d.js?v=51';
 import { drawBedCrops } from '../render/crops.js?v=25';
 import {
   drawCat,
@@ -53,7 +53,7 @@ import {
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=49';
+} from '../render/lowPolyWorld.js?v=63';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -63,7 +63,7 @@ import {
   drawShrub,
   drawWildflowers,
   drawWillowTree,
-} from '../render/sprites.js?v=25';
+} from '../render/sprites.js?v=26';
 
 /**
  * Curated Asset Workbench catalog — lets artists and collectors inspect every

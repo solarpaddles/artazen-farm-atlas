@@ -17,6 +17,10 @@ import { FARM_TIME_SCALE, computeFarmStartingFunds } from '../../src/core/almana
 const WORLD_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
 const ALARM_INTERVAL_MS = 30 * 60 * 1000; // Wake every 30 real min (= 5 farm hours) when unattended
 const SAVE_THROTTLE_MS = 4500;
+/** Sticky leader stays boss until disconnect; only steal after ~1.5 missed keepalives (frozen tab). */
+const DEAD_LEADER_MS = 75_000;
+/** Hybrid C: brief grace for alt-tab, then yield to an actively watching tab. */
+const SOFT_HANDOFF_MS = 1_000;
 
 function formatHour12(hour) {
   const hNorm = ((Number(hour) || 0) % 24 + 24) % 24;
@@ -276,36 +280,146 @@ export class FarmWorldDO extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
   }
 
-  electLeader() {
-    const now = Date.now();
-    // Prefer an actively rendering visible session with the highest protocol version (`pv`),
-    // and never keep a backgrounded or silent (>3.5s) leader when an active viewer is ready!
-    let bestWs = null;
-    let bestScore = -1;
-    for (const [ws, meta] of this.sessions.entries()) {
-      const pv = Number(meta.pv || 1);
-      const isActive = meta.active !== false;
-      const isCurrent = ws === this.leaderSocket;
-      const leaderSilent = isCurrent && now - (meta.lastCheckpointMs || meta.joinedAt || 0) > 3500;
-      const score =
-        (isActive ? 1_000_000 : 0) +
-        pv * 1000 +
-        (isCurrent && !leaderSilent ? 100 : 0) -
-        (leaderSilent ? 500 : 0);
-      if (score > bestScore) {
-        bestScore = score;
-        bestWs = ws;
+  /** Rebuild in-memory session map after hibernation wake (attachments survive; Map does not). */
+  restoreSessionsFromHibernation() {
+    this.sessions = new Map();
+    this.leaderSocket = null;
+    let maxId = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      let meta = null;
+      try {
+        meta = ws.deserializeAttachment();
+      } catch {
+        meta = null;
       }
+      if (!meta || typeof meta !== 'object') {
+        meta = {
+          id: ++maxId,
+          joinedAt: Date.now(),
+          lastCheckpointMs: Date.now(),
+          pv: 3,
+          active: true,
+          isLeader: false,
+        };
+        try {
+          ws.serializeAttachment(meta);
+        } catch {
+          // Ignore attachment write failures
+        }
+      }
+      this.sessions.set(ws, meta);
+      if (meta.isLeader) this.leaderSocket = ws;
+      if (Number(meta.id) > maxId) maxId = Number(meta.id);
     }
+    this.nextClientId = Math.max(this.nextClientId, maxId + 1);
+    if (this.sessions.size > 0 && !this.leaderSocket) this.electLeader();
+  }
+
+  persistSessionMeta(ws, meta) {
+    try {
+      ws.serializeAttachment(meta);
+    } catch {
+      // Ignore attachment write failures
+    }
+  }
+
+  sessionLastSeenMs(meta) {
+    return Number(meta?.lastSeenMs || meta?.lastCheckpointMs || meta?.joinedAt || 0);
+  }
+
+  isLeaderDead(meta, now = Date.now()) {
+    if (!meta) return true;
+    return now - this.sessionLastSeenMs(meta) > DEAD_LEADER_MS;
+  }
+
+  applyLeaderFlags(bestWs, { touch = false } = {}) {
+    const now = Date.now();
     const changed = bestWs !== this.leaderSocket;
     this.leaderSocket = bestWs;
     for (const [ws, meta] of this.sessions.entries()) {
       meta.isLeader = ws === bestWs;
-      if (meta.isLeader && changed) {
-        meta.lastCheckpointMs = now;
+      if (meta.isLeader && (changed || touch)) {
+        meta.lastSeenMs = now;
+        if (changed) meta.lastCheckpointMs = now;
       }
+      this.persistSessionMeta(ws, meta);
     }
     return this.leaderSocket;
+  }
+
+  pickOldestSession(predicate = null) {
+    const now = Date.now();
+    let bestWs = null;
+    let bestJoined = Infinity;
+    let bestId = Infinity;
+    for (const [ws, meta] of this.sessions.entries()) {
+      if (predicate && !predicate(ws, meta)) continue;
+      const joined = Number(meta.joinedAt || now);
+      const id = Number(meta.id || 0);
+      if (joined < bestJoined || (joined === bestJoined && id < bestId)) {
+        bestJoined = joined;
+        bestId = id;
+        bestWs = ws;
+      }
+    }
+    return bestWs;
+  }
+
+  leaderInactiveForMs(meta, now = Date.now()) {
+    if (!meta || meta.active !== false) return 0;
+    const since = Number(meta.inactiveSinceMs || 0);
+    if (since > 0) return Math.max(0, now - since);
+    // Legacy/missing timestamp: treat as long-idle so soft handoff can still fire.
+    return SOFT_HANDOFF_MS + 1;
+  }
+
+  /**
+   * Hybrid C leadership:
+   *   - Sticky first-open while visible (and briefly while hidden)
+   *   - Soft handoff: if leader stays hidden >= SOFT_HANDOFF_MS and another tab is actively
+   *     watching, yield once to the oldest active viewer (full-rate for the watcher)
+   *   - Background tick still keeps sticky idle leaders moving when nobody else is active
+   *   - Dead/frozen takeover (~75s) remains opt-in via allowDeadTakeover
+   */
+  electLeader({ allowDeadTakeover = false } = {}) {
+    const now = Date.now();
+    const cur =
+      this.leaderSocket && this.sessions.has(this.leaderSocket) ? this.leaderSocket : null;
+    const curMeta = cur ? this.sessions.get(cur) : null;
+    const curActive = Boolean(curMeta) && curMeta.active !== false;
+    const curDead = this.isLeaderDead(curMeta, now);
+    const inactiveFor = this.leaderInactiveForMs(curMeta, now);
+    const hasActiveWatcher = [...this.sessions.entries()].some(
+      ([ws, meta]) => ws !== cur && meta.active !== false
+    );
+    const softYield =
+      Boolean(cur) && !curActive && inactiveFor >= SOFT_HANDOFF_MS && hasActiveWatcher;
+
+    // Sticky while the current leader is still actively viewing.
+    if (cur && curActive && (!allowDeadTakeover || !curDead)) {
+      return this.applyLeaderFlags(cur);
+    }
+
+    // Soft handoff (or dead takeover): prefer oldest actively watching tab.
+    if (softYield || (allowDeadTakeover && curDead)) {
+      const activePick = this.pickOldestSession((ws, meta) => {
+        if (meta.active === false) return false;
+        if (cur && ws === cur && this.sessions.size > 1) return false;
+        return true;
+      });
+      if (activePick) return this.applyLeaderFlags(activePick, { touch: true });
+    }
+
+    // No watcher to give it to — keep sticky idle leader (background tick continues).
+    if (cur && (!allowDeadTakeover || !curDead)) {
+      return this.applyLeaderFlags(cur);
+    }
+
+    const fallback = this.pickOldestSession((ws) => {
+      if (allowDeadTakeover && cur && ws === cur && this.sessions.size > 1) return false;
+      return true;
+    });
+    return this.applyLeaderFlags(fallback, { touch: true });
   }
 
   broadcastPresence() {
@@ -342,6 +456,102 @@ export class FarmWorldDO extends DurableObject {
         // Ignore broken sockets
       }
     }
+  }
+
+  async handleClientMessage(ws, meta, msg) {
+    const now = Date.now();
+    meta.lastSeenMs = now;
+    this.persistSessionMeta(ws, meta);
+
+    if (msg.type === 'ping') {
+      ws.send(JSON.stringify({ type: 'pong', serverNowMs: now, viewerCount: this.sessions.size }));
+      return;
+    }
+    if (msg.type === 'status') {
+      const nextActive = msg.active !== false;
+      const wasActive = meta.active !== false;
+      meta.active = nextActive;
+      if (nextActive) meta.inactiveSinceMs = 0;
+      else if (wasActive || !meta.inactiveSinceMs) meta.inactiveSinceMs = now;
+      this.persistSessionMeta(ws, meta);
+      const prevLeader = this.leaderSocket;
+      this.electLeader();
+      if (this.leaderSocket !== prevLeader) this.broadcastPresence();
+      return;
+    }
+    if (msg.type === 'soft_handoff' || msg.type === 'claim_leader') {
+      // soft_handoff: yield hidden sticky leader to a watching tab after SOFT_HANDOFF_MS.
+      // claim_leader: also allow frozen-tab dead takeover (~75s).
+      const prevLeader = this.leaderSocket;
+      this.electLeader({ allowDeadTakeover: msg.type === 'claim_leader' });
+      if (this.leaderSocket !== prevLeader) this.broadcastPresence();
+      return;
+    }
+    if (msg.type === 'checkpoint' && msg.state) {
+      // Only the sticky leader may publish; steal only if that leader is truly frozen.
+      if (this.leaderSocket && ws !== this.leaderSocket) {
+        const curLeaderMeta = this.sessions.get(this.leaderSocket);
+        if (!this.isLeaderDead(curLeaderMeta, now)) return;
+        const prevLeader = this.leaderSocket;
+        this.electLeader({ allowDeadTakeover: true });
+        if (ws !== this.leaderSocket) return;
+        if (this.leaderSocket !== prevLeader) this.broadcastPresence();
+      }
+      meta.lastCheckpointMs = now;
+      meta.lastSeenMs = now;
+      this.persistSessionMeta(ws, meta);
+      const major = this.mergeClientCheckpoint(msg.state);
+      await this.maybePersist(major);
+      this.broadcastState(ws);
+    }
+  }
+
+  async webSocketMessage(ws, message) {
+    this.restoreSessionsFromHibernation();
+    await this.ensureLoaded(this.seed);
+    let meta = this.sessions.get(ws);
+    if (!meta) {
+      try {
+        meta = ws.deserializeAttachment();
+      } catch {
+        meta = null;
+      }
+      if (!meta) return;
+      this.sessions.set(ws, meta);
+    }
+    try {
+      const raw = typeof message === 'string' ? message : new TextDecoder().decode(message);
+      const msg = JSON.parse(String(raw || '{}'));
+      await this.handleClientMessage(ws, meta, msg);
+    } catch {
+      // Ignore malformed client messages
+    }
+  }
+
+  async webSocketClose(ws, code, reason) {
+    this.restoreSessionsFromHibernation();
+    const meta = this.sessions.get(ws);
+    const wasLeader = ws === this.leaderSocket || Boolean(meta?.isLeader);
+    this.sessions.delete(ws);
+    if (wasLeader) {
+      this.leaderSocket = null;
+      this.electLeader();
+      await this.persistNow();
+    }
+    this.broadcastPresence();
+    try {
+      if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
+        ws.close(code, reason);
+      } else {
+        ws.close();
+      }
+    } catch {
+      // Already closed
+    }
+  }
+
+  async webSocketError(ws) {
+    await this.webSocketClose(ws, 1011, 'error');
   }
 
   mergeClientCheckpoint(incoming) {
@@ -398,24 +608,37 @@ export class FarmWorldDO extends DurableObject {
     }
 
     if (incoming.farmerSim && typeof incoming.farmerSim === 'object') {
-      this.state.farmerSim = {
-        ...incoming.farmerSim,
-        savedAtMs: nowMs,
-      };
+      const curSaved = Number(this.state.farmerSim?.savedAtMs || 0);
+      const inSaved = Number(incoming.farmerSim.savedAtMs || nowMs);
+      // Reject stale pose snapshots (handoff/beacon races) — never rewind a fresher farm.
+      if (!this.state.farmerSim || inSaved >= curSaved - 50) {
+        this.state.farmerSim = {
+          ...incoming.farmerSim,
+          savedAtMs: inSaved,
+        };
+      }
     }
 
     if (incoming.petSim && typeof incoming.petSim === 'object') {
-      this.state.petSim = {
-        ...incoming.petSim,
-        savedAtMs: nowMs,
-      };
+      const curSaved = Number(this.state.petSim?.savedAtMs || 0);
+      const inSaved = Number(incoming.petSim.savedAtMs || nowMs);
+      if (!this.state.petSim || inSaved >= curSaved - 50) {
+        this.state.petSim = {
+          ...incoming.petSim,
+          savedAtMs: inSaved,
+        };
+      }
     }
 
     if (incoming.villagerSim && typeof incoming.villagerSim === 'object') {
-      this.state.villagerSim = {
-        ...incoming.villagerSim,
-        savedAtMs: nowMs,
-      };
+      const curSaved = Number(this.state.villagerSim?.savedAtMs || 0);
+      const inSaved = Number(incoming.villagerSim.savedAtMs || nowMs);
+      if (!this.state.villagerSim || inSaved >= curSaved - 50) {
+        this.state.villagerSim = {
+          ...incoming.villagerSim,
+          savedAtMs: inSaved,
+        };
+      }
     }
 
     if (incoming.weatherMicro && typeof incoming.weatherMicro === 'object') {
@@ -438,21 +661,26 @@ export class FarmWorldDO extends DurableObject {
     const url = new URL(request.url);
     const seed = url.searchParams.get('seed') || this.seed || 'WILLOW-07';
     await this.ensureLoaded(seed);
+    // Hibernation clears the in-memory Map; rebuild from live sockets + attachments.
+    this.restoreSessionsFromHibernation();
 
-    // WebSocket upgrade for real-time live farm sync!
+    // WebSocket upgrade for real-time live farm sync (hibernatable — free-tier DO friendly!)
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      server.accept();
 
+      const joinedAt = Date.now();
       const meta = {
         id: this.nextClientId++,
-        joinedAt: Date.now(),
-        lastCheckpointMs: Date.now(),
+        joinedAt,
+        lastCheckpointMs: joinedAt,
+        lastSeenMs: joinedAt,
         pv: Number(url.searchParams.get('pv') || 1),
         active: url.searchParams.get('active') !== '0',
         isLeader: false,
       };
+      this.ctx.acceptWebSocket(server);
+      this.persistSessionMeta(server, meta);
       this.sessions.set(server, meta);
       this.electLeader();
 
@@ -466,65 +694,6 @@ export class FarmWorldDO extends DurableObject {
         })
       );
       this.broadcastPresence();
-
-      server.addEventListener('message', async (evt) => {
-        try {
-          const msg = JSON.parse(String(evt.data || '{}'));
-          if (msg.type === 'ping') {
-            server.send(JSON.stringify({ type: 'pong', serverNowMs: Date.now(), viewerCount: this.sessions.size }));
-            return;
-          }
-          if (msg.type === 'status') {
-            meta.active = msg.active !== false;
-            const prevLeader = this.leaderSocket;
-            this.electLeader();
-            if (this.leaderSocket !== prevLeader) {
-              this.broadcastPresence();
-            }
-            return;
-          }
-          if (msg.type === 'claim_leader') {
-            meta.active = true;
-            const prevLeader = this.leaderSocket;
-            this.electLeader();
-            if (this.leaderSocket !== prevLeader) {
-              this.broadcastPresence();
-            }
-            return;
-          }
-          if (msg.type === 'checkpoint' && msg.state) {
-            // Only accept checkpoints from the designated leader (or promote an active sender if current leader is silent)
-            if (this.leaderSocket && server !== this.leaderSocket) {
-              const curLeaderMeta = this.sessions.get(this.leaderSocket);
-              const leaderAge = Date.now() - (curLeaderMeta?.lastCheckpointMs || curLeaderMeta?.joinedAt || 0);
-              if (curLeaderMeta?.active !== false && leaderAge <= 3500) return;
-              meta.active = true;
-              this.electLeader();
-              if (server !== this.leaderSocket) return;
-              this.broadcastPresence();
-            }
-            meta.lastCheckpointMs = Date.now();
-            const major = this.mergeClientCheckpoint(msg.state);
-            await this.maybePersist(major);
-            this.broadcastState(server);
-          }
-        } catch {
-          // Ignore malformed client messages
-        }
-      });
-
-      const handleDisconnect = async () => {
-        const wasLeader = server === this.leaderSocket;
-        this.sessions.delete(server);
-        if (wasLeader) {
-          this.leaderSocket = null;
-          this.electLeader();
-          await this.persistNow();
-        }
-        this.broadcastPresence();
-      };
-      server.addEventListener('close', handleDisconnect);
-      server.addEventListener('error', handleDisconnect);
 
       return new Response(null, { status: 101, webSocket: client });
     }

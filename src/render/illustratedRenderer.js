@@ -23,7 +23,7 @@ import {
   drawShrub,
   drawWildflowers,
   drawWillowTree,
-} from './sprites.js?v=25';
+} from './sprites.js?v=26';
 import {
   buildBarnMesh,
   buildBridgeMesh,
@@ -49,7 +49,7 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=45';
+} from './projection3d.js?v=51';
 import { drawBedCrops } from './crops.js?v=25';
 import {
   drawCat,
@@ -80,12 +80,13 @@ import {
   getActiveIceFishingHole,
   getActiveLoversPicnic,
   getActiveLoversStargaze,
+  getActiveGreenhouseSmoke,
   getActivePetCuddles,
   getActivePartyDanceBoost,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
-} from './farmers.js?v=112';
+} from './farmers.js?v=125';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
 import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
@@ -105,15 +106,16 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyStargazeBlanket,
+  drawLowPolySmokePlume,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=58';
+} from './lowPolyWorld.js?v=63';
 import {
   evaluateParcelVillagers,
   getActiveVillagerPetCuddles,
   getActiveSquareDancers,
   getActiveVillagerPicnics,
   getLastWavingVillagerHints,
-} from './villagers.js?v=29';
+} from './villagers.js?v=30';
 import { evaluateNightBurglar } from './burglar.js?v=5';
 
 /**
@@ -1053,6 +1055,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     forceLoversBouquet: Boolean(options.forceLoversBouquet),
     forceLoversPicnic: Boolean(options.forceLoversPicnic),
     forceStargaze,
+    forceNightcap: Boolean(options.forceNightcap),
+    forceSmokeCircle: Boolean(options.forceSmokeCircle),
     hour,
     lighting,
     burglarState,
@@ -1305,6 +1309,19 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   }
 
+  // Soft greenhouse smoke plume while friends linger after dark
+  const activeSmoke = getActiveGreenhouseSmoke(parcel);
+  if (activeSmoke && activeSmoke.pos) {
+    const [smx, smy] = vp.project(activeSmoke.pos);
+    if (inScreen(smx, smy, objMargin)) {
+      drawables.push({
+        kind: 'smoke_plume',
+        pos: activeSmoke.pos,
+        depth: cameraDepth([activeSmoke.pos[0], activeSmoke.pos[1], 0]) - 0.12,
+      });
+    }
+  }
+
   // Nighttime Masked Burglar (dressed in all-black with bandit mask sneaking toward the Farm Stand!)
   if (burglarState && burglarState.visible) {
     const [bx, by] = vp.project(burglarState.pos);
@@ -1445,6 +1462,11 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (item.kind === 'stargaze_blanket') {
       const [px, py] = vp.project(item.pos);
       drawLowPolyStargazeBlanket(ctx, px, py, vp.scale, pal, { lighting, timeSec: renderTimeSec });
+      continue;
+    }
+    if (item.kind === 'smoke_plume') {
+      const [px, py] = vp.project(item.pos);
+      drawLowPolySmokePlume(ctx, px, py, vp.scale, pal, { lighting, timeSec: renderTimeSec });
       continue;
     }
     if (item.kind === 'square_lantern') {
@@ -1702,6 +1724,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         crateKind: st.crateKind || f.crateKind,
         walkCycle: st.walkCycle,
         state: st.state,
+        waving: Boolean(st.waving),
         harvestProgress: st.harvestProgress ?? st.dwellProgress ?? 0.5,
         harvestKind: st.harvestKind || f.standGoodRole || 'primary',
         season,

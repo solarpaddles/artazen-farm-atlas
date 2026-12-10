@@ -449,17 +449,24 @@ export function drawAppleTree(ctx, x, y, scalePx, palette, seedStr, variant = 0)
   }
 
   // Crisp bright red & golden-blush apples (or delicate cherry blossoms in Spring!)
+  // Plenty of fruit around the outer canopy so orchard trees always read as apple trees.
   const appleSpots = [
-    [-0.68, -1.66],
-    [-0.22, -2.14],
-    [0.36, -2.24],
-    [0.70, -1.72],
-    [-0.08, -1.52],
-    [0.24, -1.78],
-    [-0.46, -2.40],
-    [0.06, -2.56],
+    [-0.78, -1.58],
+    [-0.42, -1.92],
+    [-0.12, -2.28],
+    [0.28, -2.36],
+    [0.62, -2.02],
+    [0.82, -1.62],
+    [0.48, -1.48],
+    [0.08, -1.38],
+    [-0.34, -1.44],
+    [-0.58, -2.22],
+    [0.18, -2.58],
+    [-0.22, -2.62],
+    [0.52, -2.34],
+    [-0.68, -1.88],
   ];
-  const r = Math.max(2.1, s * 0.118);
+  const r = Math.max(2.45, s * 0.132);
   if (palette.springBlossoms) {
     // Delicate spring orchard cherry blossoms with warm golden centers
     for (const [ax, ay] of appleSpots) {

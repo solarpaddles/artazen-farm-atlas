@@ -4,7 +4,7 @@
  * Connects the browser view to the farm's authoritative Cloudflare Durable Object (`FarmWorldDO`):
  *   - Aligns every viewer's world clock to `serverNowMs` so weather, villagers, dance phases & bandits stay in lockstep
  *   - Receives the canonical global farm state on join (`welcome`) and live broadcasts (`state`)
- *   - Elects 1 active leader tab to stream lightweight state checkpoints back to the Durable Object
+ *   - Hybrid C: sticky alone; ~1s soft-handoff to a watching tab; hidden leader keeps ticking; frozen ~75s fallback
  *   - Degrades silently & cleanly to local-only mode if offline or if no backend URL is configured yet!
  */
 
@@ -64,8 +64,25 @@ export function connectFarmWorldSync(seed, handlers = {}) {
   let reconnectTimer = null;
   let pingTimer = null;
   let watchdogTimer = null;
+  let softYieldTimer = null;
   let lastCheckpointMs = 0;
   let lastRemoteStateMs = Date.now();
+
+  const clearSoftYieldTimer = () => {
+    if (softYieldTimer) {
+      clearTimeout(softYieldTimer);
+      softYieldTimer = null;
+    }
+  };
+
+  const sendSoftHandoff = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: 'soft_handoff' }));
+    } catch {
+      // Ignore transient send error
+    }
+  };
 
   const buildWsUrl = () =>
     `${toWsBase(baseUrl)}/api/farm/${encodeURIComponent(seed)}/ws?pv=3&active=${active ? 1 : 0}`;
@@ -125,6 +142,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
       sendStatus();
       notifyStatus();
       if (pingTimer) clearInterval(pingTimer);
+      // Keepalive ~50s so the Durable Object can hibernate between pings (free-tier duration).
       pingTimer = setInterval(() => {
         if (ws && ws.readyState === WebSocket.OPEN) {
           try {
@@ -133,20 +151,23 @@ export function connectFarmWorldSync(seed, handlers = {}) {
             // Ignore transient send error
           }
         }
-      }, 20000);
+      }, 50000);
       if (watchdogTimer) clearInterval(watchdogTimer);
-      // Dead-leader watchdog: if an active follower hears nothing from the room leader for >3.8s,
-      // ask the Durable Object to promote an actively rendering visible viewer immediately!
+      // Hybrid C: active watchers nudge soft handoff ~1/s; frozen ~75s still hard-claims.
       watchdogTimer = setInterval(() => {
         if (closed || !connected || leader || !active) return;
-        if (Date.now() - lastRemoteStateMs > 3800 && ws && ws.readyState === WebSocket.OPEN) {
-          try {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const quietMs = Date.now() - lastRemoteStateMs;
+        try {
+          if (quietMs > 75000) {
             ws.send(JSON.stringify({ type: 'claim_leader' }));
-          } catch {
-            // Ignore transient send error
+          } else {
+            sendSoftHandoff();
           }
+        } catch {
+          // Ignore transient send error
         }
-      }, 2500);
+      }, 1000);
     });
 
     ws.addEventListener('message', (evt) => {
@@ -194,6 +215,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
         clearInterval(watchdogTimer);
         watchdogTimer = null;
       }
+      clearSoftYieldTimer();
       notifyStatus();
       scheduleReconnect();
     });
@@ -216,7 +238,19 @@ export function connectFarmWorldSync(seed, handlers = {}) {
       const next = Boolean(isActive);
       if (next === active) return;
       active = next;
+      clearSoftYieldTimer();
       sendStatus();
+      if (next) {
+        // Becoming visible: ask to take over if the sticky leader has been hidden long enough.
+        sendSoftHandoff();
+      } else if (leader) {
+        // Going hidden as leader: after the grace window, yield if a watcher is present.
+        softYieldTimer = setTimeout(() => {
+          softYieldTimer = null;
+          if (closed || active || !leader) return;
+          sendSoftHandoff();
+        }, 1100);
+      }
     },
     sendCheckpoint(statePayload, { force = false } = {}) {
       if (!connected || !leader || !ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -251,6 +285,7 @@ export function connectFarmWorldSync(seed, handlers = {}) {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       if (watchdogTimer) clearInterval(watchdogTimer);
+      clearSoftYieldTimer();
       try {
         ws?.close();
       } catch {

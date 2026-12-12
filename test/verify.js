@@ -48,10 +48,12 @@ import {
   getActiveLoversStargaze,
   getActivePartyDanceBoost,
   getActivePetCuddles,
+  getCottageSolid,
   ICE_HOLE_WORLD_HOURS,
   isFishingBreakActive,
   isIceSkatingActive,
   isNightSleepHour,
+  pointHitsCottage,
   restoreFarmerSimSnapshot,
 } from '../src/render/farmers.js';
 import { dist2, pointInConvexPoly, pointToSegmentDist } from '../src/core/geometry.js';
@@ -76,7 +78,7 @@ import {
   buildWellMesh,
   buildWineBarrelMesh,
 } from '../src/render/projection3d.js';
-import { createIllustratedViewport } from '../src/core/camera.js';
+import { createIllustratedViewport, headingTowardCamera, PORCH_CAMERA_NEAR, PORCH_CAMERA_SIDE } from '../src/core/camera.js';
 import {
   computeFarmStartingFunds,
   evaluateLightingAtHour,
@@ -367,6 +369,26 @@ function runChecks() {
 
     const mesh = buildCottageMesh(cot);
     assert.ok(mesh.faces.length >= 8 && mesh.roofStyle === 'terracotta');
+    const porchToward = headingTowardCamera(h);
+    if (h === 0) assert.ok(porchToward > PORCH_CAMERA_NEAR, '0° S porch must face the camera');
+    if (h === Math.PI) assert.ok(porchToward < 0, '180° N porch must sit behind the cottage');
+    if (h === -Math.PI * 0.5) {
+      assert.ok(
+        porchToward > PORCH_CAMERA_SIDE && porchToward < PORCH_CAMERA_NEAR,
+        '270° E porch is a side heading — roof must paint above the awning'
+      );
+    }
+    const porchBase = buildCottageMesh(cot, 'base');
+    const porchRoof = buildCottageMesh(cot, 'front');
+    assert.ok(
+      porchRoof.faces.some((f) => f.material === 'awning'),
+      'Porch roof mesh must include the shed awning'
+    );
+    assert.ok(
+      !porchBase.faces.some((f) => f.material === 'awning'),
+      'Cottage body must not include the porch roof so walkers can tuck under it'
+    );
+    assert.ok(porchRoof.porchRoofAnchor, 'Porch roof mesh needs a sort anchor');
 
     const hive = { id: `hive_${h}`, assetId: 'hive_cedar', position: [8, 6], heading: h, scale: 1 };
     assert.equal(objectFootprint(hive).length, 4);
@@ -768,7 +790,7 @@ function runChecks() {
   assert.ok(liveSeasons.size >= 3, `Live Gallery instant must naturally span at least 3 seasons (saw ${[...liveSeasons].join(', ')})`);
   assert.equal(liveLights.size, 3, `Live Gallery instant must naturally span Day, Golden Hour & Moonlit skies (saw ${[...liveLights].join(', ')})`);
   console.log(
-    `✓ Check 11: World-Spread Live "Today" & 6m/hr Clock (6m=+${hrDelta.toFixed(1)}h, 2.4h=+${dayDelta}d, ${liveDays.size}/11 distinct days, ${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
+    `✓ Check 11: World-Spread Live "Today" & 6m/hr Clock (6m=+${hrDelta.toFixed(1)}h, 2.4h=+${dayDelta}d, ${liveDays.size}/${fixtures.length} distinct days, ${hemispheres.size} hemispheres, ${offsets.size} time zones, ${liveSeasons.size} seasons [${[...liveSeasons].join('/')}], 3/3 skies)`
   );
 
   // Check 12: Natural Meadow Ponds & Winter Ice Skating Farmers
@@ -836,7 +858,7 @@ function runChecks() {
   assert.ok(showcasePonds >= 5, `At least 5 showcase farms should feature natural ponds (saw ${showcasePonds})`);
   assert.ok(batchPonds >= 40, `At least 40/120 random farms should naturally form ponds (saw ${batchPonds})`);
   console.log(
-    `✓ Check 12: Natural Ponds & Winter Ice Skating (${showcasePonds}/11 showcases & ${batchPonds}/120 random farms with ponds, ${skaterFrames} in-bounds skater frames, 0 pet pond hits)`
+    `✓ Check 12: Natural Ponds & Winter Ice Skating (${showcasePonds}/${fixtures.length} showcases & ${batchPonds}/120 random farms with ponds, ${skaterFrames} in-bounds skater frames, 0 pet pond hits)`
   );
 
   // Check 13: Living Farm Economy, Roadside Farm Stands, On-Ice Skate Sessions & New Year's Rollover
@@ -1007,7 +1029,7 @@ function runChecks() {
   const ytd2026 = computeYearToDateEconomy(pondParcel, y2026r0, 200, 14.0);
   assert.ok(ytd2026.ytdEarned > 500 && ytd2026.annualProjection > ytd2026.ytdEarned, 'YTD economy ledger must compute realistic earnings');
   console.log(
-    `✓ Check 13: Farm Economy, Stands, On/Off Ice Cycles & New Year Rollover (${standCount}/11 stands, ${standWorkersTotal} stand workers, ${standDeliveries} physical handoffs, YTD $${ytd2026.ytdEarned}, ${y2026r0.cropEvents.length} crop events)`
+    `✓ Check 13: Farm Economy, Stands, On/Off Ice Cycles & New Year Rollover (${standCount}/${fixtures.length} stands, ${standWorkersTotal} stand workers, ${standDeliveries} physical handoffs, YTD $${ytd2026.ytdEarned}, ${y2026r0.cropEvents.length} crop events)`
   );
 
   // Check 14: Farmer Personalities, Daily Moods & Warm-Weather Fishing Breaks (Earning Coins!)
@@ -1044,7 +1066,7 @@ function runChecks() {
     }
   }
   assert.ok(personalitiesSeen.size >= 4, `Showcases must span at least 4 farmer personalities (saw ${personalitiesSeen.size})`);
-  assert.ok(fishingSpotFarms >= 9, `At least 9/11 showcase farms should have a fishable pond/creek bank (saw ${fishingSpotFarms})`);
+  assert.ok(fishingSpotFarms >= 9, `At least 9 showcase farms should have a fishable pond/creek bank (saw ${fishingSpotFarms})`);
 
   // Verify daily moods swing across days/weather & meaningfully change harvest effectiveness
   const testFarmer = pondParcel.farmers[0];
@@ -1146,7 +1168,7 @@ function runChecks() {
     );
   }
   console.log(
-    `✓ Check 14: Personalities, Moods, Full-Trip Fishing & Greenhouse Harvest (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${fishingSpotFarms}/11 fishable farms, ${ghFarms.length} Greenhouse harvesters, brought ${caught.fish.name} to Stand for +$${fishDrop.revenue})`
+    `✓ Check 14: Personalities, Moods, Full-Trip Fishing & Greenhouse Harvest (${personalitiesSeen.size} personalities, ${moodsSeen.size} moods, ${fishingSpotFarms}/${fixtures.length} fishable farms, ${ghFarms.length} Greenhouse harvesters, brought ${caught.fish.name} to Stand for +$${fishDrop.revenue})`
   );
 
   // Check 15: Nighttime Cottage Sleep & Personality-Driven Daytime House Breaks
@@ -1309,7 +1331,7 @@ function runChecks() {
     galleryParityCount++;
   }
   console.log(
-    `✓ Check 17: Zero Farmer Teleports (max step ${maxStepMeters.toFixed(3)}m/0.1s), Interior Stone-Wall Harvesting (${interiorHarvestParcels}/11 farms, ${harvestingFramesSeen} harvest frames) & Gallery Year/Date Parity (${galleryParityCount}/11)`
+    `✓ Check 17: Zero Farmer Teleports (max step ${maxStepMeters.toFixed(3)}m/0.1s), Interior Stone-Wall Harvesting (${interiorHarvestParcels}/${fixtures.length} farms, ${harvestingFramesSeen} harvest frames) & Gallery Year/Date Parity (${galleryParityCount}/${fixtures.length})`
   );
 
   // 18. Timber Barn Interactions: Hay/Supply Gathering, Chicken Feeding & Barn Harvest Goods
@@ -1596,7 +1618,7 @@ function runChecks() {
   }
   assert.ok(upgradedCount >= 8, `Expected pet+bench boosts to upgrade mood on >=8 showcase farmers, got ${upgradedCount}`);
   console.log(
-    `✓ Check 20: Riverside Bench & Petting Happiness (${benchFarms}/11 benches, ${benchSitFrames} sit frames, ${petCuddleFrames} cuddle frames [dogs+cats], ${petHappyAfterFrames} happy-glow frames, ${upgradedCount} mood upgrades, max step ${maxCozyFarmerStep.toFixed(3)}m)`
+    `✓ Check 20: Riverside Bench & Petting Happiness (${benchFarms}/${fixtures.length} benches, ${benchSitFrames} sit frames, ${petCuddleFrames} cuddle frames [dogs+cats], ${petHappyAfterFrames} happy-glow frames, ${upgradedCount} mood upgrades, max step ${maxCozyFarmerStep.toFixed(3)}m)`
   );
 
   // 21. Low-Poly Christmas (Unified One-Santa Fly-In -> Land -> Wander -> Board -> Takeoff Visit, Lit Trees) & Halloween
@@ -1712,7 +1734,7 @@ function runChecks() {
     `Helping on the farm (${hlwHelpCount}) must be less likely than random spooky antics (${hlwSpookyCount})`
   );
   console.log(
-    `✓ Check 21: Low-Poly Christmas & Halloween (${xmasTreeLightCount} lit trees, One-Santa 6-phase visits ${santaCompleteVisits}/11 [fly_in->land->wander->board->takeoff->away], walk/wave ${santaWalkFrames}/${santaWaveFrames}; Halloween ${[...hlwKindsSeen].join('/')}, spooky ${hlwSpookyCount} vs farm-help ${hlwHelpCount})`
+    `✓ Check 21: Low-Poly Christmas & Halloween (${xmasTreeLightCount} lit trees, One-Santa 6-phase visits ${santaCompleteVisits}/${fixtures.length} [fly_in->land->wander->board->takeoff->away], walk/wave ${santaWalkFrames}/${santaWaveFrames}; Halloween ${[...hlwKindsSeen].join('/')}, spooky ${hlwSpookyCount} vs farm-help ${hlwHelpCount})`
   );
 
   // 22. Timber Bridge 3D Back Railing, Standalone Small Cedar Bench & Short-Term Reload Memory
@@ -2465,7 +2487,7 @@ function runChecks() {
     }
   }
   assert.equal(raisedBedHits, 0, `Farmers stepped onto raised crop beds on ${raisedBedHits} frames`);
-  assert.ok(rotatingFarmersTotal >= 20, `Expected >=20 multi-station rotating farmers across 11 showcases (got ${rotatingFarmersTotal})`);
+  assert.ok(rotatingFarmersTotal >= 20, `Expected >=20 multi-station rotating farmers across ${fixtures.length} showcases (got ${rotatingFarmersTotal})`);
   assert.ok(maxItinerarySeam < 0.05, `Itinerary seams must be zero-teleport (<0.05m, got ${maxItinerarySeam.toFixed(4)}m)`);
   assert.ok(maxBedAvoidStep < 0.6, `Raised-bed avoidance max step must be <0.6m/0.1s (got ${maxBedAvoidStep.toFixed(3)}m)`);
   assert.ok(standStockingChecked > 0, 'Expected physical at-Stand stocking frames across showcase farms');
@@ -2844,7 +2866,7 @@ function runChecks() {
       assert.ok(!isPointInPond(parcel, spot.pos[0], spot.pos[1], 1.5), `${parcel.seed} picnic spot must not be in pond`);
     }
   }
-  assert.ok(picnicFarms >= 9, `At least 9/11 showcase farms must have an open-grass off-path picnic spot (got ${picnicFarms})`);
+  assert.ok(picnicFarms >= 9, `At least 9 showcase farms must have an open-grass off-path picnic spot (got ${picnicFarms})`);
 
   // 3) Verify visitors execute all 4 leisure activities: bench, fish, pet_dog & picnic!
   const actParcel = fixtures.find(
@@ -2928,11 +2950,11 @@ function runChecks() {
   }
 
   console.log(
-    `✓ Check 32: Rare Pet Pooping (0 in 140s), Deposit-Only Stand & Visitor Activities (${[...seenActs].join('/')}, ${picnicFarms}/11 off-path picnics min ${minPicnicPathDist.toFixed(2)}m from paths, 0 farmer & 0 visitor picnic walk-throughs, max visitor step ${maxVisitorStep.toFixed(3)}m/0.1s)`
+    `✓ Check 32: Rare Pet Pooping (0 in 140s), Deposit-Only Stand & Visitor Activities (${[...seenActs].join('/')}, ${picnicFarms}/${fixtures.length} off-path picnics min ${minPicnicPathDist.toFixed(2)}m from paths, 0 farmer & 0 visitor picnic walk-throughs, max visitor step ${maxVisitorStep.toFixed(3)}m/0.1s)`
   );
 
   // 33. Full-Parcel Woven Layouts, Solid Unwalkable Trees, Farm Birth & Always-Alive Offline Catch-Up
-  // 1) Verify wide full-parcel layout spread & woven interior path-side trees across all 11 showcase farms
+  // 1) Verify wide full-parcel layout spread & woven interior path-side trees across all showcase farms
   let interiorTreeCount = 0;
   let wideSpreadCount = 0;
   for (const fp of fixtures) {
@@ -2948,7 +2970,7 @@ function runChecks() {
     const spanY = Math.max(...ys) - Math.min(...ys);
     if (spanX >= 36 && spanY >= 24) wideSpreadCount++;
   }
-  assert.equal(wideSpreadCount, fixtures.length, `All 11 regenerated showcase farms must utilize wide parcel space (got ${wideSpreadCount}/11)`);
+  assert.equal(wideSpreadCount, fixtures.length, `All regenerated showcase farms must utilize wide parcel space (got ${wideSpreadCount}/${fixtures.length})`);
 
   // 2) Verify ZERO farmer & ZERO visitor walk-throughs of solid tree trunks!
   let farmerTreeHits = 0;
@@ -2981,7 +3003,38 @@ function runChecks() {
   assert.equal(farmerTreeHits, 0, `Farmers must NEVER walk through solid tree trunks (got ${farmerTreeHits} hits)`);
   assert.equal(visitorTreeHits, 0, `Visitors must NEVER walk through solid tree trunks (got ${visitorTreeHits} hits)`);
 
-  // 3) Verify Farm Birth (shared birthdate/time for all 11 showcase farms vs generation-time for new farms), Always-Alive Clock & Varied Starting Money ($65–$220)
+  // 2b) Farmers & visitors never walk through the timber cabin body — only the doorway corridor.
+  let farmerCabinHits = 0;
+  let visitorCabinHits = 0;
+  for (const seed of ['WILLOW-07', 'CLOVER-19', 'ROWAN-22', 'MEADOW-31']) {
+    const cp = fixtures.find((p) => p.seed === seed) || generateParcel(seed);
+    const cot =
+      (cp.objects || []).find((o) => o.id === 'cottage_main') ||
+      (cp.objects || []).find((o) => o.assetId === 'cottage_timber');
+    assert.ok(getCottageSolid(cp) && cot, `${seed} must expose a solid cottage wall OBB`);
+    const door = resolveConnection2D(cot, 'doorway');
+    const approach = resolveConnection2D(cot, 'approach');
+    assert.equal(pointHitsCottage(cp, door), null, `${seed} doorway must stay walkable`);
+    assert.equal(pointHitsCottage(cp, approach), null, `${seed} approach must stay walkable`);
+    assert.ok(pointHitsCottage(cp, cot.position), `${seed} cabin center must be solid`);
+    for (let t = 0; t <= 100; t += 0.25) {
+      for (const f of evaluateParcelFarmers(cp, t, { weather: 'clear' })) {
+        if (!f.visible || (f.opacity ?? 1) < 0.35) continue;
+        if (f.state === 'indoors' || f.state === 'sleeping') continue;
+        if (['entering', 'exiting'].includes(f.state)) continue;
+        if (pointHitsCottage(cp, f.pos, -0.05)) farmerCabinHits++;
+      }
+      for (const v of evaluateParcelVillagers(cp, t, { weather: 'clear', hasStock: true })) {
+        if (!v.visible || (v.opacity ?? 1) < 0.35 || !v.pos) continue;
+        if (pointHitsCottage(cp, v.pos, -0.05)) visitorCabinHits++;
+      }
+    }
+  }
+  assert.equal(farmerCabinHits, 0, `Farmers must NEVER walk through the cabin walls (got ${farmerCabinHits} hits)`);
+  assert.equal(visitorCabinHits, 0, `Visitors must NEVER walk through the cabin walls (got ${visitorCabinHits} hits)`);
+  console.log('✓ Check 10b: Cabin doorway-only access (0 farmer hits, 0 visitor hits, doorway/approach clear)');
+
+  // 3) Verify Farm Birth (shared birthdate/time for all showcase farms vs generation-time for new farms), Always-Alive Clock & Varied Starting Money ($65–$220)
   const birthMs = SHOWCASE_FOUNDED_REAL_MS;
   const startFundsSet = new Set();
   const birthSeasons = new Set();
@@ -3051,7 +3104,7 @@ function runChecks() {
   );
 
   console.log(
-    `✓ Check 33: Full-Parcel Woven Layouts (${wideSpreadCount}/11 wide, ${interiorTreeCount} interior trees, 0 farmer & 0 visitor tree walk-throughs), Farm Birth & Always-Alive Catch-Up (${startFundsSet.size} starting bankrolls [$${Math.min(...startFundsSet)}–$${Math.max(...startFundsSet)}], 12h away: +${catch12h.stockedWhileAway} stocked / ${catch12h.soldWhileAway} bought +$${catch12h.revenueWhileAway}, 15d away: ${catch15d.paydaysProcessed} payday paid $${catch15d.payrollWhileAway})`
+    `✓ Check 33: Full-Parcel Woven Layouts (${wideSpreadCount}/${fixtures.length} wide, ${interiorTreeCount} interior trees, 0 farmer & 0 visitor tree walk-throughs), Farm Birth & Always-Alive Catch-Up (${startFundsSet.size} starting bankrolls [$${Math.min(...startFundsSet)}–$${Math.max(...startFundsSet)}], 12h away: +${catch12h.stockedWhileAway} stocked / ${catch12h.soldWhileAway} bought +$${catch12h.revenueWhileAway}, 15d away: ${catch15d.paydaysProcessed} payday paid $${catch15d.payrollWhileAway})`
   );
 
   // 34. Building-Safe Halloween Roamers, Through-Road Two-Way Villagers & Minimal World Popups
@@ -3144,7 +3197,7 @@ function runChecks() {
   );
 
   console.log(
-    `✓ Check 34: Building-Safe Halloween Roamers (0 house/porch hits, 0 tree hits across 11 farms), Two-Way Through-Road Villagers (${twoWayFarms}/11 farms, entries [${[...seenEntries].join('/')}], turn-back + full walk-through verified) & Minimal World Popups ("${fishPop.text}" / "${salePop.text}")`
+    `✓ Check 34: Building-Safe Halloween Roamers (0 house/porch hits, 0 tree hits across ${fixtures.length} farms), Two-Way Through-Road Villagers (${twoWayFarms}/${fixtures.length} farms, entries [${[...seenEntries].join('/')}], turn-back + full walk-through verified) & Minimal World Popups ("${fishPop.text}" / "${salePop.text}")`
   );
 
   // Check 35: Zero Farmer Pond Walk-Throughs, Hive-Clear Winding Through-Road (POPPY-08 + all showcases), Meadow Goats & Natural Bunny Coats
@@ -3169,7 +3222,7 @@ function runChecks() {
   assert.ok(pondFarmsChecked >= 1, 'Expected at least 1 meadow-pond showcase farm');
   assert.equal(farmerPondHits, 0, `Walking farmers must NEVER walk across a pond (got ${farmerPondHits} hits across ${pondFarmsChecked} pond farms)`);
 
-  // 2) Verify NO beehive sits on or touches the east_exit winding path across all 11 showcase farms (especially POPPY-08!)
+  // 2) Verify NO beehive sits on or touches the east_exit winding path across all showcase farms (especially POPPY-08!)
   let minHiveEastExitDist = Infinity;
   let poppyHiveClearance = Infinity;
   for (const fp of fixtures) {
@@ -3346,7 +3399,7 @@ function runChecks() {
   assert.ok((cfParcel.fauna?.ducks?.length || 0) >= 1, 'POPPY-08 must have swimming river ducks');
 
   console.log(
-    `✓ Check 36: Optional Farm Square (${squareFixtures.length}/11 showcases, ${randSquareCount}/120 randoms), Contagious Dancing (villager=${villagerDanceFrames}f, farmer=${farmerDanceFrames}f, max step ${maxDanceStep.toFixed(3)}m), Romantic Square Moments (${farmerRomanceFrames}f), Campfire Gatherings (${campfireFrames}f [${[...cfStatesSeen].join('/')}]) & River Ducks`
+    `✓ Check 36: Optional Farm Square (${squareFixtures.length}/${fixtures.length} showcases, ${randSquareCount}/120 randoms), Contagious Dancing (villager=${villagerDanceFrames}f, farmer=${farmerDanceFrames}f, max step ${maxDanceStep.toFixed(3)}m), Romantic Square Moments (${farmerRomanceFrames}f), Campfire Gatherings (${campfireFrames}f [${[...cfStatesSeen].join('/')}]) & River Ducks`
   );
 
   // 37. Winter Pond Ice Fishing, 30-Minute Ice Hole Persistence & Skating Resumption
@@ -3552,7 +3605,7 @@ function runChecks() {
   assert.strictEqual(isIceSkatingActive(iceParcel, 'winter', skatePheno, false, { weather: 'blizzard' }), false, 'Ice skating pauses in blizzards');
 
   console.log(
-    `✓ Check 38: Outer Horizon Forest (${totalOuterTrees} trees across 11 farms, 0 parcel intrusions) & Rare Severe Storms (${totalStormDays} storm vs ${totalRainDays} rain days; ${totalBlizzardDays} blizzard vs ${totalSnowDays} snow days; shelter/pause verified)`
+    `✓ Check 38: Outer Horizon Forest (${totalOuterTrees} trees across ${fixtures.length} farms, 0 parcel intrusions) & Rare Severe Storms (${totalStormDays} storm vs ${totalRainDays} rain days; ${totalBlizzardDays} blizzard vs ${totalSnowDays} snow days; shelter/pause verified)`
   );
 
   // 39. Full-River Off-Screen Ducks, Live Villager Pet-Cuddle Stops (0 Ghost Petting / 0 Poop-Love),
@@ -3867,7 +3920,7 @@ function runChecks() {
       }
     }
   }
-  assert.equal(standFarmsChecked, 11, 'All 11 showcase farms must have a Farm Stand');
+  assert.equal(standFarmsChecked, fixtures.length, 'Every showcase farm must have a Farm Stand');
   assert.equal(farmerStandHits, 0, `Farmers must NEVER walk through the Farm Stand counter (got ${farmerStandHits} hits)`);
   assert.equal(villagerStandHits, 0, `Villagers must NEVER walk through the Farm Stand counter (got ${villagerStandHits} hits)`);
 
@@ -3894,7 +3947,7 @@ function runChecks() {
   assert.equal(wm1.gust, wm2.gust, 'Synced weather micro-state gust must be identical across screens');
 
   console.log(
-    `✓ Check 41: Solid Farm Stand Avoidance (0 farmer & 0 villager counter walk-throughs across ${standFarmsChecked}/11 farms) & Multi-Screen Pet/Villager/Weather Sync (pet Δ=${petSyncDist.toFixed(3)}m, gust=${wm1.gust.toFixed(2)})`
+    `✓ Check 41: Solid Farm Stand Avoidance (0 farmer & 0 villager counter walk-throughs across ${standFarmsChecked}/${fixtures.length} farms) & Multi-Screen Pet/Villager/Weather Sync (pet Δ=${petSyncDist.toFixed(3)}m, gust=${wm1.gust.toFixed(2)})`
   );
 
   // Check 42: Zero Daytime & Dusk Bedtime River / Pond Walk-Throughs (including meandering bends & creek-basin ponds like LILY-44!)
@@ -3934,7 +3987,7 @@ function runChecks() {
     `Pets must NEVER walk across rivers, creek bends, or ponds during day or dusk bedtime (got ${duskPetWaterHits} hits)`
   );
   console.log(
-    `✓ Check 42: Zero River & Pond Walk-Throughs Day & Dusk (${duskFramesChecked} farmer frames + all pets across 11/11 farms including LILY-44 creek-basin, 0 water hits)`
+    `✓ Check 42: Zero River & Pond Walk-Throughs Day & Dusk (${duskFramesChecked} farmer frames + all pets across ${fixtures.length} farms including LILY-44 creek-basin, 0 water hits)`
   );
 
   // Check 43: Farmer Birthdays (Almanac + Party Hat + Crew Celebration) & Lovers Milestones (Wildflower Bouquet + Meadow Picnic)

@@ -44,6 +44,21 @@ export function cameraDepth([x, y, z = 0]) {
 }
 
 /**
+ * How much a local +Y facade (cottage porch, doorway) faces the locked camera.
+ * ~0.66 at 0° S, ~0.38 at 270° E, negative when the porch is camera-far.
+ */
+export function headingTowardCamera(heading = 0) {
+  const fx = -Math.sin(heading);
+  const fy = Math.cos(heading);
+  return fx * TOWARD_CAMERA[0] + fy * TOWARD_CAMERA[1];
+}
+
+/** Porch is clearly the camera-facing facade — split the awning in front of walkers. */
+export const PORCH_CAMERA_NEAR = 0.5;
+/** Porch is on the camera-right/left — keep the roof above the cloth. */
+export const PORCH_CAMERA_SIDE = 0.16;
+
+/**
  * Creates a viewport-fitted projection helper for either the Illustrated camera
  * or the 2D Overhead Plan camera.
  */

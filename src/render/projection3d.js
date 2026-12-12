@@ -1,4 +1,4 @@
-import { SUN_DIR, TOWARD_CAMERA } from '../core/camera.js';
+import { SUN_DIR, TOWARD_CAMERA, headingTowardCamera, PORCH_CAMERA_NEAR, PORCH_CAMERA_SIDE } from '../core/camera.js';
 import { createRng } from '../core/prng.js';
 import { localToWorld } from '../core/geometry.js';
 import { edgedInk, harvestColors, shadeHex } from './palette.js';
@@ -54,6 +54,7 @@ export function createMesh(origin, heading, seed, extra = {}) {
     barnStyle: extra.barnStyle || 'red',
     awningStyle: extra.awningStyle || 'red',
     put: (u, v, z = 0) => localToWorld(origin, heading, [u, v, z]),
+    layer: 0,
     faces: [],
     lights: [],
     apples: [],
@@ -76,6 +77,7 @@ function addFace(mesh, localVerts, material, flipNormal = false, detail = null) 
     material,
     normal,
     facing,
+    layer: mesh.layer,
     depth,
     detail,
     seed: `${mesh.seed}:f${mesh.faces.length}`,
@@ -104,7 +106,7 @@ function addBox(mesh, x, y, z, w, d, h, material, details = {}) {
 export function finalizeMesh(mesh, viewport) {
   const visibleFaces = mesh.faces
     .filter((f) => f.facing > 1e-5)
-    .sort((a, b) => a.depth - b.depth)
+    .sort((a, b) => a.layer - b.layer || a.depth - b.depth)
     .map((f) => ({
       ...f,
       points: f.world.map((p) => viewport.project(p)),
@@ -1010,9 +1012,23 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
 
 /* ==================== STRUCTURE MODEL BUILDERS (METERS) ==================== */
 
-export function buildCottageMesh(obj) {
+/** Cottage-local seats on the porch nightcap bench (left of the door, facing +Y). */
+export const COTTAGE_PORCH_NIGHTCAP_SEATS = [
+  [-1.9, 2.44],
+  [-1.02, 2.44],
+];
+
+export function buildCottageMesh(obj, part = 'all') {
   const roofStyle = obj.roofStyle || ['slate', 'terracotta', 'moss'][(obj.variant ?? 0) % 3] || 'slate';
   const mesh = createMesh(obj.position, obj.heading, obj.id, { roofStyle });
+  const includeBase = part === 'all' || part === 'base';
+  const includePorchRoof = part === 'all' || part === 'front';
+  // A whole wall or deck can have a nearer centroid than a bench leg resting on it.
+  // Order the visible porch by support, but leave a far porch in natural depth order.
+  const porchFacing = headingTowardCamera(obj.heading);
+  const nextPorchLayer = () => {
+    if (porchFacing > PORCH_CAMERA_SIDE) mesh.layer++;
+  };
   const w = 5.6;
   const d = 4.2;
   const hw = w * 0.5;
@@ -1020,107 +1036,157 @@ export function buildCottageMesh(obj) {
   const eave = 2.65;
   const peak = 4.75;
 
-  // Main timber walls
-  addBox(mesh, -hw, -hd, 0, w, d, eave, 'timber', {
-    front: 'cottage-front',
-    left: 'cottage-side',
-    right: 'cottage-side',
-    top: false,
-  });
-
-  // Farmhouse front porch: timber deck, posts, shed roof — two people can sit with a nightcap.
   const porchW = 5.18;
   const porchD = 1.56;
   const porchH = 0.34;
   const porchX = -porchW * 0.5;
   const porchY = hd - 0.05;
   const porchFront = porchY + porchD;
-  addBox(mesh, porchX, porchY, 0, porchW, porchD, porchH, 'beam');
-  addBox(mesh, -1.08, porchFront - 0.08, 0, 2.16, 0.42, 0.16, 'stone');
-  addFace(
-    mesh,
-    [
-      [-0.46, hd + 0.28, porchH + 0.012],
-      [0.46, hd + 0.28, porchH + 0.012],
-      [0.46, hd + 0.78, porchH + 0.012],
-      [-0.46, hd + 0.78, porchH + 0.012],
-    ],
-    'welcome-mat',
-    false
-  );
-
   const postW = 0.15;
-  const postH = 2.06;
-  const postFrontY = porchFront - 0.22;
-  const postBackY = hd + 0.06;
+  const postFrontY = porchFront - 0.28;
   const postXs = [porchX + 0.16, porchW * 0.5 - 0.31];
-  for (const px of postXs) {
-    addBox(mesh, px, postBackY, porchH, postW, postW, postH, 'beam');
-    addBox(mesh, px, postFrontY, porchH, postW, postW, postH, 'beam');
+  const awningHalfW = postXs[1] + postW + 0.11;
+  const awningBackY = hd + 0.28;
+  const postBackY = awningBackY + 0.03;
+  const awningFrontY = postFrontY + postW + 0.05;
+  const awningBackZ = eave - 0.05;
+  const awningFrontZ = awningBackZ - 0.10;
+  const awningZAt = (y) => {
+    const t = (y - awningBackY) / (awningFrontY - awningBackY);
+    return awningBackZ + t * (awningFrontZ - awningBackZ);
+  };
+  const postUnder = (y) => awningZAt(y) - porchH;
+
+  if (includeBase) {
+    // Main timber walls
+    addBox(mesh, -hw, -hd, 0, w, d, eave, 'timber', {
+      front: 'cottage-front',
+      left: 'cottage-side',
+      right: 'cottage-side',
+      top: false,
+    });
+    addFace(mesh, [[-hw, hd, eave], [hw, hd, eave], [0, hd, peak]], 'timber', true, 'cottage-gable');
+    addFace(mesh, [[-hw, -hd, eave], [hw, -hd, eave], [0, -hd, peak]], 'timber', false, 'cottage-gable');
+
+    // Farmhouse front porch deck, step, and back posts — roof draws later so walkers tuck under it.
+    nextPorchLayer();
+    addBox(mesh, porchX, porchY, 0, porchW, porchD, porchH, 'beam');
+    nextPorchLayer();
+    addBox(mesh, -1.08, porchFront - 0.08, 0, 2.16, 0.42, 0.16, 'stone');
+    addFace(
+      mesh,
+      [
+        [-0.46, hd + 0.28, porchH + 0.012],
+        [0.46, hd + 0.28, porchH + 0.012],
+        [0.46, hd + 0.78, porchH + 0.012],
+        [-0.46, hd + 0.78, porchH + 0.012],
+      ],
+      'welcome-mat',
+      false
+    );
+    for (const px of postXs) {
+      addBox(mesh, px, postBackY, porchH, postW, postW, postUnder(postBackY), 'beam', { top: false });
+    }
+    nextPorchLayer();
+    addBox(mesh, porchW * 0.5 - 1.24, hd + 0.14, porchH, 0.92, 0.5, 0.9, 'firewood');
+
+    // Chunky two-seater in the open bay left of the door — porch nightcap sits here.
+    const benchW = 1.64;
+    const benchX = -2.28;
+    const benchY = hd + 0.14;
+    for (const x of [benchX + 0.1, benchX + benchW - 0.26]) {
+      addBox(mesh, x, benchY + 0.06, porchH, 0.16, 0.50, 0.38, 'beam');
+      addBox(mesh, x, benchY - 0.06, porchH, 0.16, 0.12, 1, 'beam');
+    }
+    nextPorchLayer();
+    addBox(mesh, benchX, benchY + 0.06, porchH + 0.38, benchW, 0.54, 0.12, 'fence', {
+      topDetail: 'deck-plank',
+    });
+    nextPorchLayer();
+    addBox(mesh, benchX, benchY - 0.04, porchH + 0.50, benchW, 0.14, 0.5, 'fence');
+    nextPorchLayer();
+    for (const x of [benchX, benchX + benchW - 0.16]) {
+      addBox(mesh, x, benchY + 0.10, porchH + 0.5, 0.16, 0.48, 0.16, 'beam');
+    }
   }
-  addBox(mesh, porchX, postFrontY - 0.02, porchH + postH - 0.14, porchW, 0.18, 0.16, 'beam');
-  addFace(
-    mesh,
-    [
-      [porchX - 0.08, hd, 2.38],
-      [porchX + porchW + 0.08, hd, 2.38],
-      [porchX + porchW + 0.08, porchFront + 0.16, 1.94],
-      [porchX - 0.08, porchFront + 0.16, 1.94],
-    ],
-    'awning',
-    false
-  );
 
-  addBox(mesh, porchW * 0.5 - 1.18, hd + 0.14, porchH, 0.92, 0.5, 0.9, 'firewood');
+  if (includePorchRoof) {
+    nextPorchLayer();
+    for (const px of postXs) {
+      addBox(mesh, px, postFrontY, porchH, postW, postW, postUnder(postFrontY), 'beam', { top: false });
+    }
+    nextPorchLayer();
+    addFace(
+      mesh,
+      [
+        [-awningHalfW, awningBackY, awningBackZ],
+        [awningHalfW, awningBackY, awningBackZ],
+        [awningHalfW, awningFrontY, awningFrontZ],
+        [-awningHalfW, awningFrontY, awningFrontZ],
+      ],
+      'awning',
+      false
+    );
+    mesh.lights.push(mesh.put(postXs[1] + 0.08, postFrontY + 0.08, awningZAt(postFrontY) - 0.08));
+    mesh.porchRoofAnchor = mesh.put(0, awningFrontY, awningFrontZ);
+  }
 
-  addBox(mesh, porchX + 0.18, hd + 0.18, porchH, 0.44, 0.44, 0.42, 'fence', { top: 'soil' });
-  mesh.crateKind = 'flowers';
-  mesh.frontApplesOnly = true;
-  mesh.apples.push(
-    mesh.put(porchX + 0.32, hd + 0.34, porchH + 0.48),
-    mesh.put(porchX + 0.44, hd + 0.42, porchH + 0.52),
-    mesh.put(porchX + 0.38, hd + 0.46, porchH + 0.46)
-  );
-  mesh.lights.push(mesh.put(postXs[1] + 0.08, postFrontY + 0.08, porchH + postH - 0.12));
+  if (!includeBase) return mesh;
 
-  // Gable triangles (front +Y with attic window, back -Y)
-  addFace(mesh, [[-hw, hd, eave], [hw, hd, eave], [0, hd, peak]], 'timber', true, 'cottage-gable');
-  addFace(mesh, [[-hw, -hd, eave], [hw, -hd, eave], [0, -hd, peak]], 'timber', false, 'cottage-gable');
-
-  // Overhanging slate-blue pitched roof
-  const ovX = 0.52;
-  const ovY = 0.46;
+  // The roof must cover the inset gable even when the roof's centroid is farther away.
+  // The rake boards are the last strip of each slope, not a second, offset roof.
+  mesh.layer++;
+  const roofX = hw + 0.52;
+  const roofY = hd + 0.46;
+  const ridge = peak + 0.14;
   const lip = eave - 0.22;
-  addFace(
-    mesh,
-    [
-      [-hw - ovX, -hd - ovY, lip],
-      [-hw - ovX, hd + ovY, lip],
-      [0, hd + ovY, peak + 0.14],
-      [0, -hd - ovY, peak + 0.14],
-    ],
-    'roof',
-    true
-  );
-  addFace(
-    mesh,
-    [
-      [hw + ovX, hd + ovY, lip],
-      [hw + ovX, -hd - ovY, lip],
-      [0, -hd - ovY, peak + 0.14],
-      [0, hd + ovY, peak + 0.14],
-    ],
-    'roof',
-    true
-  );
-  // Roof ridge beam
-  addBox(mesh, -0.14, -hd - ovY, peak + 0.04, 0.28, d + ovY * 2, 0.22, 'beam');
+  const slateY = roofY - 0.12;
+  const roofZ = (x) => ridge + (lip - ridge) * Math.abs(x) / roofX;
+  for (const x of [-roofX, roofX]) {
+    const slope = (y0, y1, material, detail) => addFace(mesh, [
+      [0, y0, ridge], [x, y0, lip], [x, y1, lip], [0, y1, ridge],
+    ], material, x < 0, detail);
+    slope(-slateY, slateY, 'roof');
+    slope(-roofY, -slateY, 'beam', 'roof-ridge');
+    slope(slateY, roofY, 'beam', 'roof-ridge');
+    for (const y of [-roofY, roofY]) {
+      addFace(mesh, [
+        [0, y, ridge], [x, y, lip], [x, y, lip - 0.12], [0, y, ridge - 0.12],
+      ], 'beam', x * y < 0, 'roof-ridge');
+    }
+  }
 
-  // Stone chimney
+  mesh.layer++;
+  const ridgeDetail = {
+    front: 'roof-ridge',
+    back: 'roof-ridge',
+    left: 'roof-ridge',
+    right: 'roof-ridge',
+    topDetail: 'roof-ridge',
+  };
+  addBox(mesh, -0.14, -roofY, roofZ(0.14), 0.28, roofY * 2, 0.22, 'beam', ridgeDetail);
+
+  // Cut the chimney's foot to the same pitch so it stops flush at the slate.
   const chX = -hw * 0.55;
   const chY = -hd * 0.35;
-  addBox(mesh, chX, chY, eave + 0.4, 0.92, 0.92, 2.55, 'stone');
-  addBox(mesh, chX - 0.1, chY - 0.1, eave + 2.9, 1.12, 1.12, 0.24, 'stone');
+  const chTop = eave + 2.9;
+  const corners = [[chX, chY], [chX + 0.92, chY], [chX + 0.92, chY + 0.92], [chX, chY + 0.92]];
+  for (let i = 0; i < corners.length; i++) {
+    const [x0, y0] = corners[i];
+    const [x1, y1] = corners[(i + 1) % corners.length];
+    addFace(mesh, [
+      [x0, y0, roofZ(x0)], [x1, y1, roofZ(x1)], [x1, y1, chTop], [x0, y0, chTop],
+    ], 'stone', false, 'chimney');
+  }
+  mesh.layer++;
+  const chimneyDetail = {
+    front: 'chimney',
+    back: 'chimney',
+    left: 'chimney',
+    right: 'chimney',
+    topDetail: 'chimney',
+  };
+  addBox(mesh, chX - 0.1, chY - 0.1, chTop, 1.12, 1.12, 0.24, 'stone', chimneyDetail);
   mesh.smokeOrigin = mesh.put(chX + 0.46, chY + 0.46, eave + 3.25);
 
   // Warm window light anchors for Moonlit bloom
@@ -3685,12 +3751,33 @@ export function drawProjectedMesh(
 
   // Defer camera-near canopy posts (`canopy-post-front`) to draw IN FRONT of counter goods,
   // and overhead market canopy faces (`awning-stripe`) to draw cleanly ABOVE all posts & goods!
+  // Cottage cloth: only defer when the porch faces the camera. At 180°/270° the roof must
+  // stay above the awning, so those headings keep the cloth in normal depth order.
+  const porchFacing = headingTowardCamera(finalizedMesh.heading);
+  const hasCottagePorch = Boolean(finalizedMesh.porchRoofAnchor);
+  const porchNear = hasCottagePorch && porchFacing > PORCH_CAMERA_NEAR;
+  const porchSide = hasCottagePorch && !porchNear && porchFacing > PORCH_CAMERA_SIDE;
   const frontPostFaces = [];
   const canopyFaces = [];
+  const porchRoofFaces = [];
+  const porchChimneyFaces = [];
+  const isCottageRoofFace = (face) => face.material === 'roof' || face.detail === 'roof-ridge';
+  const isCottageChimneyFace = (face) => face.detail === 'chimney';
 
   for (const face of finalizedMesh.visibleFaces) {
-    if (face.material === 'awning-stripe') {
+    if (
+      face.material === 'awning-stripe' ||
+      (face.material === 'awning' && (!hasCottagePorch || porchNear || porchSide))
+    ) {
       canopyFaces.push(face);
+      continue;
+    }
+    if (porchSide && isCottageRoofFace(face)) {
+      porchRoofFaces.push(face);
+      continue;
+    }
+    if (porchSide && isCottageChimneyFace(face)) {
+      porchChimneyFaces.push(face);
       continue;
     }
     if (face.detail === 'canopy-post-front') {
@@ -3729,6 +3816,12 @@ export function drawProjectedMesh(
   }
 
   for (const face of canopyFaces) {
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly, Boolean(extraSmoke));
+  }
+  for (const face of porchRoofFaces) {
+    paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly, Boolean(extraSmoke));
+  }
+  for (const face of porchChimneyFaces) {
     paintFace(ctx, face, palette, night, roofStyle, barnStyle, awningStyle, lowPoly, Boolean(extraSmoke));
   }
 

@@ -7,6 +7,7 @@
  */
 
 import { lerp, localToWorld, localToWorld2D } from '../core/geometry.js';
+import { COTTAGE_PORCH_NIGHTCAP_SEATS } from './projection3d.js';
 import { resolveConnection2D } from '../catalog/assets.js';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js';
 import { evaluateLivestockState } from './fauna.js';
@@ -69,6 +70,98 @@ const SOLID_BUILDING_RADII = {
   farmstand_timber: 2.1,
   farmstand_wood: 2.1,
 };
+
+/** Timber cottage wall box (mesh 5.6×4.2). Porch & doorway sit just outside +Y. */
+const COTTAGE_WALL_HW = 2.8;
+const COTTAGE_WALL_HD = 2.1;
+const COTTAGE_SOLID_PAD = 0.22;
+/** Doorway throat so walkers may only enter/exit at the front door — never through walls. */
+const COTTAGE_DOOR_HALF = 0.92;
+const COTTAGE_DOOR_IN_V = COTTAGE_WALL_HD - 0.55;
+const COTTAGE_DOOR_OUT_V = 4.55;
+const cottageSolidCache = new WeakMap();
+
+/**
+ * Solid oriented cottage walls with a carved doorway corridor.
+ * Porch nightcap seats and the door threshold stay walkable; the cabin body does not.
+ */
+export function getCottageSolid(parcel) {
+  if (!parcel) return null;
+  if (cottageSolidCache.has(parcel)) return cottageSolidCache.get(parcel);
+  const cot =
+    (parcel.objects || []).find((o) => o.id === 'cottage_main') ||
+    (parcel.objects || []).find((o) => o.assetId === 'cottage_timber' || o.assetId === 'cottage_farmhouse');
+  if (!cot?.position) {
+    cottageSolidCache.set(parcel, null);
+    return null;
+  }
+  const h = cot.heading || 0;
+  const solid = {
+    id: cot.id || 'cottage_main',
+    obj: cot,
+    cx: cot.position[0],
+    cy: cot.position[1],
+    cosH: Math.cos(-h),
+    sinH: Math.sin(-h),
+    cosP: Math.cos(h),
+    sinP: Math.sin(h),
+    hw: COTTAGE_WALL_HW + COTTAGE_SOLID_PAD,
+    hd: COTTAGE_WALL_HD + COTTAGE_SOLID_PAD,
+  };
+  cottageSolidCache.set(parcel, solid);
+  return solid;
+}
+
+function inCottageDoorway(solid, u, v) {
+  return Math.abs(u) <= COTTAGE_DOOR_HALF && v >= COTTAGE_DOOR_IN_V && v <= COTTAGE_DOOR_OUT_V;
+}
+
+export function pointHitsCottage(parcel, pt, extraPad = 0) {
+  const solid = getCottageSolid(parcel);
+  if (!solid || !pt) return null;
+  const dx = pt[0] - solid.cx;
+  const dy = pt[1] - solid.cy;
+  const u = dx * solid.cosH - dy * solid.sinH;
+  const v = dx * solid.sinH + dy * solid.cosH;
+  if (inCottageDoorway(solid, u, v)) return null;
+  if (Math.abs(u) < solid.hw + extraPad && Math.abs(v) < solid.hd + extraPad) return solid;
+  return null;
+}
+
+export function segmentHitsCottage(parcel, a, b, extraPad = 0.04) {
+  const solid = getCottageSolid(parcel);
+  if (!solid || !a || !b) return null;
+  const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const steps = Math.max(6, Math.ceil(dist * 3.2));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    if (pointHitsCottage(parcel, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], extraPad)) {
+      return solid;
+    }
+  }
+  return null;
+}
+
+export function pushOutOfCottage(parcel, pt) {
+  const solid = pointHitsCottage(parcel, pt, 0.02);
+  if (!solid) return pt;
+  const dx = pt[0] - solid.cx;
+  const dy = pt[1] - solid.cy;
+  const u = dx * solid.cosH - dy * solid.sinH;
+  const v = dx * solid.sinH + dy * solid.cosH;
+  // Prefer sliding out the front doorway when near the door bay.
+  if (Math.abs(u) <= COTTAGE_DOOR_HALF + 0.35 && v > 0) {
+    const nv = solid.hd + 0.16;
+    return [solid.cx + u * solid.cosP - nv * solid.sinP, solid.cy + u * solid.sinP + nv * solid.cosP, pt[2] || 0, pt[3] || 0];
+  }
+  const penU = solid.hw + 0.08 - Math.abs(u);
+  const penV = solid.hd + 0.08 - Math.abs(v);
+  let nu = u;
+  let nv = v;
+  if (penU < penV) nu = (u >= 0 ? 1 : -1) * (solid.hw + 0.14);
+  else nv = (v >= 0 ? 1 : -1) * (solid.hd + 0.14);
+  return [solid.cx + nu * solid.cosP - nv * solid.sinP, solid.cy + nu * solid.sinP + nv * solid.cosP, pt[2] || 0, pt[3] || 0];
+}
 const RAISED_BED_ASSET_IDS = new Set([
   'bed_vegetable',
   'bed_mushroom',
@@ -821,9 +914,13 @@ export function findCottagePorchSeats(parcel) {
     (parcel?.objects || []).find((o) => o.assetId === 'cottage_timber' || o.assetId === 'cottage_farmhouse');
   if (!cottage?.position) return null;
   const h = cottage.heading || 0;
-  const seatA = localToWorld2D(cottage.position, h, [-0.82, 2.86]);
-  const seatB = localToWorld2D(cottage.position, h, [0.82, 2.86]);
-  const center = localToWorld2D(cottage.position, h, [0, 2.86]);
+  const [localA, localB] = COTTAGE_PORCH_NIGHTCAP_SEATS;
+  const seatA = localToWorld2D(cottage.position, h, localA);
+  const seatB = localToWorld2D(cottage.position, h, localB);
+  const center = localToWorld2D(cottage.position, h, [
+    (localA[0] + localB[0]) * 0.5,
+    (localA[1] + localB[1]) * 0.5,
+  ]);
   const wet = (pt) =>
     isPointInWater(parcel?.creek, pt, 0.55) || isPointInPond(parcel, pt[0], pt[1], 0.55);
   if (wet(seatA) || wet(seatB)) return null;
@@ -2076,6 +2173,8 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
     a = enc.pushPointOffWalls(a, 0.12);
     bRaw = enc.pushPointOffWalls(bRaw, 0.12);
   }
+  a = pushOutOfCottage(parcel, a);
+  bRaw = pushOutOfCottage(parcel, bRaw);
   const b =
     (creek && isPointInWater(creek, bRaw, 0.35)) || (parcel?.pond?.center && isPointInPond(parcel.pond, bRaw, 0.35))
       ? pushPointOffWater(parcel, bRaw, rawSideB || rawSideA || 1, 0.55)
@@ -2232,6 +2331,64 @@ function buildDryRouteBetween(parcel, startPt, targetPt) {
             (aL[1] >= 0) !== (bL[1] >= 0) &&
             Math.hypot(cB[0] - toPt[0], cB[1] - toPt[1]) > 0.35
           ) {
+            wps.push(cB);
+          }
+          let total = 0;
+          let wet = false;
+          let prev = fromPt;
+          for (const wp of [...wps, toPt]) {
+            total += Math.hypot(wp[0] - prev[0], wp[1] - prev[1]);
+            if (isPointInWater(creek, wp, 0.55) || isPointInPond(parcel, wp[0], wp[1], 0.5)) wet = true;
+            prev = wp;
+          }
+          return { wps, total, wet };
+        };
+        const rightOpt = buildSide(1);
+        const leftOpt = buildSide(-1);
+        const chosen =
+          rightOpt.wet !== leftOpt.wet
+            ? rightOpt.wet
+              ? leftOpt
+              : rightOpt
+            : rightOpt.total <= leftOpt.total
+              ? rightOpt
+              : leftOpt;
+        for (const wp of chosen.wps) pts.push(wp);
+      }
+    }
+    // Curve around the timber cottage walls — routes may only meet the house at the doorway.
+    const cottageHit = segmentHitsCottage(parcel, fromPt, toPt, 0.06);
+    if (cottageHit) {
+      const cornerU = cottageHit.hw + 0.55;
+      const cornerV = cottageHit.hd + 0.55;
+      const toLocal = (pt) => {
+        const dx = pt[0] - cottageHit.cx;
+        const dy = pt[1] - cottageHit.cy;
+        return [dx * cottageHit.cosH - dy * cottageHit.sinH, dx * cottageHit.sinH + dy * cottageHit.cosH];
+      };
+      const toWorld = (u, v) => [
+        cottageHit.cx + u * cottageHit.cosP - v * cottageHit.sinP,
+        cottageHit.cy + u * cottageHit.sinP + v * cottageHit.cosP,
+        0,
+        0,
+      ];
+      const aL = toLocal(fromPt);
+      const bL = toLocal(toPt);
+      // Prefer the front doorway when either end is already in the door bay / porch.
+      const doorRouteUseful =
+        (Math.abs(aL[0]) <= COTTAGE_DOOR_HALF + 0.55 && aL[1] > COTTAGE_WALL_HD - 0.8) ||
+        (Math.abs(bL[0]) <= COTTAGE_DOOR_HALF + 0.55 && bL[1] > COTTAGE_WALL_HD - 0.8);
+      if (doorRouteUseful) {
+        const doorPt = toWorld(0, COTTAGE_WALL_HD + 0.72);
+        if (Math.hypot(doorPt[0] - fromPt[0], doorPt[1] - fromPt[1]) > 0.4) pts.push(doorPt);
+      } else {
+        const buildSide = (sgn) => {
+          const wps = [];
+          const frontish = aL[1] + bL[1] >= 0;
+          const cA = toWorld(sgn * cornerU, frontish ? cornerV : -cornerV);
+          const cB = toWorld(sgn * cornerU, bL[1] >= 0 ? cornerV : -cornerV);
+          if (Math.hypot(cA[0] - fromPt[0], cA[1] - fromPt[1]) > 0.35) wps.push(cA);
+          if ((aL[1] >= 0) !== (bL[1] >= 0) && Math.hypot(cB[0] - toPt[0], cB[1] - toPt[1]) > 0.35) {
             wps.push(cB);
           }
           let total = 0;
@@ -6178,18 +6335,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
     const br = SOLID_BUILDING_RADII[obj.assetId];
     if (br && obj.position) {
-      // Soft circular hull so walkers anticipate cottages / greenhouse / barn instead of wedging in
+      // Soft circular hull so walkers anticipate cottages / greenhouse / barn instead of wedging in.
+      // Timber cottage also has a hard wall OBB (doorway carved) below — circle is early steering only.
+      const isCottage = obj.assetId === 'cottage_timber' || obj.assetId === 'cottage_farmhouse';
       activeObstacles.push({
         id: obj.id || `bld_${obj.assetId}_${obj.position[0].toFixed(1)}`,
         x: obj.position[0],
         y: obj.position[1],
-        r: br * 0.72,
+        r: isCottage ? br * 0.58 : br * 0.72,
         steerR: br * 0.72 + 1.35,
         isCow: false,
         isBuilding: true,
+        isCottage,
       });
     }
   }
+  const cottageSolid = getCottageSolid(parcel);
   // Active visitor picnics on open grass: farmers steer cleanly around them (never walk through!)
   if (Array.isArray(options.activePicnics) && options.activePicnics.length > 0) {
     for (const pic of options.activePicnics) {
@@ -6359,7 +6520,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (solidWalls.length > 0 && inAnySolidWall(px, py, -0.04)) {
         return false;
       }
+      // Cabin walls are solid — only the front doorway corridor is walkable.
+      if (cottageSolid && pointHitsCottage(parcel, [px, py], -0.02)) return false;
       for (const bld of solidBuildings) {
+        if (bld.assetId === 'cottage_timber' || bld.assetId === 'cottage_farmhouse') continue;
         const baseR = (SOLID_BUILDING_RADII[bld.assetId] || 2.6) * 0.55;
         const dNom = Math.hypot(nomX - bld.position[0], nomY - bld.position[1]);
         // Keep a firm hull even when the chore target sits near the building
@@ -6856,9 +7020,26 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
+    // Step 3a-cottage: solid timber walls — walkers slide around the cabin and only use the doorway.
+    let bedPushed = false;
+    if (
+      cottageSolid &&
+      st.state !== 'entering' &&
+      st.state !== 'exiting' &&
+      st.state !== 'porch_nightcap'
+    ) {
+      const hit = pointHitsCottage(parcel, [candX, candY], 0.02);
+      if (hit) {
+        const out = pushOutOfCottage(parcel, [candX, candY]);
+        candX = out[0];
+        candY = out[1];
+        obsPushed = true;
+        bedPushed = true;
+      }
+    }
+
     // Step 3b: Raised Farm Bed & Farm Stand OBB Slide — keeps farmers strictly on the grass aisles
     // and smoothly slides around corners even when catching up to a stationary work spot (e.g. Stand drop-off)!
-    let bedPushed = false;
     if (raisedBeds.length > 0) {
       // Clear committed OBB corner direction once the farmer has cleanly rounded & passed the obstacle!
       for (const b of raisedBeds) {

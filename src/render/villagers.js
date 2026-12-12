@@ -6,6 +6,9 @@ import {
   findFishingSpots,
   findRiversideBench,
   noteBenchSeatClaims,
+  pointHitsCottage,
+  pushOutOfCottage,
+  segmentHitsCottage,
 } from './farmers.js';
 
 function lerp(a, b, t) {
@@ -449,7 +452,7 @@ function buildPolylineMetrics(pts) {
 }
 
 function pushSafePoint(pts, pt, parcel) {
-  const safePt = pt[3] ? pt : pushOutOfFarmstand(parcel, pt);
+  const safePt = pt[3] ? pt : pushOutOfCottage(parcel, pushOutOfFarmstand(parcel, pt));
   const prev = pts[pts.length - 1];
   if (prev && Math.hypot(safePt[0] - prev[0], safePt[1] - prev[1]) < 0.22) return;
   if (prev && !prev[3] && !safePt[3] && parcel?.pond?.center) {
@@ -532,56 +535,64 @@ function pushDrySegment(pts, toPt, parcel) {
   const hitWater = segmentHitsCreek(parcel.creek, fromPt, toPt, 0.55) || segmentHitsPond(parcel, fromPt, toPt, 0.55);
   const hitTree = !hitWater ? segmentHitsAnyTree(parcel, fromPt, toPt, 0.14) : null;
   const hitStand = !hitWater && !hitTree ? segmentHitsFarmstand(parcel, fromPt, toPt, 0.08) : null;
-  if (!hitWater && !hitTree && !hitStand) {
+  const hitCottage =
+    !hitWater && !hitTree && !hitStand ? segmentHitsCottage(parcel, fromPt, toPt, 0.06) : null;
+  if (!hitWater && !hitTree && !hitStand && !hitCottage) {
     pushSafePoint(pts, toPt, parcel);
     return;
   }
-  // Curve smoothly around a convex creek meander, solid tree trunk, or the Farm Stand counter!
+  // Curve smoothly around creek, trees, Farm Stand, or timber cottage walls!
   const dx = toPt[0] - fromPt[0];
   const dy = toPt[1] - fromPt[1];
   const len = Math.hypot(dx, dy) || 1;
   const nx = -dy / len;
   const ny = dx / len;
-  const mx = hitStand ? hitStand.cx : hitTree ? hitTree.x : (fromPt[0] + toPt[0]) * 0.5;
-  const my = hitStand ? hitStand.cy : hitTree ? hitTree.y : (fromPt[1] + toPt[1]) * 0.5;
-  const mags = hitStand
-    ? [2.4, 3.2, 4.2]
-    : hitTree
-      ? [hitTree.r + 0.9, hitTree.r + 1.8, 3.2, 5.2]
-      : [3.0, 5.5, 8.5, 12.0];
+  const boxHit = hitStand || hitCottage;
+  const mx = boxHit ? boxHit.cx : hitTree ? hitTree.x : (fromPt[0] + toPt[0]) * 0.5;
+  const my = boxHit ? boxHit.cy : hitTree ? hitTree.y : (fromPt[1] + toPt[1]) * 0.5;
+  const mags = hitCottage
+    ? [3.2, 4.2, 5.4]
+    : hitStand
+      ? [2.4, 3.2, 4.2]
+      : hitTree
+        ? [hitTree.r + 0.9, hitTree.r + 1.8, 3.2, 5.2]
+        : [3.0, 5.5, 8.5, 12.0];
+  const clearOfSolids = (pt, a, b) =>
+    !isPointInWater(parcel.creek, pt, 0.75) &&
+    !isPointInPond(parcel, pt[0], pt[1], 0.85) &&
+    !pointHitsAnyTree(parcel, pt, 0.15) &&
+    !pointHitsFarmstand(parcel, pt, 0.12) &&
+    !pointHitsCottage(parcel, pt, 0.08) &&
+    !segmentHitsCreek(parcel.creek, a, pt, 0.5) &&
+    !segmentHitsCreek(parcel.creek, pt, b, 0.5) &&
+    !segmentHitsPond(parcel, a, pt, 0.45) &&
+    !segmentHitsPond(parcel, pt, b, 0.45) &&
+    !segmentHitsAnyTree(parcel, a, pt, 0.08) &&
+    !segmentHitsAnyTree(parcel, pt, b, 0.08) &&
+    !segmentHitsFarmstand(parcel, a, pt, 0.04) &&
+    !segmentHitsFarmstand(parcel, pt, b, 0.04) &&
+    !segmentHitsCottage(parcel, a, pt, 0.04) &&
+    !segmentHitsCottage(parcel, pt, b, 0.04);
   for (const mag of mags) {
     for (const sgn of [1, -1]) {
       const mid = [mx + nx * mag * sgn, my + ny * mag * sgn, 0, 0];
-      if (
-        !isPointInWater(parcel.creek, mid, 0.75) &&
-        !isPointInPond(parcel, mid[0], mid[1], 0.85) &&
-        !pointHitsAnyTree(parcel, mid, 0.15) &&
-        !pointHitsFarmstand(parcel, mid, 0.12) &&
-        !segmentHitsCreek(parcel.creek, fromPt, mid, 0.5) &&
-        !segmentHitsCreek(parcel.creek, mid, toPt, 0.5) &&
-        !segmentHitsPond(parcel, fromPt, mid, 0.45) &&
-        !segmentHitsPond(parcel, mid, toPt, 0.45) &&
-        !segmentHitsAnyTree(parcel, fromPt, mid, 0.08) &&
-        !segmentHitsAnyTree(parcel, mid, toPt, 0.08) &&
-        !segmentHitsFarmstand(parcel, fromPt, mid, 0.04) &&
-        !segmentHitsFarmstand(parcel, mid, toPt, 0.04)
-      ) {
+      if (clearOfSolids(mid, fromPt, toPt)) {
         pushSafePoint(pts, mid, parcel);
         pushSafePoint(pts, toPt, parcel);
         return;
       }
     }
   }
-  // Fallback corner wrap if the Farm Stand is tight against a creek or tree
-  if (hitStand) {
+  // Fallback corner wrap for Farm Stand / cottage when pinched against creek or trees
+  if (boxHit) {
     const corners = [
-      [hitStand.hw + 0.45, hitStand.hd + 0.45],
-      [-(hitStand.hw + 0.45), hitStand.hd + 0.45],
-      [hitStand.hw + 0.45, -(hitStand.hd + 0.45)],
-      [-(hitStand.hw + 0.45), -(hitStand.hd + 0.45)],
+      [boxHit.hw + 0.45, boxHit.hd + 0.45],
+      [-(boxHit.hw + 0.45), boxHit.hd + 0.45],
+      [boxHit.hw + 0.45, -(boxHit.hd + 0.45)],
+      [-(boxHit.hw + 0.45), -(boxHit.hd + 0.45)],
     ].map(([cu, cv]) => [
-      hitStand.cx + cu * hitStand.cosP - cv * hitStand.sinP,
-      hitStand.cy + cu * hitStand.sinP + cv * hitStand.cosP,
+      boxHit.cx + cu * boxHit.cosP - cv * boxHit.sinP,
+      boxHit.cy + cu * boxHit.sinP + cv * boxHit.cosP,
       0,
       0,
     ]);
@@ -596,7 +607,9 @@ function pushDrySegment(pts, toPt, parcel) {
         !isPointInWater(parcel.creek, c, 0.45) &&
         !isPointInPond(parcel, c[0], c[1], 0.45) &&
         !segmentHitsFarmstand(parcel, fromPt, c, 0.02) &&
-        !segmentHitsFarmstand(parcel, c, toPt, 0.02)
+        !segmentHitsFarmstand(parcel, c, toPt, 0.02) &&
+        !segmentHitsCottage(parcel, fromPt, c, 0.02) &&
+        !segmentHitsCottage(parcel, c, toPt, 0.02)
       ) {
         pushSafePoint(pts, c, parcel);
         pushSafePoint(pts, toPt, parcel);

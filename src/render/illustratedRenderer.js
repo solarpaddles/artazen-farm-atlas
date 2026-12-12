@@ -1,4 +1,4 @@
-import { cameraDepth, createIllustratedViewport, TOWARD_CAMERA } from '../core/camera.js';
+import { cameraDepth, createIllustratedViewport, TOWARD_CAMERA, headingTowardCamera, PORCH_CAMERA_NEAR } from '../core/camera.js';
 import { lerp } from '../core/geometry.js';
 import { evaluateFarmFrame } from '../simulation/farmFrame.js';
 import { getSeasonalPalette } from './palette.js';
@@ -312,7 +312,14 @@ function getRawStructures(parcel) {
   cached = new Map();
   for (const obj of parcel.objects) {
     let raw = null;
-    if (obj.assetId === 'cottage_timber') raw = buildCottageMesh(obj);
+    if (obj.assetId === 'cottage_timber') {
+      if (headingTowardCamera(obj.heading || 0) > PORCH_CAMERA_NEAR) {
+        raw = buildCottageMesh(obj, 'base');
+        cached.set(`${obj.id}__front`, buildCottageMesh(obj, 'front'));
+      } else {
+        raw = buildCottageMesh(obj, 'all');
+      }
+    }
     else if (obj.assetId === 'watermill_stone') raw = buildWatermillMesh(obj);
     else if (obj.assetId === 'greenhouse_glass' || obj.assetId === 'greenhouse_large') raw = buildGreenhouseMesh(obj);
     else if (obj.assetId === 'barn_timber') raw = buildBarnMesh(obj);
@@ -853,6 +860,34 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     return bridgeMidDepth + 0.50 + Math.max(-0.34, Math.min(0.34, rel * 0.12));
   };
 
+  const cottageObj = (parcel.objects || []).find((o) => o.assetId === 'cottage_timber');
+  const porchSortInfo = cottageObj?.position
+    ? (() => {
+        const cx = cottageObj.position[0];
+        const cy = cottageObj.position[1];
+        const ch = cottageObj.heading || 0;
+        const cosH = Math.cos(ch);
+        const sinH = Math.sin(ch);
+        const porchNear = headingTowardCamera(ch) > PORCH_CAMERA_NEAR;
+        const deckLocalY = 2.86;
+        const deckX = cx - deckLocalY * sinH;
+        const deckY = cy + deckLocalY * cosH;
+        const deckDepth = cameraDepth([deckX, deckY, 0.35]);
+        return { cx, cy, cosH, sinH, deckDepth, roofDepth: deckDepth + 0.62, porchNear };
+      })()
+    : null;
+  const resolvePorchPersonDepth = (pos, rawDepth) => {
+    if (!porchSortInfo?.porchNear || !pos) return rawDepth;
+    const { cx, cy, cosH, sinH, deckDepth } = porchSortInfo;
+    const dx = pos[0] - cx;
+    const dy = pos[1] - cy;
+    const lx = dx * cosH + dy * sinH;
+    const ly = -dx * sinH + dy * cosH;
+    if (Math.abs(lx) > 2.72 || ly < 2.02 || ly > 3.92) return rawDepth;
+    const rel = cameraDepth([pos[0], pos[1], (pos[2] || 0) + 0.4]) - deckDepth;
+    return deckDepth + 0.28 + Math.max(-0.22, Math.min(0.22, rel * 0.16));
+  };
+
   const drawables = [];
   for (const obj of outerTrees) {
     const [sx, sy] = vp.projectGround(obj.position);
@@ -863,6 +898,20 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (obj.assetId === 'wildflowers') continue;
     if (!isObjVisible(obj)) continue;
     let sortPt = [obj.position[0], obj.position[1], 0];
+    if (obj.assetId === 'cottage_timber') {
+      drawables.push({ kind: 'object', obj, depth: cameraDepth(sortPt) });
+      const frontKey = `${obj.id}__front`;
+      const porchMesh = meshes.get(frontKey);
+      if (porchMesh) {
+        drawables.push({
+          kind: 'porchRoof',
+          obj,
+          meshKey: frontKey,
+          depth: porchSortInfo?.roofDepth ?? cameraDepth(porchMesh.porchRoofAnchor || [obj.position[0], obj.position[1], 2.2]),
+        });
+      }
+      continue;
+    }
     if (obj.assetId === 'bridge_stone' || obj.assetId === 'bridge_timber') {
       sortPt = [bridgeMidPt[0], bridgeMidPt[1], 0];
       drawables.push({ kind: 'object', obj, depth: bridgeMidDepth });
@@ -922,7 +971,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (!inScreen(px, py, flowerMargin)) return;
     const pDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
-      : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
+      : resolvePorchPersonDepth(st.pos, cameraDepth([st.pos[0], st.pos[1], st.pos[2]]));
     drawables.push({
       kind: 'pet',
       obj: pet,
@@ -1087,7 +1136,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (!inScreen(fx, fy, objMargin)) return;
     let fDepth = st.isBridge
       ? bridgeDeckSlotDepth(st.pos)
-      : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
+      : resolvePorchPersonDepth(st.pos, cameraDepth([st.pos[0], st.pos[1], st.pos[2]]));
     if (benchSortInfo && !st.isBridge) {
       const isSit =
         st.state === 'bench_relaxing' || st.state === 'bench_reading' || st.state === 'bench_date';
@@ -1110,7 +1159,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     if (!inScreen(vx, vy, objMargin)) continue;
     let vDepth = vst.isBridge
       ? bridgeDeckSlotDepth(vst.pos)
-      : cameraDepth([vst.pos[0], vst.pos[1], vst.pos[2]]);
+      : resolvePorchPersonDepth(vst.pos, cameraDepth([vst.pos[0], vst.pos[1], vst.pos[2]]));
     if (benchSortInfo && !vst.isBridge) {
       const isSit = vst.activity === 'bench' && vst.phase === 'sitting_bench';
       const isTrans =
@@ -1693,7 +1742,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       continue;
     }
 
-    if (item.kind === 'bridgeFront' || item.kind === 'benchFront') {
+    if (item.kind === 'bridgeFront' || item.kind === 'benchFront' || item.kind === 'porchRoof') {
       const frontMesh = meshes.get(item.meshKey);
       if (frontMesh) {
         drawProjectedMesh(ctx, frontMesh, vp, pal, night, renderTimeSec, false, lowPoly3D);

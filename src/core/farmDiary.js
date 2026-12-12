@@ -1,11 +1,12 @@
 /**
- * Persistent Farm Feed / diary — life moments (poop, bandits, dance parties, greets…)
+ * Persistent Farm Feed / diary — life moments (bench sits, dances, pets, fish, bandits…)
  * merged with relationship gossip so you can look back at what happened on a parcel.
  */
 
 const DIARY_STORAGE_PREFIX = 'artazen_farm_diary_v1:';
 const PIN_STORAGE_KEY = 'artazen_farm_feed_pinned_v1';
 const MAX_ENTRIES = 48;
+const recent = new Map();
 
 function safeStorage() {
   try {
@@ -45,6 +46,7 @@ export function setFarmFeedPinnedPreference(pinned) {
 export function loadFarmDiary(seed) {
   const norm = normalizeSeed(seed);
   if (!norm) return [];
+  if (recent.has(norm)) return recent.get(norm).slice();
   const ls = safeStorage();
   if (!ls) return [];
   try {
@@ -63,6 +65,8 @@ export function loadFarmDiary(seed) {
 function saveFarmDiary(seed, entries) {
   const norm = normalizeSeed(seed);
   if (!norm) return;
+  if (recent.size >= 32 && !recent.has(norm)) recent.delete(recent.keys().next().value);
+  recent.set(norm, entries.slice(0, MAX_ENTRIES));
   const ls = safeStorage();
   if (!ls) return;
   try {
@@ -75,13 +79,12 @@ function saveFarmDiary(seed, entries) {
 /**
  * Push a life moment onto the farm diary (newest first). Returns the entry or null if deduped.
  */
-export function pushFarmDiaryEntry(seed, { icon = '🌾', text, kind = 'life', time = '', dedupeKey = null } = {}) {
+export function pushFarmDiaryEntry(seed, { icon = '🌾', text, kind = 'life', time = '', dedupeKey = null, atMs = Date.now() } = {}) {
   const norm = normalizeSeed(seed);
   if (!norm || !text || !String(text).trim()) return null;
   const entries = loadFarmDiary(norm);
   const key = dedupeKey || `${kind}|${String(text).trim()}`;
-  // Skip near-duplicate of the newest entry (same moment firing twice in one tick).
-  if (entries[0] && (entries[0].dedupeKey === key || entries[0].text === String(text).trim())) {
+  if (dedupeKey ? entries.some((e) => e.dedupeKey === key) : entries[0]?.text === String(text).trim()) {
     return null;
   }
   const entry = {
@@ -89,7 +92,7 @@ export function pushFarmDiaryEntry(seed, { icon = '🌾', text, kind = 'life', t
     text: String(text).trim(),
     kind: String(kind || 'life'),
     time: time || '',
-    atMs: Date.now(),
+    atMs,
     dedupeKey: key,
   };
   entries.unshift(entry);
@@ -98,9 +101,21 @@ export function pushFarmDiaryEntry(seed, { icon = '🌾', text, kind = 'life', t
   return entry;
 }
 
+// Only the recent, shared story travels. Pinning and panel visibility are local.
+export function applyFarmDiary(seed, incoming) {
+  if (!Array.isArray(incoming)) return false;
+  const entries = incoming.filter((e) => typeof e?.text === 'string' && Number.isFinite(e.atMs)).slice(0, 16);
+  const local = loadFarmDiary(seed);
+  if (local.length === entries.length && entries.every((e, i) =>
+    e.dedupeKey === local[i].dedupeKey && e.atMs === local[i].atMs)) return false;
+  saveFarmDiary(seed, entries);
+  return true;
+}
+
 export function clearFarmDiary(seed) {
   const norm = normalizeSeed(seed);
   if (!norm) return;
+  recent.delete(norm);
   const ls = safeStorage();
   if (!ls) return;
   try {

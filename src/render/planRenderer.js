@@ -1,5 +1,5 @@
 import { createPlanViewport } from '../core/camera.js';
-import { objectFootprint, resolveConnection2D } from '../catalog/assets.js?v=33';
+import { objectFootprint, resolveConnection2D } from '../catalog/assets.js';
 
 /**
  * Architectural 2D Overhead Plan renderer.

@@ -1,16 +1,15 @@
 import { createRng } from './prng.js';
+import { advanceFarmHours, deposit, sellStock } from './farmHours.js';
 import {
   ODD_CROP_EVENTS,
   ODD_CROP_EVENT_IDS,
-  FARM_TIME_SCALE,
   isNewYearsRolloverHour,
   formatHour12,
   computeFarmStartingFunds,
-  getFarmNowMoment,
   evaluateTemperatureAtHour,
   evaluateWeatherAtHour,
   getFarmerBirthday,
-} from './almanac.js?v=37';
+} from './almanac.js';
 
 export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFarmStartingFunds };
 
@@ -19,8 +18,8 @@ export { ODD_CROP_EVENTS, ODD_CROP_EVENT_IDS, isNewYearsRolloverHour, computeFar
  * Annual New Year's Rollover Engine.
  *
  * Key design principles:
- *  - Every farm produces its primary specialty harvest + Wildflower Honey (from its cedar beehives)
- *    + an optional secondary artisan good tied to its hero building or livestock.
+ *  - Every farm produces its primary specialty harvest, plus optional sidelines from what
+ *    the homestead actually has (apiary honey, livestock milk/wool, mill crafts, etc.).
  *  - Farmers actively gather from crops/hives, carry goods to the Roadside Farm Stand,
  *    stock the counter, and earn coins into the Farm Wallet as goods sell.
  *  - Weather, temperature, and rare Annual Odd Crop Events directly shift yields, market demand,
@@ -186,6 +185,36 @@ export const BONUS_GOODS = {
     crateKind: 'hay',
     color: '#d9b45a',
   },
+  milk: {
+    id: 'pasture_milk',
+    name: 'Pasture Milk',
+    shortName: 'Milk',
+    icon: '🥛',
+    unit: 'churn',
+    basePrice: 10,
+    crateKind: 'milk',
+    color: '#f2ead9',
+  },
+  wool: {
+    id: 'meadow_wool',
+    name: 'Meadow Wool',
+    shortName: 'Wool',
+    icon: '🧶',
+    unit: 'skein',
+    basePrice: 11,
+    crateKind: 'wool',
+    color: '#e8e0d2',
+  },
+  sweater: {
+    id: 'mill_knit_sweater',
+    name: 'Mill-Knit Sweater',
+    shortName: 'Sweater',
+    icon: '🧥',
+    unit: 'knit',
+    basePrice: 22,
+    crateKind: 'sweater',
+    color: '#c45b5b',
+  },
   cider: {
     id: 'spiced_cider',
     name: 'Farmhouse Cider',
@@ -197,6 +226,17 @@ export const BONUS_GOODS = {
     color: '#c96f2d',
   },
 };
+
+/** True when the parcel has a living cedar apiary (honey is optional, not universal). */
+export function parcelHasApiary(parcel) {
+  if (!parcel) return false;
+  if (parcel.farmAreas?.some((a) => a.farmId === 'honey')) return true;
+  return Boolean(parcel.objects?.some((o) => o.assetId === 'hive_cedar'));
+}
+
+function livestockOf(parcel, assetId) {
+  return (parcel?.fauna?.livestock || []).some((a) => a.assetId === assetId);
+}
 
 /**
  * Distinct Farmer Personalities — deterministically assigned per farm+farmer!
@@ -554,6 +594,7 @@ export function evaluateFarmerDailyMood(
   let paydayBadge = '';
   const paydayActive =
     paydayState &&
+    (paydayState.year == null || paydayState.year === year) &&
     (paydayState.sticky ||
       (dayOfYear >= paydayState.dayOfYear && dayOfYear <= (paydayState.expiresDayOfYear ?? paydayState.dayOfYear + 3)));
   if (paydayActive) {
@@ -755,19 +796,45 @@ export function pickFishCatch(seedKey, fishingMult = 1.0) {
 }
 
 /**
- * Returns the catalog of 2–3 goods produced by a given parcel.
+ * Returns the catalog of goods produced by a given parcel.
+ * Primary crop is always present; honey / milk / wool / mill crafts follow what the farm actually has.
  */
 export function getFarmGoodsCatalog(parcel) {
-  if (!parcel) return [FARM_GOODS_CATALOG.orchard, HONEY_GOOD];
+  if (!parcel) return [FARM_GOODS_CATALOG.orchard];
   const primary = FARM_GOODS_CATALOG[parcel.primaryFarmId] || FARM_GOODS_CATALOG.orchard;
-  const goods = [{ ...primary, role: 'primary' }, { ...HONEY_GOOD, role: 'honey' }];
+  const goods = [{ ...primary, role: 'primary' }];
   const hero = parcel.style?.heroBuilding || '';
-  if (hero.startsWith('watermill')) {
-    goods.push({ ...BONUS_GOODS.watermill, role: 'bonus' });
+  const hasSheep = livestockOf(parcel, 'sheep_meadow');
+  const hasGoats = livestockOf(parcel, 'goat_meadow');
+  const hasCows = livestockOf(parcel, 'cow_dairy');
+  const hasChickens = livestockOf(parcel, 'hen_barnyard');
+  const hasMill = hero.startsWith('watermill');
+
+  // Honey only when the homestead actually keeps cedar hives.
+  if (parcelHasApiary(parcel)) {
+    goods.push({ ...HONEY_GOOD, role: 'honey' });
+  }
+
+  // Livestock sidelines: cows & goats → milk, sheep → wool (dairy primaries already sell cream).
+  if ((hasCows || hasGoats) && parcel.primaryFarmId !== 'dairy') {
+    goods.push({ ...BONUS_GOODS.milk, role: 'livestock' });
+  }
+  if (hasSheep) {
+    goods.push({ ...BONUS_GOODS.wool, role: 'wool' });
+  }
+
+  // Hero / craft bonuses
+  if (hasMill) {
+    // Cool unlock: mill + sheep wool → farmers knit sweaters at the mill.
+    if (hasSheep) {
+      goods.push({ ...BONUS_GOODS.sweater, role: 'craft' });
+    } else {
+      goods.push({ ...BONUS_GOODS.watermill, role: 'bonus' });
+    }
   } else if (hero.startsWith('greenhouse')) {
     goods.push({ ...BONUS_GOODS.greenhouse, role: 'bonus' });
   } else if (hero.startsWith('barn')) {
-    const hasChickens = Boolean(parcel.fauna?.livestock?.some((a) => a.assetId === 'hen_barnyard'));
+    // Eggs only when chickens are actually on the farm — not from other barn stock.
     goods.push({
       ...(hasChickens ? BONUS_GOODS.barn : BONUS_GOODS.barn_hay),
       role: 'bonus',
@@ -1033,7 +1100,8 @@ export function loadLiveWalletBonus(seed, year) {
   if (!ls) return empty;
   try {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
-    const rec = raw[`${seed}:${year}`];
+    // One continuous balance per farm. Also read pre-migration annual wallets.
+    const rec = raw[`${seed}:live`] || raw[`${seed}:${year}`] || raw[`${seed}:${year - 1}`];
     if (!rec) return empty;
     const startingFunds = Math.max(0, Number(rec.startingFunds || 0));
     const liveEarned = Math.max(0, Number(rec.liveEarned || 0));
@@ -1041,6 +1109,7 @@ export function loadLiveWalletBonus(seed, year) {
     const totalEarned = Math.max(0, Number(rec.totalEarned || 0));
     return {
       initialized: true,
+      snapshot: rec,
       startingFunds,
       liveEarned,
       totalEarned,
@@ -1067,23 +1136,7 @@ export function saveLiveWalletBonus(seed, year, data) {
   if (!ls) return;
   try {
     const raw = JSON.parse(ls.getItem(WALLET_STORAGE_KEY) || '{}');
-    raw[`${seed}:${year}`] = {
-      startingFunds: Math.max(0, Math.round(data.startingFunds || 0)),
-      liveEarned: Math.max(0, Math.round(data.liveEarned || 0)),
-      totalEarned: Math.max(0, Math.round(data.totalEarned || 0)),
-      totalPayroll: Math.max(0, Math.round(data.totalPayroll || 0)),
-      paydayCount: Math.round(data.paydayCount || 0),
-      paidPeriods: Array.isArray(data.paidPeriods) ? data.paidPeriods.slice(-30) : [],
-      paydayState: data.paydayState || null,
-      soldCount: Math.round(data.soldCount || 0),
-      stockedCount: Math.round(data.stockedCount || 0),
-      deliveredCount: Math.round(data.deliveredCount || 0),
-      fishCount: Math.round(data.fishCount || 0),
-      lastSimulatedRealMs: Math.round(data.lastSimulatedRealMs || 0),
-      awayHoursSimulated: Number((data.awayHoursSimulated || 0).toFixed(2)),
-      stock: data.stock ? { ...data.stock } : {},
-      log: (data.log || []).slice(0, 12),
-    };
+    raw[`${seed}:live`] = data.exportState?.() ?? data;
     ls.setItem(WALLET_STORAGE_KEY, JSON.stringify(raw));
   } catch {
     // ignore quota errors
@@ -1100,6 +1153,11 @@ export function saveLiveWalletBonus(seed, year, data) {
  * when visiting townsfolk purchase stocked goods from the Farm Stand!
  */
 export function createFarmEconomyRuntime(parcel, year, options = {}) {
+  let catchingUp = false;
+  const canPersist = !options.ignoreStorage && !options.readOnly;
+  const tripMaps = [
+    'lastFarmerCycleSeen', 'lastCarryingCycleSeen', 'lastFishCatchSeen', 'lastFishDropSeen', 'pendingFishByFarmer',
+  ];
   const goods = getFarmGoodsCatalog(parcel);
   const saved = options.ignoreStorage
     ? {
@@ -1160,6 +1218,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     year,
     goods,
     stock,
+    cuts: {},
     startingFunds,
     liveEarned: initialBalance,
     totalEarned: saved.initialized ? saved.totalEarned : 0,
@@ -1188,11 +1247,15 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     burglarFoiledCount: 0,
     version: 0,
 
+    persist() {
+      if (canPersist) saveLiveWalletBonus(this.seed, this.year, this);
+    },
+
     addLog(entry) {
       this.log.unshift(entry);
       if (this.log.length > 12) this.log.length = 12;
       this.version++;
-      saveLiveWalletBonus(this.seed, this.year, this);
+      if (!catchingUp) this.persist();
     },
 
     recordDelivery({ farmerName, moodEmoji = '', good, qty = 2, timeSec, hour = 13.5, standPos, modifiers = null }) {
@@ -1200,9 +1263,8 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
 
       // Farmers strictly deposit fresh produce onto the Farm Stand shelves;
       // NO cash is earned until a visiting townsfolk actually buys from the Stand!
-      this.stock[g.id] = (this.stock[g.id] || 0) + qty;
-      this.stockedCount += qty;
-      this.deliveredCount += qty;
+      if (!Number.isInteger(qty) || qty <= 0 || !this.goods.some((item) => item.id === g.id)) return null;
+      deposit(this, g, qty);
       this.popups.push({
         text: `+${qty} ${g.icon}`,
         color: '#20522e',
@@ -1253,26 +1315,14 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
 
     /**
      * Step 2 of fishing economy: farmer walks up to the Roadside Farm Stand and brings in their fresh catch!
-     * Immediately earns the farm real coins right at the Farm Stand!
+     * A fish becomes stock, not income. No catch means no delivery.
      */
-    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', fishingMult = 1.0, timeSec, hour = 13.5, standPos, modifiers = null, catchKey = null }) {
-      const held = this.pendingFishByFarmer.get(farmerId);
-      const fish =
-        held?.fish ||
-        pickFishCatch(
-          catchKey || `${this.seed}:fish-drop:${this.year}:${this.fishCount}`,
-          fishingMult
-        );
+    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', timeSec, hour = 13.5, standPos }) {
+      const fish = this.pendingFishByFarmer.get(farmerId)?.fish;
+      const fishGood = this.goods.find((g) => g.role === 'fish');
+      if (!fish || !fishGood) return null;
       this.pendingFishByFarmer.delete(farmerId);
-      const fishGood = this.goods.find((g) => g.role === 'fish') || FISH_GOOD;
-      fishGood.basePrice = fish.basePrice;
-      const priceMult = modifiers?.priceMult ?? 1;
-      const revenue = Math.max(6, Math.round(fish.basePrice * priceMult * (0.9 + fishingMult * 0.1)));
-
-      // Deposit the fresh catch onto the Farm Stand shelves; cash is earned when a visitor buys it!
-      this.stock[fishGood.id] = (this.stock[fishGood.id] || 0) + 1;
-      this.stockedCount += 1;
-      this.deliveredCount += 1;
+      deposit(this, fishGood, 1);
       this.fishCount += 1;
       this.popups.push({
         text: `+1 ${fish.icon}`,
@@ -1294,7 +1344,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     },
 
     recordBurglarRobbery({ eventKey, amount = 18, timeSec, hour = 23.0, standPos }) {
-      if (eventKey && this.burglarEventsSeen.has(eventKey)) return null;
+      if (eventKey && (this.burglarEventsSeen.has(eventKey) || this.burglarEventsSeen.has(`${eventKey}:foiled`))) return null;
       if (eventKey) this.burglarEventsSeen.add(eventKey);
       // Steal up to 2 stocked items from the stand shelves + modest cash from the stand till (never below $0)
       let stolenItems = 0;
@@ -1340,7 +1390,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
 
     recordBurglarFoiled({ eventKey, farmerName = 'Farmer', timeSec, hour = 23.0, standPos }) {
       const k = eventKey ? `${eventKey}:foiled` : null;
-      if (k && this.burglarEventsSeen.has(k)) return null;
+      if (k && (this.burglarEventsSeen.has(k) || this.burglarEventsSeen.has(eventKey))) return null;
       if (k) this.burglarEventsSeen.add(k);
       this.burglarFoiledCount++;
       this.popups.push({
@@ -1362,27 +1412,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     },
 
     recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {
-      // Strictly ONLY sell goods that farmers have actually dropped off at the Farm Stand!
-      if (this.deliveredCount <= 0) return null;
-      const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
-      if (!stocked.length) return null;
-      let picked = preferGoodId ? stocked.find((g) => g.id === preferGoodId) : null;
-      if (!picked) {
-        stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
-        picked = stocked[0];
-      }
-      const avail = this.stock[picked.id] || 1;
-      const qty = Math.min(avail, avail >= 3 ? 2 : 1);
-      this.stock[picked.id] = Math.max(0, avail - qty);
-
-      const priceMult = modifiers?.priceMult ?? 1;
-      const honeyBonus = picked.role === 'honey' ? (modifiers?.honeyMult ?? 1) : 1;
-      const unitPrice = Math.max(2, Math.round(picked.basePrice * priceMult * honeyBonus));
-      const revenue = unitPrice * qty;
-
-      this.liveEarned += revenue;
-      this.totalEarned += revenue;
-      this.soldCount += qty;
+      const result = sellStock(this, modifiers, preferGoodId, 0);
+      if (!result) return null;
+      const { good: picked, qty, revenue, unitPrice } = result;
       this.lastSaleSec = timeSec;
       this.popups.push({
         text: `${picked.icon} +$${revenue}`,
@@ -1409,28 +1441,13 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
      */
     recordVillagerPurchase({ visitKey, villagerName = 'Townsfolk', timeSec, hour = 13.5, standPos, modifiers }) {
       if (visitKey && this.villagerVisitsSeen.has(visitKey)) return null;
-      if (this.deliveredCount <= 0) return null;
-
-      // Strictly require real farmer-deposited stock on the Farm Stand shelves (never sell phantom goods!)
-      const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
-      if (stocked.length === 0) return null;
-      stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
-      const picked = stocked[0];
-      const avail = this.stock[picked.id] || 1;
-      const qty = Math.min(avail, avail >= 3 ? 2 : 1);
-      this.stock[picked.id] = Math.max(0, avail - qty);
-
-      const priceMult = modifiers?.priceMult ?? 1;
-      const honeyBonus = picked.role === 'honey' ? (modifiers?.honeyMult ?? 1) : 1;
-      const unitPrice = Math.max(2, Math.round(picked.basePrice * priceMult * honeyBonus));
-      const tip = 2;
-      const revenue = unitPrice * qty + tip;
-
-      if (visitKey) this.villagerVisitsSeen.add(visitKey);
-      this.liveEarned += revenue;
-      this.totalEarned += revenue;
-      this.soldCount += qty;
-      this.villagerSalesCount += 1;
+      const result = sellStock(this, modifiers);
+      if (!result) return null;
+      const { good: picked, qty, revenue, unitPrice } = result;
+      if (visitKey) {
+        this.villagerVisitsSeen.add(visitKey);
+        if (this.villagerVisitsSeen.size > 64) this.villagerVisitsSeen.delete(this.villagerVisitsSeen.values().next().value);
+      }
       this.lastSaleSec = timeSec;
       this.popups.push({
         text: `${picked.icon} +$${revenue}`,
@@ -1483,11 +1500,13 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       this.paydayCount += 1;
       if (!force && !this.paidPeriods.includes(cycleKey)) {
         this.paidPeriods.push(cycleKey);
+        if (this.paidPeriods.length > 30) this.paidPeriods.shift();
       }
 
       const status = paid >= payroll.totalWage ? 'paid' : paid > 0 ? 'short' : 'unpaid';
       this.paydayState = {
         status,
+        year: this.year,
         dayOfYear,
         expiresDayOfYear: Math.min(365, dayOfYear + 3),
         paid,
@@ -1571,187 +1590,22 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     touchActive(nowMs = Date.now(), persist = false) {
       if (Number.isFinite(nowMs) && nowMs > (this.lastSimulatedRealMs || 0)) {
         this.lastSimulatedRealMs = Math.round(nowMs);
-        if (persist && !options.ignoreStorage) {
-          saveLiveWalletBonus(this.seed, this.year, this);
-        }
+        if (persist) this.persist();
       }
     },
 
-    /**
-     * Deterministic Offline Away-Time Catch-Up Simulation.
-     * Advances a living farm across elapsed real-world time while off-screen or closed:
-     *   1. Daytime farmers (6 AM – 7 PM) harvest & deposit goods onto the Stand ($0 earned on deposit).
-     *   2. Daytime visitors (8 AM – 7 PM) buy STRICTLY from available Stand stock (never phantom goods!)
-     *      and pay coins directly into the Farm Wallet.
-     *   3. Any crossed biweekly payday (every 14 farm days) pays the crew automatically.
-     */
-    simulateElapsedAway({
-      parcel: targetParcel = parcel,
-      almanac = null,
-      nowMs = Date.now(),
-      birth = null,
-      force = false,
-    } = {}) {
-      const prevMs = this.lastSimulatedRealMs || birth?.bornAtRealMs || nowMs;
-      const elapsedRealMs = Math.max(0, nowMs - prevMs);
-      if (!force && elapsedRealMs < 45_000) {
-        if (nowMs > prevMs) this.lastSimulatedRealMs = Math.round(nowMs);
-        return null;
+    simulateElapsedAway(params = {}) {
+      // One batch, no intermediate browser writes or replayed coin animations.
+      const popupCount = this.popups.length;
+      catchingUp = true;
+      try {
+        const result = advanceFarmHours(this, params.parcel || parcel, params, evaluateEconomicModifiers);
+        if (result) this.persist();
+        return result;
+      } finally {
+        this.popups.length = popupCount;
+        catchingUp = false;
       }
-
-      const rawFarmHours = (elapsedRealMs / 3600000) * FARM_TIME_SCALE;
-      const elapsedFarmHours = Math.min(30 * 24, rawFarmHours); // cap at 30 farm days per catch-up pass
-      if (elapsedFarmHours < 0.08 && !force) {
-        this.lastSimulatedRealMs = Math.round(nowMs);
-        return null;
-      }
-
-      const startMoment = getFarmNowMoment(almanac, new Date(prevMs), birth);
-      const startTotalHours =
-        ((startMoment.year - 2026) * 365 + (startMoment.dayOfYear - 1)) * 24 +
-        (startMoment.exactHour ?? startMoment.hour);
-
-      const standWorkers = (targetParcel?.farmers || []).filter((f) => f.worksStand);
-      const workerCount = Math.max(1, standWorkers.length || (targetParcel?.farmers || []).length || 1);
-      const nonFishGoods = this.goods.filter((g) => g.role !== 'fish');
-      const stockPool = nonFishGoods.length > 0 ? nonFishGoods : this.goods;
-      const rng = createRng(`${this.seed}:away:${Math.floor(prevMs / 60000)}:${Math.round(elapsedFarmHours * 10)}`);
-
-      const wholeHours = Math.floor(elapsedFarmHours);
-      const fracTail = elapsedFarmHours - wholeHours;
-      const steps = [];
-      for (let s = 0; s < wholeHours; s++) steps.push({ offsetH: s + 0.5, weight: 1.0 });
-      if (fracTail >= 0.15) steps.push({ offsetH: wholeHours + fracTail * 0.5, weight: fracTail });
-
-      let stockedWhileAway = 0;
-      let soldWhileAway = 0;
-      let revenueWhileAway = 0;
-      let payrollWhileAway = 0;
-      let paydaysProcessed = 0;
-      const seenPaydays = new Set();
-
-      for (const step of steps) {
-        const curTotalH = startTotalHours + step.offsetH;
-        const totalDays = Math.floor(curTotalH / 24);
-        const simDayOfYear = ((((totalDays % 365) + 365) % 365) + 1);
-        const simHour = ((curTotalH % 24) + 24) % 24;
-        const dayInfo = almanac?.days?.[Math.max(0, Math.min(364, simDayOfYear - 1))] || null;
-        const season = dayInfo?.season || 'summer';
-        const weather = dayInfo ? evaluateWeatherAtHour(dayInfo, simHour) : 'clear';
-        const tempInfo = dayInfo ? evaluateTemperatureAtHour(dayInfo, simHour) : { tempC: 18 };
-        const activeEv = dayInfo?.cropEvent || dayInfo?.event || null;
-        const mods = evaluateEconomicModifiers(targetParcel, {
-          season,
-          weather,
-          tempC: tempInfo.tempC,
-          activeEvent: activeEv,
-        });
-
-        // 1. Daytime farmer stocking (6:00 AM – 7:59 PM) — strictly deposit only ($0 earned!)
-        if (simHour >= 6 && simHour < 20) {
-          const expectedDeposits = workerCount * 0.58 * mods.yieldMult * step.weight;
-          const baseUnits = Math.floor(expectedDeposits);
-          const extraUnit = rng() < expectedDeposits - baseUnits ? 1 : 0;
-          const depositUnits = baseUnits + extraUnit;
-          for (let d = 0; d < depositUnits; d++) {
-            const g = stockPool[Math.floor(rng() * stockPool.length)] || this.goods[0];
-            if ((this.stock[g.id] || 0) >= 28) continue;
-            const qty = rng() < 0.35 ? 2 : 1;
-            this.stock[g.id] = Math.min(30, (this.stock[g.id] || 0) + qty);
-            this.stockedCount += qty;
-            this.deliveredCount += qty;
-            stockedWhileAway += qty;
-          }
-        }
-
-        // 2. Daytime visiting townsfolk purchases (8:00 AM – 7:59 PM) — strictly from available Stand stock!
-        if (simHour >= 8 && simHour < 20 && this.deliveredCount > 0) {
-          const expectedVisitors = 0.85 * mods.demandMult * step.weight;
-          const baseVisitors = Math.floor(expectedVisitors);
-          const extraVisitor = rng() < expectedVisitors - baseVisitors ? 1 : 0;
-          const visitors = baseVisitors + extraVisitor;
-          for (let v = 0; v < visitors; v++) {
-            const stocked = this.goods.filter((g) => (this.stock[g.id] || 0) > 0);
-            if (stocked.length === 0) break;
-            stocked.sort((a, b) => (this.stock[b.id] || 0) - (this.stock[a.id] || 0));
-            const picked = stocked[0];
-            const avail = this.stock[picked.id] || 0;
-            if (avail <= 0) break;
-            const qty = Math.min(avail, avail >= 3 && rng() < 0.5 ? 2 : 1);
-            this.stock[picked.id] = Math.max(0, avail - qty);
-
-            const honeyBonus = picked.role === 'honey' ? (mods.honeyMult ?? 1) : 1;
-            const unitPrice = Math.max(2, Math.round(picked.basePrice * mods.priceMult * honeyBonus));
-            const revenue = unitPrice * qty + 2; // matches live recordVillagerPurchase tip
-
-            this.liveEarned += revenue;
-            this.totalEarned += revenue;
-            this.soldCount += qty;
-            this.villagerSalesCount += 1;
-            soldWhileAway += qty;
-            revenueWhileAway += revenue;
-          }
-        }
-
-        // 3. Crossed biweekly payday (processed once per payday day around noon)
-        if (isPaydayDay(simDayOfYear) && simHour >= 11 && !seenPaydays.has(simDayOfYear)) {
-          seenPaydays.add(simDayOfYear);
-          const payRes = this.processBiweeklyPayday({
-            parcel: targetParcel,
-            dayOfYear: simDayOfYear,
-            hour: 12,
-            timeSec: 0,
-            silentPopups: true,
-          });
-          if (payRes) {
-            paydaysProcessed += 1;
-            payrollWhileAway += payRes.paid || 0;
-          }
-        }
-      }
-
-      this.lastSimulatedRealMs = Math.round(nowMs);
-      this.awayHoursSimulated = Number(((this.awayHoursSimulated || 0) + elapsedFarmHours).toFixed(2));
-
-      const awayDays = Math.floor(elapsedFarmHours / 24);
-      const awayRemH = Math.round(elapsedFarmHours % 24);
-      const durLabel =
-        awayDays > 0
-          ? awayRemH > 0
-            ? `${awayDays}d ${awayRemH}h`
-            : `${awayDays}d`
-          : elapsedFarmHours >= 1
-          ? `${Math.round(elapsedFarmHours)}h`
-          : `${Math.max(1, Math.round(elapsedFarmHours * 60))}m`;
-
-      const endMoment = getFarmNowMoment(almanac, new Date(nowMs), birth);
-      if (stockedWhileAway > 0 || soldWhileAway > 0) {
-        const parts = [];
-        if (stockedWhileAway > 0) parts.push(`stocked ${stockedWhileAway}`);
-        if (soldWhileAway > 0) parts.push(`visitors bought ${soldWhileAway}`);
-        this.addLog({
-          time: formatHour12(endMoment.hour),
-          kind: revenueWhileAway > 0 ? 'sale' : 'stock',
-          icon: '🕰️',
-          text: `While away (${durLabel}): ${parts.join(' · ')}`,
-          amount: revenueWhileAway,
-        });
-      } else {
-        this.version++;
-        if (!options.ignoreStorage) saveLiveWalletBonus(this.seed, this.year, this);
-      }
-
-      return {
-        elapsedRealMs,
-        elapsedFarmHours,
-        durLabel,
-        stockedWhileAway,
-        soldWhileAway,
-        revenueWhileAway,
-        payrollWhileAway,
-        paydaysProcessed,
-        netDelta: revenueWhileAway - payrollWhileAway,
-      };
     },
 
     prunePopups(timeSec) {
@@ -1778,6 +1632,8 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
         lastSimulatedRealMs: this.lastSimulatedRealMs,
         awayHoursSimulated: this.awayHoursSimulated,
         stock: { ...this.stock },
+        cuts: { ...this.cuts },
+        trips: Object.fromEntries(tripMaps.map((key) => [key, Object.fromEntries(this[key])])),
         log: this.log.slice(0, 12),
         villagerSalesCount: this.villagerSalesCount || 0,
         burglarRobberiesCount: this.burglarRobberiesCount || 0,
@@ -1788,15 +1644,16 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       };
     },
 
-    applyRemoteState(remote) {
-      if (!remote || typeof remote !== 'object') return false;
+    applyRemoteState(remote, { persist = true } = {}) {
+      if (!remote || typeof remote !== 'object' || (remote.seed && remote.seed !== this.seed)) return false;
+      if (Number.isInteger(remote.year)) this.year = remote.year;
       if (Number.isFinite(remote.startingFunds)) this.startingFunds = Number(remote.startingFunds);
       if (Number.isFinite(remote.liveEarned)) this.liveEarned = Number(remote.liveEarned);
       if (Number.isFinite(remote.totalEarned)) this.totalEarned = Number(remote.totalEarned);
       if (Number.isFinite(remote.totalPayroll)) this.totalPayroll = Number(remote.totalPayroll);
       if (Number.isFinite(remote.paydayCount)) this.paydayCount = Number(remote.paydayCount);
-      if (Array.isArray(remote.paidPeriods)) this.paidPeriods = [...remote.paidPeriods];
-      if (typeof remote.paydayState === 'string') this.paydayState = remote.paydayState;
+      if (Array.isArray(remote.paidPeriods)) this.paidPeriods = remote.paidPeriods.slice(-30);
+      this.paydayState = remote.paydayState?.status ? { ...remote.paydayState } : null;
       if (Number.isFinite(remote.soldCount)) this.soldCount = Number(remote.soldCount);
       if (Number.isFinite(remote.stockedCount)) this.stockedCount = Number(remote.stockedCount);
       if (Number.isFinite(remote.deliveredCount)) this.deliveredCount = Number(remote.deliveredCount);
@@ -1812,20 +1669,18 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       if (Number.isFinite(remote.villagerSalesCount)) this.villagerSalesCount = Number(remote.villagerSalesCount);
       if (Number.isFinite(remote.burglarRobberiesCount)) this.burglarRobberiesCount = Number(remote.burglarRobberiesCount);
       if (Number.isFinite(remote.burglarFoiledCount)) this.burglarFoiledCount = Number(remote.burglarFoiledCount);
-      if (Array.isArray(remote.villagerVisitsSeen)) {
-        for (const k of remote.villagerVisitsSeen) this.villagerVisitsSeen.add(k);
-      }
-      if (Array.isArray(remote.burglarEventsSeen)) {
-        for (const k of remote.burglarEventsSeen) this.burglarEventsSeen.add(k);
-      }
-      this.version = Math.max(this.version + 1, Number(remote.version || 0));
-      if (!options.ignoreStorage) saveLiveWalletBonus(this.seed, this.year, this);
+      this.villagerVisitsSeen = new Set(remote.villagerVisitsSeen?.slice(-64) || []);
+      this.burglarEventsSeen = new Set(remote.burglarEventsSeen?.slice(-32) || []);
+      this.cuts = { ...remote.cuts };
+      for (const key of tripMaps) this[key] = new Map(Object.entries(remote.trips?.[key] || {}));
+      this.version = Number(remote.version || 0);
+      if (persist) this.persist();
       return true;
     },
   };
 
-  if (!saved.initialized && !options.ignoreStorage) {
-    saveLiveWalletBonus(parcel.seed, year, runtime);
-  }
+  if (saved.snapshot) runtime.applyRemoteState(saved.snapshot, { persist: false });
+  else runtime.persist();
+  runtime.year = year;
   return runtime;
 }

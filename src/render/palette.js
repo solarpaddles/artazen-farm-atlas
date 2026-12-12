@@ -1,6 +1,6 @@
 /**
  * Master Artazen Farm Atlas palettes:
- * - day:     Fresh sunlit spring-emerald artazengames.com meadow
+ * - day:     Soft clover meadow with cooler, deeper tree crowns
  * - golden:  Warm honeyed late-afternoon sun, amber highlights & early hearth glow
  * - moonlit: Calm twilight teal-indigo with warm cottage windows, lantern & fireflies
  */
@@ -8,13 +8,13 @@
 export const PALETTES = {
   day: {
     bgOuter: '#2d6d3b',
-    meadowTop: '#96db5e',
-    meadowMid: '#74c44c',
-    meadowDeep: '#4ea342',
-    meadowSun: '#b6eb76',
-    meadowShade: '#3d8d40',
-    orchardFloor: '#8ad457',
-    orchardStrip: '#78c34c',
+    meadowTop: '#8ac77b',
+    meadowMid: '#6eb568',
+    meadowDeep: '#509656',
+    meadowSun: '#a7d992',
+    meadowShade: '#3e8050',
+    orchardFloor: '#7cbe70',
+    orchardStrip: '#68aa62',
 
     pathEdge: '#bfa46a',
     pathBase: '#e4cf96',
@@ -41,15 +41,15 @@ export const PALETTES = {
     lilyPad: ['#1e5e38', '#44a84d', '#7cd15e'],
     lilyBloom: '#fff4d4',
 
-    oak: ['#163b26', '#215f35', '#3b9640', '#6ec44c', '#a8e668'],
-    apple: ['#184228', '#2a7537', '#4fae42', '#84d856', '#baf078'],
-    willow: ['#19422e', '#2d7244', '#55a654', '#8ad16c', '#bce98c'],
+    oak: ['#163b26', '#215736', '#387d4b', '#5fa560', '#91c77a'],
+    apple: ['#184228', '#27643b', '#43894d', '#6cb065', '#a0d488'],
+    willow: ['#19422e', '#306c49', '#50955e', '#78ba79', '#a9d699'],
     pine: ['#123326', '#1b4f3a', '#2c7852', '#4da66a', '#7fd184'],
-    shrub: ['#173f28', '#276c37', '#4ca742', '#86d659'],
+    shrub: ['#173f28', '#29663f', '#4d9553', '#76b66b'],
     trunk: ['#2f1e16', '#67422a', '#96653d', '#b88454'],
 
     stone: ['#2a3d39', '#6e7d75', '#9ba79c', '#cdd5c9'],
-    stoneMoss: '#6ec44b',
+    stoneMoss: '#68955a',
     soil: ['#2d1f16', '#5c3f2b', '#755238', '#8f694a'],
     wood: ['#382317', '#82522f', '#ba7f49', '#e6b87f'],
     fence: ['#3b2517', '#8c5a35', '#c28952', '#e8ba84'],
@@ -106,13 +106,14 @@ export const PALETTES = {
 
   golden: {
     bgOuter: '#355c34',
-    meadowTop: '#b4d85b',
-    meadowMid: '#88b948',
-    meadowDeep: '#568d3e',
-    meadowSun: '#d7eb7c',
-    meadowShade: '#3e733b',
-    orchardFloor: '#a1ca54',
-    orchardStrip: '#89b74a',
+    // Let the directional wash warm the lawn once, without a yellow base.
+    meadowTop: '#94c47a',
+    meadowMid: '#79ac63',
+    meadowDeep: '#52864e',
+    meadowSun: '#bad88b',
+    meadowShade: '#406f47',
+    orchardFloor: '#88b86e',
+    orchardStrip: '#73a360',
 
     pathEdge: '#b88d55',
     pathBase: '#e8c484',
@@ -139,15 +140,15 @@ export const PALETTES = {
     lilyPad: ['#245634', '#4d9c48', '#8ec95c'],
     lilyBloom: '#ffe8c2',
 
-    oak: ['#1d3924', '#2c5c33', '#4b8f3e', '#86be4a', '#c8e468'],
-    apple: ['#213f26', '#366f35', '#62a642', '#9cd152', '#d7eb76'],
-    willow: ['#203f2b', '#3a6f42', '#689f50', '#a3c965', '#d3e584'],
+    oak: ['#1d3924', '#2b5635', '#427b48', '#6fa45c', '#a6cc78'],
+    apple: ['#213f26', '#33633b', '#54884c', '#7eb161', '#b3d683'],
+    willow: ['#203f2b', '#386a45', '#60925c', '#8bb774', '#bbd894'],
     pine: ['#163324', '#22523a', '#387d52', '#62aa68', '#99d484'],
-    shrub: ['#1d3c25', '#326635', '#5da042', '#9cd058'],
+    shrub: ['#1d3c25', '#34653c', '#5c914f', '#87b568'],
     trunk: ['#331e14', '#704126', '#a46438', '#cb8952'],
 
     stone: ['#323b37', '#7b7f74', '#aba998', '#dcd6c3'],
-    stoneMoss: '#84be48',
+    stoneMoss: '#769456',
     soil: ['#2f1e14', '#634129', '#805536', '#9c6c47'],
     wood: ['#3d2215', '#8f522b', '#cc8244', '#f2bd7a'],
     fence: ['#402415', '#96592e', '#d18c4d', '#f5c282'],
@@ -304,21 +305,40 @@ export const PALETTES = {
 export const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
 export const WEATHERS = ['clear', 'rain', 'blossoms', 'snow'];
 
+// Artazen Edged uses chestnut outlines, with a little plum in the night shadows.
+export function edgedInk(alpha = 0.5, night = false) {
+  return `rgba(${night ? '38, 29, 36' : '53, 32, 21'}, ${alpha})`;
+}
+
+function blendHex(a, b, t) {
+  const from = parseInt(a.slice(1), 16);
+  const to = parseInt(b.slice(1), 16);
+  let rgb = 0;
+  for (const shift of [16, 8, 0]) {
+    const start = (from >> shift) & 255;
+    rgb |= Math.round(start + (((to >> shift) & 255) - start) * t) << shift;
+  }
+  return `#${rgb.toString(16).padStart(6, '0')}`;
+}
+
 const seasonalPaletteCache = new Map();
 
 /**
- * Returns a complete lighting + season palette while preserving `summer`
- * byte-for-byte identical to the master `PALETTES[lighting]`.
+ * Without a live almanac, use the peak-season swatches (summer = master).
+ * Use the same eight progress intervals as the illustrated frame cache.
  */
 export function getSeasonalPalette(lighting = 'day', season = 'summer', phenology = null) {
   const l = PALETTES[lighting] ? lighting : 'day';
   const s = SEASONS.includes(season) ? season : 'summer';
   const blossomFlag = phenology ? (phenology.blossomActive ? 1 : 0) : 1;
   const roofSnowFlag = phenology && phenology.snowOnRoofs ? 1 : 0;
+  const step = Number.isFinite(phenology?.seasonProgress)
+    ? Math.round(Math.max(0, Math.min(1, phenology.seasonProgress)) * 8)
+    : 4;
 
-  if (s === 'summer' && !roofSnowFlag) return PALETTES[l];
+  if (s === 'summer' && !roofSnowFlag && step === 4) return PALETTES[l];
 
-  const key = `${l}:${s}:${blossomFlag}:${roofSnowFlag}`;
+  const key = `${l}:${s}:${blossomFlag}:${roofSnowFlag}:${step}`;
   if (seasonalPaletteCache.has(key)) return seasonalPaletteCache.get(key);
 
   const base = PALETTES[l];
@@ -335,12 +355,14 @@ export function getSeasonalPalette(lighting = 'day', season = 'summer', phenolog
       season: 'spring',
       springBlossoms: blooming,
       roofSnow: !!roofSnowFlag,
-      meadowTop: isMoon ? '#508e7c' : isGold ? '#bce064' : '#9ee568',
-      meadowMid: isMoon ? '#3b7366' : isGold ? '#92c450' : '#7ad054',
-      meadowDeep: isMoon ? '#27574f' : isGold ? '#5d9944' : '#52ae48',
-      meadowSun: isMoon ? '#66a890' : isGold ? '#dff286' : '#c4f584',
-      orchardFloor: isMoon ? '#488272' : isGold ? '#a8d45c' : '#92de60',
-      orchardStrip: isMoon ? '#3a7064' : isGold ? '#90c250' : '#7ecc54',
+      meadowTop: isMoon ? '#508e7c' : isGold ? '#9dcc83' : '#95d089',
+      meadowMid: isMoon ? '#3b7366' : isGold ? '#81b66e' : '#78bf73',
+      meadowDeep: isMoon ? '#27574f' : isGold ? '#5b9257' : '#57a260',
+      meadowSun: isMoon ? '#66a890' : isGold ? '#c1df98' : '#b2e39f',
+      orchardFloor: isMoon ? '#488272' : isGold ? '#92c078' : '#86c97d',
+      orchardStrip: isMoon ? '#3a7064' : isGold ? '#7aad69' : '#70b46c',
+      oak: base.oak.map((color, i) => blendHex(color, base.apple[i], 0.46)),
+      waterShallow: blendHex(base.waterShallow, base.meadowSun, 0.09),
       // Soft pink cherry/apple blossom crowns during peak Spring bloom, fresh leaf-green during early thaw / late spring!
       apple: blooming
         ? isMoon
@@ -352,8 +374,8 @@ export function getSeasonalPalette(lighting = 'day', season = 'summer', phenolog
       willow: isMoon
         ? ['#123136', '#245d59', '#3f8474', '#65ab92', '#8dc9ac']
         : isGold
-        ? ['#20442c', '#3c7a46', '#6eb356', '#abdc6e', '#dcf292']
-        : ['#184830', '#307e49', '#5cb65c', '#94df76', '#c8f598'],
+        ? ['#20442c', '#3b734b', '#659e62', '#93c47c', '#c2e29f']
+        : ['#184830', '#337950', '#57a369', '#84c986', '#b6e3a8'],
       apples: blooming
         ? isMoon
           ? ['#e6b8cc', '#f2d9e4', '#fff2f7']
@@ -378,6 +400,7 @@ export function getSeasonalPalette(lighting = 'day', season = 'summer', phenolog
       orchardFloor: isMoon ? '#545142' : isGold ? '#bf9844' : '#b8a24a',
       orchardStrip: isMoon ? '#444236' : isGold ? '#a27e36' : '#9c883b',
       bankLip: isMoon ? '#262b2b' : isGold ? '#594226' : '#584a28',
+      waterShallow: blendHex(base.waterShallow, base.pathLight, isGold ? 0.22 : 0.14),
       stoneMoss: isMoon ? '#5e6b44' : isGold ? '#a68c32' : '#9c8c38',
       lilyPad: isMoon
         ? ['#2b2c24', '#524f34', '#7d7548']
@@ -491,8 +514,52 @@ export function getSeasonalPalette(lighting = 'day', season = 'summer', phenolog
     };
   }
 
+  // Carry a little of the neighbouring season through leaves and reflections.
+  // Keep the cached meadow base, roof snow and bloom dates independent of this tint.
+  if (step !== 4) {
+    const neighbour = SEASONS[(SEASONS.indexOf(s) + (step < 4 ? 3 : 1)) % 4];
+    const toward = getSeasonalPalette(l, neighbour, { blossomActive: false });
+    const amount = Math.abs(step - 4) * 0.075;
+    for (const kind of ['oak', 'apple', 'willow', 'pine', 'shrub']) {
+      if (kind === 'apple' && out.springBlossoms) continue;
+      out[kind] = out[kind].map((color, i) => blendHex(color, toward[kind][i], amount));
+    }
+    for (const tone of ['waterShallow', 'waterMid', 'waterDeep']) {
+      out[tone] = blendHex(out[tone], toward[tone], amount);
+    }
+  }
+  // Blossom and snow swatches decorate the crown, never the actual harvest.
+  if (out.springBlossoms || out.snowy) out.harvestApples = base.apples;
   seasonalPaletteCache.set(key, out);
   return out;
+}
+
+// Body and accent on small goods, shared between the working hand and counter.
+const GOODS_COLORS = {
+  honey: ['#ebb038', '#faf0d7'],
+  milk: ['#d4e0e6', '#fff9e6'],
+  eggs: ['#fcf5e6', '#ebd0a8'],
+  flour: ['#f5eedc', '#a67638'],
+  wool: ['#f6f0e2', '#e6dccc'],
+  sweater: ['#c44e4e', '#e0766c'],
+  wine: ['#791e42', '#daae48'],
+  cider: ['#ce7233', '#ffe1a4'],
+  sunleaf: ['#55a86a', '#85cf52'],
+  fish: ['#78c0da', '#5aa2c0'],
+};
+
+export function harvestColors(pal, kind) {
+  const c = pal.crops;
+  switch (kind) {
+    case 'apples': return pal.harvestApples || pal.apples;
+    case 'produce': return [c.cabbage[1], c.carrotOrange, c.pumpkin[1]];
+    case 'pumpkins': return [c.pumpkin[1], c.pumpkin[2]];
+    case 'grapes': return [c.grape[1], c.grape[2]];
+    case 'mushrooms': return [c.mushroomRed[1], c.mushroomGold[1], c.mushroomGlow[1]];
+    case 'flowers': return [c.poppy[1], c.lavender[1], c.sunflower[1], c.daisy[1]];
+    case 'hay': return [c.hay[2], c.hay[0]];
+    default: return GOODS_COLORS[kind];
+  }
 }
 
 export function shadeHex(hex, factor) {

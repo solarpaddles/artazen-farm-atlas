@@ -1,7 +1,7 @@
 import { createIllustratedViewport } from '../core/camera.js';
 import { localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { getSeasonalPalette } from './palette.js?v=21';
+import { getSeasonalPalette } from './palette.js';
 
 /**
  * Cached painterly meadow, orchard turf, and organic packed-earth paths layer.

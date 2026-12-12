@@ -1,5 +1,5 @@
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateFarmAlmanac } from '../core/almanac.js?v=37';
+import { generateFarmAlmanac } from '../core/almanac.js';
 
 const ARCHETYPE_LABELS = {
   'center-creek': 'Center Creek',
@@ -216,7 +216,10 @@ export function extractParcelTraits(
     archetype: watershedLabel,
     primaryFarm: recipe.name,
     primaryYield,
-    apiary: `${counts.hives || honeyArea?.pattern?.count || 0} cedar hives`,
+    apiary: (() => {
+      const n = counts.hives || honeyArea?.pattern?.count || 0;
+      return n > 0 ? `${n} cedar hives` : 'no apiary';
+    })(),
     bridge: bridgeSpan,
     architecture: archSummary,
     landmarks: landmarkText,

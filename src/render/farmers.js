@@ -7,9 +7,30 @@
  */
 
 import { lerp, localToWorld } from '../core/geometry.js';
-import { resolveConnection2D } from '../catalog/assets.js?v=34';
-import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
-import { evaluateLivestockState } from './fauna.js?v=59';
+import { resolveConnection2D } from '../catalog/assets.js';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js';
+import { evaluateLivestockState } from './fauna.js';
+import {
+  canPauseForBreak,
+  legGoods,
+  measurePolyline,
+  resolveFarmerLegTiming,
+  retimeCottageBreak,
+  sampleFarmerPath,
+  standHandoff,
+  walkingBeat,
+} from './farmerSchedule.js';
+import { advanceBench, benchPose, planBenchVisit } from './farmerBench.js';
+import { advanceFishingTrip, fishingPose, iceCatchDelivery, startFishingTrips } from './farmerFishing.js';
+import { farmerSnapshot, newFarmerSim, rebaseFarmerClocks, resumeFarmerSim } from './farmerMemory.js';
+import {
+  HELLO_RADIUS,
+  advanceSocialPair,
+  finishSocialPair,
+  socialPose,
+  startSocialPair,
+  stepVisitorGreeting,
+} from './farmerSocial.js';
 
 const SOLID_COW_AVOID_BUILDINGS = new Set([
   'cottage_stone',
@@ -70,110 +91,17 @@ export function isNightSleepHour(hour = null, lighting = 'day') {
   return lighting === 'moonlit';
 }
 
-function measurePolyline(pts) {
-  const segLens = [];
-  let totalDist = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    segLens.push(d);
-    totalDist += d;
-  }
-  return { segLens, totalDist };
-}
-
-function resolveFarmerLegTiming(farmer, timeSec = 0, options = {}) {
-  const walkSpeed = farmer.walkSpeed || 1.12; // leisurely storybook stroll (m/s)
-  const houseBreakMult = farmer.entersHouse ? (options.houseBreakMult ?? 1.0) : 1.0;
-
-  if (Array.isArray(farmer.itinerary) && farmer.itinerary.length >= 2) {
-    const legs = farmer.itinerary;
-    const metas = legs.map((leg) => {
-      const fwdPts = leg.waypoints || [];
-      const retPts = Array.isArray(leg.returnWaypoints) && leg.returnWaypoints.length >= 2
-        ? leg.returnWaypoints
-        : null;
-      const fwdM = measurePolyline(fwdPts);
-      const retM = retPts ? measurePolyline(retPts) : fwdM;
-      const dh = Math.max(1.8, (leg.dwellHome ?? farmer.dwellHome ?? 3.4) * houseBreakMult);
-      const dd = leg.dwellDest ?? farmer.dwellDest ?? 3.8;
-      const fwdSec = Math.max(2.0, fwdM.totalDist / walkSpeed);
-      const retSec = Math.max(2.0, retM.totalDist / walkSpeed);
-      return {
-        leg,
-        fwdPts,
-        retPts,
-        fwdM,
-        retM,
-        dwellHome: dh,
-        dwellDest: dd,
-        fwdSec,
-        retSec,
-        legCycleSec: dh + fwdSec + dd + retSec,
-      };
-    });
-    const superCycleSec = metas.reduce((acc, m) => acc + m.legCycleSec, 0);
-    // Hero-building specialists (Barn / Watermill) spread across the full multi-station loop so they
-    // arrive promptly at their signature Barn/Mill station without waiting a full extra loop!
-    const phaseBase =
-      !farmer.entersHouse && (metas[0].leg.millChore || metas[0].leg.barnChore)
-        ? superCycleSec
-        : metas[0].legCycleSec;
-    const phaseSec = ((farmer.phase || 0) * phaseBase) % superCycleSec;
-    const totalT = timeSec + phaseSec;
-    const superIdx = Math.floor(totalT / superCycleSec);
-    let rem = ((totalT % superCycleSec) + superCycleSec) % superCycleSec;
-    let legIdx = 0;
-    while (legIdx < metas.length - 1 && rem >= metas[legIdx].legCycleSec) {
-      rem -= metas[legIdx].legCycleSec;
-      legIdx++;
-    }
-    const m = metas[legIdx];
-    return {
-      ...m,
-      walkSpeed,
-      legIdx,
-      cycleIdx: superIdx * metas.length + legIdx,
-      t: rem,
-    };
-  }
-
-  const fwdPts = farmer.waypoints || [];
-  const fwdM = measurePolyline(fwdPts);
-  const dh = Math.max(1.8, (farmer.dwellHome ?? 3.4) * houseBreakMult);
-  const dd = farmer.dwellDest ?? 3.8;
-  const fwdSec = Math.max(2.0, fwdM.totalDist / walkSpeed);
-  const legCycleSec = dh + fwdSec + dd + fwdSec;
-  const phaseSec = ((farmer.phase || 0) * legCycleSec) % legCycleSec;
-  const totalT = timeSec + phaseSec;
-  const cycleIdx = Math.floor(totalT / legCycleSec);
-  const t = ((totalT % legCycleSec) + legCycleSec) % legCycleSec;
-  return {
-    leg: farmer,
-    fwdPts,
-    retPts: null,
-    fwdM,
-    retM: fwdM,
-    dwellHome: dh,
-    dwellDest: dd,
-    fwdSec,
-    retSec: fwdSec,
-    legCycleSec,
-    walkSpeed,
-    legIdx: 0,
-    cycleIdx,
-    t,
-  };
-}
-
 /**
  * Evaluates a farmer's live world position, facing direction, walking stride,
  * and cozy tending state along their deterministic route (including multi-station itineraries!).
  */
 export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
-  const basePts = farmer.waypoints || [];
-  if (basePts.length === 0) {
-    const p = farmer.home || [0, 0, 0];
+  const timing = resolveFarmerLegTiming(farmer, timeSec, options);
+  const legMeta = legGoods(farmer, timing.leg, timing.legIdx, timing.cycleIdx);
+  if (timing.fwdPts.length < 2) {
+    const p = timing.fwdPts[0] || farmer.home || [0, 0, 0];
     return {
+      ...legMeta,
       pos: [p[0], p[1], p[2] || 0],
       facing: farmer.facing || 1,
       backView: false,
@@ -183,30 +111,10 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       visible: true,
       opacity: 1,
       isBridge: false,
-      dwellProgress: 0.5,
-      standGoodRole: farmer.standGoodRole || 'primary',
-      crateKind: farmer.crateKind || 'apples',
-    };
-  }
-  if (basePts.length === 1) {
-    const p = basePts[0];
-    return {
-      pos: [p[0], p[1], p[2] || 0],
-      facing: farmer.facing || 1,
-      backView: false,
-      walkCycle: 0,
-      speed: 0,
-      state: 'tending',
-      visible: true,
-      opacity: 1,
-      isBridge: false,
-      dwellProgress: (Math.sin(timeSec * 1.1 + (farmer.phase || 0)) + 1) * 0.5,
-      standGoodRole: farmer.standGoodRole || 'primary',
-      crateKind: farmer.crateKind || 'apples',
+      dwellProgress: timing.fwdPts.length ? (Math.sin(timeSec * 1.1 + (farmer.phase || 0)) + 1) * 0.5 : 0.5,
     };
   }
 
-  const timing = resolveFarmerLegTiming(farmer, timeSec, options);
   const {
     leg,
     fwdPts: pts,
@@ -218,49 +126,13 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     fwdSec,
     retSec,
     walkSpeed,
-    legIdx,
     cycleIdx,
     t,
   } = timing;
-  const segLens = fwdM.segLens;
   const totalDist = fwdM.totalDist;
   const worksStand = !!leg.worksStand;
-  const standGoodRole = leg.standGoodRole || farmer.standGoodRole || 'primary';
-  const activeCrateKind = leg.crateKind || farmer.crateKind || 'apples';
-  const stationKind = leg.stationKind || null;
-  const legMeta = { standGoodRole, crateKind: activeCrateKind, stationKind, legIdx };
-
-  const samplePoly = (poly, lens, polyTotal, distTarget, forward) => {
-    let rem = Math.max(0, Math.min(polyTotal, distTarget));
-    let idx = 0;
-    while (idx < lens.length - 1 && rem > lens[idx]) {
-      rem -= lens[idx];
-      idx++;
-    }
-    const len = lens[idx] || 1;
-    const f = Math.max(0, Math.min(1, rem / len));
-    const a = poly[idx];
-    const b = poly[idx + 1];
-    const x = lerp(a[0], b[0], f);
-    const y = lerp(a[1], b[1], f);
-    const z = lerp(a[2] || 0, b[2] || 0, f);
-    const dx = forward ? b[0] - a[0] : a[0] - b[0];
-    const dy = forward ? b[1] - a[1] : a[1] - b[1];
-    const dLen = Math.hypot(dx, dy) || 1;
-    const ux = dx / dLen;
-    const uy = dy / dLen;
-    // Project horizontal & toward-camera motion under our locked 30° camera turn:
-    // +u (screen right) = 0.866*ux - 0.5*uy; +towardCamera = 0.5*ux + 0.866*uy
-    const screenDx = 0.866 * ux - 0.5 * uy;
-    const screenToward = 0.5 * ux + 0.866 * uy;
-    const facing = screenDx >= -0.02 ? 1 : -1;
-    const backView = screenToward < -0.58;
-    const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55));
-    const screenHeading = Math.atan2(screenToward, screenDx);
-    const isBridge = !!(a[3] || b[3] || z > 0.14);
-    return { pos: [x, y, z], facing, backView, profileAmt, screenHeading, isBridge, ...legMeta };
-  };
-  const sampleAlong = (distTarget, forward) => samplePoly(pts, segLens, totalDist, distTarget, forward);
+  const { standGoodRole } = legMeta;
+  const sampleAlong = (dist, forward) => ({ ...sampleFarmerPath(pts, dist, forward, fwdM), ...legMeta });
 
   const evalInteriorHarvestDwell = (spots, anchorSample, dwellT, dwellDur, workPhase, harvestKind) => {
     const p = Math.max(0, Math.min(1, dwellT / Math.max(0.01, dwellDur)));
@@ -282,7 +154,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       };
     }
 
-    const s0 = spots[0];
+    const s0 = anchorSample.pos;
     const s1 = spots[1];
     const s2 = spots[2] || spots[1];
     const makeMove = (fromPt, toPt, localP) => {
@@ -399,13 +271,14 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
 
     // Smart adaptive mode: animals are sheltered inside the Timber Barn -> step inside to tend!
     if (tendInsideBarn) {
-      const s0 = Array.isArray(spots) && spots.length >= 1 ? spots[0] : anchorSample.pos;
+      const s0 = anchorSample.pos;
       const tPrep = dwellDur * 0.22;
       const fadeSec = 0.72;
       const tEnterEnd = tPrep + fadeSec;
       const tInsideEnd = dwellDur * 0.80;
       const tExitEnd = Math.min(dwellDur - 0.4, tInsideEnd + fadeSec);
       const baseAtDoor = {
+        ...legMeta,
         pos: [s0[0], s0[1], 0],
         facing: anchorSample.facing,
         backView: false,
@@ -498,7 +371,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       };
     }
 
-    const s0 = spots[0];
+    const s0 = anchorSample.pos;
     const s1 = spots[1];
     const dx01 = s1[0] - s0[0];
     const dy01 = s1[1] - s0[1];
@@ -660,7 +533,7 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
   };
 
   if (t < dwellHome) {
-    if (farmer.entersHouse) {
+    if (timing.entersHouse) {
       const fadeSec = Math.min(0.9, dwellHome * 0.22);
       if (t < fadeSec) {
         // Stepping gracefully inside through the cottage doorway (zero position snap!)
@@ -769,16 +642,11 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
     };
   }
   if (t < dwellHome + fwdSec) {
-    const p = (t - dwellHome) / fwdSec;
-    // Gentle ease-in/out near endpoints so starts & stops feel natural
-    const eased = p < 0.08 ? (p / 0.08) * (p / 0.08) * 0.08 : p > 0.92 ? 1 - ((1 - p) / 0.08) ** 2 * 0.08 : p;
-    const ramp = p < 0.09 ? p / 0.09 : p > 0.91 ? (1 - p) / 0.09 : 1;
-    const strideAmp = Math.sin(Math.max(0, Math.min(1, ramp)) * Math.PI * 0.5);
-    const dist = eased * totalDist;
-    const s = sampleAlong(dist, true);
+    const { progress, strideAmp } = walkingBeat((t - dwellHome) / fwdSec);
+    const s = sampleAlong(progress * totalDist, true);
     return {
       ...s,
-      walkCycle: timeSec * 7.2 + (farmer.phase || 0) * 11,
+      walkCycle: (t - dwellHome) * 7.2 + (farmer.phase || 0) * 11,
       strideAmp,
       speed: walkSpeed,
       state: 'walking',
@@ -793,15 +661,19 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
   if (t < dwellHome + fwdSec + dwellDest) {
     const s = sampleAlong(totalDist, false);
     const dwellT = t - dwellHome - fwdSec;
-    if (leg.harvestAt === 'dest') {
+    if (leg.harvestAt === 'dest' && !worksStand) {
       return evalInteriorHarvestDwell(
         leg.harvestSpots,
         s,
         dwellT,
         dwellDest,
-        worksStand ? 'stocking' : 'harvesting',
+        'harvesting',
         standGoodRole
       );
+    }
+    // Roadside Farm Stand drop-off: keep the basket, lean in, and hand goods onto the shelf.
+    if (worksStand) {
+      return standHandoff(options.parcel, s, dwellT / dwellDest, timeSec, legMeta, pts[pts.length - 2]);
     }
     return {
       ...s,
@@ -813,20 +685,18 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
       opacity: 1,
       dwellProgress: dwellT / dwellDest,
       cycleIdx,
-      workPhase: worksStand ? 'stocking' : null,
+      workPhase: null,
       carryingGood: null,
     };
   }
-  const p = (t - dwellHome - fwdSec - dwellDest) / retSec;
-  const eased = p < 0.08 ? (p / 0.08) * (p / 0.08) * 0.08 : p > 0.92 ? 1 - ((1 - p) / 0.08) ** 2 * 0.08 : p;
-  const ramp = p < 0.09 ? p / 0.09 : p > 0.91 ? (1 - p) / 0.09 : 1;
-  const strideAmp = Math.sin(Math.max(0, Math.min(1, ramp)) * Math.PI * 0.5);
+  const { progress, strideAmp } = walkingBeat((t - dwellHome - fwdSec - dwellDest) / retSec);
   const s = retPts
-    ? samplePoly(retPts, retM.segLens, retM.totalDist, eased * retM.totalDist, true)
-    : sampleAlong((1 - eased) * totalDist, false);
+    ? sampleFarmerPath(retPts, progress * retM.totalDist, true, retM)
+    : sampleAlong((1 - progress) * totalDist, false);
   return {
     ...s,
-    walkCycle: timeSec * 7.2 + (farmer.phase || 0) * 11,
+    ...legMeta,
+    walkCycle: (t - dwellHome - fwdSec - dwellDest) * 7.2 + (farmer.phase || 0) * 11,
     strideAmp,
     speed: walkSpeed,
     state: 'walking',
@@ -1671,204 +1541,6 @@ export function findFishingSpots(parcel) {
  */
 export function findFishingSpot(parcel) {
   return findFishingSpots(parcel)[0] || null;
-}
-
-/**
- * Builds a dry ground walking route between the Roadside Farm Stand and the pond/creek fishing bank,
- * automatically crossing the farm's arched bridge whenever they sit on opposite sides of the creek!
- */
-function buildFishingTripWaypoints(parcel, spot) {
-  const standPt =
-    parcel.farmstand?.frontPoint ||
-    parcel.farmstand?.position ||
-    parcel.farmers?.[0]?.home ||
-    [0, 0];
-  const a = [standPt[0], standPt[1], 0, 0];
-  // Always route to a dried bank so the last steps never bury feet in the pond rim.
-  const dryBank = pushPointOffWater(parcel, [spot.bankPt[0], spot.bankPt[1], 0, 0], 0, 0.95);
-  const b = [dryBank[0], dryBank[1], 0, 0];
-
-  return buildDryRouteBetween(parcel, a, b);
-}
-
-function sampleFishingWaypoints(pts, distTarget, forward) {
-  const segLens = [];
-  let totalDist = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    segLens.push(d);
-    totalDist += d;
-  }
-  let rem = Math.max(0, Math.min(totalDist, distTarget));
-  let idx = 0;
-  while (idx < segLens.length - 1 && rem > segLens[idx]) {
-    rem -= segLens[idx];
-    idx++;
-  }
-  const len = segLens[idx] || 1;
-  const f = Math.max(0, Math.min(1, rem / len));
-  const p0 = pts[idx];
-  const p1 = pts[idx + 1];
-  const x = lerp(p0[0], p1[0], f);
-  const y = lerp(p0[1], p1[1], f);
-  const z = lerp(p0[2] || 0, p1[2] || 0, f);
-  const dx = forward ? p1[0] - p0[0] : p0[0] - p1[0];
-  const dy = forward ? p1[1] - p0[1] : p0[1] - p1[1];
-  const dLen = Math.hypot(dx, dy) || 1;
-  const ux = dx / dLen;
-  const uy = dy / dLen;
-  const screenDx = 0.866 * ux - 0.5 * uy;
-  const screenToward = 0.5 * ux + 0.866 * uy;
-  return {
-    pos: [x, y, z],
-    facing: screenDx >= -0.02 ? 1 : -1,
-    backView: screenToward < -0.58,
-    profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
-    screenHeading: Math.atan2(screenToward, screenDx),
-    isBridge: !!(p0[3] || p1[3] || z > 0.14),
-    totalDist,
-  };
-}
-
-/**
- * Evaluates a full physical warm-weather fishing trip:
- *   1. Walk along dry paths (and bridge if needed) from the Farm Stand -> Pond/Creek bank!
- *   2. Cast line & fish by the water until a fish nibbles & leaps onto the line (`catchingFish`)!
- *   3. Walk all the way back carrying the fresh fish basket (`carryingGood: 'fish'`) -> Roadside Farm Stand!
- *   4. Drop off the caught fish at the Farm Stand (`workPhase: 'stocking_fish'`) so customers can buy it!
- */
-function evaluateFishingState(parcel, timeSec, farmer, { forceFishing = false, breakShare = 0.55, spotIndex = 0 } = {}) {
-  const spots = findFishingSpots(parcel);
-  const spot = spots.length > 0 ? spots[spotIndex % spots.length] : null;
-  if (!spot) return null;
-  const bobberPt = spot.bobberPt;
-  // Re-dry every frame so cached / older spots still stand clear of the raised pond rim.
-  const dryBank = pushPointOffWater(parcel, [spot.bankPt[0], spot.bankPt[1], 0, 0], 0, 0.95);
-  const bankPt = [dryBank[0], dryBank[1], 0];
-  const tripPts = buildFishingTripWaypoints(parcel, { ...spot, bankPt });
-  let totalDist = 0;
-  for (let i = 0; i < tripPts.length - 1; i++) {
-    totalDist += Math.hypot(tripPts[i + 1][0] - tripPts[i][0], tripPts[i + 1][1] - tripPts[i][1]);
-  }
-
-  const walkSpeed = 1.48;
-  const walkDur = Math.max(3.2, totalDist / walkSpeed);
-  const fishDur = forceFishing ? 9.5 : Math.max(10.0, 14.5 - (1 - breakShare) * 3.5);
-  // Outside forced preview, diligent farmers tend longer at the Farm Stand between fishing trips
-  // while laid-back anglers head back to the pond sooner — all within ONE continuous physical loop!
-  const dropDur = forceFishing ? 2.6 : Math.max(4.5, 16.0 - breakShare * 10.5);
-  const tripSec = walkDur + fishDur + walkDur + dropDur;
-
-  // During forced preview, phase cleanly near the pond arrival so you immediately see the walk-up -> cast -> catch -> walk to Stand!
-  const phaseOffset = forceFishing
-    ? Math.max(0, walkDur - 1.6)
-    : ((farmer.phase || 0) * tripSec) % tripSec;
-  const totalT = timeSec + phaseOffset;
-  const tripIdx = Math.floor(totalT / tripSec);
-  const t = ((totalT % tripSec) + tripSec) % tripSec;
-
-  // Phase 1: Walking from Roadside Farm Stand -> Pond/Creek fishing bank!
-  if (t < walkDur) {
-    const f = t / walkDur;
-    const s = sampleFishingWaypoints(tripPts, f * totalDist, true);
-    return {
-      ...s,
-      walkCycle: timeSec * 6.8,
-      strideAmp: 0.92,
-      speed: walkSpeed,
-      state: 'walking',
-      fishingPhase: 'walk_to_pond',
-      fishingSpotId: spot.id,
-      fishingSpotIndex: spot.spotIndex,
-      carryingGood: null,
-      visible: true,
-      opacity: 1,
-      dwellProgress: 0,
-    };
-  }
-
-  // Phase 2: Fishing at the pond/creek bank until catching a leaping fish!
-  if (t < walkDur + fishDur) {
-    const inFishT = t - walkDur;
-    const dx = bobberPt[0] - bankPt[0];
-    const dy = bobberPt[1] - bankPt[1];
-    const dLen = Math.hypot(dx, dy) || 1;
-    const ux = dx / dLen;
-    const uy = dy / dLen;
-    const screenDx = 0.866 * ux - 0.5 * uy;
-    const screenToward = 0.5 * ux + 0.866 * uy;
-    const facing = screenDx >= 0 ? 1 : -1;
-    const backView = screenToward < -0.52;
-    const profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.25) / 0.58));
-    const screenHeading = Math.atan2(screenToward, screenDx);
-
-    const nibbleStart = fishDur - 3.1;
-    const catchStart = fishDur - 1.6;
-    const nibbling = inFishT >= nibbleStart && inFishT < catchStart;
-    const catchingFish = inFishT >= catchStart;
-    const fishPhase = catchingFish ? Math.min(1, (inFishT - catchStart) / 1.6) : 0;
-
-    return {
-      pos: bankPt,
-      facing,
-      backView,
-      profileAmt,
-      screenHeading,
-      headingRad: Math.atan2(uy, ux),
-      isBridge: false,
-      walkCycle: 0,
-      strideAmp: 0,
-      speed: 0,
-      state: 'fishing',
-      fishingPhase: 'fishing',
-      fishingSpotId: spot.id,
-      fishingSpotIndex: spot.spotIndex,
-      fishPhase,
-      nibbling,
-      catchingFish,
-      fishCatchCycle: tripIdx,
-      bobberPos: bobberPt,
-      carryingGood: null,
-      visible: true,
-      opacity: 1,
-      dwellProgress: inFishT / fishDur,
-    };
-  }
-
-  // Phase 3: Walking back carrying the caught fish basket -> Roadside Farm Stand!
-  if (t < walkDur + fishDur + walkDur) {
-    const f = (t - walkDur - fishDur) / walkDur;
-    const s = sampleFishingWaypoints(tripPts, (1 - f) * totalDist, false);
-    return {
-      ...s,
-      walkCycle: timeSec * 6.5,
-      strideAmp: 0.9,
-      speed: walkSpeed,
-      state: 'walking',
-      fishingPhase: 'walk_to_stand',
-      carryingGood: 'fish',
-      visible: true,
-      opacity: 1,
-      dwellProgress: 0,
-    };
-  }
-
-  // Phase 4: Dropping off fresh caught fish onto the Roadside Farm Stand shelf!
-  const standSample = sampleFishingWaypoints(tripPts, 0, true);
-  return {
-    ...standSample,
-    walkCycle: 0,
-    strideAmp: 0,
-    speed: 0,
-    state: 'tending',
-    fishingPhase: 'stocking_fish',
-    workPhase: 'stocking_fish',
-    fishDeliveryCycle: tripIdx,
-    carryingGood: 'fish',
-    visible: true,
-    opacity: 1,
-    dwellProgress: (t - (walkDur + fishDur + walkDur)) / dropDur,
-  };
 }
 
 /**
@@ -2757,170 +2429,7 @@ export function getActivePetCuddles(parcel) {
  */
 export function exportFarmerSimSnapshot(parcel) {
   const sim = farmerSimCache.get(parcel);
-  if (!sim) return null;
-  const cloneSquareActor = (a) =>
-    a
-      ? {
-          farmerIdx: a.farmerIdx,
-          pts: a.pts,
-          totalDist: a.totalDist,
-          spotIdx: a.spotIdx,
-          spotPos: a.spotPos,
-          phase: a.phase,
-          dist: a.dist,
-          dwellTimer: a.dwellTimer,
-          dwellDur: a.dwellDur,
-        }
-      : null;
-  return {
-    v: 1,
-    savedAtMs: Date.now(),
-    lastTime: sim.lastTime,
-    localTimes: [...sim.localTimes],
-    actualPos: Array.isArray(sim.actualPos)
-      ? sim.actualPos.map((p) => (p ? [Number(p[0].toFixed(3)), Number(p[1].toFixed(3))] : null))
-      : null,
-    barnInsideMode: [...sim.barnInsideMode],
-    barnModeCycle: [...sim.barnModeCycle],
-    nextBenchAt: sim.nextBenchAt,
-    benchRelaxCount: [...sim.benchRelaxCount],
-    cuddleSeq: sim.cuddleSeq || 0,
-    benchDetour: sim.benchDetour
-      ? {
-          farmerIdx: sim.benchDetour.farmerIdx,
-          pts: sim.benchDetour.pts,
-          approachDist: sim.benchDetour.approachDist,
-          totalDist: sim.benchDetour.totalDist,
-          phase: sim.benchDetour.phase,
-          dist: sim.benchDetour.dist,
-          sitTimer: sim.benchDetour.sitTimer,
-          sitDur: sim.benchDetour.sitDur,
-          seatPt: sim.benchDetour.seatPt || null,
-          countedRelax: Boolean(sim.benchDetour.countedRelax),
-          partner: sim.benchDetour.partner
-            ? {
-                farmerIdx: sim.benchDetour.partner.farmerIdx,
-                pts: sim.benchDetour.partner.pts,
-                approachDist: sim.benchDetour.partner.approachDist,
-                totalDist: sim.benchDetour.partner.totalDist,
-                phase: sim.benchDetour.partner.phase,
-                dist: sim.benchDetour.partner.dist,
-                sitTimer: sim.benchDetour.partner.sitTimer,
-                sitDur: sim.benchDetour.partner.sitDur,
-                seatPt: sim.benchDetour.partner.seatPt,
-              }
-            : null,
-        }
-      : null,
-    squareDetour: sim.squareDetour
-      ? {
-          ...cloneSquareActor(sim.squareDetour),
-          mode: sim.squareDetour.mode || 'dance',
-          venueKind: sim.squareDetour.venueKind || 'square',
-          danceCenter: Array.isArray(sim.squareDetour.danceCenter)
-            ? [...sim.squareDetour.danceCenter]
-            : null,
-          danceSpots: Array.isArray(sim.squareDetour.danceSpots)
-            ? sim.squareDetour.danceSpots.map((p) => [p[0], p[1]])
-            : null,
-          baseSpotIdx: sim.squareDetour.baseSpotIdx || 0,
-          partyBoost: Boolean(sim.squareDetour.partyBoost),
-          bigPartyActive: Boolean(sim.squareDetour.bigPartyActive),
-          partner: cloneSquareActor(sim.squareDetour.partner),
-          extras: Array.isArray(sim.squareDetour.extras)
-            ? sim.squareDetour.extras.map(cloneSquareActor).filter(Boolean)
-            : [],
-        }
-      : null,
-    craftShareDetour: sim.craftShareDetour
-      ? {
-          kind: sim.craftShareDetour.kind,
-          boosted: Boolean(sim.craftShareDetour.boosted),
-          shareDur: sim.craftShareDetour.shareDur,
-          host: { ...sim.craftShareDetour.host },
-          guest: sim.craftShareDetour.guest ? { ...sim.craftShareDetour.guest } : null,
-        }
-      : null,
-    campfireDetour: sim.campfireDetour
-      ? {
-          firePos: sim.campfireDetour.firePos || sim.campfireDetour.pos || null,
-          actors: (sim.campfireDetour.actors || []).map((a) => ({ ...a })),
-        }
-      : null,
-    birthdayDetour: sim.birthdayDetour
-      ? {
-          birthdayFarmerIdx: sim.birthdayDetour.birthdayFarmerIdx,
-          center: sim.birthdayDetour.center,
-          recordedCheer: Boolean(sim.birthdayDetour.recordedCheer),
-          actors: (sim.birthdayDetour.actors || []).map((a) => ({ ...a })),
-        }
-      : null,
-    loversDetour: sim.loversDetour
-      ? {
-          mode: sim.loversDetour.mode,
-          picnicCenter: sim.loversDetour.picnicCenter || null,
-          coupleNames: sim.loversDetour.coupleNames || null,
-          recorded: Boolean(sim.loversDetour.recorded),
-          bouquetPassed: Boolean(sim.loversDetour.bouquetPassed),
-          actorA: sim.loversDetour.actorA ? { ...sim.loversDetour.actorA } : null,
-          actorB: sim.loversDetour.actorB ? { ...sim.loversDetour.actorB } : null,
-        }
-      : null,
-    nightcapDetour: sim.nightcapDetour
-      ? {
-          porchCenter: sim.nightcapDetour.porchCenter || null,
-          recorded: Boolean(sim.nightcapDetour.recorded),
-          actorA: sim.nightcapDetour.actorA ? { ...sim.nightcapDetour.actorA } : null,
-          actorB: sim.nightcapDetour.actorB ? { ...sim.nightcapDetour.actorB } : null,
-        }
-      : null,
-    smokeDetour: sim.smokeDetour
-      ? {
-          center: sim.smokeDetour.center || null,
-          recorded: Boolean(sim.smokeDetour.recorded),
-          actors: (sim.smokeDetour.actors || []).map((a) => ({ ...a })),
-        }
-      : null,
-    socialPair: sim.socialPair
-      ? {
-          seq: sim.socialPair.seq || 0,
-          idxA: sim.socialPair.idxA,
-          idxB: sim.socialPair.idxB,
-          kind: sim.socialPair.kind,
-          posA: Array.isArray(sim.socialPair.posA) ? [...sim.socialPair.posA] : null,
-          posB: Array.isArray(sim.socialPair.posB) ? [...sim.socialPair.posB] : null,
-          timer: sim.socialPair.timer,
-          dur: sim.socialPair.dur,
-          midpoint: sim.socialPair.midpoint,
-          witnessIdxs: [...(sim.socialPair.witnessIdxs || [])],
-        }
-      : null,
-    petCuddles: Array.isArray(sim.petCuddles)
-      ? sim.petCuddles.map((c) =>
-          c
-            ? {
-                petId: c.petId,
-                petPos: Array.isArray(c.petPos) ? [...c.petPos] : null,
-                pts: Array.isArray(c.pts) ? c.pts.map((p) => [...p]) : null,
-                totalDist: c.totalDist,
-                dist: c.dist,
-                phase: c.phase,
-                cuddleTimer: c.cuddleTimer,
-                cuddleDur: c.cuddleDur,
-                counted: Boolean(c.counted),
-              }
-            : null
-        )
-      : null,
-    partyBoostUntil: sim.partyBoostUntil || 0,
-    partyKind: sim.partyKind || null,
-    nextSquareAt: sim.nextSquareAt,
-    nextSquareJoinAt: sim.nextSquareJoinAt,
-    nextCraftShareAt: sim.nextCraftShareAt,
-    nextCampfireAt: sim.nextCampfireAt,
-    iceHole: sim.iceHole ? { ...sim.iceHole } : null,
-    iceFishDetour: sim.iceFishDetour ? { ...sim.iceFishDetour } : null,
-  };
+  return sim ? farmerSnapshot(sim) : null;
 }
 
 /**
@@ -2932,298 +2441,8 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
   if (!snap || snap.v !== 1 || !Array.isArray(snap.localTimes) || snap.localTimes.length !== farmers.length) {
     return false;
   }
-  const elapsedWall = Math.max(0, Math.min(3600, (Date.now() - (snap.savedAtMs || Date.now())) * 0.001));
-  const localTimes = snap.localTimes.map((lt) => Number(lt || 0) + elapsedWall);
-  const bench = findRiversideBench(parcel);
-  let benchDetour = null;
-
-  if (snap.benchDetour && bench && snap.benchDetour.farmerIdx < farmers.length) {
-    const advanceBenchActor = (actor, wallSec) => {
-      const a = { ...actor };
-      let rem = wallSec;
-      const walkSpeed = 1.28;
-      if (rem <= 0.001) return { actor: a, leftover: 0 };
-      while (rem > 0) {
-        if (a.phase === 'to_bench') {
-          const need = Math.max(0, (a.totalDist - a.dist) / walkSpeed);
-          if (rem < need) {
-            a.dist += rem * walkSpeed;
-            rem = 0;
-          } else {
-            rem -= need;
-            a.dist = a.totalDist;
-            a.phase = 'sitting';
-            a.sitTimer = 0;
-          }
-        } else if (a.phase === 'sitting') {
-          const need = Math.max(0, a.sitDur - a.sitTimer);
-          if (rem < need) {
-            a.sitTimer += rem;
-            rem = 0;
-          } else {
-            rem -= need;
-            a.sitTimer = a.sitDur;
-            a.phase = 'from_bench';
-          }
-        } else if (a.phase === 'from_bench') {
-          const need = Math.max(0, a.dist / walkSpeed);
-          if (rem < need) {
-            a.dist -= rem * walkSpeed;
-            rem = 0;
-          } else {
-            rem -= need;
-            a.dist = 0;
-            return { actor: null, leftover: rem };
-          }
-        } else {
-          break;
-        }
-      }
-      return { actor: a, leftover: 0 };
-    };
-
-    const mainAdv = advanceBenchActor(
-      {
-        ...snap.benchDetour,
-        bench,
-        seatPt: snap.benchDetour.seatPt || bench.seatPt || null,
-      },
-      elapsedWall
-    );
-    if (mainAdv.actor) {
-      benchDetour = mainAdv.actor;
-      localTimes[benchDetour.farmerIdx] = Number(snap.localTimes[benchDetour.farmerIdx] || 0);
-      if (snap.benchDetour.partner && snap.benchDetour.partner.farmerIdx < farmers.length) {
-        const partAdv = advanceBenchActor(snap.benchDetour.partner, elapsedWall);
-        if (partAdv.actor) {
-          benchDetour.partner = partAdv.actor;
-          localTimes[partAdv.actor.farmerIdx] = Number(snap.localTimes[partAdv.actor.farmerIdx] || 0);
-        } else {
-          benchDetour.partner = null;
-          localTimes[snap.benchDetour.partner.farmerIdx] =
-            Number(snap.localTimes[snap.benchDetour.partner.farmerIdx] || 0) + partAdv.leftover;
-        }
-      } else {
-        benchDetour.partner = null;
-      }
-    } else {
-      localTimes[snap.benchDetour.farmerIdx] =
-        Number(snap.localTimes[snap.benchDetour.farmerIdx] || 0) + mainAdv.leftover;
-    }
-  }
-
-  // Preserve active short-term detours (Square, Craft Share, Campfire, Birthday, Lovers, Social Chat, Ice Fish)
-  // and keep each participating farmer's route clock frozen so refreshing never shifts them ahead!
-  const squareDetour =
-    snap.squareDetour && elapsedWall < 12.0 && snap.squareDetour.farmerIdx < farmers.length
-      ? {
-          ...snap.squareDetour,
-          partner: snap.squareDetour.partner ? { ...snap.squareDetour.partner } : null,
-          extras: Array.isArray(snap.squareDetour.extras)
-            ? snap.squareDetour.extras.map((ex) => ({ ...ex }))
-            : [],
-        }
-      : null;
-
-  const craftShareDetour =
-    snap.craftShareDetour && elapsedWall < 8.0 && snap.craftShareDetour.host?.farmerIdx < farmers.length
-      ? {
-          ...snap.craftShareDetour,
-          host: { ...snap.craftShareDetour.host },
-          guest: snap.craftShareDetour.guest ? { ...snap.craftShareDetour.guest } : null,
-        }
-      : null;
-
-  const campfireDetour =
-    snap.campfireDetour && elapsedWall < 10.0 && (snap.campfireDetour.firePos || snap.campfireDetour.pos)
-      ? {
-          firePos: snap.campfireDetour.firePos || snap.campfireDetour.pos,
-          actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
-        }
-      : null;
-
-  const birthdayDetour =
-    snap.birthdayDetour && elapsedWall < 12.0 && snap.birthdayDetour.birthdayFarmerIdx < farmers.length
-      ? {
-          birthdayFarmerIdx: snap.birthdayDetour.birthdayFarmerIdx,
-          center: snap.birthdayDetour.center,
-          recordedCheer: Boolean(snap.birthdayDetour.recordedCheer),
-          actors: (snap.birthdayDetour.actors || []).map((a) => ({ ...a })),
-        }
-      : null;
-
-  const loversDetour =
-    snap.loversDetour && elapsedWall < 12.0 && snap.loversDetour.actorA && snap.loversDetour.actorB
-      ? {
-          mode: snap.loversDetour.mode,
-          picnicCenter: snap.loversDetour.picnicCenter || null,
-          coupleNames: snap.loversDetour.coupleNames || null,
-          recorded: Boolean(snap.loversDetour.recorded),
-          actorA: { ...snap.loversDetour.actorA },
-          actorB: { ...snap.loversDetour.actorB },
-        }
-      : null;
-
-  const nightcapDetour =
-    snap.nightcapDetour && elapsedWall < 12.0 && snap.nightcapDetour.actorA && snap.nightcapDetour.actorB
-      ? {
-          porchCenter: snap.nightcapDetour.porchCenter || null,
-          recorded: Boolean(snap.nightcapDetour.recorded),
-          actorA: { ...snap.nightcapDetour.actorA },
-          actorB: { ...snap.nightcapDetour.actorB },
-        }
-      : null;
-
-  const smokeDetour =
-    snap.smokeDetour && elapsedWall < 12.0 && Array.isArray(snap.smokeDetour.actors) && snap.smokeDetour.actors.length >= 2
-      ? {
-          center: snap.smokeDetour.center || null,
-          recorded: Boolean(snap.smokeDetour.recorded),
-          actors: snap.smokeDetour.actors.map((a) => ({ ...a })),
-        }
-      : null;
-
-  let socialPair = null;
-  if (
-    snap.socialPair &&
-    elapsedWall < 12.0 &&
-    snap.socialPair.idxA < farmers.length &&
-    snap.socialPair.idxB < farmers.length &&
-    Array.isArray(snap.socialPair.posA) &&
-    Array.isArray(snap.socialPair.posB)
-  ) {
-    const nextTimer = Number(snap.socialPair.timer || 0) + elapsedWall;
-    const dur = Number(snap.socialPair.dur || 3.5);
-    if (nextTimer < dur - 0.1) {
-      socialPair = {
-        ...snap.socialPair,
-        posA: [...snap.socialPair.posA],
-        posB: [...snap.socialPair.posB],
-        timer: nextTimer,
-        witnessIdxs: [...(snap.socialPair.witnessIdxs || [])],
-      };
-    }
-  }
-
-  const iceFishDetour =
-    snap.iceFishDetour && elapsedWall < 12.0 && snap.iceFishDetour.farmerIdx < farmers.length
-      ? { ...snap.iceFishDetour }
-      : null;
-
-  const petCuddles =
-    Array.isArray(snap.petCuddles) && snap.petCuddles.length === farmers.length && elapsedWall < 10.0
-      ? snap.petCuddles.map((c) =>
-          c && Array.isArray(c.pts) && c.pts.length >= 2
-            ? {
-                ...c,
-                petPos: Array.isArray(c.petPos) ? [...c.petPos] : null,
-                pts: c.pts.map((p) => [...p]),
-              }
-            : null
-        )
-      : farmers.map(() => null);
-
-  const freezeLocal = (idx) => {
-    if (Number.isInteger(idx) && idx >= 0 && idx < farmers.length) {
-      localTimes[idx] = Number(snap.localTimes[idx] || 0);
-    }
-  };
-  for (let i = 0; i < petCuddles.length; i++) {
-    if (petCuddles[i]) freezeLocal(i);
-  }
-  if (squareDetour) {
-    freezeLocal(squareDetour.farmerIdx);
-    if (squareDetour.partner) freezeLocal(squareDetour.partner.farmerIdx);
-    for (const ex of squareDetour.extras || []) freezeLocal(ex.farmerIdx);
-  }
-  if (craftShareDetour) {
-    freezeLocal(craftShareDetour.host?.farmerIdx);
-    freezeLocal(craftShareDetour.guest?.farmerIdx);
-  }
-  if (campfireDetour) {
-    for (const a of campfireDetour.actors || []) freezeLocal(a.farmerIdx);
-  }
-  if (birthdayDetour) {
-    for (const a of birthdayDetour.actors || []) freezeLocal(a.farmerIdx);
-  }
-  if (loversDetour) {
-    freezeLocal(loversDetour.actorA?.farmerIdx);
-    freezeLocal(loversDetour.actorB?.farmerIdx);
-  }
-  if (nightcapDetour) {
-    freezeLocal(nightcapDetour.actorA?.farmerIdx);
-    freezeLocal(nightcapDetour.actorB?.farmerIdx);
-  }
-  if (smokeDetour) {
-    for (const a of smokeDetour.actors || []) freezeLocal(a.farmerIdx);
-  }
-  if (socialPair) {
-    freezeLocal(socialPair.idxA);
-    freezeLocal(socialPair.idxB);
-  }
-  if (iceFishDetour) {
-    freezeLocal(iceFishDetour.farmerIdx);
-  }
-
-  const sim = {
-    lastTime: currentTimeSec,
-    localTimes,
-    yielding: farmers.map(() => false),
-    barnInsideMode: Array.isArray(snap.barnInsideMode) ? [...snap.barnInsideMode] : farmers.map(() => false),
-    barnModeCycle: Array.isArray(snap.barnModeCycle) ? [...snap.barnModeCycle] : farmers.map(() => -999),
-    benchDetour,
-    nextBenchAt: Number.isFinite(snap.nextBenchAt)
-      ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextBenchAt - (snap.lastTime || 0)) - elapsedWall)
-      : currentTimeSec + 8.0,
-    benchRelaxCount: Array.isArray(snap.benchRelaxCount) ? [...snap.benchRelaxCount] : farmers.map(() => 0),
-    petCuddles,
-    petCooldownUntil: farmers.map(() => currentTimeSec + 2.5),
-    petTargetCooldown: new Map(),
-    cuddleSeq: Number(snap.cuddleSeq || 0),
-    socialPair,
-    socialCooldownUntil: farmers.map(() => currentTimeSec + 4.0),
-    heartbreakShock: farmers.map(() => null),
-    poopMad: farmers.map(() => null),
-    poopDodgeToast: farmers.map(() => null),
-    steppedPoopIds: farmers.map(() => new Set()),
-    dodgedPoopIds: farmers.map(() => new Set()),
-    socialSeq: 0,
-    cowSideChoice: farmers.map(() => new Map()),
-    // Always start restored/loaded farmers directly at their exact route/detour position (zero initial glide!)
-    actualPos: farmers.map(() => null),
-    cowLag: farmers.map(() => 0),
-    lagStuckTimer: farmers.map(() => 0),
-    stuckWatch: farmers.map(() => null),
-    unstuckRoute: farmers.map(() => null),
-    bedStates: farmers.map(() => null),
-    squareDetour,
-    nextSquareAt: Number.isFinite(snap.nextSquareAt)
-      ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextSquareAt - (snap.lastTime || 0)) - elapsedWall)
-      : currentTimeSec + 125.0,
-    nextSquareJoinAt: Number.isFinite(snap.nextSquareJoinAt)
-      ? Math.max(currentTimeSec + 1.0, currentTimeSec + (snap.nextSquareJoinAt - (snap.lastTime || 0)) - elapsedWall)
-      : currentTimeSec + 12.0,
-    craftShareDetour,
-    nextCraftShareAt: Number.isFinite(snap.nextCraftShareAt)
-      ? Math.max(currentTimeSec + 4.0, currentTimeSec + (snap.nextCraftShareAt - (snap.lastTime || 0)) - elapsedWall)
-      : currentTimeSec + 22.0,
-    partyBoostUntil:
-      snap.partyBoostUntil && Number.isFinite(snap.lastTime)
-        ? Math.max(0, currentTimeSec + (snap.partyBoostUntil - snap.lastTime) - elapsedWall)
-        : 0,
-    partyKind: snap.partyKind || null,
-    campfireDetour,
-    nextCampfireAt: Number.isFinite(snap.nextCampfireAt)
-      ? Math.max(currentTimeSec + 2.0, currentTimeSec + (snap.nextCampfireAt - (snap.lastTime || 0)) - elapsedWall)
-      : currentTimeSec + 5.0,
-    birthdayDetour,
-    loversDetour,
-    nightcapDetour,
-    smokeDetour,
-    iceHole: snap.iceHole ? { ...snap.iceHole } : null,
-    iceFishDetour,
-    nextIceFishAt: currentTimeSec + 9.0,
-  };
+  const elapsedWall = Math.max(0, (Date.now() - (snap.savedAtMs || Date.now())) * 0.001);
+  const { sim } = resumeFarmerSim(farmers, snap, findRiversideBench(parcel), currentTimeSec, elapsedWall);
   farmerSimCache.set(parcel, sim);
   return true;
 }
@@ -3240,260 +2459,39 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
     return false;
   }
   const rawAgeSec = Math.max(0, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001);
-  let sim = farmerSimCache.get(parcel);
-  // On initial page-load welcome OR a stale snapshot (>12s old), cleanly restore/place farmers directly
-  // at their exact true route positions with ZERO cross-yard gliding or stale detours!
-  if (!sim || isWelcome || rawAgeSec > 12.0) {
-    const adjustedSnap = { ...snap, savedAtMs: snap.savedAtMs || serverNowMs };
-    // Use serverNowMs-relative age so clock skew never corrupts elapsed advancement
-    const restored = restoreFarmerSimSnapshot(parcel, { ...adjustedSnap, savedAtMs: Date.now() - rawAgeSec * 1000 }, currentTimeSec);
-    const freshSim = farmerSimCache.get(parcel);
-    if (freshSim) {
-      // Prefer snapshot feet when present (reconnect after tab flick). Only null-spawn when snap has none.
-      const snapFeet = Array.isArray(snap.actualPos) ? snap.actualPos : null;
-      freshSim.actualPos = farmers.map((_, fi) => {
-        const p = snapFeet?.[fi];
-        return p && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? [p[0], p[1]] : null;
-      });
-      freshSim.cowLag = farmers.map(() => 0);
-      freshSim.lagStuckTimer = farmers.map(() => 0);
-      freshSim.stuckWatch = farmers.map(() => null);
-      freshSim.unstuckRoute = farmers.map(() => null);
-      if (rawAgeSec > 12.0) {
-        freshSim.petCuddles = farmers.map(() => null);
-        freshSim.benchDetour = null;
-        freshSim.squareDetour = null;
-        freshSim.craftShareDetour = null;
-        freshSim.campfireDetour = null;
-        freshSim.birthdayDetour = null;
-        freshSim.loversDetour = null;
-        freshSim.nightcapDetour = null;
-        freshSim.smokeDetour = null;
-        freshSim.socialPair = null;
-        freshSim.iceFishDetour = null;
-      }
-    }
-    return restored;
+  const previous = farmerSimCache.get(parcel);
+  const live = Boolean(previous && !isWelcome && rawAgeSec <= 12);
+  const age = live ? Math.min(4, rawAgeSec) : rawAgeSec;
+  const { sim, paused } = resumeFarmerSim(farmers, snap, findRiversideBench(parcel), currentTimeSec, age, live);
+  farmerSimCache.set(parcel, sim);
+  if (!live) return true;
+
+  // Leave the follower's next render tick intact, accounting for it once in the
+  // projected route time. A stopped route or a new cottage schedule is already exact.
+  const tick = Math.max(0, Math.min(0.12, currentTimeSec - previous.lastTime));
+  sim.lastTime = currentTimeSec - tick;
+  for (const beat of [sim.socialPair, sim.visitorGreeting]) {
+    if (beat) beat.timer = Math.max(0, beat.timer + age - tick);
   }
-
-  const netDelaySec = Math.max(0, Math.min(4.0, rawAgeSec));
-  const bench = findRiversideBench(parcel);
-
-  // Sync active detours directly from leader
-  sim.benchDetour =
-    snap.benchDetour && bench && snap.benchDetour.farmerIdx < farmers.length
-      ? {
-          ...snap.benchDetour,
-          bench,
-          seatPt: snap.benchDetour.seatPt || bench.seatPt || null,
-          partner: snap.benchDetour.partner ? { ...snap.benchDetour.partner } : null,
-        }
-      : null;
-
-  sim.squareDetour =
-    snap.squareDetour && snap.squareDetour.farmerIdx < farmers.length
-      ? {
-          ...snap.squareDetour,
-          partner: snap.squareDetour.partner ? { ...snap.squareDetour.partner } : null,
-          extras: Array.isArray(snap.squareDetour.extras)
-            ? snap.squareDetour.extras.map((ex) => ({ ...ex }))
-            : [],
-        }
-      : null;
-
-  sim.craftShareDetour =
-    snap.craftShareDetour && snap.craftShareDetour.host?.farmerIdx < farmers.length
-      ? {
-          ...snap.craftShareDetour,
-          host: { ...snap.craftShareDetour.host },
-          guest: snap.craftShareDetour.guest ? { ...snap.craftShareDetour.guest } : null,
-        }
-      : null;
-
-  sim.campfireDetour =
-    snap.campfireDetour && (snap.campfireDetour.firePos || snap.campfireDetour.pos)
-      ? {
-          firePos: snap.campfireDetour.firePos || snap.campfireDetour.pos,
-          actors: (snap.campfireDetour.actors || []).map((a) => ({ ...a })),
-        }
-      : null;
-
-  sim.birthdayDetour = snap.birthdayDetour
-    ? {
-        birthdayFarmerIdx: snap.birthdayDetour.birthdayFarmerIdx,
-        center: snap.birthdayDetour.center,
-        recordedCheer: Boolean(snap.birthdayDetour.recordedCheer),
-        actors: (snap.birthdayDetour.actors || []).map((a) => ({ ...a })),
-      }
-    : null;
-
-  sim.loversDetour =
-    snap.loversDetour &&
-    snap.loversDetour.actorA?.farmerIdx < farmers.length &&
-    snap.loversDetour.actorB?.farmerIdx < farmers.length
-      ? {
-          ...snap.loversDetour,
-          actorA: { ...snap.loversDetour.actorA },
-          actorB: { ...snap.loversDetour.actorB },
-        }
-      : null;
-
-  sim.nightcapDetour =
-    snap.nightcapDetour &&
-    snap.nightcapDetour.actorA?.farmerIdx < farmers.length &&
-    snap.nightcapDetour.actorB?.farmerIdx < farmers.length
-      ? {
-          ...snap.nightcapDetour,
-          actorA: { ...snap.nightcapDetour.actorA },
-          actorB: { ...snap.nightcapDetour.actorB },
-        }
-      : null;
-
-  sim.smokeDetour =
-    snap.smokeDetour && Array.isArray(snap.smokeDetour.actors) && snap.smokeDetour.actors.length >= 2
-      ? {
-          center: snap.smokeDetour.center || null,
-          recorded: Boolean(snap.smokeDetour.recorded),
-          actors: snap.smokeDetour.actors.map((a) => ({ ...a })),
-        }
-      : null;
-
-  sim.socialPair =
-    snap.socialPair &&
-    Array.isArray(snap.socialPair.posA) &&
-    Array.isArray(snap.socialPair.posB) &&
-    snap.socialPair.idxA < farmers.length &&
-    snap.socialPair.idxB < farmers.length
-      ? {
-          ...snap.socialPair,
-          posA: [...snap.socialPair.posA],
-          posB: [...snap.socialPair.posB],
-          witnessIdxs: [...(snap.socialPair.witnessIdxs || [])],
-        }
-      : null;
-
-  sim.iceHole = snap.iceHole ? { ...snap.iceHole } : null;
-  sim.iceFishDetour =
-    snap.iceFishDetour && snap.iceFishDetour.farmerIdx < farmers.length
-      ? { ...snap.iceFishDetour }
-      : null;
-
-  // Identify farmers currently paused on a detour so we don't advance their localTimes during netDelaySec
-  const onDetourSet = new Set();
-  if (sim.benchDetour) {
-    onDetourSet.add(sim.benchDetour.farmerIdx);
-    if (sim.benchDetour.partner) onDetourSet.add(sim.benchDetour.partner.farmerIdx);
-  }
-  if (sim.squareDetour) {
-    onDetourSet.add(sim.squareDetour.farmerIdx);
-    if (sim.squareDetour.partner) onDetourSet.add(sim.squareDetour.partner.farmerIdx);
-    for (const ex of sim.squareDetour.extras || []) onDetourSet.add(ex.farmerIdx);
-  }
-  if (sim.craftShareDetour) {
-    onDetourSet.add(sim.craftShareDetour.host.farmerIdx);
-    if (sim.craftShareDetour.guest) onDetourSet.add(sim.craftShareDetour.guest.farmerIdx);
-  }
-  if (sim.campfireDetour) {
-    for (const a of sim.campfireDetour.actors || []) onDetourSet.add(a.farmerIdx);
-  }
-  if (sim.birthdayDetour) {
-    for (const a of sim.birthdayDetour.actors || []) onDetourSet.add(a.farmerIdx);
-  }
-  if (sim.loversDetour) {
-    if (sim.loversDetour.actorA) onDetourSet.add(sim.loversDetour.actorA.farmerIdx);
-    if (sim.loversDetour.actorB) onDetourSet.add(sim.loversDetour.actorB.farmerIdx);
-  }
-  if (sim.nightcapDetour) {
-    if (sim.nightcapDetour.actorA) onDetourSet.add(sim.nightcapDetour.actorA.farmerIdx);
-    if (sim.nightcapDetour.actorB) onDetourSet.add(sim.nightcapDetour.actorB.farmerIdx);
-  }
-  if (sim.smokeDetour) {
-    for (const a of sim.smokeDetour.actors || []) onDetourSet.add(a.farmerIdx);
-  }
-  if (sim.socialPair) {
-    onDetourSet.add(sim.socialPair.idxA);
-    onDetourSet.add(sim.socialPair.idxB);
-  }
-  if (Array.isArray(snap.petCuddles) && snap.petCuddles.length === farmers.length) {
-    sim.petCuddles = snap.petCuddles.map((c, idx) => {
-      if (c && Array.isArray(c.pts) && c.pts.length >= 2) {
-        onDetourSet.add(idx);
-        return {
-          ...c,
-          petPos: Array.isArray(c.petPos) ? [...c.petPos] : null,
-          pts: c.pts.map((p) => [...p]),
-        };
-      }
-      return null;
-    });
-  } else {
-    sim.petCuddles = farmers.map(() => null);
-  }
-
   for (let i = 0; i < farmers.length; i++) {
-    const targetLt = Number(snap.localTimes[i] || 0) + (onDetourSet.has(i) ? 0 : netDelaySec);
-    const curLt = Number(sim.localTimes[i] || 0);
-    const diffLt = targetLt - curLt;
-    // Smoothly blend localTimes into lockstep with the leader (zero hard tick snaps or backward tug!)
-    if (onDetourSet.has(i) || Math.abs(diffLt) > 2.2) {
-      sim.localTimes[i] = targetLt;
-    } else if (Math.abs(diffLt) > 0.03) {
-      sim.localTimes[i] = curLt + diffLt * 0.45;
-    }
-
-    if (Array.isArray(snap.actualPos) && snap.actualPos[i]) {
-      const [tx, ty] = snap.actualPos[i];
-      const curP = sim.actualPos?.[i];
-      const oppositeBank =
-        curP && parcel.creek && creekSideOf(parcel.creek, curP) * creekSideOf(parcel.creek, [tx, ty]) < -0.5;
-      // Only hard-correct actualPos if missing, across the river, or catastrophically (>4.0m) diverged —
-      // let both screens walk deterministically from the exact same synced `localTimes` with ZERO jumps!
-      if (!curP || oppositeBank || Math.hypot(curP[0] - tx, curP[1] - ty) > 4.0) {
-        sim.actualPos[i] = [tx, ty];
-        // Keep an in-progress unstuck escape unless the snap is catastrophic / cross-creek.
-        const escaping = Boolean(sim.unstuckRoute?.[i]);
-        const catastrophic = !curP || oppositeBank || Math.hypot(curP[0] - tx, curP[1] - ty) > 7.5;
-        if (sim.unstuckRoute && (!escaping || catastrophic)) sim.unstuckRoute[i] = null;
+    if (!paused.has(i)) {
+      sim.localTimes[i] -= tick;
+      const prev = previous.localTimes[i];
+      const diff = sim.localTimes[i] - prev;
+      if (sim.houseBreakMult[i] === previous.houseBreakMult[i] && Math.abs(diff) <= 2.2) {
+        sim.localTimes[i] = Math.abs(diff) > 0.03 ? prev + diff * 0.45 : prev;
       }
-    } else if (sim.actualPos) {
-      sim.actualPos[i] = null;
     }
-  }
-
-  if (Array.isArray(snap.barnInsideMode)) sim.barnInsideMode = [...snap.barnInsideMode];
-  if (Array.isArray(snap.barnModeCycle)) sim.barnModeCycle = [...snap.barnModeCycle];
-  if (Array.isArray(snap.benchRelaxCount)) sim.benchRelaxCount = [...snap.benchRelaxCount];
-  if (Number.isFinite(snap.partyBoostUntil) && Number.isFinite(snap.lastTime)) {
-    sim.partyBoostUntil = Math.max(0, currentTimeSec + (snap.partyBoostUntil - snap.lastTime) - netDelaySec);
-  }
-  sim.partyKind = snap.partyKind || null;
-  if (Number.isFinite(snap.nextBenchAt) && Number.isFinite(snap.lastTime)) {
-    sim.nextBenchAt = currentTimeSec + (snap.nextBenchAt - snap.lastTime) - netDelaySec;
-  }
-  if (Number.isFinite(snap.nextSquareAt) && Number.isFinite(snap.lastTime)) {
-    sim.nextSquareAt = currentTimeSec + (snap.nextSquareAt - snap.lastTime) - netDelaySec;
-  }
-  if (Number.isFinite(snap.nextSquareJoinAt) && Number.isFinite(snap.lastTime)) {
-    sim.nextSquareJoinAt = currentTimeSec + (snap.nextSquareJoinAt - snap.lastTime) - netDelaySec;
-  }
-  if (Number.isFinite(snap.nextCraftShareAt) && Number.isFinite(snap.lastTime)) {
-    sim.nextCraftShareAt = currentTimeSec + (snap.nextCraftShareAt - snap.lastTime) - netDelaySec;
-  }
-  if (Number.isFinite(snap.nextCampfireAt) && Number.isFinite(snap.lastTime)) {
-    sim.nextCampfireAt = currentTimeSec + (snap.nextCampfireAt - snap.lastTime) - netDelaySec;
-  }
-  // Do NOT overwrite sim.lastTime on live follower sync ticks — wiping elapsed dt freezes farmers for a frame
-  // on every checkpoint and causes drift/teleports! Only re-anchor if clock jumped >1.5s (e.g. background tab).
-  if (!Number.isFinite(sim.lastTime) || Math.abs(currentTimeSec - sim.lastTime) > 1.5) {
-    sim.lastTime = currentTimeSec;
+    const feet = previous.actualPos[i];
+    const target = sim.actualPos[i];
+    if (feet && target && Math.hypot(feet[0] - target[0], feet[1] - target[1]) <= 4 &&
+        !(parcel.creek && creekSideOf(parcel.creek, feet) * creekSideOf(parcel.creek, target) < -0.5)) {
+      sim.actualPos[i] = feet;
+    }
   }
   return true;
 }
 
-/**
- * Re-anchors `sim.lastTime` and time-relative cooldowns when the WebSocket server clock offset
- * arrives on initial connect, preventing any brief freeze or forward jump in `dt`.
- */
 /** Peek the live farmer-sim clock without advancing it (used for background catch-up). */
 export function peekFarmerSimLastTime(parcel) {
   const sim = farmerSimCache.get(parcel);
@@ -3503,21 +2501,7 @@ export function peekFarmerSimLastTime(parcel) {
 export function resyncFarmerSimClock(parcel, newTimeSec) {
   const sim = farmerSimCache.get(parcel);
   if (!sim || !Number.isFinite(newTimeSec)) return false;
-  const delta = newTimeSec - (sim.lastTime || newTimeSec);
-  if (Math.abs(delta) < 0.001) return true;
-  sim.lastTime = newTimeSec;
-  if (Number.isFinite(sim.nextBenchAt)) sim.nextBenchAt += delta;
-  if (Number.isFinite(sim.nextSquareAt)) sim.nextSquareAt += delta;
-  if (Number.isFinite(sim.nextSquareJoinAt)) sim.nextSquareJoinAt += delta;
-  if (Number.isFinite(sim.nextCraftShareAt)) sim.nextCraftShareAt += delta;
-  if (Number.isFinite(sim.nextCampfireAt)) sim.nextCampfireAt += delta;
-  if (Number.isFinite(sim.nextBirthdayAt)) sim.nextBirthdayAt += delta;
-  if (Number.isFinite(sim.nextLoversAt)) sim.nextLoversAt += delta;
-  if (Number.isFinite(sim.nextStargazeAt)) sim.nextStargazeAt += delta;
-  if (Number.isFinite(sim.nextIceFishAt)) sim.nextIceFishAt += delta;
-  if (sim.partyBoostUntil > 0) sim.partyBoostUntil += delta;
-  if (Array.isArray(sim.petCooldownUntil)) sim.petCooldownUntil = sim.petCooldownUntil.map((t) => t + delta);
-  if (Array.isArray(sim.socialCooldownUntil)) sim.socialCooldownUntil = sim.socialCooldownUntil.map((t) => t + delta);
+  rebaseFarmerClocks(sim, newTimeSec - sim.lastTime);
   return true;
 }
 
@@ -3548,53 +2532,8 @@ export function doesFarmerSpotPoop(farmer, profile, poopId) {
   return u < chance;
 }
 
-function measureBedRoute(pts) {
-  let tot = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    tot += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-  }
-  return tot;
-}
-
-function sampleBedRoute(pts, distTarget) {
-  let rem = Math.max(0, distTarget);
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (rem <= d || i === pts.length - 2) {
-      const f = d > 1e-4 ? Math.max(0, Math.min(1, rem / d)) : 1;
-      const x = lerp(a[0], b[0], f);
-      const y = lerp(a[1], b[1], f);
-      const z = lerp(a[2] || 0, b[2] || 0, f);
-      const dx = b[0] - a[0];
-      const dy = b[1] - a[1];
-      const len = Math.hypot(dx, dy) || 1;
-      const ux = dx / len;
-      const uy = dy / len;
-      const screenDx = 0.866 * ux - 0.5 * uy;
-      const screenToward = 0.5 * ux + 0.866 * uy;
-      return {
-        pos: [x, y, z],
-        facing: screenDx >= -0.02 ? 1 : -1,
-        backView: screenToward < -0.58,
-        profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
-        screenHeading: Math.atan2(screenToward, screenDx),
-        isBridge: Boolean(a[3] || b[3] || z > 0.14),
-      };
-    }
-    rem -= d;
-  }
-  const last = pts[pts.length - 1];
-  return {
-    pos: [last[0], last[1], last[2] || 0],
-    facing: 1,
-    backView: false,
-    profileAmt: 0.5,
-    screenHeading: 0,
-    isBridge: false,
-  };
-}
+const measureBedRoute = (pts) => measurePolyline(pts).totalDist;
+const sampleBedRoute = (pts, dist) => sampleFarmerPath(pts, dist, true);
 
 /** Walk / idle mood body language from crew happiness — sing, sad, angry, or cry. */
 export function resolveFarmerMoodExpress(crew, state, farmer, timeSec = 0) {
@@ -3630,6 +2569,16 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   const crewProfiles = options.crewProfiles || null;
   const nightSleep = Boolean(options.nightSleep);
+  // Holidays & fair days make the homestead more sociable — more dances, chats, drinks & late-night hangs.
+  const festEv = options.activeEvent || null;
+  const festivityBoost = Boolean(
+    options.festivityBoost ||
+      options.forcePartyDance ||
+      festEv?.kind === 'holiday' ||
+      festEv?.id === 'harvest_moon' ||
+      festEv?.id === 'harvest_supper' ||
+      festEv?.id === 'scarecrow_fair'
+  );
   const stampMood = (st, i) => {
     if (!st) return st;
     if (st.moodExpress) return st;
@@ -3652,52 +2601,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   // Fresh load / direct jump into night: immediately tuck every farmer cozily asleep inside the Farmhouse Cottage!
   if (isFreshOrJump && nightSleep) {
-    sim = {
-      lastTime: timeSec,
-      localTimes: farmers.map(() => timeSec),
-      yielding: farmers.map(() => false),
-      barnInsideMode: farmers.map(() => false),
-      barnModeCycle: farmers.map(() => -999),
-      benchDetour: null,
-      nextBenchAt: timeSec + 6.5,
-      benchRelaxCount: farmers.map(() => 0),
-      petCuddles: farmers.map(() => null),
-      petCooldownUntil: farmers.map(() => timeSec + 2.5),
-      petTargetCooldown: new Map(),
-      cuddleSeq: 0,
-      socialPair: null,
-      socialCooldownUntil: farmers.map(() => timeSec + 5.0),
-      heartbreakShock: farmers.map(() => null),
-      poopMad: farmers.map(() => null),
-      poopDodgeToast: farmers.map(() => null),
-      steppedPoopIds: farmers.map(() => new Set()),
-      dodgedPoopIds: farmers.map(() => new Set()),
-      socialSeq: 0,
-      cowSideChoice: farmers.map(() => new Map()),
-      actualPos: farmers.map(() => null),
-      cowLag: farmers.map(() => 0),
-      bedStates: farmers.map(() => ({ phase: 'sleeping' })),
-      squareDetour: null,
-      nextSquareAt: timeSec + 125.0,
-      craftShareDetour: null,
-      nextCraftShareAt: timeSec + 22.0,
-      partyBoostUntil: 0,
-      partyKind: null,
-      campfireDetour: null,
-      nextCampfireAt: timeSec + 5.0,
-      birthdayDetour: null,
-      nextBirthdayAt: timeSec + 4.0,
-      loversDetour: null,
-      nextLoversAt: timeSec + 24.0,
-      nextStargazeAt: timeSec + 40.0,
-      nightcapDetour: null,
-      smokeDetour: null,
-      iceHole: null,
-      iceFishDetour: null,
-      nextIceFishAt: timeSec + 9.0,
-      skateDetours: [],
-      nextSkateAt: timeSec + 2.0,
-    };
+    sim = newFarmerSim(farmers, timeSec, true);
     farmerSimCache.set(parcel, sim);
     const bDirFresh = options.burglarState?.farmerDirective || null;
     return farmers.map((f, i) => {
@@ -3755,8 +2659,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (!keepNightDock) sim.nightDockDetour = null;
     sim.iceFishDetour = null;
     sim.skateDetours = [];
+    sim.fishingTrips = [];
     if (sim.iceHole) sim.iceHole.activeFisher = false;
     sim.socialPair = null;
+    sim.visitorGreeting = null;
+    sim.craftShareDetour = null;
     for (let i = 0; i < farmers.length; i++) {
       sim.petCuddles[i] = null;
       if (sim.poopMad) sim.poopMad[i] = null;
@@ -3917,7 +2824,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const shyA = crewProfiles?.[pair.idxA]?.temperament?.shy ?? 50;
         const shyB = crewProfiles?.[pair.idxB]?.temperament?.shy ?? 50;
         const shyAvg = (shyA + shyB) * 0.5;
-        const chance = Math.max(0.05, 0.16 - (shyAvg / 100) * 0.07);
+        const festNight = festivityBoost ? 0.22 : 0;
+        const chance = Math.max(0.05, 0.16 + festNight - (shyAvg / 100) * 0.07);
         const roll =
           Math.abs(Math.sin((nightDayKey + 3) * 9.713 + (parcel.seed || '').length * 0.23)) % 1;
         if (forceNightcap || roll < chance) {
@@ -3996,7 +2904,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         candidates.sort((a, b) => b.score - a.score);
         const need = Math.min(smokeSpots.spots.length, forceSmoke ? Math.min(3, candidates.length) : candidates.length >= 3 ? 3 : 2);
         const chosen = candidates.slice(0, need);
-        const chance = 0.14;
+        const chance = festivityBoost ? 0.34 : 0.14;
         const roll =
           Math.abs(Math.sin((nightDayKey + 7) * 7.331 + (parcel.seed || '').length * 0.31)) % 1;
         if (chosen.length >= 2 && (forceSmoke || roll < chance)) {
@@ -4057,7 +2965,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         if (!(actor.phase === 'from_lovers' && actor.dist <= 0)) allDone = false;
       }
       if (
-        !ld.recorded &&
+        !isFollowerNight && !ld.recorded &&
         ld.actorA?.phase === 'celebrating' &&
         ld.actorB?.phase === 'celebrating' &&
         relGraphNight &&
@@ -4111,7 +3019,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         if (!(actor.phase === 'from_porch' && actor.dist <= 0)) allDone = false;
       }
       if (
-        !nd.recorded &&
+        !isFollowerNight && !nd.recorded &&
         nd.actorA?.phase === 'sipping' &&
         nd.actorB?.phase === 'sipping' &&
         relGraphNight &&
@@ -4162,7 +3070,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         if (!(actor.phase === 'from_smoke' && actor.dist <= 0)) allDone = false;
       }
       if (
-        !sd.recorded &&
+        !isFollowerNight && !sd.recorded &&
         (sd.actors || []).filter((a) => a.phase === 'circling').length >= 2 &&
         relGraphNight &&
         typeof relGraphNight.recordMilestone === 'function'
@@ -4239,7 +3147,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           };
         }
         const fwd = actor.phase === 'to_lovers';
-        const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+        const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
         sim.actualPos[i] = [s.pos[0], s.pos[1]];
         return {
           ...s,
@@ -4287,7 +3195,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           };
         }
         const fwd = actor.phase === 'to_porch';
-        const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+        const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
         sim.actualPos[i] = [s.pos[0], s.pos[1]];
         return {
           ...s,
@@ -4331,7 +3239,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
         if (actor) {
           const fwd = actor.phase === 'to_smoke';
-          const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+          const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
           sim.actualPos[i] = [s.pos[0], s.pos[1]];
           return {
             ...s,
@@ -4448,96 +3356,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const fishingActive = Boolean(!skatingActive && options.fishingActive && findFishingSpot(parcel));
   const forceFishing = Boolean(options.forceFishing);
 
-  const getHouseBreakMult = (idx) => {
-    const p = crewProfiles?.[idx];
-    if (!p) return 1.0;
-    const share = p.effectiveBreakShare ?? p.breakShare ?? 0.5;
-    // Diligent (~0.25) -> 0.72× shorter indoor break; Laid-Back/Daydreamer (~0.85) -> 1.92× longer indoor tea break!
-    return Math.max(0.55, Math.min(2.2, 0.38 + share * 1.8));
-  };
-
-  // Pick 1–2 farmers most inclined toward a leisurely fishing break (each assigned a distinct unoccupied spot!)
-  const fishingSpots = fishingActive ? findFishingSpots(parcel) : [];
-  const fisherMap = new Map();
-  if (fishingActive && fishingSpots.length > 0) {
-    const ranked = farmers
-      .map((_, i) => {
-        const profile = crewProfiles?.[i];
-        const baseBreak = profile?.breakShare ?? 0.52;
-        const anglerBoost = profile?.personality?.id === 'angler' ? 0.25 : 0;
-        const roleBias = farmers.length > 1 && i === 0 ? -0.15 : 0;
-        return { i, score: baseBreak + anglerBoost + roleBias, isAngler: profile?.personality?.id === 'angler' };
-      })
-      .sort((a, b) => b.score - a.score);
-    if (ranked.length > 0) {
-      fisherMap.set(ranked[0].i, 0);
-      // Allow a second farmer to fish at a SEPARATE unoccupied spot when fishing is previewed
-      // or when a larger crew has a second avid angler!
-      if (
-        ranked.length >= 2 &&
-        fishingSpots.length >= 2 &&
-        (forceFishing || (farmers.length >= 3 && ranked[1].isAngler))
-      ) {
-        fisherMap.set(ranked[1].i, 1);
-      }
-    }
-  }
-  const isFisher = (idx) => fisherMap.has(idx);
-
   // Reset cleanly on first frame, rewind, or one-shot static export jump
   if (isFreshOrJump) {
-    sim = {
-      lastTime: timeSec,
-      localTimes: farmers.map(() => timeSec),
-      yielding: farmers.map(() => false),
-      barnInsideMode: farmers.map(() => false),
-      barnModeCycle: farmers.map(() => -999),
-      benchDetour: null,
-      nextBenchAt: timeSec + 14.0,
-      benchRelaxCount: farmers.map(() => 0),
-      petCuddles: farmers.map(() => null),
-      petCooldownUntil: farmers.map(() => timeSec + 2.5),
-      petTargetCooldown: new Map(),
-      cuddleSeq: 0,
-      socialPair: null,
-      socialCooldownUntil: farmers.map(() => timeSec + 8.0),
-      lastLeisureAt: farmers.map(() => -999),
-      heartbreakShock: farmers.map(() => null),
-      poopMad: farmers.map(() => null),
-      poopDodgeToast: farmers.map(() => null),
-      steppedPoopIds: farmers.map(() => new Set()),
-      dodgedPoopIds: farmers.map(() => new Set()),
-      bedStates: farmers.map(() => null),
-      socialSeq: 0,
-      cowSideChoice: farmers.map(() => new Map()),
-      actualPos: farmers.map(() => null),
-      cowLag: farmers.map(() => 0),
-      squareDetour: null,
-      nextSquareAt: timeSec + 125.0,
-      craftShareDetour: null,
-      nextCraftShareAt: timeSec + 38.0,
-      partyBoostUntil: 0,
-      partyKind: null,
-      campfireDetour: null,
-      nextCampfireAt: timeSec + 28.0,
-      birthdayDetour: null,
-      nextBirthdayAt: timeSec + 4.0,
-      loversDetour: null,
-      nextLoversAt: timeSec + 24.0,
-      nextStargazeAt: timeSec + 40.0,
-      nightcapDetour: null,
-      smokeDetour: null,
-      iceHole: sim?.iceHole ? { ...sim.iceHole, activeFisher: false } : null,
-      iceFishDetour: null,
-      nextIceFishAt: timeSec + 9.0,
-      skateDetours: [],
-      nextSkateAt: timeSec + 2.0,
-    };
+    const iceHole = sim?.iceHole;
+    sim = newFarmerSim(farmers, timeSec);
+    if (iceHole) sim.iceHole = { ...iceHole, activeFisher: false };
     farmerSimCache.set(parcel, sim);
-  }
-  if (!sim.bedStates) sim.bedStates = farmers.map(() => null);
-  if (!Array.isArray(sim.lastLeisureAt) || sim.lastLeisureAt.length !== farmers.length) {
-    sim.lastLeisureAt = farmers.map(() => -999);
   }
   const markLeisure = (...idxs) => {
     for (const idx of idxs) {
@@ -4556,57 +3380,51 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return base + (t - 0.5) * 2 * spread;
   };
   // Serialize brand-new leisure so watching doesn't stack bench+dance+campfire in one beat.
-  if (!Number.isFinite(sim.nextAnyLeisureAt)) sim.nextAnyLeisureAt = timeSec;
   const LEISURE_START_GAP = 9.5;
   const canStartNewLeisure = (force = false) => Boolean(force) || timeSec >= (sim.nextAnyLeisureAt || 0);
   const noteLeisureStart = () => {
     sim.nextAnyLeisureAt = timeSec + LEISURE_START_GAP;
   };
-  const seededUnit = (...salts) => {
-    let acc = timeSec * 1.913;
-    for (let s = 0; s < salts.length; s++) acc += (Number(salts[s]) || 0) * (3.7 + s * 2.1);
-    return Math.abs(Math.sin(acc)) % 1;
-  };
-  if (sim.nextSquareAt === undefined) sim.nextSquareAt = timeSec + 125.0;
-  if (sim.nextCampfireAt === undefined) sim.nextCampfireAt = timeSec + 28.0;
-  if (sim.nextBirthdayAt === undefined) sim.nextBirthdayAt = timeSec + 4.0;
-  if (sim.nextLoversAt === undefined) sim.nextLoversAt = timeSec + 24.0;
-  if (sim.nextStargazeAt === undefined) sim.nextStargazeAt = timeSec + 40.0;
-  if (sim.nextIceFishAt === undefined) sim.nextIceFishAt = timeSec + 9.0;
-  if (!Array.isArray(sim.skateDetours)) sim.skateDetours = [];
-  if (sim.nextSkateAt === undefined) sim.nextSkateAt = timeSec + 2.0;
-  if (!sim.poopDodgeToast) sim.poopDodgeToast = farmers.map(() => null);
-  if (!sim.dodgedPoopIds) sim.dodgedPoopIds = farmers.map(() => new Set());
-  if (!sim.actualPos) {
-    sim.cowSideChoice = farmers.map(() => new Map());
-    sim.actualPos = farmers.map(() => null);
-    sim.cowLag = farmers.map(() => 0);
-  }
-  if (!sim.unstuckRoute) sim.unstuckRoute = farmers.map(() => null);
-  if (!sim.stuckWatch) sim.stuckWatch = farmers.map(() => null);
-
-  const dt = Math.max(0, Math.min(0.12, timeSec - sim.lastTime));
+  const elapsed = Math.max(0, timeSec - sim.lastTime);
+  const dt = Math.min(0.12, elapsed);
   sim.lastTime = timeSec;
   // Follower screens (and pre-welcome initial hydration) never start unforced local detours —
   // only the authoritative room leader initiates new detours so two screens never diverge or teleport!
   const isFollower = Boolean(options.isFollower);
 
+  // Keep the same leg, station and progress when today's mood changes tea-break length.
+  sim.houseBreakMult = farmers.map((f, i) => {
+    if (!f.entersHouse && !f.itinerary?.some((leg) => leg.entersHouse)) return 1;
+    const old = sim.houseBreakMult?.[i];
+    const profile = crewProfiles?.[i];
+    if (!profile || (isFollower && old != null)) return old ?? 1;
+    const share = profile.effectiveBreakShare ?? profile.breakShare ?? 0.5;
+    const mult = Math.max(0.55, Math.min(2.2, 0.38 + share * 1.8));
+    if (old != null && old !== mult) {
+      sim.localTimes[i] = retimeCottageBreak(f, sim.localTimes[i], old, mult);
+    }
+    return mult;
+  });
+
   const weather = options.weather || 'clear';
   const benchAllowed =
     !skatingActive &&
     !nightSleep &&
-    (options.forceBench || options.forceCoupleBench || (weather !== 'rain' && weather !== 'snow'));
+    (options.forceBench || options.forceCoupleBench || !['rain', 'snow', 'storm', 'blizzard'].includes(weather));
   const bench = benchAllowed ? findRiversideBench(parcel) : null;
   const petStates = Array.isArray(options.petStates) ? options.petStates : null;
   const petDefs = parcel.fauna?.pets || [];
 
   const barnContext = options.barnContext || null;
   const getTendInsideBarn = (f, i, sampleT) => {
-    if (!barnContext) return false;
-    const timing = resolveFarmerLegTiming(f, sampleT, { houseBreakMult: getHouseBreakMult(i) });
+    if (!barnContext && !sim.barnInsideMode[i]) return false;
+    const timing = resolveFarmerLegTiming(f, sampleT, { houseBreakMult: sim.houseBreakMult[i] });
     const activeLeg = timing.leg;
     if (!activeLeg || !activeLeg.barnChore) return false;
     const cIdx = timing.cycleIdx;
+    // Economy and viewer samples may precede this frame's animal pass. Keep
+    // the picked doorway for this shift, without carrying it into the next one.
+    if (!barnContext) return sim.barnModeCycle[i] === cIdx;
     const tInCyc = timing.t;
     const dh = timing.dwellHome;
     // Latch inside-barn vs outdoor mode ONLY on a fresh cycle OR while walking outside the home dwell
@@ -4628,20 +3446,22 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   // Evaluate current positions & short lookahead (~1.0s) along each farmer's route
   const cur = farmers.map((f, i) =>
     evaluateFarmerState(f, sim.localTimes[i], {
-      houseBreakMult: getHouseBreakMult(i),
+      parcel,
+      houseBreakMult: sim.houseBreakMult[i],
       tendInsideBarn: getTendInsideBarn(f, i, sim.localTimes[i]),
     })
   );
   const ahead = farmers.map((f, i) =>
     evaluateFarmerState(f, sim.localTimes[i] + 1.05, {
-      houseBreakMult: getHouseBreakMult(i),
+      parcel,
+      houseBreakMult: sim.houseBreakMult[i],
       tendInsideBarn: sim.barnInsideMode[i],
     })
   );
 
   // ==================== 1. RIVERSIDE BENCH RELAXATION & COUPLE BENCH DATE (ZERO-TELEPORT) ====================
   const relGraph = options.relationshipGraph || null;
-  let completedBenchDate = null;
+  let completedBench = null;
   // Never hijack a farmer for a meadow bench/square/campfire detour while they're inside the walled/fenced farm enclosure!
   const primaryArea = (parcel.farmAreas || []).find((fa) => fa.role === 'primary') || null;
   const isInsideEnclosedFarm = (pt) => {
@@ -4719,6 +3539,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return false;
   };
   const isOnUnstuckRoute = (idx) => Boolean(sim.unstuckRoute && sim.unstuckRoute[idx]);
+  const fishingTrip = (i) => sim.fishingTrips.find((a) => a.farmerIdx === i);
+  const inConversation = (i) => sim.socialPair?.idxA === i || sim.socialPair?.idxB === i;
+  const onDetour = (i) => Boolean(
+    isOnSkateDetour(i) || fishingTrip(i) || isOnBenchDetour(i) || isOnSquareDetour(i) ||
+    isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) ||
+    isOnBirthdayDetour(i) || isOnLoversDetour(i) || isOnUnstuckRoute(i) ||
+    sim.bedStates[i] || sim.petCuddles[i] || sim.heartbreakShock[i] || sim.poopMad[i] ||
+    options.burglarState?.farmerDirective?.farmerIdx === i
+  );
+  const isBusy = (i) => onDetour(i) || inConversation(i) || sim.visitorGreeting?.farmerIdx === i;
+  // One reservation per person. Preview choreography can start earlier, but never
+  // steal a seat, start a second interaction or replace an in-progress handoff.
+  const canTakeBreak = (i, preview = false) =>
+    !isFollower && !isBusy(i) && cur[i]?.visible && cur[i].workPhase !== 'stocking' &&
+    (preview || (canPauseForBreak(cur[i]) && timeSec - sim.lastLeisureAt[i] >= 7));
 
   // Advance any active dry Unstuck Reroute so trapped farmers walk cleanly over the bridge / around obstacles back onto their route!
   for (let i = 0; i < farmers.length; i++) {
@@ -4735,269 +3570,77 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
   }
 
+  const routeTo = (start, target) => buildDryRouteBetween(parcel, start, target);
+  if (sim.fishingTrips.length) {
+    sim.fishingTrips = sim.fishingTrips.filter((trip) => {
+      // Even a coarsely sampled preview must not outrun the physical walking limit.
+      const step = trip.preview ? Math.min(0.34, elapsed) : dt;
+      const open = isFollower || !dt || (!skatingActive && options.fishingActive !== false);
+      if (advanceFishingTrip(trip, step, open)) return true;
+      markLeisure(trip.farmerIdx);
+      sim.nextFishingAt = timeSec + 72;
+      return false;
+    });
+  } else if (!isFollower && fishingActive && (forceFishing || (timeSec >= sim.nextFishingAt && canStartNewLeisure()))) {
+    sim.fishingTrips = startFishingTrips({
+      sim, parcel, cur, spots: findFishingSpots(parcel), profiles: crewProfiles, routeTo,
+      available: canTakeBreak, preview: forceFishing, fresh: isFreshOrJump,
+    });
+    if (sim.fishingTrips.length) noteLeisureStart();
+  }
+
+  const forceSit = Boolean(options.forceBench || options.forceCoupleBench);
   if (sim.benchDetour) {
-    const bd = sim.benchDetour;
-    const benchSpeed = 1.28;
-    const forceSit = Boolean(options.forceBench || options.forceCoupleBench);
-    // Advance primary farmer (pausing gently while curving around a grazing cow!)
-    const bdLag = sim.cowLag?.[bd.farmerIdx] || 0;
-    if (bd.phase === 'to_bench') {
-      if (!benchAllowed) {
-        bd.phase = 'from_bench';
-      } else if (bdLag <= 0.65) {
-        bd.dist += benchSpeed * dt;
-        if (bd.dist >= bd.totalDist) {
-          bd.dist = bd.totalDist;
-          const ap = sim.actualPos?.[bd.farmerIdx];
-          const seatDist = ap && bd.seatPt ? Math.hypot(ap[0] - bd.seatPt[0], ap[1] - bd.seatPt[1]) : 0;
-          if (seatDist <= 1.05) {
-            bd.phase = 'sitting';
-            bd.sitTimer = 0;
-          } else {
-            bd.stuckTimer = (bd.stuckTimer || 0) + dt;
-            if (bd.stuckTimer > 2.0) {
-              bd.phase = 'from_bench';
-            }
-          }
-        }
-      }
-    } else if (bd.phase === 'sitting') {
-      bd.sitTimer += dt;
-      if (bd.sitTimer >= 3.2 && !bd.countedRelax) {
-        bd.countedRelax = true;
-        sim.benchRelaxCount[bd.farmerIdx] = (sim.benchRelaxCount[bd.farmerIdx] || 0) + 1;
-      }
-      const partnerStillArriving = bd.partner && bd.partner.phase === 'to_bench';
-      if (!benchAllowed || (!forceSit && !partnerStillArriving && bd.sitTimer >= bd.sitDur)) {
-        bd.phase = 'from_bench';
-      }
-    } else if (bd.phase === 'from_bench') {
-      if (bdLag <= 0.65) {
-        bd.dist = Math.max(0, bd.dist - benchSpeed * dt);
+    const visit = sim.benchDetour;
+    const { together, done } = advanceBench(visit, dt, {
+      allowed: benchAllowed, hold: forceSit, feet: sim.actualPos, lag: sim.cowLag, counts: sim.benchRelaxCount,
+    });
+    if (together && !isFollower) {
+      visit.countedDate = true;
+      completedBench = { seq: ++sim.socialSeq, idxA: visit.farmerIdx, idxB: visit.partner.farmerIdx };
+      if (visit.activity === 'friends') {
+        const { key, day } = visit.routine;
+        sim.friendBreakDays = { ...sim.friendBreakDays, [key]: day };
+        completedBench.kind = 'friend_break';
+        completedBench.midpoint = [...visit.bench.origin];
       }
     }
-
-    // Advance optional romantic couple partner sitting right beside them on the cedar bench!
-    if (bd.partner) {
-      const bp = bd.partner;
-      const bpLag = sim.cowLag?.[bp.farmerIdx] || 0;
-      if (bp.phase === 'to_bench') {
-        if (!benchAllowed || bd.phase === 'from_bench') {
-          bp.phase = 'from_bench';
-        } else if (bpLag <= 0.65) {
-          bp.dist += benchSpeed * dt;
-          if (bp.dist >= bp.totalDist) {
-            bp.dist = bp.totalDist;
-            bp.phase = 'sitting';
-            bp.sitTimer = 0;
-          }
-        }
-      } else if (bp.phase === 'sitting') {
-        bp.sitTimer += dt;
-        if (bp.sitTimer >= 3.2 && !bp.countedRelax) {
-          bp.countedRelax = true;
-          sim.benchRelaxCount[bp.farmerIdx] = (sim.benchRelaxCount[bp.farmerIdx] || 0) + 1;
-        }
-        if (bd.phase === 'sitting' && !bd.countedDate && Math.min(bd.sitTimer, bp.sitTimer) >= 2.8) {
-          bd.countedDate = true;
-          sim.socialSeq = (sim.socialSeq || 0) + 1;
-          completedBenchDate = {
-            seq: sim.socialSeq,
-            idxA: bd.farmerIdx,
-            idxB: bp.farmerIdx,
-          };
-        }
-        // Stagger partner's departure by ~3.0s after primary stands up so they NEVER walk on top of each other even through narrow gates!
-        if (bd.phase === 'from_bench') {
-          bp.leaveWait = (bp.leaveWait || 0) + dt;
-        }
-        const staggeredLeave = bd.phase === 'from_bench' && (bp.leaveWait || 0) >= 3.0;
-        if (!benchAllowed || staggeredLeave || (!forceSit && bp.sitTimer >= bd.sitDur + 3.0)) {
-          bp.phase = 'from_bench';
-        }
-      } else if (bp.phase === 'from_bench') {
-        if (bpLag <= 0.65) {
-          const nextDist = Math.max(0, bp.dist - benchSpeed * 0.90 * dt);
-          let tooClose = false;
-          if (bd.phase === 'from_bench' && bd.dist > 0) {
-            const pA = sampleFishingWaypoints(bd.pts, bd.dist, false).pos;
-            const pB = sampleFishingWaypoints(bp.pts, nextDist, false).pos;
-            if (Math.hypot(pA[0] - pB[0], pA[1] - pB[1]) < 1.35) tooClose = true;
-          }
-          if (!tooClose) bp.dist = nextDist;
-        }
-      }
-    }
-
-    const primaryDone = bd.phase === 'from_bench' && bd.dist <= 0;
-    const partnerDone = !bd.partner || (bd.partner.phase === 'from_bench' && bd.partner.dist <= 0);
-
-    // Dynamic partner join: if a solo farmer is heading to/sitting on the bench and their partner (or any eligible mate under forceCoupleBench) becomes free, join them!
-    if (!bd.partner && bd.phase !== 'from_bench' && benchAllowed && farmers.length >= 2) {
-      const avail = [];
-      for (let i = 0; i < farmers.length; i++) {
-        if (i === bd.farmerIdx) continue;
-        const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-        if (isOnSkateDetour(i) || isFisher(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
-        const st = cur[i];
-        if (!st || !st.visible || st.isBridge) continue;
-        if (!options.forceCoupleBench && st.carryingGood) continue;
-        if (st.state !== 'walking' && st.state !== 'tending') continue;
-        avail.push(i);
-      }
-      if (avail.length > 0) {
-        const matchId = relGraph?.findBenchDatePartner(farmers[bd.farmerIdx].id, avail.map((idx) => farmers[idx].id)) || null;
-        const joinIdx = matchId ? farmers.findIndex((f) => f.id === matchId) : options.forceCoupleBench ? avail[0] : -1;
-        if (joinIdx >= 0) {
-          // Always free the left seat for the primary so the joiner can take right (no stacked sits!)
-          bd.seatPt = bench.seatLeftPt;
-          const landB = buildDryRouteBetween(parcel, cur[joinIdx].pos, bench.approachRightPt || bench.approachPt);
-          let approachDistB = 0;
-          for (let k = 0; k < landB.length - 1; k++) {
-            approachDistB += Math.hypot(landB[k + 1][0] - landB[k][0], landB[k + 1][1] - landB[k][1]);
-          }
-          const fullPtsB = [...landB, ...bench.deckEntryRightPts];
-          let totalDistB = 0;
-          for (let k = 0; k < fullPtsB.length - 1; k++) {
-            totalDistB += Math.hypot(fullPtsB[k + 1][0] - fullPtsB[k][0], fullPtsB[k + 1][1] - fullPtsB[k][1]);
-          }
-          bd.partner = {
-            farmerIdx: joinIdx,
-            pts: fullPtsB,
-            approachDist: approachDistB,
-            totalDist: totalDistB,
-            phase: 'to_bench',
-            dist: 0,
-            sitTimer: 0,
-            leaveWait: 0,
-            countedRelax: false,
-            seatPt: bench.seatRightPt,
-          };
-        }
-      }
-    }
-
-    if (primaryDone && partnerDone) {
+    if (done) {
       sim.benchDetour = null;
       sim.nextBenchAt = timeSec + jitterCooldown(52, 12, 1.1);
+      markLeisure(visit.farmerIdx, visit.partner?.farmerIdx);
     }
-  } else if (
-    bench &&
-    (options.forceBench ||
-      options.forceCoupleBench ||
-      (!isFollower && timeSec >= sim.nextBenchAt && canStartNewLeisure(false)))
-  ) {
-    // Pick the nearest eligible outdoor farmer (preferring same side of creek, not skating/fishing/carrying!)
-    const eligible = [];
+  }
+  const existing = sim.benchDetour;
+  // Give a standing appointment a little head start before offering the bench to a solo reader.
+  const friendsOnly = !existing && !forceSit && timeSec < sim.nextBenchAt;
+  const benchDue = existing
+    ? !existing.partner && existing.phase !== 'from_bench' && farmers.length > 1
+    : forceSit || (canStartNewLeisure() && (!friendsOnly || (relGraph?.getFriendRoutine && timeSec >= sim.nextBenchAt - 9)));
+  if (bench && benchDue && !isFollower) {
+    const choices = [];
     for (let i = 0; i < farmers.length; i++) {
-      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (isOnSkateDetour(i) || isFisher(i) || isOnSquareDetour(i) || isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) || isOnBirthdayDetour(i) || isOnLoversDetour(i) || isOnUnstuckRoute(i) || sim.petCuddles[i] || inSocial || sim.heartbreakShock?.[i]) continue;
       const st = cur[i];
-      if (!st || !st.visible || st.isBridge) continue;
-      const curRealPos = sim.actualPos?.[i] || st.pos;
-      if (!options.forceBench && !options.forceCoupleBench && (st.carryingGood || isInsideEnclosedFarm(curRealPos))) continue;
+      if (st.isBridge || !canTakeBreak(i, forceSit)) continue;
+      const pos = sim.actualPos[i] || st.pos;
+      if (!forceSit && isInsideEnclosedFarm(pos)) continue;
       if (st.state !== 'walking' && st.state !== 'tending') continue;
-      const d = Math.hypot(st.pos[0] - bench.approachPt[0], st.pos[1] - bench.approachPt[1]);
+      const d = Math.hypot(pos[0] - bench.approachPt[0], pos[1] - bench.approachPt[1]);
       const breakShare = crewProfiles?.[i]?.breakShare ?? 0.55;
-      // Prefer farmers who haven't just finished another leisure beat — spreads the cast
-      eligible.push({
-        idx: i,
+      choices.push({
+        idx: i, pos, breakShare, visits: sim.benchRelaxCount[i],
         score: d - breakShare * 6.5 + leisureRecencyPenalty(i),
-        dist: d,
-        breakShare,
       });
     }
-    eligible.sort((a, b) => a.score - b.score);
-
-    const best = eligible[0];
-    if (best) {
-      // Check if an available romantic partner / crush can join for a cozy side-by-side bench date!
-      let partnerIdx = -1;
-      if (eligible.length >= 2) {
-        const candidateIds = eligible.slice(1).map((e) => farmers[e.idx].id);
-        const matchId = relGraph?.findBenchDatePartner(farmers[best.idx].id, candidateIds) || null;
-        if (matchId) {
-          partnerIdx = farmers.findIndex((f) => f.id === matchId);
-        } else if (options.forceCoupleBench) {
-          partnerIdx = eligible[1].idx;
-        }
-      }
-
-      const buildBenchRoute = (fIdx, entryPts, approachTarget) => {
-        const startPos = sim.actualPos?.[fIdx] || cur[fIdx].pos;
-        const landRoute = buildDryRouteBetween(parcel, startPos, approachTarget || bench.approachPt);
-        let approachDist = 0;
-        for (let k = 0; k < landRoute.length - 1; k++) {
-          approachDist += Math.hypot(landRoute[k + 1][0] - landRoute[k][0], landRoute[k + 1][1] - landRoute[k][1]);
-        }
-        const fullPts = [...landRoute, ...entryPts];
-        let totalDist = 0;
-        for (let k = 0; k < fullPts.length - 1; k++) {
-          totalDist += Math.hypot(fullPts[k + 1][0] - fullPts[k][0], fullPts[k + 1][1] - fullPts[k][1]);
-        }
-        return { fullPts, approachDist, totalDist };
-      };
-
-      const isCouple = partnerIdx >= 0;
-      if (options.forceCoupleBench && !isCouple) {
-        // Wait for at least 2 eligible farmers before starting a forced Couple Bench Date!
-      } else {
-      // Honor seats already taken by visitors from the previous villager frame.
-      const taken = getNotedBenchSeatClaims(parcel);
-      const leftFree = !taken.has('left');
-      const rightFree = !taken.has('right');
-      if (isCouple && (!leftFree || !rightFree)) {
-        // Wait — both seats needed for a couple date.
-      } else if (!isCouple && !leftFree && !rightFree) {
-        // Bench full — try again next leisure window.
-      } else {
-        const primarySide = leftFree ? 'left' : 'right';
-        const primaryEntry =
-          primarySide === 'left' ? bench.deckEntryLeftPts : bench.deckEntryRightPts;
-        const primaryApproach =
-          primarySide === 'left'
-            ? bench.approachLeftPt || bench.approachPt
-            : bench.approachRightPt || bench.approachPt;
-        const primarySeat = primarySide === 'left' ? bench.seatLeftPt : bench.seatRightPt;
-        const rA = buildBenchRoute(best.idx, primaryEntry, primaryApproach);
-        const partnerObj =
-          isCouple && rightFree && primarySide === 'left'
-            ? (() => {
-                const rB = buildBenchRoute(partnerIdx, bench.deckEntryRightPts, bench.approachRightPt);
-                return {
-                  farmerIdx: partnerIdx,
-                  pts: rB.fullPts,
-                  approachDist: rB.approachDist,
-                  totalDist: rB.totalDist,
-                  phase: 'to_bench',
-                  dist: 0,
-                  sitTimer: 0,
-                  leaveWait: 0,
-                  countedRelax: false,
-                  seatPt: bench.seatRightPt,
-                };
-              })()
-            : null;
-
-        sim.benchDetour = {
-          farmerIdx: best.idx,
-          pts: rA.fullPts,
-          approachDist: rA.approachDist,
-          totalDist: rA.totalDist,
-          phase: 'to_bench',
-          dist: 0,
-          sitTimer: 0,
-          sitDur: 11.0 + best.breakShare * 4.5,
-          bench,
-          seatPt: primarySeat,
-          countedRelax: false,
-          countedDate: false,
-          partner: partnerObj,
-        };
-        markLeisure(best.idx, partnerObj ? partnerIdx : -1);
-        noteLeisureStart();
-      }
-      }
+    const visit = planBenchVisit({
+      existing, bench, farmers, options, friendsOnly, previousDays: sim.friendBreakDays,
+      claims: getNotedBenchSeatClaims(parcel), choices: choices.sort((a, b) => a.score - b.score),
+      routeTo,
+    });
+    if (visit) {
+      sim.benchDetour = visit;
+      markLeisure(visit.farmerIdx, visit.partner?.farmerIdx);
+      noteLeisureStart();
     }
   }
 
@@ -5012,7 +3655,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const danceAllowed = danceVenues.length > 0;
   const partyBoostActive = Boolean(
     (sim.partyBoostUntil && timeSec < sim.partyBoostUntil && timeSec >= sim.partyBoostUntil - 120) ||
-      options.forcePartyDance
+      options.forcePartyDance ||
+      festivityBoost
   );
   const squareDanceActive = Boolean(options.squareDanceActive);
   const occupiedSquareSpots = new Set(Array.isArray(options.occupiedSquareSpots) ? options.occupiedSquareSpots : []);
@@ -5065,27 +3709,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       ]);
       if (inSqIdxs.size < Math.min(4, farmers.length)) {
         for (let fi = 0; fi < farmers.length; fi++) {
-          if (inSqIdxs.has(fi)) continue;
-          const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === fi || sim.socialPair.idxB === fi));
-          if (
-            isOnSkateDetour(fi) ||
-            isFisher(fi) ||
-            isOnBenchDetour(fi) ||
-            isOnCraftShareDetour(fi) ||
-            isOnCampfireDetour(fi) ||
-            isOnIceFishDetour(fi) ||
-            sim.petCuddles[fi] ||
-            inSocial ||
-            sim.heartbreakShock?.[fi] ||
-            sim.poopMad?.[fi]
-          ) {
-            continue;
-          }
+          if (inSqIdxs.has(fi) || !canTakeBreak(fi, forceSq)) continue;
           const fst = cur[fi];
-          if (!fst || !fst.visible || fst.isBridge) continue;
-          if (!forceSq && (fst.carryingGood || isInsideEnclosedFarm(fst.pos) || (sim.cowLag?.[fi] || 0) > 0.35)) continue;
-          const localFree = venueSpots.findIndex((_, idx) => !usedSpots.has((sd.baseSpotIdx || 0) + idx));
-          const localIdx = localFree >= 0 ? localFree : inSqIdxs.size % venueSpots.length;
+          if (fst.isBridge || (!forceSq && (isInsideEnclosedFarm(fst.pos) || sim.cowLag[fi] > 0.35))) continue;
+          const localIdx = venueSpots.findIndex((_, idx) => !usedSpots.has((sd.baseSpotIdx || 0) + idx));
+          if (localIdx < 0) break;
           const spotIdx = (sd.baseSpotIdx || 0) + localIdx;
           const targetPos = venueSpots[localIdx];
           const startPos = sim.actualPos[fi] || fst.pos;
@@ -5107,6 +3735,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           });
           inSqIdxs.add(fi);
           usedSpots.add(spotIdx);
+          markLeisure(fi);
           if (inSqIdxs.size >= Math.min(4, farmers.length)) break;
         }
       }
@@ -5119,9 +3748,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const totalSquareDancers = liveFarmerDancers + (options.villagerSquareDancerCount || 0);
     const bigDanceParty = totalSquareDancers >= 3;
     if (bigDanceParty && (sd.venueKind || 'square') === 'square') sd.bigPartyActive = true;
-    // Party mode slows the dance clock a bit, but never enough to look "stuck waving" forever.
-    const dwellRate = bigDanceParty ? 0.42 : 1.0;
-    const maxWallDwell = bigDanceParty ? 18.5 : Math.max(10, Number(sd.dwellDur) || 12);
+    // A pair dances one song. Three or more stay for about thirteen in-game minutes.
+    if (bigDanceParty && !sd.partyHold) {
+      sd.partyHold = true;
+      for (const actor of allSqActors) {
+        actor.dwellDur = (actor.phase === 'in_square' ? actor.dwellTimer : 0) + 78;
+      }
+    }
+    const dwellRate = 1;
+    const maxWallDwell = bigDanceParty ? 96 : Math.max(10, Number(sd.dwellDur) || 12);
 
     const stepActor = (actor) => {
       if (actor.phase === 'to_square') {
@@ -5150,14 +3785,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       return actor.phase === 'from_square' && actor.dist <= 0;
     };
-    const pDone = stepActor(sd);
-    const bDone = sd.partner ? stepActor(sd.partner) : true;
-    const exDone = Array.isArray(sd.extras) ? sd.extras.every((ex) => stepActor(ex)) : true;
-    if (pDone && bDone && exDone) {
+    // Tick everyone; a dancer still approaching mustn't stop the next dancer's clock.
+    const finished = allSqActors.map(stepActor);
+    if (finished.every(Boolean)) {
+      markLeisure(...allSqActors.map((a) => a.farmerIdx));
       sim.squareDetour = null;
       // Keep party energy without starving bench/campfire/social — floor stays leisure-scale.
-      sim.nextSquareAt = timeSec + (partyBoostActive ? 42.0 : jitterCooldown(68, 14, 2.4));
-      sim.nextSquareJoinAt = timeSec + (partyBoostActive ? 18.0 : jitterCooldown(22, 6, 2.6));
+      sim.nextSquareAt =
+        timeSec +
+        (festivityBoost ? 32.0 : partyBoostActive ? 42.0 : jitterCooldown(68, 14, 2.4));
+      sim.nextSquareJoinAt =
+        timeSec +
+        (festivityBoost ? 12.0 : partyBoostActive ? 18.0 : jitterCooldown(22, 6, 2.6));
     }
   } else if (
     danceAllowed &&
@@ -5187,46 +3826,23 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       forceSquareRomance: options.forceSquareRomance,
       preferSquare: partyBoostActive || squareDanceActive,
     }, occupiedSquareSpots);
-    if (venue?.danceSpots?.length >= 2) {
+    if (venue?.danceSpots?.length >= 2 &&
+        venue.danceSpots.some((_, idx) => !occupiedSquareSpots.has((venue.baseSpotIdx || 0) + idx))) {
     const [sqCx, sqCy] = venue.center;
     const eligible = [];
+    const previewDance = options.forceSquareDance || options.forceSquareRomance;
     for (let i = 0; i < farmers.length; i++) {
-      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (
-        isOnSkateDetour(i) ||
-        isFisher(i) ||
-        isOnBenchDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        isOnCampfireDetour(i) ||
-        isOnIceFishDetour(i) ||
-        sim.petCuddles[i] ||
-        inSocial ||
-        sim.heartbreakShock?.[i] ||
-        sim.poopMad?.[i]
-      ) {
-        continue;
-      }
       const st = cur[i];
-      if (!st || !st.visible || st.isBridge) continue;
+      if (st.isBridge || !canTakeBreak(i, previewDance)) continue;
       const curRealPos = sim.actualPos[i] || st.pos;
       if (
-        !options.forceSquareDance &&
-        !options.forceSquareRomance &&
-        (st.carryingGood ||
-          isInsideEnclosedFarm(st.pos) ||
+        !previewDance &&
+        (isInsideEnclosedFarm(st.pos) ||
           isInsideEnclosedFarm(curRealPos) ||
           (sim.cowLag?.[i] || 0) > 0.35 ||
           farmers[i].role === 'barn_chore' ||
           farmers[i].role === 'watermill_chore' ||
           farmers[i].barnChore)
-      ) {
-        continue;
-      }
-      if (
-        !options.forceSquareDance &&
-        !options.forceSquareRomance &&
-        st.state !== 'walking' &&
-        st.state !== 'tending'
       ) {
         continue;
       }
@@ -5240,22 +3856,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       const freeLocalIdxs = venue.danceSpots
         .map((_, idx) => idx)
         .filter((idx) => !occupiedSquareSpots.has((venue.baseSpotIdx || 0) + idx));
-      const localPool = freeLocalIdxs.length > 0 ? freeLocalIdxs : [0, 1];
-      const spotPool = localPool.map((idx) => (venue.baseSpotIdx || 0) + idx);
+      const spotPool = freeLocalIdxs.map((idx) => (venue.baseSpotIdx || 0) + idx);
 
       // Decide between romantic couple slow-dance OR joining/starting a cheerful dance party!
       let partnerIdx = -1;
       let mode = 'dance';
-      if (options.forceSquareRomance && eligible.length >= 2) {
+      if (options.forceSquareRomance && eligible.length >= 2 && spotPool.length >= 2) {
         partnerIdx = eligible[1].idx;
         mode = 'romance';
       } else if ((partyBoostActive || squareDanceActive || options.forceSquareDance) && eligible.length >= 2 && spotPool.length >= 2) {
         // Festive Wine/Sunleaf dance party or villager dance -> whole crew jumps onto the floor!
         partnerIdx = eligible[1].idx;
         mode = 'dance';
-      } else if (!squareDanceActive && !options.forceSquareDance && eligible.length >= 2) {
+      } else if (!squareDanceActive && !options.forceSquareDance && eligible.length >= 2 && spotPool.length >= 2) {
         const candidateIds = eligible.slice(1).map((e) => farmers[e.idx].id);
-        const matchId = relGraph?.findBenchDatePartner(farmers[eligible[0].idx].id, candidateIds) || null;
+        const matchId = relGraph?.findBenchDatePartner?.(farmers[eligible[0].idx].id, candidateIds) || null;
         if (matchId) {
           partnerIdx = farmers.findIndex((f) => f.id === matchId);
           mode = 'romance';
@@ -5304,8 +3919,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const usedIdxs = new Set([eligible[0].idx, partnerIdx]);
         let nextSlot = 2;
         for (const cand of eligible) {
+          if (nextSlot >= spotPool.length) break;
           if (usedIdxs.has(cand.idx)) continue;
-          const spotIdx = spotPool[nextSlot % spotPool.length];
+          const spotIdx = spotPool[nextSlot];
           const rEx = buildSqRoute(cand.idx, spotIdx);
           extras.push({
             farmerIdx: cand.idx,
@@ -5409,7 +4025,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.nextSquareAt = Math.min(sim.nextSquareAt || timeSec + 28, timeSec + 22.0);
         sim.nextSquareJoinAt = Math.min(sim.nextSquareJoinAt || timeSec + 16, timeSec + 12.0);
         // Found-family milestone when platonic friends share craft/chores together!
-        if (g && relGraph && typeof relGraph.recordMilestone === 'function' && !cs.recordedFamily) {
+        if (!isFollower && g && relGraph?.recordMilestone && !cs.recordedFamily) {
           const hostF = farmers[h.farmerIdx];
           const guestF = farmers[g.farmerIdx];
           const pair = hostF && guestF ? relGraph.getPair(hostF.id, guestF.id) : null;
@@ -5475,6 +4091,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const hostDone = h.phase === 'from_share' && h.dist <= 0;
     const guestDone = !g || (g.phase === 'from_share' && g.dist <= 0);
     if (hostDone && guestDone) {
+      markLeisure(h.farmerIdx, g?.farmerIdx);
       sim.craftShareDetour = null;
       sim.nextCraftShareAt = timeSec + jitterCooldown(72, 16, 3.2);
     }
@@ -5552,23 +4169,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (craftPt && !isPointInWater(parcel.creek, craftPt, 0.65) && !isInsideEnclosedFarm(craftPt)) {
         const elig = [];
         for (let i = 0; i < farmers.length; i++) {
-          const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-          if (
-            isOnSkateDetour(i) ||
-            isFisher(i) ||
-            isOnBenchDetour(i) ||
-            isOnSquareDetour(i) ||
-            isOnCampfireDetour(i) ||
-            isOnIceFishDetour(i) ||
-            sim.petCuddles[i] ||
-            inSocial ||
-            sim.heartbreakShock?.[i] ||
-            sim.poopMad?.[i]
-          ) {
-            continue;
-          }
           const st = cur[i];
-          if (!st || !st.visible || st.isBridge) continue;
+          if (st.isBridge || !canTakeBreak(i, options.forceCraftShare)) continue;
           const curRealPos = sim.actualPos[i] || st.pos;
           if (
             !options.forceCraftShare &&
@@ -5582,7 +4184,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           ) {
             continue;
           }
-          if (!options.forceCraftShare && st.state !== 'walking' && st.state !== 'tending') continue;
           const dToCraft = Math.hypot(curRealPos[0] - craftPt[0], curRealPos[1] - craftPt[1]);
           if (!options.forceCraftShare && dToCraft > 18.0) continue;
           elig.push({ idx: i, dist: dToCraft + leisureRecencyPenalty(i) });
@@ -5676,7 +4277,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
     // Autumn love language: cocoa by the harvest fire becomes a keepsake milestone.
     if (
-      !cf.recordedAutumn &&
+      !isFollower && !cf.recordedAutumn &&
       (options.season === 'autumn' || options.season === 'fall') &&
       relGraph &&
       typeof relGraph.recordMilestone === 'function'
@@ -5699,8 +4300,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
     if (allDone) {
+      markLeisure(...cf.actors.map((a) => a.farmerIdx));
       sim.campfireDetour = null;
-      sim.nextCampfireAt = timeSec + jitterCooldown(44, 12, 4.1);
+      sim.nextCampfireAt = timeSec + (festivityBoost ? jitterCooldown(28, 8, 4.1) : jitterCooldown(44, 12, 4.1));
     }
   } else if (
     campfireAllowed &&
@@ -5709,23 +4311,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const [fx, fy] = campfirePos;
     const eligible = [];
     for (let i = 0; i < farmers.length; i++) {
-      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (
-        isOnSkateDetour(i) ||
-        isFisher(i) ||
-        isOnBenchDetour(i) ||
-        isOnSquareDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        sim.petCuddles[i] ||
-        inSocial ||
-        sim.heartbreakShock?.[i] ||
-        sim.poopMad?.[i]
-      ) {
-        continue;
-      }
       const st = cur[i];
-      if (!st || !st.visible || st.isBridge) continue;
-      if (!options.forceCampfire && (st.carryingGood || isInsideEnclosedFarm(st.pos))) continue;
+      if (st.isBridge || !canTakeBreak(i, options.forceCampfire)) continue;
+      if (!options.forceCampfire && isInsideEnclosedFarm(st.pos)) continue;
       if (st.state !== 'walking' && st.state !== 'tending') continue;
       eligible.push({
         idx: i,
@@ -5750,11 +4338,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const hasRomancePair =
           chosen.length >= 2 &&
           (options.forceCampfireActivity === 'romance' ||
-            Boolean(relGraph?.findBenchDatePartner(farmers[chosen[0].idx].id, [farmers[chosen[1].idx].id])));
+            Boolean(relGraph?.findBenchDatePartner?.(farmers[chosen[0].idx].id, [farmers[chosen[1].idx].id])));
         const cycleActivities = ['campfire_smores', 'campfire_warm', 'campfire_chat'];
         const actors = chosen.map((c, k) => {
           const spotPos = fireSpots[k];
-          const pts = buildDryRouteBetween(parcel, cur[c.idx].pos, spotPos);
+          const pts = buildDryRouteBetween(parcel, sim.actualPos[c.idx] || cur[c.idx].pos, spotPos);
           let totalDist = 0;
           for (let m = 0; m < pts.length - 1; m++) {
             totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
@@ -5846,6 +4434,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         ? actor.phase === 'from_pond' && actor.dist >= actor.totalDist - 0.02
         : actor.phase === 'from_pond' && actor.dist <= 0;
       if (!doneLeaving) stillGoing.push(actor);
+      else markLeisure(actor.farmerIdx);
     }
     sim.skateDetours = stillGoing;
     if (stillGoing.length === 0) {
@@ -5864,29 +4453,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const usedSlots = new Set(sim.skateDetours.map((a) => a.slot));
     for (const want of wantedSlots) {
       if (busyIdx.has(want.farmerIdx) || usedSlots.has(want.slot)) continue;
-      if (
-        isFisher(want.farmerIdx) ||
-        isOnBenchDetour(want.farmerIdx) ||
-        isOnSquareDetour(want.farmerIdx) ||
-        isOnCraftShareDetour(want.farmerIdx) ||
-        isOnCampfireDetour(want.farmerIdx) ||
-        isOnIceFishDetour(want.farmerIdx) ||
-        isOnBirthdayDetour(want.farmerIdx) ||
-        isOnLoversDetour(want.farmerIdx) ||
-        sim.petCuddles?.[want.farmerIdx] ||
-        sim.heartbreakShock?.[want.farmerIdx] ||
-        sim.poopMad?.[want.farmerIdx]
-      ) {
-        continue;
-      }
-      if (sim.socialPair && (sim.socialPair.idxA === want.farmerIdx || sim.socialPair.idxB === want.farmerIdx)) {
-        continue;
-      }
+      if (!canTakeBreak(want.farmerIdx, forceSkate)) continue;
       const st = cur[want.farmerIdx];
-      if (!st || !st.visible) continue;
       const startPos = sim.actualPos?.[want.farmerIdx] || st.pos;
-      // Only skip farmers trapped inside a fenced enclosure — carrying crates / bridges are fine;
-      // they set goods down conceptually and walk the dry route over to the frozen pond.
       if (!forceSkate && isInsideEnclosedFarm(startPos)) continue;
       const shore = findPondSkateShore(parcel, startPos, want.slot);
       if (!shore) continue;
@@ -5982,6 +4551,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     } else if (ic.phase === 'fishing') {
       ic.fishTimer += dt;
+      if (ic.fishTimer >= 6.8 && ic.cycleIdx != null) ic.hasCatch = true;
       if (sim.iceHole) sim.iceHole.activeFisher = true;
       if (!iceFishAllowed || (!forceIce && ic.fishTimer >= ic.fishDur)) {
         ic.phase = 'from_ice';
@@ -5991,6 +4561,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       ic.dist = Math.max(0, ic.dist - iceWalkSpeed * dt);
       if (ic.dist <= 0) {
         if (sim.iceHole) sim.iceHole.activeFisher = false;
+        if (ic.hasCatch) sim.fishingTrips.push(iceCatchDelivery(parcel, routeTo, ic));
+        else markLeisure(ic.farmerIdx);
         sim.iceFishDetour = null;
         sim.nextIceFishAt = timeSec + 48.0;
       }
@@ -6011,24 +4583,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     let bestIdx = -1;
     let bestD = Infinity;
     for (let i = 0; i < farmers.length; i++) {
-      if (
-        isOnSkateDetour(i) ||
-        isFisher(i) ||
-        isOnBenchDetour(i) ||
-        isOnSquareDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        isOnCampfireDetour(i) ||
-        isOnIceFishDetour(i) ||
-        sim.petCuddles[i] ||
-        sim.heartbreakShock?.[i]
-      ) {
-        continue;
-      }
-      if (sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i)) continue;
       const st = cur[i];
-      if (!st || !st.visible || st.isBridge) continue;
+      if (st.isBridge || !canTakeBreak(i, options.forceIceFishing)) continue;
       const realPos = sim.actualPos?.[i] || st.pos;
-      if (!options.forceIceFishing && (st.carryingGood || isInsideEnclosedFarm(realPos))) continue;
+      if (!options.forceIceFishing && isInsideEnclosedFarm(realPos)) continue;
       const d = Math.hypot(realPos[0] - pcx, realPos[1] - pcy);
       if (d < bestD) {
         bestD = d;
@@ -6076,6 +4634,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       sim.iceFishDetour = {
         farmerIdx: bestIdx,
+        cycleIdx: ++sim.fishingSeq,
         pts,
         totalDist,
         holePos,
@@ -6138,7 +4697,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
       if (!(actor.phase === 'from_party' && actor.dist <= 0)) allDone = false;
     }
-    if (starArrived && anyGuestArrived && !bp.recordedCheer && relGraph && typeof relGraph.recordMilestone === 'function') {
+    if (!isFollower && starArrived && anyGuestArrived && !bp.recordedCheer && relGraph?.recordMilestone) {
       bp.recordedCheer = true;
       const starF = farmers[bp.birthdayFarmerIdx];
       for (const actor of bp.actors) {
@@ -6150,6 +4709,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
     if (allDone) {
+      markLeisure(...bp.actors.map((a) => a.farmerIdx));
       sim.birthdayDetour = null;
       sim.nextBirthdayAt = timeSec + 42.0;
     }
@@ -6163,18 +4723,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const spot = findBirthdayGatheringSpot(parcel);
     if (spot) {
       const starSt = cur[birthdayStarIdxToday];
-      const starBusy =
-        isOnSkateDetour(birthdayStarIdxToday) ||
-        isFisher(birthdayStarIdxToday) ||
-        isOnBenchDetour(birthdayStarIdxToday) ||
-        isOnSquareDetour(birthdayStarIdxToday) ||
-        isOnCraftShareDetour(birthdayStarIdxToday) ||
-        isOnCampfireDetour(birthdayStarIdxToday) ||
-        isOnIceFishDetour(birthdayStarIdxToday) ||
-        isOnLoversDetour(birthdayStarIdxToday) ||
-        sim.petCuddles[birthdayStarIdxToday] ||
-        sim.heartbreakShock?.[birthdayStarIdxToday];
-      if (starSt && starSt.visible && !starSt.isBridge && (forceBirthday || !starBusy)) {
+      if (!starSt.isBridge && canTakeBreak(birthdayStarIdxToday, forceBirthday)) {
         const starStart = sim.actualPos?.[birthdayStarIdxToday] || starSt.pos;
         const starPts = buildDryRouteBetween(parcel, starStart, spot.center);
         let starDist = 0;
@@ -6197,24 +4746,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         let gSlot = 0;
         for (let i = 0; i < farmers.length && gSlot < spot.guestSpots.length; i++) {
           if (i === birthdayStarIdxToday) continue;
-          const inSoc = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-          if (
-            !forceBirthday &&
-            (isOnSkateDetour(i) ||
-              isFisher(i) ||
-              isOnBenchDetour(i) ||
-              isOnSquareDetour(i) ||
-              isOnCraftShareDetour(i) ||
-              isOnCampfireDetour(i) ||
-              isOnIceFishDetour(i) ||
-              isOnLoversDetour(i) ||
-              sim.petCuddles[i] ||
-              inSoc)
-          ) {
-            continue;
-          }
           const gst = cur[i];
-          if (!gst || !gst.visible || gst.isBridge) continue;
+          if (gst.isBridge || !canTakeBreak(i, forceBirthday)) continue;
           const gStart = sim.actualPos?.[i] || gst.pos;
           const gPos = spot.guestSpots[gSlot++];
           const gPts = buildDryRouteBetween(parcel, gStart, gPos);
@@ -6296,7 +4829,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (!(actor.phase === 'from_lovers' && actor.dist <= 0)) allDone = false;
     }
     if (
-      !ld.recorded &&
+      !isFollower && !ld.recorded &&
       ld.actorA?.phase === 'celebrating' &&
       ld.actorB?.phase === 'celebrating' &&
       relGraph &&
@@ -6317,6 +4850,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
     if (allDone) {
+      markLeisure(ld.actorA?.farmerIdx, ld.actorB?.farmerIdx);
       sim.loversDetour = null;
       if (isStargaze) sim.nextStargazeAt = timeSec + 110.0;
       else sim.nextLoversAt = timeSec + 46.0;
@@ -6352,32 +4886,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     if (pair) {
       const { idxA, idxB, rel } = pair;
-      const busyA =
-        !forceLoversDay &&
-        (isOnSkateDetour(idxA) ||
-          isFisher(idxA) ||
-          isOnBenchDetour(idxA) ||
-          isOnSquareDetour(idxA) ||
-          isOnCraftShareDetour(idxA) ||
-          isOnCampfireDetour(idxA) ||
-          isOnIceFishDetour(idxA) ||
-          sim.petCuddles[idxA] ||
-          sim.heartbreakShock?.[idxA]);
-      const busyB =
-        !forceLoversDay &&
-        (isOnSkateDetour(idxB) ||
-          isFisher(idxB) ||
-          isOnBenchDetour(idxB) ||
-          isOnSquareDetour(idxB) ||
-          isOnCraftShareDetour(idxB) ||
-          isOnCampfireDetour(idxB) ||
-          isOnIceFishDetour(idxB) ||
-          sim.petCuddles[idxB] ||
-          sim.heartbreakShock?.[idxB]);
       const stA = cur[idxA];
       const stB = cur[idxB];
-      const bridgeOk = forceLoversDay || (!stA?.isBridge && !stB?.isBridge);
-      if (!busyA && !busyB && stA?.visible && stB?.visible && bridgeOk) {
+      if (canTakeBreak(idxA, forceLoversDay) && canTakeBreak(idxB, forceLoversDay)) {
         // Seasonal love languages bias the daytime ritual (spring flowers, summer picnic).
         const seasonNow = options.season || 'summer';
         let wantMode = forceLoversPicnic
@@ -6520,32 +5031,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
     if (pair) {
       const { idxA, idxB } = pair;
-      const busyA =
-        !forceStargaze &&
-        (isOnSkateDetour(idxA) ||
-          isFisher(idxA) ||
-          isOnBenchDetour(idxA) ||
-          isOnSquareDetour(idxA) ||
-          isOnCraftShareDetour(idxA) ||
-          isOnCampfireDetour(idxA) ||
-          isOnIceFishDetour(idxA) ||
-          sim.petCuddles[idxA] ||
-          sim.heartbreakShock?.[idxA]);
-      const busyB =
-        !forceStargaze &&
-        (isOnSkateDetour(idxB) ||
-          isFisher(idxB) ||
-          isOnBenchDetour(idxB) ||
-          isOnSquareDetour(idxB) ||
-          isOnCraftShareDetour(idxB) ||
-          isOnCampfireDetour(idxB) ||
-          isOnIceFishDetour(idxB) ||
-          sim.petCuddles[idxB] ||
-          sim.heartbreakShock?.[idxB]);
       const stA = cur[idxA];
       const stB = cur[idxB];
-      const bridgeOk = forceStargaze || (!stA?.isBridge && !stB?.isBridge);
-      if (!busyA && !busyB && stA?.visible && stB?.visible && bridgeOk) {
+      if (canTakeBreak(idxA, forceStargaze) && canTakeBreak(idxB, forceStargaze)) {
         const startA = [
           (sim.actualPos?.[idxA]?.[0] ?? stA.pos[0]),
           (sim.actualPos?.[idxA]?.[1] ?? stA.pos[1]),
@@ -6641,6 +5129,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         sim.petCooldownUntil[i] = timeSec + 18;
         sim.petTargetCooldown.set(c.petId, timeSec + 14);
         claimedPetIds.delete(c.petId);
+        markLeisure(i);
         sim.petCuddles[i] = null;
       }
     }
@@ -6655,22 +5144,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     };
 
     for (let i = 0; i < farmers.length; i++) {
-      const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (
-        isOnSkateDetour(i) ||
-        isFisher(i) ||
-        sim.petCuddles[i] ||
-        inSocial ||
-        sim.heartbreakShock?.[i] ||
-        isOnBenchDetour(i) ||
-        isOnSquareDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        isOnCampfireDetour(i) ||
-        isOnIceFishDetour(i)
-      ) {
-        continue;
-      }
-      if (!options.forcePetCuddle && (isFollower || timeSec < sim.petCooldownUntil[i])) continue;
+      if (!canTakeBreak(i, options.forcePetCuddle)) continue;
+      if (!options.forcePetCuddle && timeSec < sim.petCooldownUntil[i]) continue;
       const st = cur[i];
       if (!st || !st.visible || st.isBridge) continue;
       if (st.state !== 'walking' && st.state !== 'tending') continue;
@@ -6743,57 +5218,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   const nextYielding = farmers.map(() => false);
   const greetTarget = farmers.map(() => null);
-  const visitorGreetByFarmer = farmers.map(() => null);
-  if (!sim.visitorGreetCooldown) sim.visitorGreetCooldown = farmers.map(() => timeSec + 2.5);
-  if (sim.visitorGreetCooldown.length !== farmers.length) {
-    sim.visitorGreetCooldown = farmers.map((_, i) => sim.visitorGreetCooldown[i] ?? timeSec + 2.5);
-  }
-  if (!Number.isFinite(sim.visitorGreetSeq)) sim.visitorGreetSeq = 0;
-
-  // Only tip a visible hello-wave when the greeter is truly nearby (far bridge waits stay still).
-  const WAVE_GREET_R = 2.65;
   const waveHello = farmers.map(() => false);
+  const clearLine = (a, b) => {
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    return !getPrimaryEnclosureInfo(parcel)?.segmentHitsWall(a, b, 0.05) &&
+      !(parcel.creek && isPointInWater(parcel.creek, mid)) && !isPointInPond(parcel, mid);
+  };
 
   for (let i = 0; i < farmers.length; i++) {
-    const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-    if (
-      isOnSkateDetour(i) ||
-      isFisher(i) ||
-      sim.petCuddles[i] ||
-      inSocialI ||
-      sim.heartbreakShock?.[i] ||
-      isOnBenchDetour(i) ||
-      isOnSquareDetour(i) ||
-      isOnCraftShareDetour(i) ||
-      isOnCampfireDetour(i) ||
-      isOnIceFishDetour(i) ||
-      isOnBirthdayDetour(i) ||
-      isOnLoversDetour(i) ||
-      isOnUnstuckRoute(i) ||
-      !cur[i].visible ||
-      cur[i].state !== 'walking'
-    ) {
-      continue;
-    }
+    if (isBusy(i) || !cur[i].visible || cur[i].state !== 'walking') continue;
 
     for (let j = 0; j < farmers.length; j++) {
-      if (
-        i === j ||
-        isOnSkateDetour(j) ||
-        isFisher(j) ||
-        sim.petCuddles[j] ||
-        isOnBenchDetour(j) ||
-        isOnSquareDetour(j) ||
-        isOnCraftShareDetour(j) ||
-        isOnCampfireDetour(j) ||
-        isOnIceFishDetour(j) ||
-        isOnBirthdayDetour(j) ||
-        isOnLoversDetour(j) ||
-        isOnUnstuckRoute(j) ||
-        !cur[j].visible
-      ) {
-        continue;
-      }
+      if (i === j || onDetour(j) || !cur[j].visible) continue;
 
       const dNow = Math.hypot(cur[i].pos[0] - cur[j].pos[0], cur[i].pos[1] - cur[j].pos[1]);
       const dAhead = Math.hypot(ahead[i].pos[0] - cur[j].pos[0], ahead[i].pos[1] - cur[j].pos[1]);
@@ -6802,7 +5238,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (cur[j].isBridge && !cur[i].isBridge && ahead[i].isBridge && dNow < 5.2) {
         nextYielding[i] = true;
         greetTarget[i] = cur[j].pos;
-        if (dNow <= WAVE_GREET_R) waveHello[i] = true;
+        if (dNow <= HELLO_RADIUS && canPauseForBreak(cur[i])) waveHello[i] = true;
         break;
       }
 
@@ -6815,92 +5251,24 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       if (jHasPriority && dNow < yieldDist && dAhead < dNow - 0.02) {
         nextYielding[i] = true;
         greetTarget[i] = cur[j].pos;
-        if (dNow <= WAVE_GREET_R) waveHello[i] = true;
+        if (dNow <= HELLO_RADIUS && canPauseForBreak(cur[i])) waveHello[i] = true;
         break;
       }
     }
   }
 
-  // Rule 3: Reciprocal townsfolk hello — pause, face the waving visitor, and tip a friendly wave back!
-  const wavingVillagers = Array.isArray(options.wavingVillagers) ? options.wavingVillagers : [];
-  if (wavingVillagers.length > 0) {
-    for (let i = 0; i < farmers.length; i++) {
-      if (nextYielding[i]) continue;
-      const inSocialI = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-      if (
-        isOnSkateDetour(i) ||
-        isFisher(i) ||
-        sim.petCuddles[i] ||
-        inSocialI ||
-        sim.heartbreakShock?.[i] ||
-        (sim.benchDetour && sim.benchDetour.farmerIdx === i) ||
-        isOnSquareDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        isOnCampfireDetour(i) ||
-        isOnIceFishDetour(i) ||
-        !cur[i].visible ||
-        cur[i].state !== 'walking'
-      ) {
-        continue;
-      }
-
-      const farmerId = farmers[i].id;
-      let best = null;
-      let bestD = WAVE_GREET_R;
-      for (const wv of wavingVillagers) {
-        if (!wv?.pos || !wv.waving || !wv.villagerId) continue;
-        if (wv.wavingAtFarmerId && wv.wavingAtFarmerId !== farmerId) continue;
-        if (
-          Number.isFinite(wv.wavingAtFarmerIdx) &&
-          wv.wavingAtFarmerIdx >= 0 &&
-          wv.wavingAtFarmerIdx !== i &&
-          !wv.wavingAtFarmerId
-        ) {
-          continue;
-        }
-        const d = Math.hypot(cur[i].pos[0] - wv.pos[0], cur[i].pos[1] - wv.pos[1]);
-        if (d <= bestD) {
-          bestD = d;
-          best = wv;
-        }
-      }
-      if (!best) continue;
-      nextYielding[i] = true;
-      greetTarget[i] = best.pos;
-      waveHello[i] = true;
-      if (timeSec >= (sim.visitorGreetCooldown[i] || 0)) {
-        sim.visitorGreetCooldown[i] = timeSec + 52;
-        sim.visitorGreetSeq = (sim.visitorGreetSeq || 0) + 1;
-        visitorGreetByFarmer[i] = {
-          seq: sim.visitorGreetSeq,
-          farmerIdx: i,
-          visitorId: best.villagerId,
-          visitorName: best.villagerName || 'Visitor',
-          midpoint: [
-            (cur[i].pos[0] + best.pos[0]) * 0.5,
-            (cur[i].pos[1] + best.pos[1]) * 0.5,
-          ],
-        };
-      }
-    }
-  }
-
-  // Drop the wave if the greeter has already wandered out of arm's reach.
-  for (let i = 0; i < farmers.length; i++) {
-    if (!nextYielding[i] || !greetTarget[i]) {
-      waveHello[i] = false;
-      continue;
-    }
-    const gd = Math.hypot(cur[i].pos[0] - greetTarget[i][0], cur[i].pos[1] - greetTarget[i][1]);
-    if (gd > WAVE_GREET_R) waveHello[i] = false;
+  const visitorGreetCompleted = stepVisitorGreeting({
+    sim, farmers, cur, options, dt, timeSec, clearLine,
+    available: (i) => !nextYielding[i] && canTakeBreak(i),
+  });
+  if (sim.visitorGreeting) {
+    const i = sim.visitorGreeting.farmerIdx;
+    nextYielding[i] = true;
+    greetTarget[i] = sim.visitorGreeting.pos;
+    waveHello[i] = true;
   }
 
   // ==================== 3. FARMER RELATIONSHIPS: CHAT, FLIRT, KISS, APOLOGY & WITNESSED HEARTBREAK ====================
-  if (!sim.socialCooldownUntil) sim.socialCooldownUntil = farmers.map(() => timeSec + 4.0);
-  if (!sim.heartbreakShock) sim.heartbreakShock = farmers.map(() => null);
-  if (!sim.poopMad) sim.poopMad = farmers.map(() => null);
-  if (!sim.steppedPoopIds) sim.steppedPoopIds = farmers.map(() => new Set());
-
   // Advance active heartbreak shocks, stepped-in-poop tantrums, poop-dodge toasts & dawn wake-up walks!
   const farmerPoopAvoids = farmers.map(() => []);
   for (let k = 0; k < farmers.length; k++) {
@@ -6950,21 +5318,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const activePoops = Array.isArray(options.petPoops) ? options.petPoops : [];
   if (activePoops.length > 0 && !nightSleep) {
     for (let k = 0; k < farmers.length; k++) {
-      if (
-        isOnSkateDetour(k) ||
-        isFisher(k) ||
-        sim.bedStates[k] ||
-        sim.poopMad[k] ||
-        sim.heartbreakShock[k] ||
-        sim.petCuddles[k] ||
-        isOnBenchDetour(k) ||
-        isOnSquareDetour(k) ||
-        isOnCraftShareDetour(k) ||
-        isOnCampfireDetour(k) ||
-        isOnIceFishDetour(k)
-      ) {
-        continue;
-      }
+      if (isBusy(k)) continue;
       const fk = cur[k];
       if (!fk || !fk.visible || fk.isBridge || fk.state !== 'walking') continue;
       const fx = sim.actualPos?.[k]?.[0] ?? fk.pos[0];
@@ -7001,7 +5355,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
 
         // Oblivious / daydreaming farmer didn't spot it -> steps right in it & gets MAD!
-        if (dp <= 0.92) {
+        if (!isFollower && dp <= 0.92 && (!fk.carryingGood || options.forcePoopStep)) {
           sim.steppedPoopIds[k].add(pp.id);
           if (sim.steppedPoopIds[k].size > 16) {
             const first = sim.steppedPoopIds[k].values().next().value;
@@ -7027,9 +5381,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   let completedSocial = null;
   if (sim.socialPair) {
     const sp = sim.socialPair;
-    sp.timer += dt;
+    advanceSocialPair(sim, cur, ahead, dt);
     // During a kiss (or soft flirt), check if a romantic partner of A or B witnesses it!
-    if ((sp.kind === 'kiss' || sp.kind === 'flirt') && relGraph) {
+    if (!isFollower && (sp.kind === 'kiss' || sp.kind === 'flirt') && relGraph?.findRomanticPartnerOf) {
       const fA = farmers[sp.idxA];
       const fB = farmers[sp.idxB];
       const midX = (sp.posA[0] + sp.posB[0]) * 0.5;
@@ -7038,18 +5392,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let k = 0; k < farmers.length; k++) {
         if (k === sp.idxA || k === sp.idxB) continue;
         if (sp.witnessIdxs.includes(k)) continue;
-        if (
-          isOnSkateDetour(k) ||
-          isFisher(k) ||
-          sim.petCuddles[k] ||
-          isOnBenchDetour(k) ||
-          isOnSquareDetour(k) ||
-          isOnCraftShareDetour(k) ||
-          isOnCampfireDetour(k) ||
-          isOnIceFishDetour(k)
-        ) {
-          continue;
-        }
+        if (!canTakeBreak(k)) continue;
         const wk = cur[k];
         if (!wk || !wk.visible) continue;
         const dW = Math.hypot(wk.pos[0] - midX, wk.pos[1] - midY);
@@ -7081,190 +5424,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
       }
     }
-    if (sp.timer >= sp.dur) {
-      completedSocial = {
-        seq: sp.seq,
-        idxA: sp.idxA,
-        idxB: sp.idxB,
-        kind: sp.kind,
-        witnessIdxs: [...sp.witnessIdxs],
-        midpoint: [(sp.posA[0] + sp.posB[0]) * 0.5, (sp.posA[1] + sp.posB[1]) * 0.5, 0],
-        tellerHumor: sp.tellerHumor,
-        listenerHumor: sp.listenerHumor,
-        tellerShy: sp.tellerShy,
-        listenerShy: sp.listenerShy,
-        tellerJokeNudge: sp.tellerJokeNudge,
-        listenerJokeNudge: sp.listenerJokeNudge,
-        tellerRomanceNudge: sp.tellerRomanceNudge,
-        listenerRomanceNudge: sp.listenerRomanceNudge,
-      };
-      sim.socialCooldownUntil[sp.idxA] = timeSec + jitterCooldown(28, 8, sp.idxA + 0.3);
-      sim.socialCooldownUntil[sp.idxB] = timeSec + jitterCooldown(28, 8, sp.idxB + 0.7);
-      markLeisure(sp.idxA, sp.idxB);
-      sim.socialPair = null;
-    }
-  } else if (!nightSleep && farmers.length >= 2) {
-    // Detect friendly, flirty, or romantic encounters when two farmers meet on dry ground!
-    for (let i = 0; i < farmers.length && !sim.socialPair; i++) {
-      if (
-        isOnSkateDetour(i) ||
-        isFisher(i) ||
-        sim.petCuddles[i] ||
-        sim.heartbreakShock[i] ||
-        isOnBenchDetour(i) ||
-        isOnSquareDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        isOnCampfireDetour(i) ||
-        isOnIceFishDetour(i) ||
-        isOnBirthdayDetour(i) ||
-        isOnLoversDetour(i) ||
-        isOnUnstuckRoute(i)
-      ) {
-        continue;
-      }
-      if (!options.forceSocial && (isFollower || timeSec < sim.socialCooldownUntil[i])) continue;
-      const stA = cur[i];
-      if (!stA || !stA.visible || stA.isBridge) continue;
-      if (stA.state !== 'walking' && stA.state !== 'tending') continue;
-
-      for (let j = i + 1; j < farmers.length; j++) {
-        if (
-          isOnSkateDetour(j) ||
-          isFisher(j) ||
-          sim.petCuddles[j] ||
-          sim.heartbreakShock[j] ||
-          isOnBenchDetour(j) ||
-          isOnSquareDetour(j) ||
-          isOnCraftShareDetour(j) ||
-          isOnCampfireDetour(j) ||
-          isOnIceFishDetour(j) ||
-          isOnBirthdayDetour(j) ||
-          isOnLoversDetour(j) ||
-          isOnUnstuckRoute(j)
-        ) {
-          continue;
-        }
-        if (!options.forceSocial && timeSec < sim.socialCooldownUntil[j]) continue;
-        const stB = cur[j];
-        if (!stB || !stB.visible || stB.isBridge) continue;
-        if (stB.state !== 'walking' && stB.state !== 'tending') continue;
-
-        const d = Math.hypot(stA.pos[0] - stB.pos[0], stA.pos[1] - stB.pos[1]);
-        const maxSocialD = options.forceDrama ? 14.0 : options.forceSocial ? 4.8 : 2.95;
-        if (d > maxSocialD || d < 0.45) continue;
-        if (!options.forceDrama) {
-          const encInfo = getPrimaryEnclosureInfo(parcel);
-          if (encInfo && encInfo.segmentHitsWall(stA.pos, stB.pos, 0.05)) continue;
-        }
-
-        const crewA = crewProfiles?.[i];
-        const crewB = crewProfiles?.[j];
-        const tellerHumor = (crewA?.temperament?.funny ?? 50) / 100;
-        const listenerHumor = (crewB?.temperament?.funny ?? 50) / 100;
-        const tellerShy = (crewA?.temperament?.shy ?? 50) / 100;
-        const listenerShy = (crewB?.temperament?.shy ?? 50) / 100;
-        const behA = crewA?.behavior || {};
-        const behB = crewB?.behavior || {};
-        // Glum / shy farmers sometimes skip chatting even when nearby.
-        const hourNow = Number.isFinite(options.hour) ? options.hour : 12;
-        // Midday + late-afternoon linger windows make human moments more common to watch.
-        const socialHourBoost =
-          (hourNow >= 11 && hourNow < 14) || (hourNow >= 16 && hourNow < 20)
-            ? 0.16
-            : hourNow >= 7 && hourNow < 9
-            ? -0.06
-            : hourNow >= 20 || hourNow < 6
-            ? -0.12
-            : 0;
-        const meetChance = Math.max(
-          0.18,
-          Math.min(
-            0.96,
-            0.55 +
-              (behA.talk || 0) +
-              (behB.talk || 0) * 0.5 -
-              tellerShy * 0.28 -
-              listenerShy * 0.16 +
-              socialHourBoost
-          )
-        );
-        const meetRoll = seededUnit(i, j, sim.socialSeq || 0, 0.31);
-        if (!options.forceSocial && !options.forceDrama && meetRoll > meetChance) continue;
-        const hapA = crewA?.happiness ?? 55;
-        const hapB = crewB?.happiness ?? 55;
-        const kindRoll = seededUnit(i, j, sim.socialSeq || 0, meetRoll, 0.77);
-        let kind = relGraph
-          ? relGraph.pickInteractionKind(farmers[i].id, farmers[j].id, kindRoll, {
-              tellerHumor,
-              listenerHumor,
-              tellerShy,
-              listenerShy,
-              tellerMoodNudge: behA.talk || 0,
-              listenerMoodNudge: behB.talk || 0,
-              tellerJokeNudge: behA.joke || 0,
-              listenerRomanceNudge: behB.romance || 0,
-              tellerHappiness: hapA,
-              listenerHappiness: hapB,
-              careNeeded: hapA <= 34 || hapB <= 34,
-            })
-          : 'chat';
-        if (options.forceDrama === 'kiss' || options.forceDrama === 'heartbreak') {
-          kind = 'kiss';
-        } else if (options.forceDrama === 'apologize') {
-          kind = 'apologize';
-        } else if (options.forceDrama === 'joke') {
-          kind = 'joke';
-        } else if (options.forceDrama === 'comfort') {
-          kind = 'comfort';
-        }
-        if (kind === 'avoid') continue;
-
-        sim.socialSeq = (sim.socialSeq || 0) + 1;
-        sim.socialPair = {
-          seq: sim.socialSeq,
-          idxA: i,
-          idxB: j,
-          kind,
-          posA: [...stA.pos],
-          posB: [...stB.pos],
-          timer: 0,
-          dur:
-            kind === 'kiss'
-              ? 3.8
-              : kind === 'apologize'
-              ? 4.2
-              : kind === 'comfort'
-              ? 4.4
-              : kind === 'soft_spat'
-              ? 3.5
-              : kind === 'chore_help'
-              ? 4.6
-              : kind === 'snack_share'
-              ? 3.9
-              : kind === 'flirt'
-              ? 3.8
-              : kind === 'joke'
-              ? 3.6
-              : 4.0,
-          witnessIdxs: [],
-          tellerHumor,
-          listenerHumor,
-          tellerShy,
-          listenerShy,
-          tellerJokeNudge: behA.joke || 0,
-          listenerJokeNudge: behB.joke || 0,
-          tellerRomanceNudge: behA.romance || 0,
-          listenerRomanceNudge: behB.romance || 0,
-        };
-        break;
-      }
-    }
+    completedSocial = finishSocialPair(sim, timeSec, sp.festive ?? festivityBoost);
+  } else if (canStartNewLeisure(options.forceSocial || options.forceDrama)) {
+    sim.socialPair = startSocialPair({
+      sim, parcel, cur, ahead, options, timeSec, festive: festivityBoost, available: canTakeBreak, clearLine,
+    });
+    if (sim.socialPair) noteLeisureStart();
   }
 
   // Cap polite yield / reciprocal wave so a sticky villager hello can't freeze a farmer mid-wave.
-  if (!sim.yieldHoldSec || sim.yieldHoldSec.length !== farmers.length) {
-    sim.yieldHoldSec = farmers.map(() => 0);
-  }
   const MAX_YIELD_SEC = 2.6;
   for (let i = 0; i < farmers.length; i++) {
     if (nextYielding[i]) {
@@ -7277,24 +5445,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   // Advance local clocks (pausing smoothly for any yielding, bench-relaxing, pet-cuddling, social, or shocked farmer!)
   for (let i = 0; i < farmers.length; i++) {
-    const inSocial = Boolean(sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i));
-    const onDetour = Boolean(
-      sim.bedStates?.[i] ||
-        sim.petCuddles[i] ||
-        isOnBenchDetour(i) ||
-        isOnSquareDetour(i) ||
-        isOnCraftShareDetour(i) ||
-        isOnCampfireDetour(i) ||
-        isOnIceFishDetour(i) ||
-        isOnBirthdayDetour(i) ||
-        isOnLoversDetour(i) ||
-        isOnUnstuckRoute(i) ||
-        inSocial ||
-        sim.heartbreakShock[i] ||
-        sim.poopMad?.[i]
-    );
-    sim.yielding[i] = !onDetour && nextYielding[i];
-    if (!onDetour && !nextYielding[i] && (sim.cowLag?.[i] || 0) <= 0.7) {
+    const paused = onDetour(i) || (inConversation(i) && !sim.socialPair.ambulatory);
+    sim.yielding[i] = !paused && nextYielding[i];
+    if (!paused && !nextYielding[i] && (sim.cowLag?.[i] || 0) <= 0.7) {
       sim.localTimes[i] += dt;
     }
   }
@@ -7362,7 +5515,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           };
         }
         const fwd = actor.phase === 'to_pond' || Boolean(actor.leaveForward);
-        const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+        const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
         const onIceApproach =
           actor.phase === 'to_pond'
             ? actor.dist >= (actor.shoreDist || actor.totalDist) - 0.35
@@ -7392,14 +5545,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
     }
-    if (isFisher(i)) {
-      const fState = evaluateFishingState(parcel, timeSec, f, {
-        forceFishing,
-        breakShare: crewProfiles?.[i]?.breakShare ?? 0.55,
-        spotIndex: fisherMap.get(i) ?? 0,
-      });
-      if (fState) return fState;
-    }
+    const trip = fishingTrip(i);
+    if (trip) return fishingPose(trip, parcel, timeSec);
     if (sim.poopMad?.[i]) {
       const pm = sim.poopMad[i];
       return {
@@ -7416,7 +5563,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         steppedPoopId: pm.poopId,
         visible: true,
         opacity: 1,
-        socialCompleted: i === 0 ? completedSocial : null,
       };
     }
 
@@ -7436,59 +5582,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         state: 'heartbroken_shock',
         visible: true,
         opacity: 1,
-        socialCompleted: i === 0 ? completedSocial : null,
       };
     }
 
-    // Active Farmer-to-Farmer Social Interaction (chatting, flirting, or kissing!)
-    if (sim.socialPair && (sim.socialPair.idxA === i || sim.socialPair.idxB === i)) {
-      const sp = sim.socialPair;
-      const isA = sp.idxA === i;
-      const myPos = isA ? sp.posA : sp.posB;
-      const otherPos = isA ? sp.posB : sp.posA;
-      const dx = otherPos[0] - myPos[0];
-      const dy = otherPos[1] - myPos[1];
-      const dLen = Math.hypot(dx, dy) || 1;
-      const ux = dx / dLen;
-      const uy = dy / dLen;
-      const screenDx = 0.866 * ux - 0.5 * uy;
-      const screenToward = 0.5 * ux + 0.866 * uy;
-      const stateName =
-        sp.kind === 'kiss'
-          ? 'kissing'
-          : sp.kind === 'flirt'
-          ? 'flirting'
-          : sp.kind === 'apologize'
-          ? 'apologizing'
-          : sp.kind === 'comfort'
-          ? 'comforting'
-          : sp.kind === 'soft_spat'
-          ? 'soft_spat'
-          : sp.kind === 'joke'
-          ? 'joking'
-          : sp.kind === 'chore_help' || sp.kind === 'snack_share'
-          ? 'chatting'
-          : 'chatting';
-      return {
-        pos: [...myPos],
-        facing: screenDx >= -0.02 ? 1 : -1,
-        backView: screenToward < -0.58,
-        profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55)),
-        screenHeading: Math.atan2(screenToward, screenDx),
-        isBridge: false,
-        walkCycle: 0,
-        strideAmp: 0,
-        speed: 0,
-        state: stateName,
-        socialPartnerPos: [...otherPos],
-        socialSeq: sp.seq,
-        socialKind: sp.kind,
-        moodExpress: sp.kind === 'soft_spat' ? 'angry' : null,
-        visible: true,
-        opacity: 1,
-        socialCompleted: isA ? completedSocial : null,
-      };
-    }
+    if (inConversation(i) && !sim.socialPair.ambulatory) return socialPose(sim.socialPair, i);
 
     // Active Winter Frozen-Pond Ice Fishing state (drilling hole + peaceful ice fishing + smooth walk off ice!)
     if (isOnIceFishDetour(i)) {
@@ -7516,6 +5613,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           speed: 0,
           state: ic.phase === 'drilling' ? 'ice_drilling' : 'ice_fishing',
           bobberPos: [ic.holePos[0], ic.holePos[1], -0.34],
+          fishCatchCycle: ic.cycleIdx,
           nibbling,
           catchingFish,
           fishPhase: catchingFish ? (fishPhase - 6.8) / 1.6 : 0,
@@ -7526,7 +5624,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
       const fwd = ic.phase === 'to_ice';
-      const s = sampleFishingWaypoints(ic.pts, ic.dist, fwd);
+      const s = sampleFarmerPath(ic.pts, ic.dist, fwd);
       const onIce = ic.dist >= ic.shoreDist - 0.4;
       return {
         ...s,
@@ -7536,6 +5634,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         speed: 1.44,
         state: 'walking',
         onFrozenIce: onIce,
+        carryingGood: ic.hasCatch ? 'fish' : null,
+        crateKind: ic.hasCatch ? 'fish' : null,
         visible: true,
         opacity: 1,
       };
@@ -7544,9 +5644,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     // Active Smart Dry Unstuck Reroute: walks a previously blocked farmer cleanly over the bridge / around obstacles!
     if (isOnUnstuckRoute(i)) {
       const ur = sim.unstuckRoute[i];
-      const s = sampleFishingWaypoints(ur.pts, ur.dist, true);
+      const s = sampleFarmerPath(ur.pts, ur.dist, true);
+      const job = cur[i];
       return {
         ...s,
+        ...legGoods(f, job, job.legIdx, job.cycleIdx),
+        carryingGood: job.carryingGood,
+        workPhase: job.carryingGood ? 'carrying' : null,
         walkCycle: timeSec * 6.8 + i * 2.1,
         strideAmp: 0.9,
         speed: 1.55,
@@ -7590,7 +5694,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
       const fwd = actor.phase === 'to_party';
-      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
       return {
         ...s,
         walkCycle: timeSec * 6.4 + i * 2.1,
@@ -7678,7 +5782,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
       const fwd = actor.phase === 'to_lovers';
-      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
       return {
         ...s,
         walkCycle: timeSec * 6.4 + i * 2.1,
@@ -7722,7 +5826,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
       const fwd = actor.phase === 'to_fire';
-      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
       return {
         ...s,
         walkCycle: timeSec * 6.2 + i * 2.1,
@@ -7779,7 +5883,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
       const fwd = actor.phase === 'to_square';
-      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
       return {
         ...s,
         walkCycle: timeSec * 6.4 + i * 2.1,
@@ -7851,7 +5955,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         };
       }
       const fwd = actor.phase === 'to_craft' || actor.phase === 'to_share';
-      const s = sampleFishingWaypoints(actor.pts, actor.dist, fwd);
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
       return {
         ...s,
         walkCycle: timeSec * 6.4 + i * 1.7,
@@ -7863,55 +5967,13 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       };
     }
 
-    // Active Riverside Bench relaxation & Couple Bench Date state!
     if (isOnBenchDetour(i)) {
-      const bd = sim.benchDetour;
-      const isPartner = Boolean(bd.partner && bd.partner.farmerIdx === i);
-      const actor = isPartner ? bd.partner : bd;
-      const bothSitting = Boolean(bd.partner && bd.phase === 'sitting' && bd.partner.phase === 'sitting');
-      if (actor.phase === 'sitting') {
-        const mySeat = actor.seatPt || bd.bench.seatPt;
-        const otherSeat = isPartner ? bd.seatPt : bd.partner?.seatPt || null;
-        return {
-          pos: [...mySeat],
-          facing: bd.bench.facing,
-          backView: bd.bench.backView,
-          profileAmt: bd.bench.profileAmt,
-          screenHeading: bd.bench.screenHeading,
-          isBridge: false,
-          onBenchDeck: true,
-          benchDockPos: bd.bench.origin,
-          walkCycle: 0,
-          strideAmp: 0,
-          speed: 0,
-          state: bothSitting ? 'bench_date' : 'bench_relaxing',
-          benchPhase: 'sitting',
-          benchDateLead: !isPartner,
-          benchPartnerPos: bothSitting && otherSeat ? [...otherSeat] : null,
-          benchRelaxCycle: sim.benchRelaxCount[i] || 0,
-          benchDateCompleted: !isPartner ? completedBenchDate : null,
-          visible: true,
-          opacity: 1,
-          dwellProgress: Math.min(1, actor.sitTimer / Math.max(1, bd.sitDur)),
-        };
+      const pose = benchPose(sim.benchDetour, i, sim.benchRelaxCount[i] || 0, timeSec, f.phase || 0);
+      if (completedBench?.idxA === i) {
+        if (completedBench.kind === 'friend_break') pose.socialCompleted = completedBench;
+        else pose.benchDateCompleted = completedBench;
       }
-      const forward = actor.phase === 'to_bench';
-      const s = sampleFishingWaypoints(actor.pts, actor.dist, forward);
-      return {
-        ...s,
-        onBenchDeck: false,
-        benchDockPos: bd.bench.origin,
-        walkCycle: timeSec * 6.2 + (f.phase || 0) * 12,
-        strideAmp: 0.88,
-        speed: 1.28,
-        state: 'walking',
-        benchPhase: forward ? 'walk_to_bench' : 'walk_from_bench',
-        benchRelaxCycle: sim.benchRelaxCount[i] || 0,
-        benchDateCompleted: !isPartner ? completedBenchDate : null,
-        visible: true,
-        opacity: 1,
-        dwellProgress: 0,
-      };
+      return pose;
     }
 
     // Active Cat / Dog petting cuddle state!
@@ -7978,18 +6040,23 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
 
     const st = evaluateFarmerState(f, sim.localTimes[i], {
-      houseBreakMult: getHouseBreakMult(i),
+      parcel,
+      houseBreakMult: sim.houseBreakMult[i],
       tendInsideBarn: getTendInsideBarn(f, i, sim.localTimes[i]),
     });
 
+    if (inConversation(i) && canPauseForBreak(st)) return socialPose(sim.socialPair, i, st);
     if (nextYielding[i]) {
       // Face politely toward the passing farmer or waving townsfolk!
+      const hello = sim.visitorGreeting?.farmerIdx === i ? sim.visitorGreeting : null;
       let facing = st.facing;
       let backView = st.backView;
       let profileAmt = st.profileAmt ?? 0.45;
+      let screenHeading = st.screenHeading;
       if (greetTarget[i]) {
-        const dx = greetTarget[i][0] - st.pos[0];
-        const dy = greetTarget[i][1] - st.pos[1];
+        const from = sim.actualPos[i] || st.pos;
+        const dx = greetTarget[i][0] - from[0];
+        const dy = greetTarget[i][1] - from[1];
         const dLen = Math.hypot(dx, dy) || 1;
         const ux = dx / dLen;
         const uy = dy / dLen;
@@ -7997,28 +6064,33 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const screenToward = 0.5 * ux + 0.866 * uy;
         facing = screenDx >= 0 ? 1 : -1;
         backView = screenToward < -0.58;
+        screenHeading = Math.atan2(screenToward, screenDx);
         profileAmt = Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.35) / 0.55));
       }
       return {
         ...st,
         facing,
         backView,
+        screenHeading,
         profileAmt,
         strideAmp: 0,
         walkCycle: 0,
         speed: 0,
         state: 'yielding',
         waving: Boolean(waveHello[i]),
-        greetingVisitor: Boolean(visitorGreetByFarmer[i]),
-        ...(visitorGreetByFarmer[i] ? { visitorGreetCompleted: visitorGreetByFarmer[i] } : {}),
+        greetingVisitor: Boolean(hello),
+        ...(hello && {
+          visitorId: hello.visitorId,
+          visitorFamiliarity: hello.familiarity,
+          happyGlow: hello.familiarity * 0.7,
+          visitorGreetCompleted,
+        }),
       };
-    }
-    if (completedSocial && i === completedSocial.idxA) {
-      return { ...st, socialCompleted: completedSocial };
     }
     return st;
     })());
   });
+  if (completedSocial && !isFollower) rawStates[completedSocial.idxA].socialCompleted = completedSocial;
 
   // ==================== 4. LIVE COW, CRATE & FENCE AVOIDANCE (GLITCH-FREE, WATER-SAFE, ZERO-TELEPORT) ====================
   const livestockList = parcel.fauna?.livestock || [];
@@ -8227,28 +6299,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const inAnySolidWall = (px, py, extraPad = 0) =>
     encInfo ? encInfo.pointHitsWall(px, py, extraPad) : false;
 
-  const anyPoopAvoid = farmerPoopAvoids.some((list) => list.length > 0);
-  const anyCowLag = sim.cowLag.some((l) => l > 0.002);
-  if (
-    activeObstacles.length === 0 &&
-    raisedBeds.length === 0 &&
-    solidWalls.length === 0 &&
-    !anyPoopAvoid &&
-    !anyCowLag &&
-    !meadowPond?.center &&
-    !parcel.creek
-  ) {
-    for (let i = 0; i < rawStates.length; i++) {
-      const s = rawStates[i];
-      sim.actualPos[i] = s && s.visible && (s.opacity ?? 1) > 0.05 && s.pos ? [s.pos[0], s.pos[1]] : null;
-      sim.cowLag[i] = 0;
-    }
-    return rawStates.map((s, i) => {
-      const stamped = stampMood(s, i);
-      return stamped && sim.poopDodgeToast?.[i] ? { ...stamped, poopDodged: true } : stamped;
-    });
-  }
-
   const halfW = (parcel.width || 64) * 0.5 - 1.2;
   const halfH = (parcel.height || 42) * 0.5 - 1.2;
   const solidBuildings = (parcel.objects || []).filter((o) => SOLID_COW_AVOID_BUILDINGS.has(o.assetId));
@@ -8265,17 +6315,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return Math.abs(u) <= fa.w * 0.5 - inset && Math.abs(v) <= fa.d * 0.5 - inset;
   };
 
+  const maxWorldStep = 4.4 * dt;
   return rawStates.map((st, i) => {
     const skipAvoid =
       !st ||
       !st.visible ||
-      (st.opacity ?? 1) <= 0.05 ||
       st.isBridge ||
       st.state === 'indoors' ||
       st.state === 'sleeping' ||
       st.state === 'inside_barn' ||
       st.state === 'skating' ||
       st.state === 'bench_relaxing' ||
+      st.state === 'bench_reading' ||
       st.state === 'bench_date' ||
       st.state === 'fishing' ||
       st.state === 'ice_drilling' ||
@@ -8287,23 +6338,20 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       Boolean(st.unstucking);
 
     if (skipAvoid) {
-      if (!st || !st.visible || (st.opacity ?? 1) <= 0.05) {
+      sim.lastVisualPatch[i] = null;
+      if (!st?.visible) {
         sim.actualPos[i] = null;
         sim.cowLag[i] = 0;
         return stampMood(st, i);
       }
-      // Soft-catch for fishing/bench/unstuck so recovery never snaps meters across the map
-      if (
-        st.pos &&
-        sim.actualPos[i] &&
-        (st.state === 'fishing' || st.state === 'bench_relaxing' || st.state === 'bench_date' || st.unstucking)
-      ) {
+      // Joining a bridge, bank or seat still takes real steps. Sampling the same
+      // frame twice must never advance the feet a second time.
+      if (st.pos && sim.actualPos[i] && (st.isBridge || st.onBenchDeck || st.state === 'fishing' || st.unstucking)) {
         const dx = st.pos[0] - sim.actualPos[i][0];
         const dy = st.pos[1] - sim.actualPos[i][1];
         const dist = Math.hypot(dx, dy);
-        const maxStep = st.unstucking ? Math.max(0.22, dt * 1.85) : Math.max(0.28, dt * 2.2);
-        // Unstuck always eases in; fishing/bench soft-catch only for nearby gaps (far snaps are rare)
-        if (dist > maxStep && (st.unstucking || dist < 6.5)) {
+        const maxStep = st.unstucking ? 2.2 * dt : maxWorldStep;
+        if (dist > maxStep) {
           const nx = sim.actualPos[i][0] + (dx / dist) * maxStep;
           const ny = sim.actualPos[i][1] + (dy / dist) * maxStep;
           sim.actualPos[i] = [nx, ny];
@@ -8650,7 +6698,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     }
 
     const baseSpd = Math.max(1.95, (st.speed || 1.15) * 1.75);
-    const stepBudget = Math.min(0.32, baseSpd * dt);
+    const stepBudget = st.fishingPhase
+      ? Math.min(maxWorldStep, baseSpd * elapsed)
+      : Math.min(0.32, baseSpd * dt);
     let candX = toLen <= stepBudget ? goalX : prevX + dirX * stepBudget;
     let candY = toLen <= stepBudget ? goalY : prevY + dirY * stepBudget;
 
@@ -9024,7 +7074,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         } else if (encInfo?.gateOutside) {
           // Instantly queue a short unstuck walk to the blue gate when no local escape exists
           const g = encInfo.gateOutside;
-          if (!sim.unstuckRoute?.[i] && Math.hypot(candX - g[0], candY - g[1]) > 1.2) {
+          if (!isBusy(i) && Math.hypot(candX - g[0], candY - g[1]) > 1.2) {
             const start = encInfo.pushPointOffWalls
               ? encInfo.pushPointOffWalls([candX, candY, 0, 0], 0.2)
               : [candX, candY, 0, 0];
@@ -9051,7 +7101,6 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const moveDx = candX - prevX;
     const moveDy = candY - prevY;
     const moveDist = Math.hypot(moveDx, moveDy);
-    const maxWorldStep = 4.4 * dt; // <= 0.44m per 0.1s tick (strictly zero-teleport!)
     if (moveDist > maxWorldStep && moveDist > 1e-5) {
       candX = prevX + (moveDx / moveDist) * maxWorldStep;
       candY = prevY + (moveDy / moveDist) * maxWorldStep;
@@ -9079,7 +7128,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (!sim.stuckWatch) sim.stuckWatch = farmers.map(() => null);
     if (!sim.unstuckRoute) sim.unstuckRoute = farmers.map(() => null);
 
-    if (!st.unstucking && !st.isBridge && !st.onFrozenIce) {
+    if (!isBusy(i) && !st.isBridge && !st.onFrozenIce) {
       const oppBankSeparated =
         Boolean(parcel.creek) &&
         lagDist > 1.65 &&
@@ -13518,11 +11567,34 @@ export function drawFishingRodAndBobber(ctx, sx, sy, scale, palette, opts = {}) 
   ctx.restore();
 }
 
+// The harvest prop and the little carried crate use the same swatches. Roles like
+// "bonus" can mean eggs on one farm and flowers on another.
+const GOODS_COLORS = {
+  apples: ['#d93f32', '#f0b636', '#c42f29'],
+  produce: ['#eb7d2d', '#4ea854', '#d9483b'],
+  flowers: ['#f26a9b', '#ffd54f', '#9c6ae6'],
+  pumpkins: ['#e86f24', '#d9581a', '#f08b32'],
+  grapes: ['#6e3c96', '#8751b5', '#5a2d7e'],
+  mushrooms: ['#c7683e', '#e39a54', '#a84f2d'],
+  honey: ['#f4b632', '#e89d1c', '#f8cf5c'],
+  flour: ['#f6efe0', '#e8dcc2', '#f2e8d2'],
+  eggs: ['#fbf5e6', '#ebd2ab', '#f5e7cb'],
+  hay: ['#ebc45c', '#d8a93e', '#f4d67c'],
+  wool: ['#fff7e6', '#e8d6bc', '#f3efdf'],
+  sweater: ['#bc594d', '#e68a62', '#ffda96'],
+  sunleaf: ['#718c41', '#a8be53', '#527d42'],
+  milk: ['#f7f1e3', '#dae5dc', '#faf7ed'],
+  wine: ['#74344f', '#513349', '#8a4254'],
+  cider: ['#d78432', '#f2b64f', '#b56124'],
+};
+
 /**
  * Draws a charming miniature wooden harvest crate or golden honey-jar tray cradled
  * in front of a farmer walking harvested goods to the Roadside Farm Stand!
  */
 function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
+  if (opts.handoffComplete) return;
+  const kind = opts.crateKind || opts.carryingGood;
   const u = scale * 0.056;
   const facing = opts.facing ?? 1;
   const bob = Math.abs(Math.sin((opts.walkCycle || 0) * 0.5)) * u * 0.9;
@@ -13553,7 +11625,7 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
   // Goods peeking happily above the crate rim!
   ctx.strokeStyle = ink;
   ctx.lineWidth = Math.max(0.6, u * 0.36);
-  if (opts.carryingGood === 'honey') {
+  if (kind === 'honey') {
     // Two glowing golden honey jars with cream lids
     for (const dx of [-u * 1.15, u * 1.05]) {
       ctx.fillStyle = '#f2b129';
@@ -13564,7 +11636,7 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.fillStyle = '#fff5dc';
       ctx.fillRect(dx - u * 0.72, -u * 2.35, u * 1.44, u * 0.48);
     }
-  } else if (opts.carryingGood === 'fish') {
+  } else if (kind === 'fish') {
     // Two shimmering fresh pond fish peeking out of the woven creel basket!
     for (const [dx, ang, col] of [[-u * 0.95, -0.45, '#76bdd6'], [u * 0.95, 0.42, '#5ba0bf']]) {
       ctx.save();
@@ -13584,14 +11656,14 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.stroke();
       ctx.restore();
     }
-  } else if (opts.crateKind === 'eggs') {
+  } else if (kind === 'eggs') {
     // Cozy golden straw cushion + 3 fresh speckled farm eggs peeking above the crate!
     ctx.fillStyle = '#e5be58';
     ctx.beginPath();
     ctx.roundRect(-u * 2.15, -u * 0.95, u * 4.3, u * 0.95, u * 0.35);
     ctx.fill();
     ctx.stroke();
-    const eggColors = ['#fbf5e6', '#ebd2ab', '#f5e7cb'];
+    const eggColors = GOODS_COLORS.eggs;
     const eggs = [
       [-u * 1.25, -u * 1.35],
       [0, -u * 1.65],
@@ -13604,7 +11676,7 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.fill();
       ctx.stroke();
     });
-  } else if (opts.crateKind === 'hay') {
+  } else if (kind === 'hay') {
     // Golden bundled hay sheaves tied neatly with barn twine!
     ctx.fillStyle = '#e6be56';
     ctx.beginPath();
@@ -13619,7 +11691,7 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
     ctx.moveTo(u * 0.65, -u * 2.05);
     ctx.lineTo(u * 0.65, -u * 0.15);
     ctx.stroke();
-  } else if (opts.crateKind === 'flour') {
+  } else if (kind === 'flour') {
     // Two plump cream Stoneground Flour sacks tied neatly with wheat twine!
     for (const dx of [-u * 1.1, u * 1.05]) {
       ctx.fillStyle = '#f5eedc';
@@ -13646,22 +11718,19 @@ function drawCarriedFarmGoods(ctx, sx, sy, scale, palette, opts = {}) {
       ctx.strokeStyle = ink;
       ctx.lineWidth = Math.max(0.6, u * 0.36);
     }
+  } else if (kind === 'milk' || kind === 'cider' || kind === 'wine') {
+    for (const dx of [-u, u]) {
+      ctx.fillStyle = GOODS_COLORS[kind][dx < 0 ? 0 : 1];
+      ctx.beginPath();
+      ctx.roundRect(dx - 0.38 * u, -3.1 * u, 0.76 * u, 1.6 * u, 0.12 * u);
+      ctx.roundRect(dx - 0.83 * u, -2.1 * u, 1.66 * u, 2 * u, 0.48 * u);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = kind === 'milk' ? '#79adbf' : '#f5d489';
+      ctx.fillRect(dx - 0.55 * u, -1.42 * u, 1.1 * u, 0.7 * u);
+    }
   } else {
-    const ck = opts.crateKind || 'apples';
-    const colors =
-      ck === 'flowers'
-        ? ['#f26a9b', '#ffd54f', '#9c6ae6']
-        : ck === 'pumpkins'
-        ? ['#e86f24', '#d9581a', '#f08b32']
-        : ck === 'grapes'
-        ? ['#6e3c96', '#8751b5', '#5a2d7e']
-        : ck === 'milk'
-        ? ['#f7f1e3', '#e8dec8', '#f7f1e3']
-        : ck === 'mushrooms'
-        ? ['#c7683e', '#e39a54', '#a84f2d']
-        : ck === 'produce'
-        ? ['#eb7d2d', '#4ea854', '#d9483b']
-        : ['#d93f32', '#f0b636', '#c42f29'];
+    const colors = GOODS_COLORS[kind] || GOODS_COLORS.apples;
     const dots = [
       [-u * 1.25, -u * 1.1],
       [0, -u * 1.45],
@@ -13691,8 +11760,7 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
   const timeSec = opts.timeSec ?? 0;
   const phase = opts.phase ?? 0;
   const progress = Math.max(0, Math.min(1, opts.harvestProgress ?? 0.5));
-  const kind = opts.harvestKind || 'primary';
-  const crateKind = opts.crateKind || 'apples';
+  const kind = opts.crateKind || opts.harvestKind || 'apples';
   const lowPoly3D = !!opts.lowPoly3D;
   const ink = palette?.ink || '#1d2b20';
 
@@ -13705,25 +11773,8 @@ export function drawHarvestWorkProp(ctx, sx, sy, scale, palette, opts = {}) {
   // Fill basket visibly as harvestProgress climbs from 0 -> 1!
   const isFeedingChickens = opts.state === 'feeding_chickens';
   const isTendingAnimals = opts.state === 'tending_animals';
-  const isCheckingWheel = opts.state === 'checking_wheel';
-  const isBarnChores = opts.state === 'barn_chores';
   const itemCount = Math.max(1, Math.min(5, Math.ceil(progress * 5)));
-  const itemColors =
-    kind === 'flour' || isCheckingWheel || crateKind === 'flour'
-      ? ['#f6efe0', '#e8dcc2', '#f2e8d2']
-      : kind === 'eggs' || isFeedingChickens
-      ? ['#fbf5e6', '#ebd2ab', '#f4e3c1', '#e4c290']
-      : kind === 'hay' || (isBarnChores && crateKind === 'hay') || isTendingAnimals
-      ? ['#ebc45c', '#d8a93e', '#f4d67c']
-      : kind === 'honey'
-      ? ['#f4b632', '#e89d1c', '#f8cf5c']
-      : kind === 'bonus' || crateKind === 'flowers'
-      ? ['#f078a8', '#b782eb', '#ffd85e', '#f28b5a']
-      : crateKind === 'pumpkins'
-      ? ['#e67a22', '#d46218', '#f29538']
-      : crateKind === 'mushrooms'
-      ? ['#d4483a', '#e8b04a', '#b67d54']
-      : ['#d8483c', '#e6b83e', '#589c4c'];
+  const itemColors = GOODS_COLORS[kind] || (kind === 'bonus' ? GOODS_COLORS.flowers : GOODS_COLORS.apples);
 
   const shadeHex = (hex, f) => {
     const n = parseInt(hex.slice(1), 16);
@@ -14151,13 +12202,53 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
       }
       ctx.restore();
     }
-  } else if (kind === 'chatting' || kind === 'comforting') {
+  } else if (kind === 'bench_reading') {
+    // Soft floating book pages / quiet sparkles while reading by the water
+    const rate = timeSec * 0.38 + phase * 2.4;
+    for (let k = 0; k < 2; k++) {
+      const p = (rate + k * 0.48) % 1;
+      const nx = sx + facing * u * (1.8 + p * 3.2) + Math.sin(p * Math.PI * 2 + k * 1.6) * u * 1.8;
+      const ny = sy - u * (23.5 + p * 10.5);
+      const alpha = Math.sin(p * Math.PI) * 0.9;
+      if (alpha <= 0.05) continue;
+      ctx.save();
+      ctx.translate(nx, ny);
+      ctx.globalAlpha = opacity * alpha;
+      const s = u * 1.25;
+      if (k === 0) {
+        ctx.fillStyle = '#f4efe4';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.55, u * 0.28);
+        ctx.beginPath();
+        ctx.roundRect(-s * 1.05, -s * 0.85, s * 2.1, s * 1.7, s * 0.22);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.78);
+        ctx.lineTo(0, s * 0.78);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#c9e8ff';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = Math.max(0.5, u * 0.26);
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.95);
+        ctx.lineTo(s * 0.62, 0);
+        ctx.lineTo(0, s * 0.95);
+        ctx.lineTo(-s * 0.62, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  } else if (kind === 'chatting' || kind === 'joking' || kind === 'comforting') {
     // Cozy rounded speech bubble (soup heart for comfort check-ins!)
     const bob = Math.sin(timeSec * 4.2 + phase * 3) * u * 1.1;
     const bx = sx + facing * u * 3.0;
     const by = sy - u * 26.5 + bob;
     ctx.globalAlpha = opacity * 0.96;
-    ctx.fillStyle = kind === 'comforting' ? '#fff6ee' : '#fffdf6';
+    ctx.fillStyle = kind === 'comforting' ? '#fff6ee' : kind === 'joking' ? '#fff8e8' : '#fffdf6';
     ctx.strokeStyle = ink;
     ctx.lineWidth = Math.max(0.75, u * 0.38);
     ctx.beginPath();
@@ -14181,6 +12272,32 @@ export function drawFarmerCozyEmote(ctx, sx, sy, scale, palette, opts = {}) {
         ctx.arc(bx + (d - 1) * u * 2.1, by - u * 0.4, u * 0.65, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+  } else if (kind === 'stocking') {
+    // Tiny shelf-handoff sparkles while goods land on the Farm Stand
+    const rate = timeSec * 1.35 + phase * 2.4;
+    for (let k = 0; k < 2; k++) {
+      const p = (rate + k * 0.48) % 1;
+      const fx = sx + facing * u * (2.8 + p * 3.2) + Math.sin(p * Math.PI * 2 + k) * u * 1.6;
+      const fy = sy - u * (20.5 + p * 8.5);
+      const a = Math.sin(p * Math.PI) * 0.9;
+      if (a <= 0.05) continue;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.globalAlpha = opacity * a;
+      ctx.fillStyle = k === 0 ? '#ffe588' : '#9ee6b0';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(0.5, u * 0.26);
+      const s = u * 1.05;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(s * 0.7, 0);
+      ctx.lineTo(0, s);
+      ctx.lineTo(-s * 0.7, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
   } else if (kind === 'flirting') {
     // Twinkling blush sparkles & tiny warm heart!

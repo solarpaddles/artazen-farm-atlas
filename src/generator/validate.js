@@ -1,10 +1,12 @@
 import {
   convexPolysOverlap,
+  dist2,
   pointInBounds,
+  pointInConvexPoly,
   pointToPolylineDist,
   polyInBounds,
 } from '../core/geometry.js';
-import { objectFootprint, resolveConnection2D } from '../catalog/assets.js?v=34';
+import { objectFootprint, resolveConnection2D } from '../catalog/assets.js';
 
 /**
  * Evaluates a North-South creek (`orientation !== 'ew'`) at any world Y.
@@ -126,9 +128,10 @@ export function validateParcel(parcel) {
 
   if (!cottage) issues.push('Missing cottage_timber');
   if (!gate) issues.push('Missing primary farm gate');
-  if (!hives.length) issues.push('Missing hive_cedar objects');
   if (!primaryFarm) issues.push('Missing primary farm area');
-  if (!apiary) issues.push('Missing honey farm area');
+  // Apiary is optional (~half of farms). When present, hives + honey area must agree.
+  if (hives.length && !apiary) issues.push('Hives placed without honey farm area');
+  if (apiary && !hives.length) issues.push('Honey farm area missing hive_cedar objects');
   if (!bridge) issues.push('Missing bridge crossing');
 
   // 1. Required footprints inside parcel and on dry land
@@ -263,6 +266,22 @@ export function validateParcel(parcel) {
       issues.push('No path reaches apiary access point');
     }
   }
+
+  // Reject a disconnected layout so the generator retries it instead of
+  // returning an empty crew or pretending that a nearby lane is the counter.
+  const front = parcel.farmstand?.frontPoint;
+  const cropRoute = primaryFarm && gate && front && parcel.farmers?.some((farmer) =>
+    farmer.worksStand && farmer.itinerary?.some((leg) =>
+      leg.worksStand && !leg.entersHouse && leg.stationKind === 'main_farm'
+      && leg.standGoodRole === 'primary' && leg.harvestAt === 'home'
+      && leg.waypoints?.length >= 3 && leg.harvestSpots?.length >= 2
+      && pointInConvexPoly(leg.waypoints[0], primaryFarm.outline)
+      && dist2(leg.harvestSpots[0], leg.waypoints[0]) < 0.01
+      && leg.waypoints.some((pt) => dist2(pt, gate.position) < 0.01)
+      && dist2(leg.waypoints.at(-1), front) < 0.01
+    )
+  );
+  if (!cropRoute) issues.push('No primary harvest route through the gate to the farm stand');
 
   return {
     ok: issues.length === 0,

@@ -1,7 +1,7 @@
 import { SUN_DIR, TOWARD_CAMERA } from '../core/camera.js';
 import { createRng } from '../core/prng.js';
 import { localToWorld } from '../core/geometry.js';
-import { shadeHex } from './palette.js';
+import { edgedInk, harvestColors, shadeHex } from './palette.js';
 
 /**
  * Clean, crisp stylized 3D structure projector using the shared orthographic camera.
@@ -141,9 +141,9 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
   const { points, world, material, normal, detail, seed } = face;
   const rng = createRng(seed);
   const sunAmt = Math.max(0, dot3(normal, SUN_DIR));
-  // Clean 2-3 step storybook lighting (stronger crisp flat-shaded facet contrast in Low-Poly 3D mode!)
+  // Keep a clear light plane without clipping the pale timber, stone and snow.
   const light = lowPoly
-    ? 0.68 + 0.44 * sunAmt + 0.14 * Math.max(0, normal[2])
+    ? 0.73 + 0.35 * sunAmt + 0.10 * Math.max(0, normal[2])
     : 0.80 + 0.28 * sunAmt + 0.08 * Math.max(0, normal[2]);
 
   const roofPal = (palette.roofStyles && palette.roofStyles[roofStyle]) || palette.roof;
@@ -235,8 +235,8 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
       ];
       // Twin crisp diagonal glass reflection glints
       ctx.save();
-      ctx.strokeStyle = night ? 'rgba(255, 245, 200, 0.30)' : 'rgba(255, 255, 255, 0.58)';
-      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = night ? 'rgba(255, 245, 200, 0.24)' : 'rgba(255, 255, 255, 0.40)';
+      ctx.lineWidth = 1.85;
       const [s0x, s0y] = uv(0.16, 0.84);
       const [s1x, s1y] = uv(0.44, 0.20);
       ctx.beginPath();
@@ -244,8 +244,8 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
       ctx.lineTo(s1x, s1y);
       ctx.stroke();
 
-      ctx.strokeStyle = night ? 'rgba(255, 245, 200, 0.20)' : 'rgba(255, 255, 255, 0.42)';
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = night ? 'rgba(255, 245, 200, 0.16)' : 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = 1.1;
       const [t0x, t0y] = uv(0.54, 0.80);
       const [t1x, t1y] = uv(0.74, 0.34);
       ctx.beginPath();
@@ -638,15 +638,15 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
         }
       }
       // Outer timber frame + warm cream inner sash + glowing glass pane
-      const isLit = night || warmWindows;
+      const isLit = night || warmWindows || palette.emissiveStrength > 0;
       subQuad(u - w * 0.5, v - h * 0.5, u + w * 0.5, v + h * 0.5, shadeHex(palette.wood[1], light), ink, 1.05);
       subQuad(u - w * 0.42, v - h * 0.42, u + w * 0.42, v + h * 0.42, shadeHex(palette.roofTrim, light * (night ? 0.8 : 0.96)), ink, 0.7);
-      subQuad(u - w * 0.34, v - h * 0.34, u + w * 0.34, v + h * 0.34, isLit && !night ? '#f4cd60' : palette.glass, ink, 0.75);
+      subQuad(u - w * 0.34, v - h * 0.34, u + w * 0.34, v + h * 0.34, warmWindows && !night ? '#f4cd60' : palette.glass, ink, 0.75);
       // Subtle daytime sky glint or warm hearth/barn lantern core inside glass
       if (!isLit) {
         subQuad(u - w * 0.30, v + h * 0.04, u - w * 0.04, v + h * 0.28, 'rgba(240, 250, 255, 0.35)');
       } else {
-        subQuad(u - w * 0.24, v - h * 0.22, u + w * 0.24, v + h * 0.20, 'rgba(255, 244, 184, 0.55)');
+        subQuad(u - w * 0.24, v - h * 0.22, u + w * 0.24, v + h * 0.20, 'rgba(255, 244, 184, 0.40)');
       }
       // Clean cross mullion
       ctx.strokeStyle = shadeHex(palette.wood[3], night ? 0.78 : 1.0);
@@ -1002,7 +1002,7 @@ function paintFace(ctx, face, palette, night, roofStyle = 'slate', barnStyle = '
 
   // Crisp outer silhouette stroke for storybook readability (warm Artazen facet edge in Low-Poly 3D!)
   if (lowPoly) {
-    drawQuad(ctx, points, null, 'rgba(43, 22, 13, 0.56)', material === 'roof' ? 1.25 : 0.95);
+    drawQuad(ctx, points, null, edgedInk(0.49, night), material === 'roof' ? 1.18 : 0.87);
   } else {
     drawQuad(ctx, points, null, ink, material === 'roof' ? 1.45 : 1.08);
   }
@@ -2301,6 +2301,58 @@ export function buildFarmstandMesh(obj) {
   return mesh;
 }
 
+const STAND_PROPS = {
+  apples: 'apple', flowers: 'flower_bunch', mushrooms: 'mushroom', grapes: 'grape_bunch',
+  pumpkins: 'pumpkin', milk: 'milk_churn', honey: 'honey_jar',
+};
+const standStockCache = new WeakMap();
+
+/**
+ * Substitute live stock on a raw farmstand before finalizeMesh. The static
+ * mesh, preview cargo and canopy/post ordering remain untouched. Each tray
+ * holds two rows of three representative items, not an inventory ledger.
+ */
+export function getStockedStandMesh(mesh, obj, goods, stock) {
+  const groups = [];
+  let key = '';
+  for (const good of goods || []) {
+    const quantity = Number(stock?.[good.id]);
+    if (!Number.isFinite(quantity) || quantity < 1) continue;
+    const count = Math.min(12, Math.floor(quantity));
+    const crateKind = good.crateKind || (good.role === 'primary' ? obj.crateKind : good.role) || 'apples';
+    groups.push({ goodId: good.id, crateKind, count });
+    key += `${good.id}:${crateKind}:${count};`;
+  }
+  const cached = standStockCache.get(mesh);
+  if (cached?.key === key) return cached.raw;
+
+  const cargoItems = [];
+  const near = dot3(mesh.put(0, 1), TOWARD_CAMERA) > dot3(mesh.put(0, 0), TOWARD_CAMERA) ? 1 : -1;
+  const slots = [0, 0];
+  // Give every kind a place before repeating any. Keep like goods together,
+  // spilling onto the opposite tray only when their own is full.
+  for (let variant = 0; variant < 12; variant++) {
+    const before = cargoItems.length;
+    for (let i = 0; i < groups.length && cargoItems.length < 12; i++) {
+      const { goodId, crateKind, count } = groups[i];
+      if (variant >= count) continue;
+      let tray = i % 2;
+      if (slots[tray] === 6) tray = 1 - tray;
+      const slot = slots[tray]++;
+      const x = (tray ? 0.62 : -0.62) + [0, -0.29, 0.29][slot % 3];
+      const y = 0.19 + near * (slot < 3 ? 0.15 : -0.15);
+      cargoItems.push({
+        goodId, crateKind, variant, kind: STAND_PROPS[crateKind] || crateKind,
+        pt: mesh.put(x, y, 1.33), r: crateKind === 'pumpkins' ? 0.17 : 0.15,
+      });
+    }
+    if (cargoItems.length === before) break;
+  }
+  const raw = { ...mesh, cargoItems };
+  standStockCache.set(mesh, { key, raw });
+  return raw;
+}
+
 export function buildWatermillMesh(obj) {
   const roofStyle = obj.roofStyle || ['slate', 'terracotta', 'moss'][(obj.variant ?? 0) % 3] || 'slate';
   const mesh = createMesh(obj.position, obj.heading ?? 0, obj.id, { roofStyle });
@@ -2714,7 +2766,7 @@ export function buildHayBaleMesh(obj) {
  * Computes exact 3D sun-lit facet shading (`SUN_DIR`), sorts back-to-front along `TOWARD_CAMERA`,
  * and projects every polygon cleanly through the shared orthographic viewport.
  */
-function render3DFacetedQuads(ctx, quads, viewport, defaultEdge = 'rgba(28, 20, 14, 0.56)') {
+function render3DFacetedQuads(ctx, quads, viewport, defaultEdge = edgedInk()) {
   const prepared = [];
   for (const q of quads) {
     const pts = q.pts;
@@ -2952,10 +3004,10 @@ function drawWaterwheel(ctx, ww, viewport, palette, timeSec) {
 
 function drawIsoCube(ctx, cx, cy, rx, ry, h, baseHex, lw = 0.62) {
   // Crisp 3-face Low-Poly isometric square cube (top diamond, lit left, shaded right) with Artazen Edged hairline!
-  const topCol = shadeHex(baseHex, 1.14);
+  const topCol = shadeHex(baseHex, 1.09);
   const leftCol = shadeHex(baseHex, 0.98);
   const rightCol = shadeHex(baseHex, 0.78);
-  const edgeCol = 'rgba(32, 24, 20, 0.46)';
+  const edgeCol = edgedInk(0.44);
   ctx.lineWidth = lw;
   ctx.strokeStyle = edgeCol;
 
@@ -3382,6 +3434,29 @@ function drawInteriorPlant(ctx, item, viewport, palette, lowPoly = false) {
   ctx.restore();
 }
 
+// Small specialty goods use the same facet primitive as the cart cargo.
+function drawStandSpecialty(ctx, kind, colors, r, lw) {
+  const [body, accent] = colors;
+  const block = (x, y, w, h, color) => drawIsoCube(ctx, x * r, y * r, w * r, 0.54 * w * r, h * r, color, lw);
+  if (kind === 'fish') {
+    block(-0.15, 0.28, 0.87, 0.55, body);
+    block(0.73, 0.12, 0.42, 0.66, accent);
+  } else if (kind === 'eggs' || kind === 'wool') {
+    block(-0.36, 0.35, 0.56, 0.80, body);
+    block(0.36, 0.29, 0.55, 0.85, accent);
+    if (kind === 'wool') block(0, -0.28, 0.56, 0.64, body);
+  } else if (kind === 'hay' || kind === 'sweater') {
+    block(0, 0.35, 1, 0.70, body);
+    block(0, -0.35, kind === 'sweater' ? 0.93 : 0.60, 0.35, accent);
+  } else {
+    // Flour sacks, cider jugs, wine bottles and Sunleaf jars.
+    const bottle = kind === 'wine' || kind === 'cider';
+    const h = bottle ? 1.35 : 1.05;
+    block(0, 0.35, bottle ? 0.6 : 0.85, h, body);
+    block(0, 0.35 - h, bottle ? 0.32 : 0.52, bottle ? 0.58 : 0.32, accent);
+  }
+}
+
 function drawCargoItem(ctx, item, viewport, palette, lowPoly = false) {
   const [sx, sy] = viewport.project(item.pt);
   const r = Math.max(2.1, viewport.scale * (item.r || 0.14));
@@ -3389,26 +3464,28 @@ function drawCargoItem(ctx, item, viewport, palette, lowPoly = false) {
   ctx.save();
   ctx.translate(sx, sy);
 
-  if (lowPoly) {
+  if (lowPoly || item.goodId) {
     // Low-Poly Square Cube Design for ALL Wooden Harvest Cart & Roadside Farmstand goods!
     const lw = Math.min(0.68, 0.48 + r * 0.03);
+    const colors = item.goodId && harvestColors(palette, item.crateKind);
     if (item.kind === 'pumpkin') {
-      const pCols = ['#e87d2c', '#f2e0bd', '#88a878'];
+      const pCols = colors || ['#e87d2c', '#f2e0bd', '#88a878'];
       const col = pCols[(item.variant || 0) % pCols.length];
       drawIsoCube(ctx, 0, r * 0.42, r * 1.12, r * 0.62, r * 1.15, col, lw);
       // Cute square green stem block on top!
       drawIsoCube(ctx, 0, -r * 0.75, r * 0.28, r * 0.16, r * 0.46, '#3b6633', lw * 0.9);
     } else if (item.kind === 'milk_churn') {
       // Crisp blocky square tin dairy churn + cream lid + metallic top handle!
-      drawIsoCube(ctx, 0, r * 0.35, r * 0.78, r * 0.44, r * 1.48, '#d4e0e6', lw);
-      drawIsoCube(ctx, 0, -r * 1.12, r * 0.62, r * 0.35, r * 0.34, '#fff9e6', lw);
+      const [tin, lid] = colors || harvestColors(palette, 'milk');
+      drawIsoCube(ctx, 0, r * 0.35, r * 0.78, r * 0.44, r * 1.48, tin, lw);
+      drawIsoCube(ctx, 0, -r * 1.12, r * 0.62, r * 0.35, r * 0.34, lid, lw);
       drawIsoCube(ctx, 0, -r * 1.46, r * 0.24, r * 0.14, r * 0.22, '#9eb4bf', lw * 0.9);
     } else if (item.kind === 'cheese_wheel') {
       // Warm golden artisan farmstead cheese wheel with pale cream wax top!
       drawIsoCube(ctx, 0, r * 0.38, r * 1.05, r * 0.60, r * 0.64, '#ecc048', lw);
       drawIsoCube(ctx, 0, -r * 0.24, r * 0.96, r * 0.54, r * 0.16, '#fae8a6', lw * 0.85);
     } else if (item.kind === 'grape_bunch') {
-      const gCols = [palette.crops.grape[1], palette.crops.grape[2]];
+      const gCols = colors || harvestColors(palette, 'grapes');
       const col = gCols[(item.variant || 0) % gCols.length];
       drawIsoCube(ctx, -r * 0.26, r * 0.36, r * 0.58, r * 0.34, r * 0.58, col, lw);
       drawIsoCube(ctx, r * 0.28, r * 0.32, r * 0.58, r * 0.34, r * 0.58, col, lw);
@@ -3431,17 +3508,18 @@ function drawCargoItem(ctx, item, viewport, palette, lowPoly = false) {
       }
     } else if (item.kind === 'honey_jar') {
       // Blocky golden square glass honey jar + square cream cloth cap!
-      drawIsoCube(ctx, 0, r * 0.32, r * 0.80, r * 0.46, r * 1.18, '#ebb038', lw);
-      drawIsoCube(ctx, 0, -r * 0.86, r * 0.86, r * 0.48, r * 0.34, '#faf0d7', lw);
+      const [honey, lid] = colors || harvestColors(palette, 'honey');
+      drawIsoCube(ctx, 0, r * 0.32, r * 0.80, r * 0.46, r * 1.18, honey, lw);
+      drawIsoCube(ctx, 0, -r * 0.86, r * 0.86, r * 0.48, r * 0.34, lid, lw);
     } else if (item.kind === 'flower_bunch') {
-      const fCols = [palette.crops.sunflower[1], palette.crops.lavender[1], palette.crops.poppy[1], '#f48ab0'];
+      const fCols = colors || [palette.crops.sunflower[1], palette.crops.lavender[1], palette.crops.poppy[1], '#f48ab0'];
       const col = fCols[(item.variant || 0) % fCols.length];
       drawIsoCube(ctx, 0, r * 0.45, r * 0.92, r * 0.52, r * 0.65, '#4c944c', lw);
       drawIsoCube(ctx, 0, -r * 0.14, r * 0.78, r * 0.45, r * 0.72, col, lw);
       // Tiny bright gold square pollen center
       drawIsoCube(ctx, 0, -r * 0.82, r * 0.26, r * 0.15, r * 0.20, '#ffd859', lw * 0.8);
     } else if (item.kind === 'mushroom') {
-      const mCols = [palette.crops.mushroomRed[1], palette.crops.mushroomGold[1], palette.crops.mushroomGlow[1]];
+      const mCols = colors || harvestColors(palette, 'mushrooms');
       const col = mCols[(item.variant || 0) % mCols.length];
       drawIsoCube(ctx, 0, r * 0.48, r * 0.44, r * 0.26, r * 0.68, '#f2e8d5', lw);
       drawIsoCube(ctx, 0, -r * 0.12, r * 1.02, r * 0.56, r * 0.62, col, lw);
@@ -3451,9 +3529,12 @@ function drawCargoItem(ctx, item, viewport, palette, lowPoly = false) {
       }
     } else if (item.kind === 'berry') {
       drawIsoCube(ctx, 0, r * 0.36, r * 0.88, r * 0.50, r * 0.88, palette.crops.berry[1], lw);
+    } else if (item.goodId && item.kind !== 'apple') {
+      drawStandSpecialty(ctx, item.kind, colors || palette.wood, r, lw);
     } else {
       // Crisp 3D Low-Poly Square Apple Cube + tiny square stem!
-      const col = palette.apples[(item.variant || 0) % palette.apples.length];
+      const apples = colors || palette.apples;
+      const col = apples[(item.variant || 0) % apples.length];
       drawIsoCube(ctx, 0, r * 0.38, r * 0.94, r * 0.54, r * 0.96, col, lw);
       drawIsoCube(ctx, 0, -r * 0.58, r * 0.22, r * 0.13, r * 0.26, '#4d7a36', lw * 0.8);
     }

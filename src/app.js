@@ -1,4 +1,8 @@
 import { normalizeSeed, randomSeedString } from './core/prng.js';
+import { cropAppearance } from './core/crops.js';
+import { farmHours } from './core/farmHours.js';
+import { evaluateFarmFrame, recordSharedLeisure } from './simulation/farmFrame.js';
+import { settleFarmerWork, settleVisitors } from './simulation/farmTrade.js';
 import { createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
 import {
   ODD_CROP_EVENTS,
@@ -18,7 +22,7 @@ import {
   resetFarmBirth,
   sanitizeWeatherForSeason,
   saveFarmBirth,
-} from './core/almanac.js?v=37';
+} from './core/almanac.js';
 import {
   computeCrewPayroll,
   computeYearToDateEconomy,
@@ -29,74 +33,45 @@ import {
   getSavedYearRollNonce,
   incrementYearRollNonce,
   isPaydayDay,
-} from './core/economy.js?v=28';
-import { createFarmRelationshipGraph } from './core/relationships.js?v=14';
+  getFarmGoodsCatalog,
+} from './core/economy.js';
+import { createFarmRelationshipGraph } from './core/relationships.js';
 import {
   isFarmFeedPinnedByDefault,
   mergeFarmFeedEntries,
   pushFarmDiaryEntry,
   setFarmFeedPinnedPreference,
   clearFarmDiary,
-} from './core/farmDiary.js?v=1';
-import { connectFarmWorldSync } from './core/worldSync.js?v=12';
-import { getAsset } from './catalog/assets.js?v=36';
-import { generateParcel } from './generator/parcel.js?v=65';
-import { renderIllustratedView } from './render/illustratedRenderer.js?v=179';
+} from './core/farmDiary.js';
+import { startFarmSession, FARM_MEM_PREFIX, worldSeconds } from './simulation/farmSession.js';
+import { getAsset } from './catalog/assets.js';
+import { generateParcel } from './generator/parcel.js';
+import { renderIllustratedView } from './render/illustratedRenderer.js';
 import {
   getActiveCampfirePos,
-  getActiveCiderStandPos,
-  getActivePieBakerPos,
   getFollowableEventGuests,
-} from './render/events.js?v=54';
+} from './render/events.js';
 import {
   ARTAZEN_FARMERS,
-  applyLiveFarmerSync,
-  evaluateParcelFarmers,
-  exportFarmerSimSnapshot,
   findBirthdayGatheringSpot,
   findFishingSpot,
   findLoversPicnicSpot,
   findRiversideBench,
   getActiveIceFishingHole,
-  getActivePetCuddles,
   isFishingBreakActive,
   isIceSkatingActive,
-  isNightSleepHour,
   findCottagePorchSeats,
   findGreenhouseSmokeSpots,
-  peekFarmerSimLastTime,
-  restoreFarmerSimSnapshot,
-  resyncFarmerSimClock,
-} from './render/farmers.js?v=125';
-import {
-  applyLivePetSync,
-  applyRemoteParcelPetPoops,
-  evaluateParcelBarnAnimals,
-  evaluateParcelPets,
-  exportParcelPetPoops,
-  exportPetSimSnapshot,
-  getParcelPetPoops,
-  resyncPetSimClock,
-} from './render/fauna.js?v=59';
-import {
-  applyLiveVillagerSync,
-  evaluateParcelVillagers,
-  exportVillagerSimSnapshot,
-  getActiveSquareDancers,
-  getActiveVillagerPetCuddles,
-  getActiveVillagerPicnics,
-  getLastWavingVillagerHints,
-} from './render/villagers.js?v=30';
-import { evaluateNightBurglar } from './render/burglar.js?v=5';
-import { renderOverheadPlan } from './render/planRenderer.js?v=2';
-import { preloadAssetSprites } from './render/sprites.js?v=26';
-import { extractParcelTraits } from './studio/traits.js?v=39';
+} from './render/farmers.js';
+import { renderOverheadPlan } from './render/planRenderer.js';
+import { preloadAssetSprites } from './render/sprites.js';
+import { extractParcelTraits } from './studio/traits.js';
 import {
   buildSolarBarGradient,
   createAlmanacGridController,
   describeAlmanacMoment,
   renderHourlyWeatherStrip,
-} from './studio/almanacUi.js?v=31';
+} from './studio/almanacUi.js';
 import {
   SHOWCASE_GALLERY_SEEDS,
   createGalleryController,
@@ -105,20 +80,20 @@ import {
   isSeedPinned,
   isUserManagedFarm,
   togglePinnedSeed,
-} from './studio/gallery.js?v=23';
+} from './studio/gallery.js';
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_EXPERIMENTS,
   getWorkbenchItem,
   getWorkbenchAssetDef,
   renderAssetWorkbench,
-} from './studio/workbench.js?v=79';
+} from './studio/workbench.js';
 import {
   exportClean4K,
   exportCollectorPrint4K,
   exportOverheadBlueprint,
   exportWorkbenchSpecimen,
-} from './studio/exporter.js?v=50';
+} from './studio/exporter.js';
 
 const elTitle = document.getElementById('farm-title');
 const elMeta = document.getElementById('farm-meta');
@@ -285,9 +260,12 @@ const elBtnVpZoomIn = document.getElementById('btn-vp-zoom-in');
 const elBtnVpZoomOut = document.getElementById('btn-vp-zoom-out');
 const elBtnVpZoomReset = document.getElementById('btn-vp-zoom-reset');
 const elBtnVpFullscreen = document.getElementById('btn-vp-fullscreen');
+const elBtnWatch = document.getElementById('btn-vp-watch');
+const elBtnReturnLive = document.getElementById('btn-return-live');
 let isFullscreenMode = false;
 
 const hashParams = new URLSearchParams(location.hash.slice(1));
+const openInWatch = new URLSearchParams(location.search).get('watch') === '1';
 const initialToday = getTodayDayAndHour();
 const hasExplicitHashSeed = hashParams.has('seed') && Boolean(hashParams.get('seed').trim());
 const hasExplicitHashView = ['gallery', 'illustrated', 'split', 'plan', 'workbench'].includes(hashParams.get('view'));
@@ -307,7 +285,7 @@ let weather = sanitizeWeatherForSeason(
 // Default to the Living Farm Gallery Home Page when landing without a specific seed/view link!
 let viewMode = hasExplicitHashView
   ? hashParams.get('view')
-  : hasExplicitHashSeed
+  : hasExplicitHashSeed || openInWatch
   ? 'illustrated'
   : 'gallery';
 let showTraits = hashParams.get('traits') === '1';
@@ -402,6 +380,22 @@ let currentFarmBirth = null;
 let activePhenology = null;
 let activeEvent = null;
 let economyRuntime = null;
+let liveFrame = null;
+let watchMode = false;
+
+function liveMarket() {
+  if (!economyRuntime || !liveFrame) return null;
+  const { goods, stock, cuts, version } = economyRuntime;
+  return { goods, stock, version, crops: cropAppearance(cuts, liveFrame.worldHours) };
+}
+
+function serverNow() {
+  return activeWorldSync?.getServerNowMs?.() ?? Date.now();
+}
+
+function isLiveScene() {
+  return (viewMode === 'illustrated' || viewMode === 'split') && almanacState.liveNow && !almanacState.playing;
+}
 let lastRenderedWalletVersion = -1;
 let testCropCycleIdx = -1;
 
@@ -519,7 +513,10 @@ let focusedFarmerIdx = -1; // Farmers hub card highlight / floating summary idx
 let farmerSummaryOpen = false;
 let hoveredCharacter = null;
 let liveGossipPinned = isFarmFeedPinnedByDefault();
-let lastDancePartyDayKey = '';
+let dancePartyActive = false;
+let lastDancePartyAtSec = -9999;
+const lastSwimDiaryDay = new Map();
+const lastBirthdayDiaryDay = new Map();
 
 function setSelectedCharacter(next) {
   selectedCharacter = next || null;
@@ -531,18 +528,19 @@ function setSelectedCharacter(next) {
     renderFarmerSummaryFloat();
   }
 }
-// Continuous progressive wall-clock simulation time so reloading the page resumes every farmer,
-// pet, barn animal & Santa right where they left off (plus real elapsed time) with 60fps smoothness!
-// Continuous progressive epoch simulation time (NO `% 86400` page-load wrap!) so every device
-// on Earth shares the exact same `worldTimeSec` for villagers, pets, livestock, ducks & lantern cycles!
-const WORLD_SIM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
-const PAGE_LOAD_WALL_SEC = (Date.now() - WORLD_SIM_EPOCH_MS) * 0.001;
-const PAGE_LOAD_PERF_MS = performance.now();
 let activeWorldSync = null;
-let worldSyncHydrated = false;
 let farmOpenedPerfMs = 0;
-let lastSyncRelVersion = -1;
-let lastSyncEconVersion = -1;
+let lastCalendarSlot = null;
+let liveClockHours = 0;
+let lastRenderedRelationships = -1;
+let liveSource = null;
+const moodMemory = {
+  farmerPetBoostUntil, farmerBenchBoostUntil, farmerLoveBoostUntil, farmerBirthdayBoostUntil,
+  farmerBouquetBoostUntil, farmerPicnicBoostUntil, farmerStargazeBoostUntil, farmerPieBoostUntil,
+  farmerCiderBoostUntil, farmerHeartbreakUntil, farmerUneasyUntil, farmerComfortBoostUntil,
+  farmerPoopPenaltyUntil, lastPetCuddleSeen, lastBenchRelaxSeen, lastPoopStepSeen, lastPieGiftSeen,
+  lastCiderGiftSeen, lastBirthdayDiaryDay, lastSwimDiaryDay,
+};
 const elWorldSyncPill = typeof document !== 'undefined' ? document.getElementById('world-sync-pill') : null;
 
 function updateWorldSyncPill(status = null) {
@@ -578,375 +576,108 @@ function ensureWeatherMicroForSeed(seed) {
   return currentWeatherMicro;
 }
 
-function buildGlobalCheckpointPayload() {
-  if (!currentParcel || !economyRuntime) return null;
-  const micro = ensureWeatherMicroForSeed(currentParcel.seed);
-  micro.weather = weather;
-  micro.season = season;
-  micro.lighting = lighting;
-  micro.updatedAtMs = Date.now();
-  return {
-    farmBirth: currentFarmBirth || null,
-    economy: economyRuntime.exportState(),
-    relationships: relationshipGraph ? relationshipGraph.exportState() : null,
-    farmerSim: exportFarmerSimSnapshot(currentParcel),
-    petSim: exportPetSimSnapshot(currentParcel),
-    villagerSim: exportVillagerSimSnapshot(currentParcel),
-    weatherMicro: {
-      seed: micro.seed,
-      gustSeed: micro.gustSeed,
-      gustBias: micro.gustBias,
-      weather: micro.weather,
-      season: micro.season,
-      lighting: micro.lighting,
-    },
-    poops: exportParcelPetPoops(currentParcel),
-  };
-}
-
-function attachGlobalFarmSync(parcel) {
-  if (activeWorldSync) {
-    activeWorldSync.disconnect();
-    activeWorldSync = null;
-  }
-  stopLeaderBackgroundTick();
-  updateWorldSyncPill(null);
-  worldSyncHydrated = false;
-  farmOpenedPerfMs = performance.now();
-  if (!parcel?.seed) return;
-  lastSyncEconVersion = -1;
-  lastSyncRelVersion = -1;
-  let wasWorldSyncLeader = false;
-  activeWorldSync = connectFarmWorldSync(parcel.seed, {
-    onStatus(st) {
-      updateWorldSyncPill(st);
-      syncLeaderBackgroundTick();
-      // Rising-edge leader: push a fresh checkpoint so the handoff doesn't leave followers on stale poses.
-      if (st?.connected && st.isLeader && !wasWorldSyncLeader && currentParcel?.seed === parcel.seed) {
-        const payload = buildGlobalCheckpointPayload();
-        if (payload) activeWorldSync.sendCheckpoint(payload, { force: true });
-      }
-      wasWorldSyncLeader = Boolean(st?.isLeader);
-    },
-    onRemoteState(remote, meta = {}) {
-      if (!currentParcel || currentParcel.seed !== parcel.seed || !remote) return;
-      if (meta.isWelcome) worldSyncHydrated = true;
-      const serverNowMs = meta.serverNowMs || Date.now();
-      // Align farmBirth & live calendar moment globally across localhost, GitHub Pages & all phones!
-      if (remote.farmBirth && remote.farmBirth.seed === parcel.seed) {
-        const birthChanged =
-          !currentFarmBirth ||
-          currentFarmBirth.bornAtRealMs !== remote.farmBirth.bornAtRealMs ||
-          currentFarmBirth.startYear !== remote.farmBirth.startYear ||
-          currentFarmBirth.startDayOfYear !== remote.farmBirth.startDayOfYear ||
-          Math.abs((currentFarmBirth.startHour ?? 0) - (remote.farmBirth.startHour ?? 0)) > 0.01;
-        if (birthChanged) {
-          currentFarmBirth = { ...remote.farmBirth };
-          saveFarmBirth(currentFarmBirth);
-        }
-        if ((birthChanged || meta.isWelcome) && almanacState.liveNow && currentAlmanac) {
-          const syncedNow = getFarmNowMoment(currentAlmanac, new Date(serverNowMs), currentFarmBirth);
-          if (
-            syncedNow.year !== almanacState.year ||
-            syncedNow.dayOfYear !== almanacState.dayOfYear ||
-            Math.abs(syncedNow.hour - almanacState.hour) >= 0.08
-          ) {
-            almanacState.year = syncedNow.year;
-            almanacState.dayOfYear = syncedNow.dayOfYear;
-            almanacState.hour = syncedNow.hour;
-            applyAlmanacMomentToScene({ syncUrl: false, animateLighting: false });
-          }
-        }
-      }
-      if (remote.economy && economyRuntime) {
-        economyRuntime.applyRemoteState(remote.economy);
-        lastSyncEconVersion = economyRuntime.version;
-        renderAlmanacRolloverAndWallet();
-      }
-      if (remote.relationships && relationshipGraph) {
-        relationshipGraph.applyRemoteState(remote.relationships);
-        lastSyncRelVersion = relationshipGraph.version;
-      }
-      if (Array.isArray(remote.poops)) {
-        applyRemoteParcelPetPoops(currentParcel, remote.poops);
-      }
-      // On a solo page refresh, if localStorage saved on pagehide is strictly fresher than the server's
-      // last throttled checkpoint, keep our fresher local farmer/pet positions instead of snapping backward!
-      const keepFresherLocalFarmers =
-        Boolean(meta.isWelcome) &&
-        (meta.viewerCount || 1) <= 1 &&
-        restoredLocalMemServerMs > 0 &&
-        Boolean(remote.farmerSim?.savedAtMs) &&
-        restoredLocalMemServerMs > Number(remote.farmerSim.savedAtMs) + 150;
-      if (remote.farmerSim && (meta.isWelcome || !meta.isLeader) && !keepFresherLocalFarmers) {
-        applyLiveFarmerSync(currentParcel, remote.farmerSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
-      }
-      const keepFresherLocalPets = keepFresherLocalFarmers && restoredLocalPetSim;
-      if (remote.petSim && (meta.isWelcome || !meta.isLeader) && !keepFresherLocalPets) {
-        applyLivePetSync(currentParcel, remote.petSim, getWorldTimeSec(), serverNowMs, !!meta.isWelcome);
-      }
-      if (keepFresherLocalFarmers) {
-        // Re-anchor sim.lastTime to the newly calibrated server clock offset so dt never freezes or jumps!
-        const syncedNow = getWorldTimeSec();
-        resyncFarmerSimClock(currentParcel, syncedNow);
-        if (keepFresherLocalPets) resyncPetSimClock(currentParcel, syncedNow);
-      }
-      if (keepFresherLocalFarmers && activeWorldSync?.isLeader?.()) {
-        const freshPayload = buildGlobalCheckpointPayload();
-        if (freshPayload) activeWorldSync.sendCheckpoint(freshPayload, { force: true });
-      }
-      if (remote.villagerSim && (meta.isWelcome || !meta.isLeader)) {
-        applyLiveVillagerSync(currentParcel, remote.villagerSim);
-      }
-      if (remote.weatherMicro && remote.weatherMicro.seed === parcel.seed) {
-        currentWeatherMicro = {
-          ...ensureWeatherMicroForSeed(parcel.seed),
-          ...remote.weatherMicro,
-        };
-      }
-    },
-  });
-  syncWorldSyncActiveFlag();
-  syncLeaderBackgroundTick();
-}
-
-function syncWorldSyncActiveFlag() {
-  if (!activeWorldSync?.setActive) return;
-  const isVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
-  const inLiveFarmView = viewMode !== 'gallery' && viewMode !== 'workbench';
-  activeWorldSync.setActive(isVisible && inLiveFarmView);
-  syncLeaderBackgroundTick();
-}
-
-function getWorldTimeSec(nowPerfMs = performance.now()) {
-  const offsetSec = (activeWorldSync?.getClockOffsetMs?.() || 0) * 0.001;
-  return PAGE_LOAD_WALL_SEC + (nowPerfMs - PAGE_LOAD_PERF_MS) * 0.001 + offsetSec;
-}
-const FARM_MEM_PREFIX = 'artazen_farm_mem_v1:';
-const FARM_MEM_TTL_MS = 2 * 60 * 60 * 1000; // 2-hour short-term memory window
-let lastMemSaveMs = 0;
-let restoredLocalMemServerMs = 0;
-let restoredLocalPetSim = false;
-
-function saveFarmShortTermMemory(parcel = currentParcel) {
-  if (!parcel || !parcel.seed || typeof localStorage === 'undefined') return;
-  if (economyRuntime && economyRuntime.seed === parcel.seed) {
-    economyRuntime.touchActive(Date.now(), true);
-  }
-  try {
-    const nowSec = getWorldTimeSec();
-    const farmerSim = exportFarmerSimSnapshot(parcel);
-    if (!farmerSim) return;
-    const petSim = exportPetSimSnapshot(parcel);
-    const petBoostRem = {};
-    for (const [fid, exp] of farmerPetBoostUntil.entries()) {
-      if (exp > nowSec + 1) petBoostRem[fid] = +(exp - nowSec).toFixed(1);
-    }
-    const benchBoostRem = {};
-    for (const [fid, exp] of farmerBenchBoostUntil.entries()) {
-      if (exp > nowSec + 1) benchBoostRem[fid] = +(exp - nowSec).toFixed(1);
-    }
-    const nowWallMs = Date.now();
-    const savedAtServerMs = activeWorldSync?.getServerNowMs?.() || nowWallMs;
-    const payload = {
-      v: 1,
-      savedAtMs: nowWallMs,
-      savedAtServerMs,
-      farmerSim,
-      petSim: petSim || null,
-      petBoostRem,
-      benchBoostRem,
-      lastPetCuddleSeen: Object.fromEntries(lastPetCuddleSeen.entries()),
-      lastBenchRelaxSeen: Object.fromEntries(lastBenchRelaxSeen.entries()),
-      lastFarmerCycleSeen: economyRuntime?.lastFarmerCycleSeen
-        ? Object.fromEntries(economyRuntime.lastFarmerCycleSeen.entries())
-        : {},
-    };
-    localStorage.setItem(`${FARM_MEM_PREFIX}${parcel.seed}`, JSON.stringify(payload));
-  } catch {
-    // Ignore storage quota / private-mode errors gracefully
-  }
+function getWorldTimeSec() {
+  return worldSeconds(serverNow());
 }
 
 function isWorldSyncFollower() {
-  if (!activeWorldSync?.enabled) return false;
-  if (activeWorldSync.isConnected?.()) return !activeWorldSync.isLeader?.();
-  // During the brief initial pre-welcome handshake (<1.8s), hold off starting random local detours
-  return !worldSyncHydrated && performance.now() - farmOpenedPerfMs < 1800;
+  return activeWorldSync?.isFollower() ?? false;
 }
 
-function flushFarmStateBeforeLeave() {
-  saveFarmShortTermMemory();
-  if (activeWorldSync?.isLeader?.()) {
-    const payload = buildGlobalCheckpointPayload();
-    if (payload) {
-      activeWorldSync.sendCheckpoint(payload, { force: true });
-      activeWorldSync.sendBeaconCheckpoint?.(payload);
-    }
-  }
+function refreshLiveCalendar(now, immediate = false) {
+  const slot = Math.floor(now / 1000);
+  if (!immediate && slot === lastCalendarSlot) return;
+  lastCalendarSlot = slot;
+  const moment = getFarmNowMoment(currentAlmanac, new Date(now), currentFarmBirth);
+  liveClockHours = farmHours(moment);
+  if (!immediate && moment.year === almanacState.year && moment.dayOfYear === almanacState.dayOfYear &&
+      moment.hour === almanacState.hour) return;
+  almanacState.dayOfYear = moment.dayOfYear;
+  almanacState.hour = moment.hour;
+  almanacState.year = moment.year;
+  if (currentAlmanac.year !== moment.year) rebuildCurrentAlmanac();
+  economyRuntime.year = moment.year;
+  applyAlmanacMomentToScene({ syncUrl: false, animateLighting: !immediate, redraw: false });
 }
 
-/**
- * Solo / sticky-hidden leader: rAF pauses when the tab is inactive, so we keep stepping
- * the farm on a timer and checkpointing. Browsers may throttle this (often ~1s, sometimes
- * worse after long background) — wall-clock time still advances, so focus resumes catch up.
- */
-let leaderBackgroundTickTimer = null;
-let leaderBackgroundTickGen = 0;
-
-function stopLeaderBackgroundTick() {
-  leaderBackgroundTickGen += 1;
-  if (leaderBackgroundTickTimer) {
-    clearTimeout(leaderBackgroundTickTimer);
-    leaderBackgroundTickTimer = null;
-  }
+function leaveFarm() {
+  activeWorldSync?.disconnect();
+  activeWorldSync = null;
+  updateWorldSyncPill(null);
 }
 
-function runLeaderBackgroundFarmStep() {
-  if (!activeWorldSync?.isLeader?.() || !currentParcel) return false;
-  if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return false;
-  if (viewMode === 'gallery' || viewMode === 'workbench') return false;
-  try {
-    // Farmer sim clamps each eval to ~0.12s. Background timers often fire every 0.5–1s+
-    // (or worse when Chrome throttles) — substep so the world keeps wall-clock pace.
-    const target = getWorldTimeSec();
-    let guard = 0;
-    while (guard++ < 16) {
-      const last = peekFarmerSimLastTime(currentParcel);
-      if (!Number.isFinite(last) || target - last <= 0.13) {
-        stepFarmEconomy(target);
-        break;
-      }
-      const next = Math.min(target, last + 0.12);
-      stepFarmEconomy(next);
-      if (next >= target - 0.001) break;
-    }
-    return true;
-  } catch (err) {
-    console.error('Artazen background farm tick error:', err);
-    return false;
-  }
+// Manual dates and Test scenes use a disposable cast and ledger. Simulation
+// caches are keyed by parcel identity; the immutable geometry can be shared.
+function beginPreview() {
+  if (liveSource || !currentParcel || !economyRuntime) return;
+  leaveFarm();
+  almanacState.liveNow = false;
+  liveSource = {
+    currentParcel, economyRuntime, relationshipGraph, moodNonce,
+    moods: Object.values(moodMemory).map((map) => new Map(map)),
+    lastSocialSeqSeen, lastVisitorGreetSeqSeen, lastBenchDateSeqSeen,
+    dancePartyActive, lastDancePartyAtSec,
+  };
+  currentParcel = { ...currentParcel };
+  economyRuntime = createFarmEconomyRuntime(currentParcel, almanacState.year, { ignoreStorage: true });
+  economyRuntime.applyRemoteState(liveSource.economyRuntime.exportState());
+  relationshipGraph = createFarmRelationshipGraph(currentParcel, { ignoreStorage: true });
+  relationshipGraph.applyRemoteState(liveSource.relationshipGraph.exportState());
+  liveFrame = null;
 }
 
-function syncLeaderBackgroundTick() {
-  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-  const inLiveFarm = viewMode !== 'gallery' && viewMode !== 'workbench';
-  const shouldRun = Boolean(
-    hidden && inLiveFarm && currentParcel && activeWorldSync?.isLeader?.()
-  );
-  if (!shouldRun) {
-    stopLeaderBackgroundTick();
+function endPreview() {
+  if (!liveSource) return;
+  ({
+    currentParcel, economyRuntime, relationshipGraph, moodNonce,
+    lastSocialSeqSeen, lastVisitorGreetSeqSeen, lastBenchDateSeqSeen,
+    dancePartyActive, lastDancePartyAtSec,
+  } = liveSource);
+  Object.values(moodMemory).forEach((map, i) => {
+    map.clear();
+    for (const [id, value] of liveSource.moods[i]) map.set(id, value);
+  });
+  clearLeisureForceFlagsExcept();
+  forceDrama = null;
+  forcePetCuddle = false;
+  liveSource = null;
+  liveFrame = null;
+  lastRenderedWalletVersion = -1;
+}
+
+function syncWorldSyncActiveFlag() {
+  const previewing = !almanacState.liveNow && (viewMode === 'illustrated' || viewMode === 'split');
+  if (almanacState.liveNow) endPreview();
+  else if (previewing) beginPreview();
+  if (elBtnReturnLive.hidden === previewing) elBtnReturnLive.hidden = !previewing;
+  if (!currentParcel || !currentAlmanac || !economyRuntime || document.hidden || !isLiveScene()) {
+    if (activeWorldSync) leaveFarm();
     return;
   }
-  if (leaderBackgroundTickTimer) return;
-
-  const gen = leaderBackgroundTickGen;
-  const scheduleNext = (delayMs) => {
-    if (gen !== leaderBackgroundTickGen) return;
-    leaderBackgroundTickTimer = setTimeout(() => {
-      leaderBackgroundTickTimer = null;
-      if (gen !== leaderBackgroundTickGen) return;
-      const ok = runLeaderBackgroundFarmStep();
-      if (!ok) {
-        stopLeaderBackgroundTick();
-        syncLeaderBackgroundTick();
-        return;
-      }
-      // Aim ~2 Hz; browsers may stretch this while the tab is backgrounded.
-      scheduleNext(500);
-    }, delayMs);
-  };
-
-  // Step once immediately so solo-inactive doesn't wait a full interval to move.
-  runLeaderBackgroundFarmStep();
-  scheduleNext(500);
-}
-
-/** When the only watcher returns to the tab, jump the sim to wall-clock "now" immediately. */
-function resumeFarmAfterForeground() {
-  if (!currentParcel || viewMode === 'gallery' || viewMode === 'workbench') return;
-  try {
-    const nowSec = getWorldTimeSec();
-    resyncFarmerSimClock(currentParcel, nowSec);
-    resyncPetSimClock(currentParcel, nowSec);
-    stepFarmEconomy(nowSec);
-    if (activeWorldSync?.isLeader?.()) {
-      const payload = buildGlobalCheckpointPayload();
-      if (payload) activeWorldSync.sendCheckpoint(payload, { force: true });
-    }
-  } catch (err) {
-    console.error('Artazen foreground resume error:', err);
-  }
-}
-
-function restoreFarmShortTermMemory(parcel, nowSec = getWorldTimeSec()) {
-  restoredLocalMemServerMs = 0;
-  restoredLocalPetSim = false;
-  if (!parcel || !parcel.seed || typeof localStorage === 'undefined') return false;
-  try {
-    const raw = localStorage.getItem(`${FARM_MEM_PREFIX}${parcel.seed}`);
-    if (!raw) return false;
-    const data = JSON.parse(raw);
-    if (!data || data.v !== 1) return false;
-    const ageMs = Date.now() - (data.savedAtMs || 0);
-    if (ageMs < 0 || ageMs > FARM_MEM_TTL_MS) return false;
-    const elapsedSec = ageMs * 0.001;
-
-    if (data.farmerSim) {
-      restoreFarmerSimSnapshot(parcel, data.farmerSim, nowSec);
-      restoredLocalMemServerMs = Number(data.savedAtServerMs || data.savedAtMs || 0);
-    }
-    if (data.petSim) {
-      restoredLocalPetSim = applyLivePetSync(parcel, data.petSim, nowSec, Date.now(), true);
-    }
-    for (const [fid, rem] of Object.entries(data.petBoostRem || {})) {
-      const left = Number(rem) - elapsedSec;
-      if (left > 1) farmerPetBoostUntil.set(fid, nowSec + left);
-    }
-    for (const [fid, rem] of Object.entries(data.benchBoostRem || {})) {
-      const left = Number(rem) - elapsedSec;
-      if (left > 1) farmerBenchBoostUntil.set(fid, nowSec + left);
-    }
-    for (const [fid, val] of Object.entries(data.lastPetCuddleSeen || {})) {
-      lastPetCuddleSeen.set(fid, val);
-    }
-    for (const [fid, val] of Object.entries(data.lastBenchRelaxSeen || {})) {
-      lastBenchRelaxSeen.set(fid, val);
-    }
-    if (economyRuntime?.lastFarmerCycleSeen && data.lastFarmerCycleSeen) {
-      for (const [fid, val] of Object.entries(data.lastFarmerCycleSeen)) {
-        economyRuntime.lastFarmerCycleSeen.set(fid, val);
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => flushFarmStateBeforeLeave());
-  window.addEventListener('beforeunload', () => flushFarmStateBeforeLeave());
-  document.addEventListener('visibilitychange', () => {
-    syncWorldSyncActiveFlag();
-    if (document.visibilityState === 'hidden') {
-      flushFarmStateBeforeLeave();
-      syncLeaderBackgroundTick();
-    } else {
-      stopLeaderBackgroundTick();
-      resumeFarmAfterForeground();
-    }
-  });
-  // Page Lifecycle: flush before the browser freezes a background tab hard.
-  document.addEventListener('freeze', () => {
-    flushFarmStateBeforeLeave();
-  });
-  document.addEventListener('resume', () => {
-    syncWorldSyncActiveFlag();
-    resumeFarmAfterForeground();
-    syncLeaderBackgroundTick();
+  if (activeWorldSync) return;
+  farmOpenedPerfMs = performance.now();
+  lastCalendarSlot = null;
+  activeWorldSync = startFarmSession({
+    parcel: currentParcel, birth: currentFarmBirth, economy: economyRuntime, relationships: relationshipGraph,
+    moods: moodMemory, onStatus: updateWorldSyncPill,
+    onBirth(birth, now) {
+      currentFarmBirth = birth;
+      saveFarmBirth(birth);
+      refreshLiveCalendar(now, true);
+    },
+    onChange() {
+      lastRenderedWalletVersion = -1;
+      renderAlmanacRolloverAndWallet();
+      renderFarmGossipFeeds();
+    },
   });
 }
+
+window.addEventListener('pagehide', leaveFarm);
+window.addEventListener('pageshow', syncWorldSyncActiveFlag);
+document.addEventListener('visibilitychange', syncWorldSyncActiveFlag);
+document.addEventListener('freeze', leaveFarm);
+document.addEventListener('resume', syncWorldSyncActiveFlag);
 
 let toastTimer = null;
 
@@ -1320,6 +1051,7 @@ function deleteCurrentUserFarm() {
 }
 
 function updateUI() {
+  syncWorldSyncActiveFlag();
   if (viewMode === 'gallery') {
     elTitle.textContent = 'Artazen Farm Atlas';
     elMeta.textContent = 'Living Farm Gallery · Real-time seasons, skies & temperatures';
@@ -1330,7 +1062,12 @@ function updateUI() {
         ? ` · ${activePhenology.tempF}°F`
         : '';
     const regionPart = currentAlmanac?.regionTag ? ` · ${currentAlmanac.regionTag}` : '';
-    elMeta.textContent = `${currentParcel.seed}${regionPart}${tempPart} · ${currentParcel.primaryFarmId} + honey`;
+    const goodsTags = getFarmGoodsCatalog(currentParcel)
+      .filter((g) => g.role !== 'fish')
+      .slice(0, 3)
+      .map((g, i) => (i === 0 ? currentParcel.primaryFarmId : String(g.shortName || '').toLowerCase()));
+    const goodsLabel = goodsTags.length ? goodsTags.join(' + ') : currentParcel.primaryFarmId;
+    elMeta.textContent = `${currentParcel.seed}${regionPart}${tempPart} · ${goodsLabel}`;
   }
   if (elSeedInput) elSeedInput.value = currentParcel.seed;
   updatePinButton();
@@ -1589,6 +1326,28 @@ function toggleFullscreenMode() {
   setFullscreenMode(!isFullscreenMode);
 }
 
+function setWatchMode(enabled) {
+  if (enabled && viewMode !== 'illustrated' && viewMode !== 'split') return;
+  if (watchMode === enabled) return;
+  watchMode = enabled;
+  hoveredCharacter = null;
+  canvasIllustrated.classList.remove('is-farmer-hover');
+  document.body.classList.toggle('is-watching', enabled);
+  elBtnWatch.setAttribute('aria-pressed', String(enabled));
+  canvasIllustrated.setAttribute('aria-label', enabled
+    ? 'Living farm. Tap the farm, press W or Escape to show controls.' : 'Living farm');
+  (enabled ? canvasIllustrated : elBtnWatch).focus({ preventScroll: true });
+  if (!enabled) {
+    renderAlmanacRolloverAndWallet();
+    renderFarmGossipFeeds();
+    renderSelectedFarmerCard();
+  }
+  requestAnimationFrame(handleViewportResize);
+}
+
+elBtnWatch.addEventListener('click', () => setWatchMode(!watchMode));
+elBtnReturnLive.addEventListener('click', () => jumpToLiveToday({ toast: false }));
+
 function resetCamera(instant = false) {
   camState.followFarmer = false;
   camState.followKind = 'farmer';
@@ -1829,95 +1588,26 @@ function getCurrentCrewProfile() {
 
 function getHeroFarmerTarget(timeSec) {
   if (!currentParcel || !currentParcel.farmers?.length) return null;
-  const currentWorldHours =
-    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
-  const skatingActive =
-    !nightSleep &&
-    !forceIceFishing &&
-    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
-      timeSec,
-      worldHours: currentWorldHours,
-    });
-  const fishingActive =
-    !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
-  const crewProfile = getCurrentCrewProfile();
-  const states = evaluateParcelFarmers(currentParcel, timeSec, {
-    season,
-    worldHours: currentWorldHours,
-    skatingActive,
-    forceSkating,
-    fishingActive,
-    forceFishing,
-    forceIceFishing,
-    forceSquareDance,
-    forceSquareRomance,
-    forceCampfire,
-    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
-    forceBirthday,
-    forceLoversBouquet,
-    forceLoversPicnic,
-    forceStargaze,
-    forceNightcap,
-    forceSmokeCircle,
-    forceBench,
-    forceCoupleBench,
-    forceDrama,
-    weather,
-    nightSleep,
-    crewProfiles: crewProfile.crew,
-    relationshipGraph,
-    campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
-    isFollower: isWorldSyncFollower(),
-    wavingVillagers: getLastWavingVillagerHints(currentParcel),
-  });
+  const states = getLiveFarmerStatesNow();
   // Support smooth Follow-Cam on Farmers, Farm Pets (dogs & cats), AND Visiting Villagers!
   if (camState.followKind === 'pet') {
-    const rawFC = getActivePetCuddles(currentParcel);
-    const petStates = evaluateParcelPets(currentParcel, timeSec, {
-      activePetCuddles: [
-        ...(rawFC instanceof Map ? rawFC.values() : Array.isArray(rawFC) ? rawFC : []),
-        ...(getActiveVillagerPetCuddles(currentParcel) || []),
-      ],
-      nightSleep,
-      worldHours: almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour,
-    });
+    const petStates = liveFrame?.petStates || [];
     const pst = petStates[camState.followIdx];
     if (!pst || !pst.pos) return null;
     const [u, v] = worldToCameraSpace([pst.pos[0], pst.pos[1], (pst.pos[2] || 0) + 0.45]);
     return { u, v };
   }
   if (camState.followKind === 'villager') {
-    const rawFC = getActivePetCuddles(currentParcel);
-    const currentWorldHours = almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-    const petStates = evaluateParcelPets(currentParcel, timeSec, {
-      activePetCuddles: [
-        ...(rawFC instanceof Map ? rawFC.values() : Array.isArray(rawFC) ? rawFC : []),
-        ...(getActiveVillagerPetCuddles(currentParcel) || []),
-      ],
-      nightSleep,
-      worldHours: currentWorldHours,
-    });
-    const villagers = evaluateParcelVillagers(currentParcel, timeSec, {
-      nightSleep,
-      weather,
-      hasStock: economyRuntime ? economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0) : true,
-      farmerStates: states,
-      petStates,
-      petPoops: getParcelPetPoops(currentParcel, currentWorldHours),
-      forceActivity: forceSquareDance ? 'square_dance' : null,
-      activeEvent,
-      bakerPos: getActivePieBakerPos(currentParcel, activeEvent, timeSec)?.pos || null,
-      ciderStandPos: getActiveCiderStandPos(currentParcel, activeEvent),
-    });
+    const villagers = liveFrame?.villagers || [];
     const vst = villagers.find((v) => (v.visitKey || v.villager?.id) === camState.followKey);
     if (!vst || !vst.pos) {
       // Visitor finished their stroll & left the farm — gently release Follow-Cam!
+      const endedVisit = camState.followKey;
       camState.followFarmer = false;
       camState.followKind = 'farmer';
       camState.followKey = null;
       updateCamUI();
-      if (selectedCharacter?.kind === 'villager' && selectedCharacter.key === camState.followKey) {
+      if (selectedCharacter?.kind === 'villager' && selectedCharacter.key === endedVisit) {
         setSelectedCharacter(null);
         renderSelectedFarmerCard();
       }
@@ -1945,11 +1635,11 @@ function getHeroFarmerTarget(timeSec) {
   }
   // Lock cleanly onto one hero farmer (preferring skater/angler when active, else Meadow Gardener) so camera NEVER whips across the map!
   if (camState.followIdx < 0 || camState.followIdx >= currentParcel.farmers.length) {
-    let idx = skatingActive
+    let idx = liveFrame?.skatingActive
       ? states.findIndex((s) => s.state === 'skating')
       : forceIceFishing
       ? states.findIndex((s) => s.state === 'ice_fishing' || s.state === 'ice_drilling' || s.onFrozenIce)
-      : fishingActive
+      : liveFrame?.fishingActive
       ? states.findIndex((s) => s.state === 'fishing')
       : currentParcel.farmers.findIndex((f) => f.entersHouse);
     if (idx < 0) idx = 0;
@@ -1986,11 +1676,9 @@ function updateAlmanacReadout() {
   const shownDay = almanacState.hoverDay || almanacState.inspectDay || almanacState.dayOfYear;
   const dayInfo = currentAlmanac.days[Math.max(0, Math.min(364, shownDay - 1))];
   const desc = describeAlmanacMoment(dayInfo, almanacState.hour);
-  const isPreview = Boolean(almanacState.hoverDay || almanacState.inspectDay);
-  if (elAlmDaySummary) {
-    elAlmDaySummary.hidden = !isPreview;
-  }
-  elAlmDateTitle.textContent = isPreview ? desc.title : desc.title;
+  const inspecting = Boolean(almanacState.hoverDay || almanacState.inspectDay);
+  if (elAlmDaySummary) elAlmDaySummary.hidden = almanacState.liveNow && !inspecting;
+  elAlmDateTitle.textContent = desc.title;
   elAlmDateSub.textContent = desc.sub;
   if (elTestDaySlider) elTestDaySlider.value = String(almanacState.dayOfYear);
   if (elTestDayLabel) elTestDayLabel.textContent = `${formatDayOfYear(almanacState.dayOfYear)} (D${almanacState.dayOfYear})`;
@@ -2363,6 +2051,7 @@ function renderRelationshipSpectrumHtml(rels, { compact = false } = {}) {
 }
 
 function renderAlmanacRolloverAndWallet() {
+  if (watchMode) return;
   if (!currentParcel || !currentAlmanac) return;
   const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
   if (elAlmYearLabel) elAlmYearLabel.textContent = String(almanacState.year);
@@ -2376,13 +2065,7 @@ function renderAlmanacRolloverAndWallet() {
   }
   if (elBtnAlmRerollYear) elBtnAlmRerollYear.hidden = !rolloverNow;
 
-  if (!economyRuntime || economyRuntime.seed !== currentParcel.seed || economyRuntime.year !== almanacState.year) {
-    economyRuntime = createFarmEconomyRuntime(currentParcel, almanacState.year, {
-      startingFunds: currentFarmBirth?.startingFunds,
-      bornAtRealMs: currentFarmBirth?.bornAtRealMs,
-      birthTimeLabel: currentFarmBirth ? formatHour12(currentFarmBirth.startHour) : undefined,
-    });
-  }
+  if (!economyRuntime || economyRuntime.seed !== currentParcel.seed) return;
 
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
   const dayInfo = currentAlmanac.days[dayIdx];
@@ -2444,7 +2127,7 @@ function renderAlmanacRolloverAndWallet() {
   }
   if (elWalletProjSub) {
     const liveBirthMoment = currentAlmanac && currentFarmBirth
-      ? getFarmNowMoment(currentAlmanac, new Date(), currentFarmBirth)
+      ? getFarmNowMoment(currentAlmanac, new Date(serverNow()), currentFarmBirth)
       : null;
     elWalletProjSub.textContent = liveBirthMoment
       ? `Founded ${liveBirthMoment.foundedRealLabel} · ${liveBirthMoment.ageLabel}`
@@ -2482,13 +2165,13 @@ function renderAlmanacRolloverAndWallet() {
 
   if (elWalletLogList) {
     if (!economyRuntime.log.length) {
-      elWalletLogList.innerHTML = `<div class="wlog-empty">Watch your farmers carry harvests &amp; fresh fish to the Roadside Farm Stand to earn coins!</div>`;
+      elWalletLogList.innerHTML = `<div class="wlog-empty">Farmers stock the stand. Visitors pay for what they take home.</div>`;
     } else {
       elWalletLogList.innerHTML = economyRuntime.log
         .map((entry) => {
           const amtHtml =
             entry.amount > 0
-              ? `<span class="wlog-amt">+$${entry.amount}</span>`
+              ? `<span class="wlog-amt">+$${Number(entry.amount)}</span>`
               : entry.amount < 0
               ? `<span class="wlog-amt is-payroll">−$${Math.abs(entry.amount)}</span>`
               : entry.kind === 'payroll'
@@ -2497,9 +2180,9 @@ function renderAlmanacRolloverAndWallet() {
           return `
             <div class="wlog-row">
               <span class="wlog-left">
-                <span>${entry.icon}</span>
-                <span class="wlog-text" title="${entry.text}">${entry.text}</span>
-                <span class="wlog-time">${entry.time}</span>
+                <span>${escapeText(entry.icon)}</span>
+                <span class="wlog-text" title="${escapeText(entry.text)}">${escapeText(entry.text)}</span>
+                <span class="wlog-time">${escapeText(entry.time)}</span>
               </span>
               ${amtHtml}
             </div>
@@ -2510,51 +2193,7 @@ function renderAlmanacRolloverAndWallet() {
   }
 
   if (elWalletCrewList) {
-    const timeSec = getWorldTimeSec();
-    const currentWorldHours =
-      almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-    const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
-    const skatingNow =
-      !nightSleep &&
-      !forceIceFishing &&
-      isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
-        timeSec,
-        worldHours: currentWorldHours,
-      });
-    const fishingNow =
-      !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
-    const burglarNow = evaluateNightBurglar(currentParcel, timeSec, {
-      nightSleep,
-      lighting,
-      weather,
-      worldHours: currentWorldHours,
-      crewProfiles: crewProfile.crew,
-    });
-    const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
-      season,
-      worldHours: currentWorldHours,
-      skatingActive: skatingNow,
-      forceSkating,
-      fishingActive: fishingNow,
-      forceFishing,
-      forceIceFishing,
-      forceSquareDance,
-      forceSquareRomance,
-      forceCampfire,
-      forceBench,
-      forceCoupleBench,
-      forceDrama,
-      forceNightcap,
-      forceSmokeCircle,
-      weather,
-      nightSleep,
-      crewProfiles: crewProfile.crew,
-      burglarState: burglarNow,
-      relationshipGraph,
-      campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
-      isFollower: isWorldSyncFollower(),
-      wavingVillagers: getLastWavingVillagerHints(currentParcel),
-    });
+    const liveStates = getLiveFarmerStatesNow();
     if (elFarmersCrewTitle) {
       const n = crewProfile.crew.length;
       elFarmersCrewTitle.textContent = `${n} ${n === 1 ? 'Farmer' : 'Farmers'} on ${currentParcel.title}`;
@@ -2656,9 +2295,16 @@ function buildGossipPillsHtml() {
   return pills.join('');
 }
 
+function escapeText(text) {
+  return String(text ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
+
 function noteFarmDiary(partial) {
-  if (!currentParcel?.seed || !partial?.text) return null;
+  if (!currentParcel?.seed || !partial?.text || liveSource) return null;
   const entry = pushFarmDiaryEntry(currentParcel.seed, {
+    atMs: serverNow(),
     ...partial,
     time: partial.time || formatHour12(almanacState.hour),
   });
@@ -2674,21 +2320,22 @@ function buildGossipListHtml({ maxRows = 12, emptyHub = false } = {}) {
   );
   if (!entries.length) {
     return emptyHub
-      ? '<div class="farm-gossip-empty">Farm Feed logs hellos, dances, bandits, mishaps &amp; shared moments as they happen.</div>'
+      ? '<div class="farm-gossip-empty">Farm Feed logs bench sits, dances, greets, bandits, mishaps &amp; shared moments as they happen.</div>'
       : '<div class="farm-gossip-empty">Waiting for today’s farm stories…</div>';
   }
   return entries
     .map(
       (ev) => `
-      <div class="farm-gossip-row is-${ev.kind || 'life'}">
-        <span>${ev.icon || '🌾'} ${ev.text}</span>
-        ${ev.time ? `<span class="farm-gossip-time">${ev.time}</span>` : ''}
+      <div class="farm-gossip-row is-${escapeText(ev.kind || 'life')}">
+        <span>${escapeText(ev.icon || '🌾')} ${escapeText(ev.text)}</span>
+        ${ev.time ? `<span class="farm-gossip-time">${escapeText(ev.time)}</span>` : ''}
       </div>`
     )
     .join('');
 }
 
 function renderFarmGossipFeeds() {
+  if (watchMode) return;
   const pillsHtml = buildGossipPillsHtml();
   if (elFarmGossipPills) elFarmGossipPills.innerHTML = pillsHtml;
   if (elFarmGossipList) elFarmGossipList.innerHTML = buildGossipListHtml({ maxRows: 16, emptyHub: true });
@@ -2698,7 +2345,7 @@ function renderFarmGossipFeeds() {
 }
 
 function updateLiveCornerStack() {
-  if (typeof document === 'undefined') return;
+  if (watchMode || typeof document === 'undefined') return;
   const gap = 8;
   const gossipVisible = Boolean(elLiveGossipDock && !elLiveGossipDock.hidden);
   const badgeVisible = Boolean(elFarmerFocusCard && !elFarmerFocusCard.hidden);
@@ -2755,6 +2402,14 @@ function dismissLiveGossip() {
 }
 
 function getFarmerActivityLabel(st) {
+  if (st?.benchActivity === 'friends') return '🪑 Taking a break with a friend';
+  if (st?.socialKind === 'chore_help') return '🤝 Helping with chores';
+  if (st?.socialKind === 'snack_share') return '🍎 Sharing a snack';
+  if (st?.greetingVisitor) return st.visitorFamiliarity > 0 ? '👋 Greeting a familiar face' : '👋 Saying hello';
+  if (st?.workPhase === 'carrying' && st.carryingGood) {
+    const good = economyRuntime?.goods.find((g) => g.id === st.standGoodId);
+    if (good) return `${good.icon} Taking ${good.shortName} to the stand`;
+  }
   return st?.state === 'sleeping'
     ? '💤 Sleeping'
     : st?.state === 'indoors'
@@ -2771,6 +2426,8 @@ function getFarmerActivityLabel(st) {
     ? '✨ Stargazing'
     : st?.state === 'bench_date'
     ? '🪑💕 Bench Date'
+    : st?.state === 'bench_reading'
+    ? '📖 Reading on the Bench'
     : st?.state === 'bench_relaxing'
     ? '🪑 Relaxing by Creek'
     : st?.state === 'apologizing'
@@ -2782,9 +2439,15 @@ function getFarmerActivityLabel(st) {
     : st?.state === 'flirting'
     ? '✨ Flirting'
     : st?.state === 'joking'
-    ? '😂 Joking'
+    ? st?.walkChat
+      ? '😂 Joking while walking'
+      : '😂 Joking'
     : st?.state === 'chatting'
-    ? '💬 Chatting'
+    ? st?.walkChat
+      ? '💬 Chatting while walking'
+      : '💬 Chatting'
+    : st?.state === 'stocking' || st?.handingOff
+    ? '🧺 Stocking the Stand'
     : st?.state === 'heartbroken_shock'
     ? '💔 Heartbroken'
     : st?.benchPhase === 'walk_to_bench'
@@ -2825,109 +2488,14 @@ function getFarmerActivityLabel(st) {
 }
 
 function getLiveFarmerStatesNow() {
-  if (!currentParcel) return [];
-  const tSec = getWorldTimeSec();
-  const crewProfile = getCurrentCrewProfile();
-  const currentWorldHours =
-    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
-  const skatingNow =
-    !nightSleep &&
-    !forceIceFishing &&
-    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
-      timeSec: tSec,
-      worldHours: currentWorldHours,
-    });
-  const fishingNow =
-    !nightSleep &&
-    !skatingNow &&
-    isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
-  const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
-  const tempInfo = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
-  const barnContext = evaluateParcelBarnAnimals(currentParcel, tSec, {
-    weather,
-    lighting,
-    tempC: tempInfo?.tempC,
-  });
-  const rawFC1 = getActivePetCuddles(currentParcel);
-  const petStates = evaluateParcelPets(currentParcel, tSec, {
-    activePetCuddles: [
-      ...(rawFC1 instanceof Map ? rawFC1.values() : Array.isArray(rawFC1) ? rawFC1 : []),
-      ...(getActiveVillagerPetCuddles(currentParcel) || []),
-    ],
-    nightSleep,
-    worldHours: currentWorldHours,
-    isFollower: isWorldSyncFollower(),
-  });
-  const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
-  const states = evaluateParcelFarmers(currentParcel, tSec, {
-    season,
-    worldHours: currentWorldHours,
-    skatingActive: skatingNow,
-    forceSkating,
-    fishingActive: fishingNow,
-    forceFishing,
-    forceIceFishing,
-    forceSquareDance,
-    forceSquareRomance,
-    forceCampfire,
-    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
-    forceBirthday,
-    forceLoversBouquet,
-    forceLoversPicnic,
-    forceStargaze,
-    forceNightcap,
-    forceSmokeCircle,
-    forceBench,
-    forceCoupleBench,
-    forceDrama,
-    forcePetCuddle,
-    weather,
-    nightSleep,
-    crewProfiles: crewProfile.crew,
-    barnContext,
-    petStates,
-    petPoops,
-    relationshipGraph,
-    campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
-    isFollower: isWorldSyncFollower(),
-    wavingVillagers: getLastWavingVillagerHints(currentParcel),
-  });
-  rememberFarmerStatesForContagion(states);
-  return states;
+  return liveFrame?.farmerStates || [];
 }
 
 const DOG_BREED_NAMES = ['Golden Farm Retriever', 'Border Collie', 'Spotted Barn Hound'];
 const CAT_BREED_NAMES = ['Ginger Barn Tabby', 'Tuxedo Farm Cat', 'Calico Meadow Cat'];
 
-function getLivePetsAndVillagersNow(farmerStates = null) {
-  if (!currentParcel) return { petStates: [], villagers: [] };
-  const tSec = getWorldTimeSec();
-  const currentWorldHours = almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
-  const rawFC = getActivePetCuddles(currentParcel);
-  const petStates = evaluateParcelPets(currentParcel, tSec, {
-    activePetCuddles: [
-      ...(rawFC instanceof Map ? rawFC.values() : Array.isArray(rawFC) ? rawFC : []),
-      ...(getActiveVillagerPetCuddles(currentParcel) || []),
-    ],
-    nightSleep,
-    worldHours: currentWorldHours,
-  });
-  const fStates = farmerStates || getLiveFarmerStatesNow();
-  const villagers = evaluateParcelVillagers(currentParcel, tSec, {
-    nightSleep,
-    weather,
-    hasStock: economyRuntime ? economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0) : true,
-    farmerStates: fStates,
-    petStates,
-    petPoops: getParcelPetPoops(currentParcel, currentWorldHours),
-    forceActivity: forceSquareDance ? 'square_dance' : null,
-    activeEvent,
-    bakerPos: getActivePieBakerPos(currentParcel, activeEvent, tSec)?.pos || null,
-    ciderStandPos: getActiveCiderStandPos(currentParcel, activeEvent),
-  });
-  return { petStates, villagers };
+function getLivePetsAndVillagersNow() {
+  return liveFrame || { petStates: [], villagers: [] };
 }
 
 function getPetActivityLabel(pet, st) {
@@ -2943,15 +2511,17 @@ function getPetActivityLabel(pet, st) {
 
 function getVillagerActivityLabel(vst) {
   if (!vst) return '🚶 Visiting';
+  if (vst.gotCider && vst.dancing) return '🎶 Cider-Happy Dancing';
   if (vst.dancing) return vst.meadowDance ? '🎶 Dancing in the Meadow' : '🎶 Dancing in Farm Square';
   if (vst.fishing) return '🎣 Fishing by the Water';
   if (vst.picnicking) return '🧺 Enjoying a Meadow Picnic';
-  if (vst.pettingPet) return '💛 Petting a Farm Pet';
+  if (vst.pettingDog) return '💛 Petting a Farm Pet';
   if (vst.drinkingCider || vst.holdingMug) return '🍎 Sipping Fair Cider';
-  if (vst.gotCider && vst.dancing) return '🎶 Cider-Happy Dancing';
   if (vst.holdingPie || vst.gotPie) return '🥧 Enjoying Fair Pie';
-  if (vst.activity === 'bench' && vst.phase === 'sitting_bench') return '🪑 Relaxing on the Bench';
-  if (vst.browsing) return '🛍️ Browsing Farm Stand';
+  if (vst.activity === 'bench' && vst.phase === 'sitting_bench') {
+    return vst.reading ? '📖 Reading on the Bench' : '🪑 Relaxing on the Bench';
+  }
+  if (vst.phase === 'browsing' && !vst.carryingBag) return '🛍️ Browsing Farm Stand';
   if (vst.carryingBag) return '🛍️ Carrying Fresh Harvest';
   if (vst.activity === 'square_dance' && vst.phase === 'walking_to_activity') return '🎶 Heading to Farm Square';
   if (vst.activity === 'picnic' && vst.phase === 'walking_to_activity') return '🧺 Heading to Picnic Spot';
@@ -3244,7 +2814,7 @@ function hitTestCharacterAtClientPoint(clientX, clientY, isTouch = false) {
     camState.panV
   );
   const fStates = getLiveFarmerStatesNow();
-  const { petStates, villagers } = getLivePetsAndVillagersNow(fStates);
+  const { petStates, villagers } = getLivePetsAndVillagersNow();
 
   let best = null;
   let bestDist = Infinity;
@@ -3523,7 +3093,7 @@ function renderAlmanacHeader() {
   renderAlmanacEventsBar();
 }
 
-function applyAlmanacMomentToScene({ syncUrl = true, animateLighting = true } = {}) {
+function applyAlmanacMomentToScene({ syncUrl = true, animateLighting = true, redraw = true } = {}) {
   if (!currentAlmanac) return;
   const idx = Math.max(0, Math.min(364, Math.round(almanacState.dayOfYear) - 1));
   const dayInfo = currentAlmanac.days[idx];
@@ -3549,6 +3119,7 @@ function applyAlmanacMomentToScene({ syncUrl = true, animateLighting = true } = 
   }
   updateUI();
   if (syncUrl) syncHash();
+  if (!redraw) return;
   drawIllustratedFrame();
   drawWorkbenchFrame();
 }
@@ -3591,12 +3162,13 @@ function toggleAlmanac(forceOpen = null) {
 
 function rebuildCurrentAlmanac() {
   if (!currentParcel) return;
-  almanacState.rerollNonce = getSavedYearRollNonce(currentParcel.seed, almanacState.year);
+  // A personal event preview must never change weather or yields for other viewers.
+  almanacState.rerollNonce = almanacState.liveNow ? 0 : getSavedYearRollNonce(currentParcel.seed, almanacState.year);
   currentAlmanac = generateFarmAlmanac(currentParcel, {
     year: almanacState.year,
     rerollNonce: almanacState.rerollNonce,
   });
-  economyRuntime = createFarmEconomyRuntime(currentParcel, almanacState.year, {
+  economyRuntime ??= createFarmEconomyRuntime(currentParcel, almanacState.year, {
     startingFunds: currentFarmBirth?.startingFunds,
     bornAtRealMs: currentFarmBirth?.bornAtRealMs,
     birthTimeLabel: currentFarmBirth ? formatHour12(currentFarmBirth.startHour) : undefined,
@@ -3606,6 +3178,7 @@ function rebuildCurrentAlmanac() {
 }
 
 function setAlmanacYear(nextYear, { openDrawer = true } = {}) {
+  almanacState.liveNow = false;
   const clamped = Math.max(2020, Math.min(2099, Math.round(nextYear)));
   almanacState.year = clamped;
   rebuildCurrentAlmanac();
@@ -3626,6 +3199,7 @@ function rerollCurrentYearEvents() {
     showToast(`🔒 Annual events are locked for ${almanacState.year} — only Jan 1, 12:00–12:59 AM can re-roll!`);
     return false;
   }
+  beginPreview();
   const nextNonce = incrementYearRollNonce(currentParcel.seed, almanacState.year);
   almanacState.rerollNonce = nextNonce;
   currentAlmanac = generateFarmAlmanac(currentParcel, {
@@ -3646,7 +3220,10 @@ function rerollCurrentYearEvents() {
 }
 
 function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) {
-  if (currentParcel) saveFarmShortTermMemory(currentParcel);
+  leaveFarm();
+  liveSource = null;
+  moodNonce = 0;
+  economyRuntime = null;
   forceSkating = false;
   forceFishing = false;
   forceIceFishing = false;
@@ -3663,24 +3240,10 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceCoupleBench = false;
   forceDrama = null;
   forcePetCuddle = false;
-  farmerPetBoostUntil.clear();
-  farmerBenchBoostUntil.clear();
-  farmerLoveBoostUntil.clear();
-  farmerBirthdayBoostUntil.clear();
-  farmerBouquetBoostUntil.clear();
-  farmerPicnicBoostUntil.clear();
-  farmerStargazeBoostUntil.clear();
-  farmerPieBoostUntil.clear();
-  farmerCiderBoostUntil.clear();
-  farmerHeartbreakUntil.clear();
-  farmerUneasyUntil.clear();
-  farmerComfortBoostUntil.clear();
-  farmerPoopPenaltyUntil.clear();
-  lastPoopStepSeen.clear();
-  lastPieGiftSeen.clear();
-  lastCiderGiftSeen.clear();
-  lastPetCuddleSeen.clear();
-  lastBenchRelaxSeen.clear();
+  for (const map of Object.values(moodMemory)) map.clear();
+  liveFrame = null;
+  dancePartyActive = false;
+  lastDancePartyAtSec = -9999;
   lastSocialSeqSeen = -1;
   lastVisitorGreetSeqSeen = -1;
   lastBenchDateSeqSeen = -1;
@@ -3697,24 +3260,14 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   const farmNow = targetMoment || getFarmNowMoment(baseAlm, new Date(nowMs), currentFarmBirth);
   if (targetMoment || snapToFarmNow || almanacState.liveNow) {
     almanacState.year = farmNow.year || new Date().getUTCFullYear();
-  }
-  rebuildCurrentAlmanac();
-  // Silently catch up any elapsed real-world time while off-screen (logged in Ledger only — no stale popups on open!)
-  economyRuntime.simulateElapsedAway({
-    parcel: currentParcel,
-    almanac: currentAlmanac,
-    nowMs,
-    birth: currentFarmBirth,
-  });
-  restoreFarmShortTermMemory(currentParcel, getWorldTimeSec());
-  attachGlobalFarmSync(currentParcel);
-  resetCamera(true);
-  if (targetMoment || snapToFarmNow || almanacState.liveNow) {
+    almanacState.playing = false;
     almanacState.dayOfYear = farmNow.dayOfYear;
     almanacState.hour = farmNow.hour;
     almanacState.driven = true;
     almanacState.liveNow = true;
   }
+  rebuildCurrentAlmanac();
+  resetCamera(true);
   if (almanacState.driven) {
     applyAlmanacMomentToScene({ syncUrl: true, animateLighting: false });
     requestAnimationFrame(() => {
@@ -3859,6 +3412,7 @@ function renderGalleryView() {
 }
 
 function setViewMode(mode) {
+  if (watchMode && mode !== 'illustrated' && mode !== 'split') setWatchMode(false);
   const prevMode = viewMode;
   viewMode = mode;
   if ((mode === 'gallery' || mode === 'workbench') && isFullscreenMode) {
@@ -3897,96 +3451,26 @@ function drawStaticPlan() {
 
 function stepFarmEconomy(timeSec) {
   if (!currentParcel || !currentAlmanac || !economyRuntime || !currentParcel.farmstand) return;
-  const currentWorldHours =
-    almanacState.year * 8760 + (almanacState.dayOfYear - 1) * 24 + almanacState.hour;
-  const nightSleep = !forceSkating && !forceFishing && !forceIceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
-  const skatingActive =
-    !nightSleep &&
-    !forceIceFishing &&
-    isIceSkatingActive(currentParcel, season, activePhenology, forceSkating, {
-      timeSec,
-      worldHours: currentWorldHours,
-    });
-  const fishingActive =
-    !nightSleep && !skatingActive && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
   const crewProfile = getCurrentCrewProfile();
-  const rawFC2 = getActivePetCuddles(currentParcel);
-  const petStates = evaluateParcelPets(currentParcel, timeSec, {
-    activePetCuddles: [
-      ...(rawFC2 instanceof Map ? rawFC2.values() : Array.isArray(rawFC2) ? rawFC2 : []),
-      ...(getActiveVillagerPetCuddles(currentParcel) || []),
-    ],
-    nightSleep,
-    worldHours: currentWorldHours,
-    isFollower: isWorldSyncFollower(),
-  });
-  const petPoops = getParcelPetPoops(currentParcel, currentWorldHours);
-  const hasStock = economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0);
-  const ciderStandPosEarly = getActiveCiderStandPos(currentParcel, activeEvent);
-  const activePicnics = getActiveVillagerPicnics(currentParcel, timeSec, {
-    nightSleep,
-    weather,
-    hasStock,
-    petStates,
-    activeEvent,
-    ciderStandPos: ciderStandPosEarly,
-    bakerPos: getActivePieBakerPos(currentParcel, activeEvent, timeSec)?.pos || null,
-  });
-  const squareDanceInfo = getActiveSquareDancers(currentParcel, timeSec, {
-    nightSleep,
-    weather,
-    hasStock,
-    petStates,
-    forceActivity: forceSquareDance ? 'square_dance' : null,
-    activeEvent,
-    ciderStandPos: ciderStandPosEarly,
-    bakerPos: getActivePieBakerPos(currentParcel, activeEvent, timeSec)?.pos || null,
-  });
-  const burglarState = evaluateNightBurglar(currentParcel, timeSec, {
-    nightSleep,
-    lighting,
-    weather,
-    worldHours: currentWorldHours,
-    crewProfiles: crewProfile.crew,
-  });
-  const states = evaluateParcelFarmers(currentParcel, timeSec, {
-    season,
-    worldHours: currentWorldHours,
-    skatingActive,
-    forceSkating,
-    fishingActive,
-    forceFishing,
-    forceIceFishing,
-    forceSquareDance,
-    forceSquareRomance,
-    forceCampfire,
+  const isFollower = isWorldSyncFollower();
+  const { hour, dayOfYear, year } = almanacState;
+  const worldHours = isLiveScene() ? liveClockHours : farmHours(almanacState);
+  liveFrame = evaluateFarmFrame(currentParcel, timeSec, {
+    worldHours, hour, lighting, season, weather, activeEvent, phenology: activePhenology,
+    tempC: activePhenology?.tempC, crewProfiles: crewProfile.crew, relationshipGraph,
+    purchasedVisits: economyRuntime.villagerVisitsSeen, resolvedNights: economyRuntime.burglarEventsSeen,
+    finishedTrips: economyRuntime.lastFarmerCycleSeen, pickedTrips: economyRuntime.lastCarryingCycleSeen,
+    isFollower, ignoreStorage: Boolean(liveSource) || isFollower,
+    forceSkating, forceFishing, forceIceFishing, forceSquareDance, forceSquareRomance,
+    forceCampfire, forceBirthday, forceLoversBouquet, forceLoversPicnic, forceStargaze, forceNightcap,
+    forceSmokeCircle, forceBench, forceCoupleBench, forceDrama, forcePetCuddle,
     birthdayFarmerIds: getTodayBirthdayFarmerIds(),
-    forceBirthday,
-    forceLoversBouquet,
-    forceLoversPicnic,
-    forceStargaze,
-    forceNightcap,
-    forceSmokeCircle,
-    forceBench,
-    forceCoupleBench,
-    forceDrama,
-    forcePetCuddle,
-    weather,
-    nightSleep,
-    crewProfiles: crewProfile.crew,
-    burglarState,
-    activePicnics,
-    squareDanceActive: squareDanceInfo.active,
-    occupiedSquareSpots: squareDanceInfo.spots,
-    villagerSquareDancerCount: Array.isArray(squareDanceInfo.spots) ? squareDanceInfo.spots.length : 0,
-    petStates,
-    petPoops,
-    relationshipGraph,
-    campfirePos: getActiveCampfirePos(currentParcel, activeEvent),
-    isFollower: isWorldSyncFollower(),
-    wavingVillagers: getLastWavingVillagerHints(currentParcel),
+    forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
   });
+  const { farmerStates: states, villagers, burglarState, pieBakerPos, ciderStandPos } = liveFrame;
   rememberFarmerStatesForContagion(states);
+  economyRuntime.prunePopups(timeSec);
+  if (isFollower || almanacState.playing) return;
   const standPos = currentParcel.farmstand.position;
   const dayIdx = Math.max(0, Math.min(364, almanacState.dayOfYear - 1));
   const dayInfo = currentAlmanac.days[dayIdx];
@@ -3997,97 +3481,12 @@ function stepFarmEconomy(timeSec) {
     weather,
     tempC: tempInfo.tempC,
     activeEvent: effectiveEv,
-    crewHarvestMult: crewProfile.avgHarvestMult,
   });
-  const pieBakerLive = getActivePieBakerPos(currentParcel, activeEvent, timeSec);
-  const pieBakerPos = pieBakerLive?.pos || null;
-  const ciderStandPos = getActiveCiderStandPos(currentParcel, activeEvent);
-
-  // 1. Detect ONLY when a farmer physically carries goods to the Roadside Farm Stand and deposits them!
+  economyRuntime.touchActive(serverNow());
+  settleFarmerWork(currentParcel, economyRuntime, liveFrame, crewProfile.crew, hour, mods, noteFarmDiary);
+  recordSharedLeisure(currentParcel, liveFrame, relationshipGraph, `${year}:${dayOfYear}`, formatHour12(hour));
   (currentParcel.farmers || []).forEach((f, idx) => {
     const st = states[idx];
-    const member = crewProfile.crew[idx];
-    const distToStand =
-      st && st.pos && standPos ? Math.hypot(st.pos[0] - standPos[0], st.pos[1] - standPos[1]) : Infinity;
-
-    if (st && st.workPhase === 'carrying' && st.cycleIdx != null) {
-      economyRuntime.lastCarryingCycleSeen.set(f.id, st.cycleIdx);
-    }
-
-    if (
-      st &&
-      st.workPhase === 'stocking' &&
-      st.cycleIdx != null &&
-      distToStand <= 4.0 &&
-      economyRuntime.lastCarryingCycleSeen.get(f.id) === st.cycleIdx
-    ) {
-      const prevCycle = economyRuntime.lastFarmerCycleSeen.get(f.id);
-      if (prevCycle !== st.cycleIdx) {
-        economyRuntime.lastFarmerCycleSeen.set(f.id, st.cycleIdx);
-        const goodRole = st.standGoodRole || f.standGoodRole || 'primary';
-        const good =
-          economyRuntime.goods.find((g) => g.role === goodRole) || economyRuntime.goods[0];
-        const baseQty = 2;
-        const mult =
-          (goodRole === 'honey' ? mods.honeyMult : mods.yieldMult) *
-          (member ? member.effectiveHarvestMult : 1);
-        const qty = Math.max(1, Math.round(baseQty * mult));
-        economyRuntime.recordDelivery({
-          farmerName: f.shortName || f.name,
-          moodEmoji: member?.mood?.emoji || '',
-          good,
-          qty,
-          timeSec,
-          hour: almanacState.hour,
-          standPos,
-          modifiers: mods,
-        });
-      }
-    }
-
-    // 1b. Step 1 of fishing: farmer catches a fish at the pond (or frozen winter ice hole!) & puts it in their basket (no cash yet!)
-    if (st && (st.state === 'fishing' || st.state === 'ice_fishing') && st.catchingFish && st.fishCatchCycle != null) {
-      const prevFishCycle = economyRuntime.lastFishCatchSeen.get(f.id);
-      if (prevFishCycle !== st.fishCatchCycle) {
-        economyRuntime.lastFishCatchSeen.set(f.id, st.fishCatchCycle);
-        economyRuntime.recordFishCatch({
-          farmerId: f.id,
-          farmerName: f.shortName || f.name,
-          moodEmoji: member?.mood?.emoji || '',
-          fishingMult: member?.effectiveFishingMult || 1,
-          timeSec,
-          hour: almanacState.hour,
-          fishPos: st.bobberPos || st.pos,
-          catchKey: `${currentParcel.seed}|${almanacState.year}|${almanacState.dayOfYear}|${f.id}|${st.fishCatchCycle}`,
-        });
-      }
-    }
-
-    // 1c. Step 2 of fishing: farmer walks back to the Roadside Farm Stand & deposits their caught fish -> earns coins!
-    if (
-      st &&
-      st.workPhase === 'stocking_fish' &&
-      st.fishDeliveryCycle != null &&
-      distToStand <= 4.0 &&
-      economyRuntime.pendingFishByFarmer.has(f.id)
-    ) {
-      const prevDropCycle = economyRuntime.lastFishDropSeen.get(f.id);
-      if (prevDropCycle !== st.fishDeliveryCycle) {
-        economyRuntime.lastFishDropSeen.set(f.id, st.fishDeliveryCycle);
-        economyRuntime.recordFishDelivery({
-          farmerId: f.id,
-          farmerName: f.shortName || f.name,
-          moodEmoji: member?.mood?.emoji || '',
-          fishingMult: member?.effectiveFishingMult || 1,
-          timeSec,
-          hour: almanacState.hour,
-          standPos,
-          modifiers: mods,
-          catchKey: `${currentParcel.seed}|${almanacState.year}|${almanacState.dayOfYear}|${f.id}|${st.fishDeliveryCycle}`,
-        });
-      }
-    }
-
     // 1d. Petting a farm cat or dog makes BOTH the pet and the farmer happier!
     if (st && st.state === 'petting_pet' && st.petCuddleCycle != null) {
       const prevCuddle = lastPetCuddleSeen.get(f.id);
@@ -4103,17 +3502,34 @@ function stepFarmEconomy(timeSec) {
           kind: 'happiness',
         });
         economyRuntime.version += 1;
+        const pets = currentParcel.fauna?.pets || [];
+        const cuddlePet = pets.find((p) => p.id === st.pettingPetId);
+        const petLabel =
+          cuddlePet?.name ||
+          (st.pettingKind === 'cat' ? 'the farm cat' : st.pettingKind === 'dog' ? 'the farm dog' : 'a farm pet');
+        const petIcon = st.pettingKind === 'cat' ? '🐱' : st.pettingKind === 'dog' ? '🐶' : '🐾';
+        noteFarmDiary({
+          icon: petIcon,
+          text: `${f.shortName || f.name} sat down to pet ${petLabel}`,
+          kind: 'pet',
+          dedupeKey: `pet:${f.id}:${st.petCuddleCycle}`,
+        });
       }
     }
 
-    // 1e. Relaxing on the riverside cedar bench restores farmer spirits!
-    if (st && st.state === 'bench_relaxing' && st.benchRelaxCycle > 0) {
+    // 1e. Relaxing / reading on the riverside cedar bench restores farmer spirits!
+    if (
+      st &&
+      (st.state === 'bench_relaxing' || st.state === 'bench_reading') &&
+      st.benchRelaxCycle > 0
+    ) {
       const prevBench = lastBenchRelaxSeen.get(f.id) || 0;
       if (prevBench !== st.benchRelaxCycle) {
         lastBenchRelaxSeen.set(f.id, st.benchRelaxCycle);
         farmerBenchBoostUntil.set(f.id, timeSec + 75);
+        const reading = st.state === 'bench_reading' || st.benchActivity === 'reading';
         economyRuntime.popups.push({
-          text: '+12',
+          text: reading ? '📖 +12' : '+12',
           bornAt: timeSec,
           worldPos: [st.pos[0], st.pos[1], 3.2],
           bg: 'rgba(232, 252, 238, 0.52)',
@@ -4121,12 +3537,30 @@ function stepFarmEconomy(timeSec) {
           kind: 'happiness',
         });
         economyRuntime.version += 1;
+        noteFarmDiary({
+          icon: reading ? '📖' : '🪑',
+          text: reading
+            ? `${f.shortName || f.name} settled in with a book on the riverside bench`
+            : `${f.shortName || f.name} settled onto the riverside bench`,
+          kind: reading ? 'reading' : 'bench',
+          dedupeKey: `bench:${f.id}:${st.benchRelaxCycle}`,
+        });
       }
     }
 
     // 1e-milestone. Live Birthday Celebration & Lovers Bouquet / Meadow Picnic happiness boosts!
     if (st && st.state === 'birthday_star') {
       farmerBirthdayBoostUntil.set(f.id, timeSec + 180);
+      const bdayKey = `${almanacState.year}:${almanacState.dayOfYear}`;
+      if (lastBirthdayDiaryDay.get(f.id) !== bdayKey) {
+        lastBirthdayDiaryDay.set(f.id, bdayKey);
+        noteFarmDiary({
+          icon: '🎂',
+          text: `${f.shortName || f.name} is the birthday star today`,
+          kind: 'birthday',
+          dedupeKey: `bday:${f.id}:${bdayKey}`,
+        });
+      }
     } else if (st && (st.state === 'bouquet_give' || st.state === 'bouquet_receive')) {
       farmerBouquetBoostUntil.set(f.id, timeSec + 150);
     } else if (st && st.state === 'lovers_picnic') {
@@ -4156,6 +3590,12 @@ function stepFarmEconomy(timeSec) {
             });
             economyRuntime.version += 1;
           }
+          noteFarmDiary({
+            icon: '🥧',
+            text: `${f.shortName || f.name} accepted a warm slice of fair pie`,
+            kind: 'pie',
+            dedupeKey: `pie:${f.id}:${pieKey}`,
+          });
         } else if (farmerPieBoostUntil.has(f.id) && farmerPieBoostUntil.get(f.id) > timeSec) {
           st.happyGlow = Math.max(st.happyGlow || 0, 0.75);
           st.gotPie = true;
@@ -4187,6 +3627,12 @@ function stepFarmEconomy(timeSec) {
             });
             economyRuntime.version += 1;
           }
+          noteFarmDiary({
+            icon: '🍎',
+            text: `${f.shortName || f.name} sipped cider by the fair booth`,
+            kind: 'cider',
+            dedupeKey: `cider:${f.id}:${ciderKey}`,
+          });
         } else if (farmerCiderBoostUntil.has(f.id) && farmerCiderBoostUntil.get(f.id) > timeSec) {
           st.happyGlow = Math.max(st.happyGlow || 0, 0.7);
           st.gotCider = true;
@@ -4194,6 +3640,20 @@ function stepFarmEconomy(timeSec) {
       } else if (farmerCiderBoostUntil.has(f.id) && farmerCiderBoostUntil.get(f.id) > timeSec) {
         st.happyGlow = Math.max(st.happyGlow || 0, 0.5);
         st.gotCider = true;
+      }
+    }
+
+    // 1e-swim. A dip in the pond (once per farmer per farm day)
+    if (st && st.state === 'swimming' && f?.id) {
+      const swimDay = `${almanacState.year}:${almanacState.dayOfYear}`;
+      if (lastSwimDiaryDay.get(f.id) !== swimDay) {
+        lastSwimDiaryDay.set(f.id, swimDay);
+        noteFarmDiary({
+          icon: '🏊',
+          text: `${f.shortName || f.name} took a swim in the pond`,
+          kind: 'swim',
+          dedupeKey: `swim:${f.id}:${swimDay}`,
+        });
       }
     }
 
@@ -4399,14 +3859,11 @@ function stepFarmEconomy(timeSec) {
   });
 
   // 2. Biweekly Farmer Payday (every 14 days at noon on the farm's calendar!)
-  // Wait for global sync hydration before firing, and ONLY show floating Payday popups when it's happening live right now!
-  const waitingForSyncWelcome =
-    Boolean(activeWorldSync?.enabled) && !worldSyncHydrated && performance.now() - farmOpenedPerfMs < 2500;
-  if (isPaydayDay(almanacState.dayOfYear) && almanacState.hour >= 11.75 && !waitingForSyncWelcome) {
+  if (!liveSource && isPaydayDay(dayOfYear) && hour >= 12) {
     const farmerPositions = states.map((s) => (s?.pos ? [s.pos[0], s.pos[1]] : standPos));
     const justOpened = performance.now() - farmOpenedPerfMs < 3000;
     const isLivePaydayMoment = almanacState.hour <= 12.75 && !justOpened;
-    economyRuntime.processBiweeklyPayday({
+    const paydayRes = economyRuntime.processBiweeklyPayday({
       parcel: currentParcel,
       dayOfYear: almanacState.dayOfYear,
       hour: almanacState.hour,
@@ -4415,66 +3872,53 @@ function stepFarmEconomy(timeSec) {
       standPos,
       silentPopups: !isLivePaydayMoment,
     });
-  }
-
-  // Visiting Villagers purchasing fresh goods at the Farm Stand -> real Farm Wallet revenue!
-  const villagers = evaluateParcelVillagers(currentParcel, timeSec, {
-    nightSleep,
-    weather,
-    hasStock,
-    farmerStates: states,
-    petStates,
-    petPoops,
-    activeEvent,
-    bakerPos: pieBakerPos,
-    ciderStandPos,
-  });
-  for (const v of villagers) {
-    if (v.purchaseReady && !economyRuntime.villagerVisitsSeen.has(v.visitKey)) {
-      economyRuntime.recordVillagerPurchase({
-        visitKey: v.visitKey,
-        villagerName: v.villager.name,
-        timeSec,
-        hour: almanacState.hour,
-        standPos: v.standPos || currentParcel.farmstand.position,
-        modifiers: mods,
-      });
+    if (paydayRes?.status) {
+      const cycleKey =
+        economyRuntime.paydayState?.cycleKey ||
+        `${almanacState.year}:p${Math.max(1, Math.floor(almanacState.dayOfYear / 14))}`;
       noteFarmDiary({
-        icon: '🛍️',
-        text: `${v.villager?.name || 'A visitor'} bought fresh goods at the stand`,
-        kind: 'visit',
-        dedupeKey: `buy:${v.visitKey}`,
+        icon: '🪙',
+        text:
+          paydayRes.status === 'paid'
+            ? `Payday! The crew collected $${Math.round(paydayRes.paid || 0)}`
+            : paydayRes.status === 'short'
+              ? `Partial payday — $${Math.round(paydayRes.paid || 0)} of $${Math.round(paydayRes.owed || 0)} made it to the crew`
+              : `Payday IOU — the stand owed $${Math.round(paydayRes.owed || 0)}`,
+        kind: 'payroll',
+        dedupeKey: `payday:${cycleKey}`,
       });
     }
   }
 
+  settleVisitors(currentParcel, economyRuntime, liveFrame, hour, mods, noteFarmDiary);
+
   // Nighttime Masked Burglar Event -> real robbery loss if uncontested or farmer flees, or Hero log if called out!
   if (burglarState) {
     if (burglarState.robberyReady) {
-      economyRuntime.recordBurglarRobbery({
+      const loss = economyRuntime.recordBurglarRobbery({
         eventKey: burglarState.eventKey,
         amount: burglarState.robberyAmount,
         timeSec,
         hour: almanacState.hour,
         standPos: burglarState.standPos || currentParcel.farmstand?.position,
       });
-      noteFarmDiary({
+      if (loss) noteFarmDiary({
         icon: '🥷',
-        text: `A masked bandit emptied the stand (−$${Math.round(burglarState.robberyAmount || 0)})`,
+        text: `A masked bandit took $${loss.stolenCash} and ${loss.stolenItems} items from the stand`,
         kind: 'bandit',
         dedupeKey: `bandit-rob:${burglarState.eventKey}`,
       });
     } else if (burglarState.foiledReady) {
       const heroFarmer =
         burglarState.responderFarmerIdx >= 0 ? currentParcel.farmers?.[burglarState.responderFarmerIdx] : null;
-      economyRuntime.recordBurglarFoiled({
+      const foiled = economyRuntime.recordBurglarFoiled({
         eventKey: burglarState.eventKey,
         farmerName: heroFarmer?.shortName || heroFarmer?.name || 'Farmer',
         timeSec,
         hour: almanacState.hour,
         standPos: burglarState.standPos || currentParcel.farmstand?.position,
       });
-      noteFarmDiary({
+      if (foiled) noteFarmDiary({
         icon: '🛡️',
         text: `${heroFarmer?.shortName || heroFarmer?.name || 'A farmer'} foiled a nighttime bandit`,
         kind: 'bandit',
@@ -4483,50 +3927,51 @@ function stepFarmEconomy(timeSec) {
     }
   }
 
-  // Dance party diary — when square/meadow dancers gather into a lively crew
+  // Dance party diary — log when a lively crew gathers (can fire again after a cool-down)
   {
     const farmerDancers = states.filter(
       (s) => s && s.visible && (s.state === 'dancing' || s.state === 'square_romance')
     ).length;
     const villagerDancers = villagers.filter((v) => v && v.dancing).length;
     const totalDancers = farmerDancers + villagerDancers;
-    const dayKey = `${almanacState.year}:${almanacState.dayOfYear}`;
-    if (totalDancers >= 3 && lastDancePartyDayKey !== dayKey) {
-      lastDancePartyDayKey = dayKey;
-      noteFarmDiary({
-        icon: '🎶',
-        text:
-          villagerDancers > 0
+    if (totalDancers >= 2) {
+      if (!dancePartyActive && timeSec - lastDancePartyAtSec > 160) {
+        dancePartyActive = true;
+        lastDancePartyAtSec = timeSec;
+        const stamp = Math.floor(timeSec / 30);
+        const danceText =
+          farmerDancers > 0 && villagerDancers > 0
             ? `Dance party! ${farmerDancers} farmers & ${villagerDancers} townsfolk joined in`
-            : `Dance party! ${farmerDancers} farmers lit up the square`,
-        kind: 'dance',
-        dedupeKey: `dance:${dayKey}`,
-      });
+            : farmerDancers >= 2
+              ? `Dance party! ${farmerDancers} farmers lit up the square`
+              : villagerDancers >= 2
+                ? `Dance party! ${villagerDancers} townsfolk spun around the square`
+                : `A little dance broke out on the farm`;
+        noteFarmDiary({
+          icon: '🎶',
+          text: danceText,
+          kind: 'dance',
+          dedupeKey: `dance:${almanacState.year}:${almanacState.dayOfYear}:${stamp}`,
+        });
+      }
+    } else {
+      dancePartyActive = false;
     }
   }
 
-  economyRuntime.prunePopups(timeSec);
-  const nowPerf = performance.now();
-  if (nowPerf - lastMemSaveMs > 2500) {
-    lastMemSaveMs = nowPerf;
-    saveFarmShortTermMemory(currentParcel);
+  if (economyRuntime.version !== lastRenderedWalletVersion) renderAlmanacRolloverAndWallet();
+  if (relationshipGraph.version !== lastRenderedRelationships) {
+    lastRenderedRelationships = relationshipGraph.version;
+    renderFarmGossipFeeds();
   }
-  if (economyRuntime.version !== lastRenderedWalletVersion) {
-    renderAlmanacRolloverAndWallet();
-  }
-  if (activeWorldSync && activeWorldSync.isLeader()) {
-    const econChanged = economyRuntime.version !== lastSyncEconVersion;
-    const relChanged = relationshipGraph ? relationshipGraph.version !== lastSyncRelVersion : false;
-    const payload = buildGlobalCheckpointPayload();
-    if (payload && activeWorldSync.sendCheckpoint(payload, { force: econChanged || relChanged })) {
-      lastSyncEconVersion = economyRuntime.version;
-      if (relationshipGraph) lastSyncRelVersion = relationshipGraph.version;
-    }
-  }
+  activeWorldSync?.afterFrame();
 }
 
 function drawIllustratedFrame() {
-  if (!currentParcel || (viewMode !== 'illustrated' && viewMode !== 'split')) return;
+  if (!currentParcel || document.hidden || (viewMode !== 'illustrated' && viewMode !== 'split')) return;
+  syncWorldSyncActiveFlag();
+  activeWorldSync?.beforeFrame();
+  if (activeWorldSync) refreshLiveCalendar(serverNow());
   const timeSec = getWorldTimeSec();
   stepFarmEconomy(timeSec);
 
@@ -4580,7 +4025,6 @@ function drawIllustratedFrame() {
   }
 
   const rolloverNow = isNewYearsRolloverHour(almanacState.dayOfYear, almanacState.hour);
-  const crewProfile = getCurrentCrewProfile();
   const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
   const tempNow = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
   const { lightingFrom, lightingBlend } = getLightingFadeState();
@@ -4602,28 +4046,9 @@ function drawIllustratedFrame() {
     pixelArt,
     lowPoly3D,
     floraTrial,
-    forceSkating,
-    forceFishing,
-    forceIceFishing,
-    forceSquareDance,
-    forceSquareRomance,
-    forceCampfire,
-    birthdayFarmerIds: getTodayBirthdayFarmerIds(),
-    forceBirthday,
-    forceLoversBouquet,
-    forceLoversPicnic,
-    forceStargaze,
-    forceNightcap,
-    forceSmokeCircle,
-    forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
-    forceBench,
-    forceCoupleBench,
-    forceDrama,
-    forcePetCuddle,
-    crewProfiles: crewProfile.crew,
-    relationshipGraph,
-    standHasStock: economyRuntime ? economyRuntime.goods.some((g) => (economyRuntime.stock[g.id] || 0) > 0) : true,
-    hour: almanacState.hour,
+    frame: liveFrame,
+    market: liveMarket(),
+    quiet: watchMode,
     newYearsRollover: rolloverNow,
     economyPopups: economyRuntime?.popups || null,
     weatherMicro: ensureWeatherMicroForSeed(currentParcel.seed),
@@ -4662,6 +4087,7 @@ let lastFocusCardRefreshMs = 0;
 
 function tick(nowMs = performance.now()) {
   requestAnimationFrame(tick);
+  if (document.hidden) return;
   try {
     // Cozy Almanac Play Year timelapse (~14 days/sec so a full 365-day year glides by in ~26s!)
     if (almanacState.playing && currentAlmanac) {
@@ -4683,7 +4109,7 @@ function tick(nowMs = performance.now()) {
       updateAdaptiveDpr(nowMs);
       drawIllustratedFrame();
       const hubOpen = Boolean(almanacState?.open);
-      if ((selectedCharacter || hubOpen) && nowMs - lastFocusCardRefreshMs > 700) {
+      if (!watchMode && (selectedCharacter || hubOpen) && nowMs - lastFocusCardRefreshMs > 700) {
         lastFocusCardRefreshMs = nowMs;
         if (selectedCharacter) renderSelectedFarmerCard({ statusOnly: true });
         if (hubOpen && elWalletCrewList) {
@@ -4791,8 +4217,14 @@ function jumpToLiveToday({ openDrawer = false, toast = true } = {}) {
   almanacState.playing = false;
   almanacState.inspectDay = null;
   const farmNow = currentAlmanac
-    ? getFarmNowMoment(currentAlmanac, new Date(), currentFarmBirth)
+    ? getFarmNowMoment(currentAlmanac, new Date(serverNow()), currentFarmBirth)
     : getTodayDayAndHour();
+  almanacState.liveNow = true;
+  endPreview();
+  if (farmNow.year !== currentAlmanac?.year || almanacState.rerollNonce) {
+    almanacState.year = farmNow.year ?? almanacState.year;
+    rebuildCurrentAlmanac();
+  }
   setAlmanacMoment(farmNow.dayOfYear, farmNow.hour, {
     openDrawer,
     syncUrl: true,
@@ -5061,6 +4493,7 @@ function previewBirthdayParty(toggle = true) {
 }
 
 function ensurePreviewLoversPair() {
+  beginPreview();
   if (!currentParcel || !relationshipGraph || (currentParcel.farmers?.length || 0) < 2) return null;
   const fA = currentParcel.farmers[0];
   const fB = currentParcel.farmers[1];
@@ -5232,6 +4665,7 @@ function previewLoversStargaze(toggle = true) {
 }
 
 function ensurePreviewFriendsPair() {
+  beginPreview();
   if (!currentParcel || !relationshipGraph || (currentParcel.farmers?.length || 0) < 2) return null;
   const fA = currentParcel.farmers[0];
   const fB = currentParcel.farmers[1];
@@ -5360,6 +4794,7 @@ function getActiveEconomicModifiers() {
 
 function triggerFishCatchNow() {
   if (!currentParcel || !economyRuntime) return null;
+  beginPreview();
   const timeSec = getWorldTimeSec();
   const mods = getActiveEconomicModifiers();
   const crewProfile = getCurrentCrewProfile();
@@ -5436,11 +4871,12 @@ function previewPondFishing(toggle = true) {
         ((a.personality.id === 'angler' ? 0.5 : 0) + a.effectiveBreakShare)
     )[0];
   showToast(
-    `🎣 ${angler?.name || 'Farmer'} (${angler?.personality?.label || 'Angler'}, ${angler?.mood?.emoji || ''} ${angler?.mood?.label || 'Content'}) is walking to the pond to fish — they'll carry their catch back to the Farm Stand to cash in!`
+    `🎣 ${angler?.name || 'Farmer'} is heading to the pond. The catch will go on sale at the stand.`
   );
 }
 
 function shuffleCrewMoods() {
+  beginPreview();
   moodNonce += 1;
   renderAlmanacRolloverAndWallet();
   drawIllustratedFrame();
@@ -5453,6 +4889,7 @@ function shuffleCrewMoods() {
 
 function triggerStandStockNow(role = null) {
   if (!currentParcel || !economyRuntime) return null;
+  beginPreview();
   const timeSec = getWorldTimeSec();
   const mods = getActiveEconomicModifiers();
   const standPos = currentParcel.farmstand?.position || [0, 0];
@@ -5478,6 +4915,7 @@ function triggerStandStockNow(role = null) {
 
 function triggerStandSaleNow() {
   if (!currentParcel || !economyRuntime) return null;
+  beginPreview();
   const timeSec = getWorldTimeSec();
   const mods = getActiveEconomicModifiers();
   const standPos = currentParcel.farmstand?.position || [0, 0];
@@ -5515,7 +4953,7 @@ function previewFarmStand() {
   if (currentParcel?.farmstand?.position) {
     requestAnimationFrame(() => focusCameraOnWorldPoint(currentParcel.farmstand.position, 2.2));
   }
-  showToast(`🧺 Watching ${currentParcel.title}'s Roadside Farm Stand — sales earn coins once a farmer drops off harvests!`);
+  showToast(`🧺 ${currentParcel.title} · Watch farmers stock the stand and visitors choose what to buy.`);
 }
 
 function previewOddCropEvent(specificId = null) {
@@ -5690,6 +5128,7 @@ if (elBtnTestCoupleBench) {
     forceSkating = false;
     forceFishing = false;
     forceBench = false;
+    beginPreview();
     forceCoupleBench = !forceCoupleBench;
     elBtnTestCoupleBench.setAttribute('aria-pressed', String(forceCoupleBench));
     elBtnTestCoupleBench.classList.toggle('is-active', forceCoupleBench);
@@ -5712,6 +5151,7 @@ function triggerDramaPreview(mode) {
     showToast('Heartbreak drama needs 3+ farmers on a parcel (try Daisy Pasture or Alder Meadow)!');
     return;
   }
+  beginPreview();
   forceSkating = false;
   forceFishing = false;
   forceIceFishing = false;
@@ -5843,24 +5283,9 @@ if (elBtnDockFollow) {
 if (elBtnTestPayday) {
   elBtnTestPayday.addEventListener('click', () => {
     if (!currentParcel || !economyRuntime) return;
+    beginPreview();
     const timeSec = getWorldTimeSec();
-    const nightSleep = !forceSkating && !forceFishing && !forceStargaze && isNightSleepHour(almanacState.hour, lighting);
-    const skatingNow = !nightSleep && isIceSkatingActive(currentParcel, season, activePhenology, forceSkating);
-    const fishingNow =
-      !nightSleep && !skatingNow && isFishingBreakActive(currentParcel, season, weather, activePhenology, forceFishing);
-    const crewProfile = getCurrentCrewProfile();
-    const liveStates = evaluateParcelFarmers(currentParcel, timeSec, {
-      skatingActive: skatingNow,
-      fishingActive: fishingNow,
-      forceFishing,
-      forceBench,
-      forceCoupleBench,
-      forceDrama,
-      weather,
-      nightSleep,
-      crewProfiles: crewProfile.crew,
-      relationshipGraph,
-    });
+    const liveStates = getLiveFarmerStatesNow();
     const standPos = currentParcel.farmstand?.position || [0, 0];
     const farmerPositions = liveStates.map((s) => (s?.pos ? [s.pos[0], s.pos[1]] : standPos));
     const res = economyRuntime.processBiweeklyPayday({
@@ -5926,7 +5351,7 @@ elBtnExportClean.addEventListener('click', async () => {
   closeExportMenu();
   showToast('Rendering 4K Clean Art (3840 × 2160)…');
   const timeSec = getWorldTimeSec();
-  await exportClean4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
+  await exportClean4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D, frame: liveFrame, market: liveMarket() });
   showToast('Saved 4K Clean Art PNG!');
 });
 
@@ -5934,7 +5359,7 @@ elBtnExportPrint.addEventListener('click', async () => {
   closeExportMenu();
   showToast('Rendering 4K Collector Print (3840 × 2160)…');
   const timeSec = getWorldTimeSec();
-  await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D });
+  await exportCollectorPrint4K(currentParcel, { lighting, season, weather, phenology: activePhenology, activeEvent, timeSec, pixelArt, lowPoly3D, frame: liveFrame, market: liveMarket() });
   showToast('Saved 4K Collector Print PNG!');
 });
 
@@ -6132,6 +5557,8 @@ if (elBtnAlmPlay) {
     almanacState.playAccum = 0;
     if (almanacState.playing) {
       almanacState.driven = true;
+      almanacState.liveNow = false;
+      syncWorldSyncActiveFlag();
     } else {
       syncHash();
     }
@@ -6397,6 +5824,10 @@ if (elLiveGossipDock) {
 document.addEventListener('keydown', (e) => {
   const tag = e.target?.tagName;
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+  if (watchMode && e.key === 'Escape') {
+    setWatchMode(false);
+    return;
+  }
   if (e.key === 'Escape') {
     // Gossip stays open until the × close button — Escape does not dismiss it.
     if (liveGossipPinned) {
@@ -6425,7 +5856,10 @@ document.addEventListener('keydown', (e) => {
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
   if (viewMode !== 'illustrated' && viewMode !== 'split') return;
-  if (e.key === 'f' || e.key === 'F') {
+  if (e.key.toLowerCase() === 'w' && !e.repeat) {
+    e.preventDefault();
+    setWatchMode(!watchMode);
+  } else if (e.key === 'f' || e.key === 'F') {
     e.preventDefault();
     toggleFullscreenMode();
   } else if (e.key === '+' || e.key === '=') {
@@ -6560,7 +5994,7 @@ canvasIllustrated.addEventListener('pointermove', (e) => {
   }
 
   if (!camState.dragging) {
-    if (e.pointerType !== 'touch') {
+    if (!watchMode && e.pointerType !== 'touch') {
       const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY);
       hoveredCharacter = hit;
       canvasIllustrated.classList.toggle('is-farmer-hover', !!hit);
@@ -6639,6 +6073,10 @@ const endPan = (e) => {
   const info = pointerDownInfo;
   pointerDownInfo = null;
   if (e && e.type === 'pointerup' && info && !info.moved && !wasDragging) {
+    if (watchMode) {
+      setWatchMode(false);
+      return;
+    }
     const isTouch = e.pointerType === 'touch';
     const hit = hitTestCharacterAtClientPoint(e.clientX, e.clientY, isTouch);
     if (hit) {
@@ -6707,6 +6145,8 @@ if (window.visualViewport) {
 // Expose helper for debugging / inspection
 window.__ATLAS__ = {
   getParcel: () => currentParcel,
+  getFrame: () => liveFrame,
+  setWatchMode,
   getAlmanac: () => currentAlmanac,
   getTraits: () => extractParcelTraits(currentParcel, lighting, season, weather),
   loadSeed,
@@ -6740,6 +6180,7 @@ window.__ATLAS__ = {
   previewTownSquareRomance,
   previewCampfire,
   previewBenchRelax: () => {
+    beginPreview();
     forceSkating = false;
     forceFishing = false;
     forceIceFishing = false;
@@ -6750,6 +6191,7 @@ window.__ATLAS__ = {
     return Boolean(findRiversideBench(currentParcel));
   },
   previewPetCuddle: () => {
+    beginPreview();
     forceSkating = false;
     forceFishing = false;
     forceIceFishing = false;
@@ -6759,6 +6201,7 @@ window.__ATLAS__ = {
     return (currentParcel?.fauna?.pets || []).length;
   },
   previewCoupleBenchDate: () => {
+    beginPreview();
     forceSkating = false;
     forceFishing = false;
     forceIceFishing = false;
@@ -6782,71 +6225,18 @@ window.__ATLAS__ = {
   triggerStandStockNow,
   triggerStandSaleNow,
   getEconomy: () => economyRuntime,
-  exportClean4K: () => exportClean4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
-  exportCollectorPrint4K: () => exportCollectorPrint4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D }),
+  exportClean4K: () => exportClean4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D, frame: liveFrame, market: liveMarket() }),
+  exportCollectorPrint4K: () => exportCollectorPrint4K(currentParcel, { lighting, season, weather, pixelArt, lowPoly3D, frame: liveFrame, market: liveMarket() }),
 };
 
 buildWorkbenchCatalog();
 preloadAssetSprites(() => {
   loadSeed(currentSeed, { snapToFarmNow: wantsFarmLiveNow });
+  if (openInWatch) setWatchMode(true);
   requestAnimationFrame(tick);
 });
 
-// Live farm-world clock refresh: 6 real minutes = 1 farm hour (ticks every 30s in 5-min farm steps!)
-let lastGalleryLiveRefreshMs = Date.now();
+// Gallery cards are read-only projections. An idle gallery never owns a farm.
 setInterval(() => {
-  const nowMs = Date.now();
-  if (viewMode === 'gallery') {
-    if (nowMs - lastGalleryLiveRefreshMs >= 60000) {
-      lastGalleryLiveRefreshMs = nowMs;
-      renderGalleryView();
-    }
-  } else if (almanacState.liveNow && !almanacState.playing && currentAlmanac) {
-    const syncedNowMs = nowMs + (activeWorldSync?.getClockOffsetMs?.() || 0);
-    if (economyRuntime && currentParcel && economyRuntime.seed === currentParcel.seed) {
-      economyRuntime.touchActive(syncedNowMs, true);
-    }
-    const farmNow = getFarmNowMoment(currentAlmanac, new Date(syncedNowMs), currentFarmBirth);
-    if (farmNow.year !== almanacState.year) {
-      setAlmanacYear(farmNow.year);
-      almanacState.dayOfYear = farmNow.dayOfYear;
-      almanacState.hour = farmNow.hour;
-      applyAlmanacMomentToScene({ syncUrl: false, isLiveNow: true });
-    } else if (
-      farmNow.dayOfYear !== almanacState.dayOfYear ||
-      Math.abs(farmNow.hour - almanacState.hour) >= 1 / 12 - 0.001
-    ) {
-      almanacState.dayOfYear = farmNow.dayOfYear;
-      almanacState.hour = farmNow.hour;
-      applyAlmanacMomentToScene({ syncUrl: false, isLiveNow: true });
-    }
-  }
-}, 10000);
-
-// Catch up elapsed time seamlessly when returning to a backgrounded browser tab!
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      if (currentParcel) saveFarmShortTermMemory(currentParcel);
-      return;
-    }
-    if (document.visibilityState === 'visible' && viewMode !== 'gallery' && currentParcel && currentAlmanac && economyRuntime) {
-      const nowMs = Date.now();
-      economyRuntime.simulateElapsedAway({
-        parcel: currentParcel,
-        almanac: currentAlmanac,
-        nowMs,
-        birth: currentFarmBirth,
-      });
-      if (almanacState.liveNow && !almanacState.playing) {
-        const farmNow = getFarmNowMoment(currentAlmanac, new Date(nowMs), currentFarmBirth);
-        if (farmNow.year !== almanacState.year) {
-          setAlmanacYear(farmNow.year, { openDrawer: almanacState.open });
-        }
-        almanacState.dayOfYear = farmNow.dayOfYear;
-        almanacState.hour = farmNow.hour;
-        applyAlmanacMomentToScene({ syncUrl: false, isLiveNow: true });
-      }
-    }
-  });
-}
+  if (viewMode === 'gallery' && !document.hidden) renderGalleryView();
+}, 60000);

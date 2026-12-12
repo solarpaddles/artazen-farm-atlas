@@ -19,35 +19,26 @@
  */
 
 import { createRng } from '../core/prng.js';
+import { banditKey, getYearlyBanditNights } from '../core/banditNights.js';
+export { getYearlyBanditNights };
 import { resolveConnection2D } from '../catalog/assets.js';
-import { buildVillagerStandRoute, buildDrySubRoute, sampleRoute } from './villagers.js?v=26';
+import { buildVillagerStandRoute, buildDrySubRoute, sampleRoute } from './villagers.js';
 
 const burglarSimCache = new WeakMap(); // parcel -> sim
-const yearlyBanditCache = new Map(); // `${seed}:${farmYear}` -> [{ daySlot, startOffsetHr }]
 
-/**
- * Returns the 2–3 rare scheduled bandit nights for a farm in a given 365-day farm year!
- * Each entry has:
- *   - `daySlot`: 0..364 night index within the year (spaced >= 55 days apart so they feel genuinely rare!)
- *   - `startOffsetHr`: hours after 20:00 when the bandit window opens (2.2..7.8 => 22:12..03:48 local farm time)
- */
-export function getYearlyBanditNights(seed, farmYear) {
-  const key = `${seed}:${farmYear}`;
-  if (yearlyBanditCache.has(key)) return yearlyBanditCache.get(key);
-  const rng = createRng(`${seed}:yearly-bandits:${farmYear}`);
-  const count = rng() < 0.45 ? 3 : 2; // 2–3 rare bandit nights per 365-day year
-  const slots = [];
-  const seg = Math.floor(365 / count);
-  for (let i = 0; i < count; i++) {
-    const minD = i * seg + 12;
-    const maxD = Math.min(362, (i + 1) * seg - 14);
-    const daySlot = minD + Math.floor(rng() * Math.max(1, maxD - minD));
-    const startOffsetHr = 2.2 + rng() * 5.2; // 22:12 .. 03:24 local farm time (deep night!)
-    slots.push({ daySlot, startOffsetHr });
+export function exportBurglarSnapshot(parcel) {
+  const sim = burglarSimCache.get(parcel);
+  return sim?.active ? { active: sim.active, at: sim.lastTime, nights: [...sim.visitedNights] } : { active: null };
+}
+
+export function applyBurglarSnapshot(parcel, snapshot, timeSec) {
+  if (!snapshot.active || timeSec - snapshot.at > 12) {
+    burglarSimCache.delete(parcel);
+    return;
   }
-  if (yearlyBanditCache.size > 256) yearlyBanditCache.clear();
-  yearlyBanditCache.set(key, slots);
-  return slots;
+  burglarSimCache.set(parcel, {
+    lastTime: timeSec, seq: 0, visitedNights: new Set(snapshot.nights), active: snapshot.active,
+  });
 }
 
 function worldDirToScreen(dx, dy) {
@@ -220,7 +211,7 @@ export function evaluateNightBurglar(parcel, timeSec = 0, options = {}) {
   sim.lastTime = timeSec;
 
   // Spawn a burglar if forced, OR on one of the farm's 2–3 rare scheduled bandit nights per 365-day year!
-  if (!sim.active) {
+  if (!sim.active && !options.isFollower) {
     if (forceBurglar) {
       sim.seq++;
       sim.active = spawnBurglarEvent(parcel, route, timeSec, sim.seq, options);
@@ -236,11 +227,13 @@ export function evaluateNightBurglar(parcel, timeSec = 0, options = {}) {
         const hit = sched.find(
           (s) => s.daySlot === daySlot && nightOffsetHr >= s.startOffsetHr && nightOffsetHr <= s.startOffsetHr + 1.5
         );
-        if (hit) {
+        const key = banditKey(parcel.seed, nightIndex);
+        if (hit && !options.resolvedNights?.has(key) && !options.resolvedNights?.has(`${key}:foiled`)) {
           sim.visitedNights.add(nightIndex);
           if (sim.visitedNights.size > 16) sim.visitedNights.clear();
           sim.seq++;
-          sim.active = spawnBurglarEvent(parcel, route, timeSec, sim.seq, options);
+          sim.active = spawnBurglarEvent(parcel, route, timeSec, nightIndex, options);
+          if (sim.active) sim.active.eventKey = key;
         }
       }
     } else if (timeSec >= sim.nextCheckAt) {
@@ -253,7 +246,7 @@ export function evaluateNightBurglar(parcel, timeSec = 0, options = {}) {
         sim.nextCheckAt = timeSec + 420 + checkRng() * 300;
       }
     }
-  } else if (forceBurglarOutcome && sim.active.phase === 'sneaking_in' && sim.active.dist < 1.0 && sim.active.responderOutcome !== forceBurglarOutcome) {
+  } else if (forceBurglarOutcome && sim.active?.phase === 'sneaking_in' && sim.active.dist < 1.0 && sim.active.responderOutcome !== forceBurglarOutcome) {
     // Allow live switching of forced outcome right at event start
     sim.seq++;
     sim.active = spawnBurglarEvent(parcel, route, timeSec, sim.seq, options);

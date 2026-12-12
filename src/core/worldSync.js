@@ -1,12 +1,4 @@
-/**
- * Global Persistent Farm World WebSocket Sync Client.
- *
- * Connects the browser view to the farm's authoritative Cloudflare Durable Object (`FarmWorldDO`):
- *   - Aligns every viewer's world clock to `serverNowMs` so weather, villagers, dance phases & bandits stay in lockstep
- *   - Receives the canonical global farm state on join (`welcome`) and live broadcasts (`state`)
- *   - Hybrid C: sticky alone; ~1s soft-handoff to a watching tab; hidden leader keeps ticking; frozen ~75s fallback
- *   - Degrades silently & cleanly to local-only mode if offline or if no backend URL is configured yet!
- */
+import { WORLD_PROTOCOL, SOLO_CHECKPOINT_MS, SHARED_CHECKPOINT_MS, STALE_WRITER_MS } from './worldProtocol.js';
 
 // Once deployed with `npm --prefix worker run deploy`, set this to your workers.dev URL
 // (e.g. 'https://artazen-farm-world.<your-subdomain>.workers.dev').
@@ -39,259 +31,141 @@ function toWsBase(httpBase) {
   return httpBase;
 }
 
+// Only visible, live views connect. A socket is not a writer until its
+// welcome snapshot has been applied. Old sockets cannot win a reconnect race.
 export function connectFarmWorldSync(seed, handlers = {}) {
-  const baseUrl = handlers.baseUrl ?? resolveWorldSyncUrl();
-  if (!baseUrl || !seed || typeof WebSocket === 'undefined') {
-    return {
-      enabled: false,
-      isConnected: () => false,
-      isLeader: () => false,
-      getViewerCount: () => 1,
-      getClockOffsetMs: () => 0,
-      sendCheckpoint: () => false,
-      disconnect: () => {},
-    };
-  }
-
-  let ws = null;
+  const url = handlers.baseUrl ?? resolveWorldSyncUrl();
+  let enabled = Boolean(seed && url && typeof WebSocket !== 'undefined');
+  let socket, retryTimer, watchdog;
   let closed = false;
   let connected = false;
-  let leader = false;
-  let active = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
-  let viewerCount = 1;
-  let clockOffsetMs = 0;
-  let retryMs = 1500;
-  let reconnectTimer = null;
-  let pingTimer = null;
-  let watchdogTimer = null;
-  let softYieldTimer = null;
-  let lastCheckpointMs = 0;
-  let lastRemoteStateMs = Date.now();
+  let lease = null;
+  let seq = 0;
+  let viewers = 1;
+  let offset = 0;
+  let retry = 1500;
+  let lastSend = 0;
+  let lastState = 0;
 
-  const clearSoftYieldTimer = () => {
-    if (softYieldTimer) {
-      clearTimeout(softYieldTimer);
-      softYieldTimer = null;
-    }
-  };
+  function status() {
+    handlers.onStatus?.({ connected, isLeader: Boolean(lease), viewerCount: viewers });
+  }
 
-  const sendSoftHandoff = () => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    try {
-      ws.send(JSON.stringify({ type: 'soft_handoff' }));
-    } catch {
-      // Ignore transient send error
-    }
-  };
+  function stop() {
+    clearTimeout(retryTimer);
+    clearInterval(watchdog);
+    const old = socket;
+    socket = null;
+    connected = false;
+    lease = null;
+    old?.close(1000);
+  }
 
-  const buildWsUrl = () =>
-    `${toWsBase(baseUrl)}/api/farm/${encodeURIComponent(seed)}/ws?pv=3&active=${active ? 1 : 0}`;
-
-  const sendStatus = () => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify({ type: 'status', active }));
-      } catch {
-        // Ignore transient send error
-      }
-    }
-  };
-
-  const updateClock = (serverNowMs) => {
-    if (!Number.isFinite(serverNowMs)) return;
-    const sample = serverNowMs - Date.now();
-    clockOffsetMs = connected ? Math.round(clockOffsetMs * 0.7 + sample * 0.3) : sample;
-  };
-
-  const notifyStatus = () => {
-    handlers.onStatus?.({
-      connected,
-      isLeader: leader,
-      viewerCount,
-      clockOffsetMs,
-    });
-  };
-
-  const scheduleReconnect = () => {
+  function reconnect() {
+    stop();
     if (closed) return;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      openSocket();
-    }, retryMs);
-    retryMs = Math.min(15000, Math.round(retryMs * 1.6));
-  };
+    status();
+    retryTimer = setTimeout(open, retry);
+    retry = Math.min(30000, retry * 1.6);
+  }
 
-  const openSocket = () => {
-    if (closed) return;
+  function open() {
+    if (closed || !enabled) return;
     try {
-      ws = new WebSocket(buildWsUrl());
+      socket = new WebSocket(`${toWsBase(url)}/api/farm/${encodeURIComponent(seed)}/ws?pv=${WORLD_PROTOCOL}`);
     } catch {
-      scheduleReconnect();
+      reconnect();
       return;
     }
-
-    ws.addEventListener('open', () => {
-      if (closed) {
-        ws.close();
+    const ws = socket;
+    lastState = Date.now();
+    watchdog = setInterval(() => {
+      if (ws !== socket) return;
+      if (lease) {
+        if (ws.bufferedAmount > 65536 && Date.now() - lastSend > STALE_WRITER_MS) reconnect();
         return;
       }
-      connected = true;
-      retryMs = 1500;
-      lastRemoteStateMs = Date.now();
-      sendStatus();
-      notifyStatus();
-      if (pingTimer) clearInterval(pingTimer);
-      // Keepalive ~50s so the Durable Object can hibernate between pings (free-tier duration).
-      pingTimer = setInterval(() => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          try {
-            ws.send(JSON.stringify({ type: 'ping' }));
-          } catch {
-            // Ignore transient send error
-          }
-        }
-      }, 50000);
-      if (watchdogTimer) clearInterval(watchdogTimer);
-      // Hybrid C: active watchers nudge soft handoff ~1/s; frozen ~75s still hard-claims.
-      watchdogTimer = setInterval(() => {
-        if (closed || !connected || leader || !active) return;
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
-        const quietMs = Date.now() - lastRemoteStateMs;
-        try {
-          if (quietMs > 75000) {
-            ws.send(JSON.stringify({ type: 'claim_leader' }));
-          } else {
-            sendSoftHandoff();
-          }
-        } catch {
-          // Ignore transient send error
-        }
-      }, 1000);
-    });
-
-    ws.addEventListener('message', (evt) => {
-      if (closed) return;
-      try {
-        const msg = JSON.parse(String(evt.data || '{}'));
-        if (msg.serverNowMs) updateClock(msg.serverNowMs);
-        if (Number.isFinite(msg.viewerCount)) viewerCount = Math.max(1, Number(msg.viewerCount));
-        if (typeof msg.isLeader === 'boolean') leader = msg.isLeader;
-
-        if (msg.type === 'welcome' && msg.state) {
-          lastRemoteStateMs = Date.now();
-          handlers.onRemoteState?.(msg.state, {
-            isWelcome: true,
-            isLeader: leader,
-            viewerCount,
-            serverNowMs: msg.serverNowMs || Date.now() + clockOffsetMs,
-          });
-          notifyStatus();
-        } else if (msg.type === 'state' && msg.state) {
-          lastRemoteStateMs = Date.now();
-          handlers.onRemoteState?.(msg.state, {
-            isWelcome: false,
-            isLeader: leader,
-            viewerCount,
-            serverNowMs: msg.serverNowMs || Date.now() + clockOffsetMs,
-          });
-          notifyStatus();
-        } else if (msg.type === 'presence' || msg.type === 'pong') {
-          notifyStatus();
-        }
-      } catch {
-        // Ignore malformed messages
+      const gap = Date.now() - lastState;
+      if (gap > 18000 || (!connected && gap > 8000)) reconnect();
+      else if (connected && gap > STALE_WRITER_MS && ws.readyState === WebSocket.OPEN) ws.send('{"type":"claim_leader"}');
+    }, 3000);
+    ws.addEventListener('close', () => { if (socket === ws) reconnect(); });
+    ws.addEventListener('message', (event) => {
+      if (closed || socket !== ws) return;
+      let msg;
+      try { msg = JSON.parse(event.data); } catch { return; }
+      // An older Worker can accept the URL but never issue a writer lease.
+      // Stay local until reload instead of silently freezing the economy.
+      if (msg?.type === 'welcome' && msg.protocol !== WORLD_PROTOCOL) {
+        enabled = false;
+        stop();
+        status();
+        return;
       }
-    });
-
-    ws.addEventListener('close', () => {
-      connected = false;
-      leader = false;
-      if (pingTimer) {
-        clearInterval(pingTimer);
-        pingTimer = null;
-      }
-      if (watchdogTimer) {
-        clearInterval(watchdogTimer);
-        watchdogTimer = null;
-      }
-      clearSoftYieldTimer();
-      notifyStatus();
-      scheduleReconnect();
-    });
-
-    ws.addEventListener('error', () => {
-      // Close event handles cleanup & reconnect
-    });
-  };
-
-  openSocket();
-
-  return {
-    enabled: true,
-    isConnected: () => connected,
-    isLeader: () => leader,
-    getViewerCount: () => viewerCount,
-    getClockOffsetMs: () => clockOffsetMs,
-    getServerNowMs: () => Date.now() + clockOffsetMs,
-    setActive(isActive) {
-      const next = Boolean(isActive);
-      if (next === active) return;
-      active = next;
-      clearSoftYieldTimer();
-      sendStatus();
-      if (next) {
-        // Becoming visible: ask to take over if the sticky leader has been hidden long enough.
-        sendSoftHandoff();
-      } else if (leader) {
-        // Going hidden as leader: after the grace window, yield if a watcher is present.
-        softYieldTimer = setTimeout(() => {
-          softYieldTimer = null;
-          if (closed || active || !leader) return;
-          sendSoftHandoff();
-        }, 1100);
-      }
-    },
-    sendCheckpoint(statePayload, { force = false } = {}) {
-      if (!connected || !leader || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      if (!Number.isFinite(msg?.serverNowMs)) return;
       const now = Date.now();
-      // Sync fast (~400ms) when multiple viewers are watching live together; ~1s when solo so reloads are always fresh!
-      const minGapMs = viewerCount > 1 ? 400 : 1000;
-      if (!force && now - lastCheckpointMs < minGapMs) return false;
-      lastCheckpointMs = now;
-      try {
-        ws.send(JSON.stringify({ type: 'checkpoint', state: statePayload }));
-        return true;
-      } catch {
-        return false;
+      const sample = msg.serverNowMs - now;
+      offset = connected && Math.abs(sample - offset) < 1000 ? Math.round(offset * 0.8 + sample * 0.2) : sample;
+      viewers = Math.max(1, msg.viewerCount || 1);
+      if (!msg.isLeader) lease = null;
+      if (msg.type === 'presence') {
+        if (connected) status();
+        return;
       }
+      const welcome = msg.type === 'welcome';
+      if (!msg.state || (!welcome && (!connected || msg.type !== 'state'))) return;
+      if (welcome) {
+        lease = null;
+        lastSend = 0;
+        seq = 0;
+        connected = true;
+      }
+      lastState = now;
+      try {
+        handlers.onRemoteState?.(msg.state, { isWelcome: welcome, serverNowMs: msg.serverNowMs });
+      } catch (error) {
+        console.error('Could not restore the shared farm', error);
+        reconnect();
+        return;
+      }
+      if (welcome) {
+        lease = msg.isLeader ? msg.lease : null;
+        retry = 1500;
+        status();
+      }
+    });
+  }
+  open();
+  return {
+    get enabled() { return enabled; },
+    isConnected: () => connected,
+    isLeader: () => Boolean(lease),
+    getViewerCount: () => viewers,
+    getClockOffsetMs: () => offset,
+    getServerNowMs: () => Date.now() + offset,
+    resume() {
+      if (!connected || socket?.readyState !== WebSocket.OPEN) return false;
+      lease = null;
+      connected = false;
+      lastState = Date.now();
+      status();
+      socket.send('{"type":"resume"}');
+      return true;
     },
-    sendBeaconCheckpoint(statePayload) {
-      if (!leader || !statePayload || typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
-        return false;
-      }
-      try {
-        const syncUrl = `${baseUrl}/api/farm/${encodeURIComponent(seed)}/sync`;
-        const blob = new Blob([JSON.stringify(statePayload)], { type: 'text/plain;charset=UTF-8' });
-        return navigator.sendBeacon(syncUrl, blob);
-      } catch {
-        return false;
-      }
+    sendCheckpoint(build, { force = false } = {}) {
+      if (!lease || socket?.readyState !== WebSocket.OPEN) return false;
+      const now = Date.now();
+      const interval = viewers > 1 ? SHARED_CHECKPOINT_MS : SOLO_CHECKPOINT_MS;
+      if (!force && (now - lastSend < interval || socket.bufferedAmount > 65536)) return false;
+      const state = build(force || seq === 0);
+      if (!state) return false;
+      socket.send(JSON.stringify({ type: 'checkpoint', seq: ++seq, lease, state }));
+      lastSend = now;
+      return true;
     },
     disconnect() {
       closed = true;
-      connected = false;
-      leader = false;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (pingTimer) clearInterval(pingTimer);
-      if (watchdogTimer) clearInterval(watchdogTimer);
-      clearSoftYieldTimer();
-      try {
-        ws?.close();
-      } catch {
-        // Ignore close errors
-      }
-      ws = null;
+      stop();
     },
   };
 }

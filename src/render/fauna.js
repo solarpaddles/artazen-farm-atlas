@@ -10,8 +10,8 @@
 
 import { lerp, pointInConvexPoly } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { resolveConnection2D } from '../catalog/assets.js?v=34';
-import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
+import { resolveConnection2D } from '../catalog/assets.js';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js';
 
 function mixHex(a, b, t) {
   const pa = parseInt(a.slice(1), 16);
@@ -2488,7 +2488,7 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
   if (!parcel || !snap || snap.v !== 1 || pets.length === 0) return false;
   if (!Array.isArray(snap.localTimes) || snap.localTimes.length !== pets.length) return false;
 
-  const elapsedSec = Math.max(0, Math.min(180, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001));
+  const elapsedSec = Math.max(0, (serverNowMs - (snap.savedAtMs || serverNowMs)) * 0.001);
   let sim = petSimCache.get(parcel);
   if (!sim || sim.localTimes.length !== pets.length) {
     sim = {
@@ -2508,9 +2508,11 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
       bedStates: pets.map(() => null),
     };
     petSimCache.set(parcel, sim);
-    return true;
   }
 
+  // A welcome already includes elapsed time; don't advance it again on the
+  // next draw or let a long sleep reset the snapshot to the default route.
+  if (isWelcome) sim.lastTime = currentTimeSec;
   for (let i = 0; i < pets.length; i++) {
     const targetLocal = (Number(snap.localTimes[i]) || currentTimeSec) + elapsedSec;
     const diff = targetLocal - sim.localTimes[i];
@@ -2534,7 +2536,8 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
     }
     if (Array.isArray(snap.happyRem)) {
       const rem = Math.max(0, (Number(snap.happyRem[i]) || 0) - elapsedSec);
-      if (rem > 0.5) sim.happyUntil[i] = Math.max(sim.happyUntil[i], currentTimeSec + rem);
+      if (isWelcome) sim.happyUntil[i] = currentTimeSec + rem;
+      else if (rem > 0.5) sim.happyUntil[i] = Math.max(sim.happyUntil[i], currentTimeSec + rem);
     }
     if (Array.isArray(snap.nextPoopRem) && sim.nextPoopAt) {
       const remP = Math.max(10, (Number(snap.nextPoopRem[i]) || 180) - elapsedSec);
@@ -2548,7 +2551,7 @@ export function applyLivePetSync(parcel, snap, currentTimeSec, serverNowMs = Dat
           dur: pa.dur || 2.3,
           dropped: !!pa.dropped,
         };
-      }
+      } else if (isWelcome) sim.poopAct[i] = null;
     }
   }
   return true;

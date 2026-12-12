@@ -1,4 +1,4 @@
-import { ASSETS } from '../catalog/assets.js?v=33';
+import { ASSETS } from '../catalog/assets.js';
 import { createRng } from '../core/prng.js';
 
 /**

@@ -1,6 +1,6 @@
 import { createRng } from '../core/prng.js';
 import { dist2, lerp } from '../core/geometry.js';
-import { creekAtX, creekAtY } from '../generator/validate.js?v=2';
+import { creekAtX, creekAtY } from '../generator/validate.js';
 
 /**
  * Dedicated Living Water Renderer.

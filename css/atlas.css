@@ -1006,8 +1006,10 @@ body {
 
 /* Cute Archival Bottom-Right Date Badge (clicks straight into the 365-Day Almanac!) */
 .panel-illustrated {
+  container: farm / inline-size;
   --corner-hud-pill-w: 248px;
   --live-corner-stack-w: var(--corner-hud-pill-w);
+  --stack-base: max(16px, env(safe-area-inset-bottom));
 }
 
 .almanac-date-pill {
@@ -3098,6 +3100,44 @@ body {
   color: #24683c;
 }
 
+.farm-gossip-row.is-dance {
+  background: rgba(255, 246, 230, 0.88);
+  color: #8a4f16;
+}
+
+.farm-gossip-row.is-bench,
+.farm-gossip-row.is-reading,
+.farm-gossip-row.is-pet,
+.farm-gossip-row.is-swim {
+  background: rgba(236, 247, 242, 0.88);
+  color: #2a6a4a;
+}
+
+.farm-gossip-row.is-pie,
+.farm-gossip-row.is-cider {
+  background: rgba(255, 246, 234, 0.88);
+  color: #9a4f1c;
+}
+
+.farm-gossip-row.is-fish,
+.farm-gossip-row.is-stock,
+.farm-gossip-row.is-visit {
+  background: rgba(236, 245, 250, 0.88);
+  color: #2a5f78;
+}
+
+.farm-gossip-row.is-payroll {
+  background: rgba(236, 248, 238, 0.9);
+  color: #22663a;
+  font-weight: 600;
+}
+
+.farm-gossip-row.is-bandit,
+.farm-gossip-row.is-poop {
+  background: rgba(255, 236, 234, 0.88);
+  color: #8f2a2f;
+}
+
 .farm-gossip-time {
   font-size: 9.5px;
   color: var(--muted);
@@ -4195,7 +4235,7 @@ body {
 .live-gossip-dock {
   position: absolute;
   left: max(16px, env(safe-area-inset-left));
-  bottom: max(16px, env(safe-area-inset-bottom));
+  bottom: var(--stack-base);
   width: var(--live-corner-stack-w);
   max-width: var(--live-corner-stack-w);
   box-sizing: border-box;
@@ -4286,7 +4326,7 @@ body {
 .farmer-summary-float {
   position: absolute;
   left: max(16px, env(safe-area-inset-left));
-  bottom: calc(16px + var(--live-stack-below-summary, 56px));
+  bottom: calc(var(--stack-base) + var(--live-stack-below-summary, 56px));
   width: var(--live-corner-stack-w);
   max-width: var(--live-corner-stack-w);
   box-sizing: border-box;
@@ -4342,7 +4382,7 @@ body {
   position: absolute;
   left: max(16px, env(safe-area-inset-left));
   right: auto;
-  bottom: calc(16px + var(--live-stack-below-badge, 0px));
+  bottom: calc(var(--stack-base) + var(--live-stack-below-badge, 0px));
   width: var(--live-corner-stack-w);
   max-width: var(--live-corner-stack-w);
   box-sizing: border-box;
@@ -4686,6 +4726,7 @@ body {
   .panel-illustrated {
     --corner-hud-pill-w: min(248px, calc(100vw - 24px));
     --live-corner-stack-w: var(--corner-hud-pill-w);
+    --stack-base: max(10px, env(safe-area-inset-bottom));
   }
   .live-gossip-dock,
   .farmer-summary-float,
@@ -4693,13 +4734,9 @@ body {
   .follow-chip-card {
     left: max(10px, env(safe-area-inset-left));
   }
-  .live-gossip-dock {
-    bottom: max(10px, env(safe-area-inset-bottom));
-  }
   .farmer-focus-card,
   .follow-chip-card {
     right: auto;
-    bottom: calc(10px + var(--live-stack-below-badge, 0px) + env(safe-area-inset-bottom));
     width: var(--live-corner-stack-w);
     max-width: var(--live-corner-stack-w);
     max-height: none;
@@ -4710,7 +4747,6 @@ body {
     box-shadow: 0 6px 16px rgba(16, 40, 24, 0.12);
   }
   .farmer-summary-float {
-    bottom: calc(10px + var(--live-stack-below-summary, 56px) + env(safe-area-inset-bottom));
     width: var(--live-corner-stack-w);
     max-width: var(--live-corner-stack-w);
     max-height: min(54vh, 440px);
@@ -4813,6 +4849,21 @@ body {
 .world-sync-pill[hidden] {
   display: none;
 }
+#btn-return-live {
+  min-height: 28px;
+  cursor: pointer;
+  font-family: inherit;
+}
+#btn-return-live:hover {
+  background: #d0efd8;
+}
+#btn-return-live::before {
+  content: '↩';
+  width: auto;
+  height: auto;
+  background: none;
+  box-shadow: none;
+}
 
 /* ==================== Viewport Zoom & Full-Screen HUD + Mobile Optimizations ==================== */
 .farm-viewport-hud {
@@ -4893,6 +4944,40 @@ body {
 
 .vp-hud-fs {
   font-size: 15px;
+}
+
+.farm-viewport-hud .vp-hud-watch {
+  padding: 0 10px 0 7px;
+  gap: 5px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+/* One uninterrupted canvas; retain the user's panel and camera preferences. */
+body.is-watching > :not(#stage),
+body.is-watching #stage > :not(.panel-illustrated),
+body.is-watching .panel-illustrated > :not(#canvas-illustrated) {
+  display: none !important;
+}
+
+body.is-watching #stage,
+body.is-watching #stage .panel-illustrated {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100dvh;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.is-watching #canvas-illustrated {
+  outline: none;
+  cursor: default;
 }
 
 .vp-hud-fs.is-active {
@@ -4989,9 +5074,7 @@ body.has-almanac-open .farm-viewport-hud {
   }
   .farm-viewport-hud {
     left: max(10px, env(safe-area-inset-left));
-    /* Must clear desktop `top` — top+bottom together stretches this into a giant white pillar */
-    top: auto;
-    bottom: max(10px, env(safe-area-inset-bottom));
+    top: max(10px, env(safe-area-inset-top));
     padding: 3px;
     width: max-content;
     height: auto;
@@ -5022,7 +5105,6 @@ body.has-almanac-open .farm-viewport-hud {
   }
   .almanac-date-pill {
     padding: 5px 9px 5px 7px;
-    max-width: calc(100vw - 196px);
   }
   .date-pill-kicker {
     font-size: 9px;
@@ -5036,5 +5118,30 @@ body.has-almanac-open .farm-viewport-hud {
   .vp-hud-btn {
     min-width: 36px;
     height: 36px;
+  }
+}
+
+/* In a phone or narrow split pane the two lower corners share a column.
+   Reserve the date's height even when a story or a follow chip appears. */
+@container farm (max-width: 540px) {
+  .almanac-date-pill {
+    height: 48px;
+    width: min(224px, calc(100% - 24px));
+  }
+  .date-pill-kicker, .date-pill-main {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .date-pill-sub {
+    display: none;
+  }
+  .live-gossip-dock, .farmer-focus-card, .follow-chip-card, .farmer-summary-float {
+    --stack-base: calc(max(16px, env(safe-area-inset-bottom)) + 56px);
+  }
+  .live-gossip-dock {
+    max-height: min(132px, 24%);
+  }
+  .farmer-summary-float {
+    max-height: calc(100% - var(--stack-base) - var(--live-stack-below-summary, 56px) - 10px);
   }
 }

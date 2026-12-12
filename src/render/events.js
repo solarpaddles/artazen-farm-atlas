@@ -1,13 +1,14 @@
 import { cameraDepth, TOWARD_CAMERA } from '../core/camera.js';
 import { lerp, localToWorld2D } from '../core/geometry.js';
 import { createRng } from '../core/prng.js';
-import { isPointInPond, isPointInWater } from '../generator/validate.js?v=3';
+import { isPointInPond, isPointInWater } from '../generator/validate.js';
 import { evaluateDuckState } from './fauna.js';
 import {
   drawLowPolyBellRinger,
   drawLowPolyBonfire,
   drawLowPolyCiderStand,
   drawLowPolyFestivalLantern,
+  drawLowPolySkyLantern,
   drawLowPolyGhost,
   drawLowPolyHalloweenVisitor,
   drawLowPolyHarvestFeastTable,
@@ -35,7 +36,7 @@ import {
   drawLowPolyVillagePostman,
   drawLowPolyWhiteStag,
   drawLowPolyWoodlandHerbalist,
-} from './lowPolyWorld.js?v=63';
+} from './lowPolyWorld.js';
 
 /**
  * Pure-Code Rare Events, Special Guests & Seasonal Holidays Renderer.
@@ -4110,21 +4111,54 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
   const id = activeEvent.id;
 
   if (id === 'blossom_festival') {
-    // Warm glowing paper sky-lanterns rising serenely across the farm!
+    // World-anchored paper sky-lanterns — rise through farm space so pan/zoom keeps the illusion.
+    // Low-poly path uses faceted Artazen Edged lanterns; flat path keeps soft roundRects.
     ctx.save();
     const count = 18;
     const lanternPalette = ['#ff8e72', '#ffb86c', '#ff9ebc', '#ffd46e'];
+    const lanternPaletteRgb = [
+      [255, 142, 114],
+      [255, 184, 108],
+      [255, 158, 188],
+      [255, 212, 110],
+    ];
+    const b = parcel?.bounds || { minX: -32, maxX: 32, minY: -21, maxY: 21 };
+    const spanX = Math.max(8, b.maxX - b.minX);
+    const spanY = Math.max(8, b.maxY - b.minY);
+    const margin = Math.max(48, vp.scale * 2.2);
     for (let i = 0; i < count; i++) {
       const layer = i % 3;
-      const speedY = 16 + layer * 8;
-      const spanY = cssH + 140;
-      const sway = Math.sin(timeSec * (0.9 + layer * 0.25) + i * 2.1) * (16 + layer * 6);
-      const x = (((i * 93.7 + timeSec * (6 + layer * 3) + sway) % (cssW + 80)) + cssW + 80) % (cssW + 80) - 40;
-      const y = spanY - ((((i * 71.3 + timeSec * speedY) % spanY) + spanY) % spanY) - 60;
-      const w = (7.5 + layer * 2.5) * (pixelArt ? 1.05 : 1);
+      // Stable world XY seeded per lantern, with a gentle breeze drift
+      const baseX = b.minX + ((i * 0.37 + 0.11) % 1) * spanX;
+      const baseY = b.minY + ((i * 0.61 + 0.19) % 1) * spanY;
+      const breeze =
+        Math.sin(timeSec * (0.08 + layer * 0.02) + i * 1.7) * (1.6 + layer * 0.55);
+      const wx = baseX + breeze;
+      const wy = baseY + Math.cos(timeSec * (0.06 + layer * 0.015) + i * 2.1) * (1.2 + layer * 0.4);
+      // Rise slowly in world Z (~60–90s per loft), matching the old serene screen drift
+      const zMin = 2.4 + layer * 1.1;
+      const zSpan = 14 + layer * 3.5;
+      const riseSpeed = 0.012 + layer * 0.004; // fraction of loft band per second
+      const z = zMin + ((((i * 0.41 + timeSec * riseSpeed) % 1) + 1) % 1) * zSpan;
+      const [x, y] = vp.project([wx, wy, z]);
+      if (x < -margin || x > cssW + margin || y < -margin || y > cssH + margin) continue;
+
+      const sizeScale = Math.max(0.55, Math.min(1.85, vp.scale / 19));
+      const w = (7.5 + layer * 2.5) * sizeScale * (pixelArt ? 1.05 : 1);
       const h = w * 1.28;
 
-      // Soft warm lantern aura
+      if (lowPoly3D) {
+        drawLowPolySkyLantern(ctx, x, y, Math.max(10, w * 1.55), {
+          timeSec,
+          phase: i * 1.73,
+          lighting,
+          color: lanternPaletteRgb[i % lanternPaletteRgb.length],
+          yaw: i * 0.61 + layer * 0.35,
+        });
+        continue;
+      }
+
+      // Soft warm lantern aura (flat / pixel path)
       const g = ctx.createRadialGradient(x, y, 1, x, y, w * 2.6);
       g.addColorStop(0, lighting === 'day' ? 'rgba(255, 212, 130, 0.34)' : 'rgba(255, 198, 108, 0.52)');
       g.addColorStop(1, 'rgba(255, 198, 108, 0)');
@@ -4136,7 +4170,7 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       // Paper lantern body + glowing flame core
       ctx.fillStyle = lanternPalette[i % lanternPalette.length];
       ctx.strokeStyle = pal.ink;
-      ctx.lineWidth = 1.05;
+      ctx.lineWidth = Math.max(0.9, sizeScale * 1.05);
       ctx.beginPath();
       ctx.roundRect(x - w * 0.5, y - h * 0.5, w, h, w * 0.34);
       ctx.fill();

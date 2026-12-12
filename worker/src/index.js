@@ -19,7 +19,7 @@ function corsHeaders(request, env) {
       : allowed[0];
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Vary': 'Origin',
   };
@@ -53,7 +53,7 @@ export default {
       );
     }
 
-    const match = url.pathname.match(/^\/api\/farm\/([^/]+)\/(ws|state|sync)$/);
+    const match = url.pathname.match(/^\/api\/farm\/([^/]+)\/(ws|state)$/);
     if (!match) {
       return Response.json({ ok: false, error: 'Not found' }, { status: 404, headers: cors });
     }

@@ -1,8 +1,8 @@
 import { createIllustratedViewport } from '../core/camera.js';
 import { localToWorld, localToWorld2D, obbCorners } from '../core/geometry.js';
-import { ASSETS, ARTAZEN_FARMER_ROSTER, getAsset } from '../catalog/assets.js?v=36';
-import { getSeasonalPalette } from '../render/palette.js?v=21';
-import { renderStardewSpecimenBuffer } from '../render/pixelArt.js?v=20';
+import { ASSETS, ARTAZEN_FARMER_ROSTER, getAsset } from '../catalog/assets.js';
+import { getSeasonalPalette } from '../render/palette.js';
+import { renderStardewSpecimenBuffer } from '../render/pixelArt.js';
 import {
   buildBarnMesh,
   buildBridgeMesh,
@@ -28,8 +28,8 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from '../render/projection3d.js?v=51';
-import { drawBedCrops } from '../render/crops.js?v=25';
+} from '../render/projection3d.js';
+import { drawBedCrops } from '../render/crops.js';
 import {
   drawCat,
   drawCow,
@@ -41,19 +41,19 @@ import {
   drawPig,
   drawRabbit,
   drawSheep,
-} from '../render/fauna.js?v=52';
-import { drawFarmer } from '../render/farmers.js?v=88';
-import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js?v=1';
-import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js?v=9';
-import { drawFloraSpriteStack } from '../render/floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from '../render/floraLowPoly3D.js?v=9';
+} from '../render/fauna.js';
+import { drawFarmer } from '../render/farmers.js';
+import { drawFloraPaintedTrial } from '../render/floraPaintedTrial.js';
+import { drawFloraPainterlyCode } from '../render/floraPainterlyCode.js';
+import { drawFloraSpriteStack } from '../render/floraSpriteStack.js';
+import { drawFloraLowPoly3D } from '../render/floraLowPoly3D.js';
 import {
   drawLowPolyBedCrops,
   drawLowPolyTree,
   drawLowPolyNature,
   drawLowPolyCreature,
   drawLowPolyFarmer,
-} from '../render/lowPolyWorld.js?v=63';
+} from '../render/lowPolyWorld.js';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -63,7 +63,7 @@ import {
   drawShrub,
   drawWildflowers,
   drawWillowTree,
-} from '../render/sprites.js?v=26';
+} from '../render/sprites.js';
 
 /**
  * Curated Asset Workbench catalog — lets artists and collectors inspect every

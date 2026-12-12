@@ -1,7 +1,7 @@
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=175';
-import { renderOverheadPlan } from '../render/planRenderer.js?v=2';
-import { renderAssetWorkbench } from './workbench.js?v=79';
-import { extractParcelTraits } from './traits.js?v=35';
+import { renderIllustratedView } from '../render/illustratedRenderer.js';
+import { renderOverheadPlan } from '../render/planRenderer.js';
+import { renderAssetWorkbench } from './workbench.js';
+import { extractParcelTraits } from './traits.js';
 
 function triggerDownload(canvas, filename) {
   return new Promise((resolve) => {
@@ -37,10 +37,11 @@ function slug(str) {
  */
 export async function exportClean4K(
   parcel,
-  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = true } = {}
+  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = true, frame, market } = {}
 ) {
   const off = document.createElement('canvas');
   renderIllustratedView(off, parcel, {
+    frame, market, quiet: true,
     lighting,
     season,
     weather,
@@ -65,7 +66,7 @@ export async function exportClean4K(
  */
 export async function exportCollectorPrint4K(
   parcel,
-  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = true } = {}
+  { lighting = 'day', season = 'summer', weather = 'clear', phenology = null, activeEvent = null, timeSec = 0, pixelArt = false, lowPoly3D = true, frame, market } = {}
 ) {
   const W = 3840;
   const H = 2160;
@@ -92,6 +93,7 @@ export async function exportCollectorPrint4K(
 
   const plate = document.createElement('canvas');
   renderIllustratedView(plate, parcel, {
+    frame, market, quiet: true,
     lighting,
     season,
     weather,
@@ -150,7 +152,10 @@ export async function exportCollectorPrint4K(
   const cols = [
     { k: 'PRIMARY FARM', v: `${traits.primaryFarm} · ${traits.primaryYield}` },
     { k: 'WATERSHED', v: `${traits.archetype} · ${traits.bridge}` },
-    { k: 'COMPANION', v: `Honey Apiary · ${traits.apiary}` },
+    {
+      k: 'COMPANION',
+      v: traits.apiary && traits.apiary !== 'no apiary' ? `Honey Apiary · ${traits.apiary}` : 'No apiary',
+    },
     { k: 'WOODLAND', v: traits.woodland },
   ];
   const colW = 460;

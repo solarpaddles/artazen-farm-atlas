@@ -1,4 +1,5 @@
 import { createRng, normalizeSeed } from '../core/prng.js';
+import { getFarmGoodsCatalog } from '../core/economy.js';
 import {
   convexPolysOverlap,
   dist2,
@@ -15,9 +16,10 @@ import {
   headingFacingPoint,
   objectFootprint,
   resolveConnection2D,
-} from '../catalog/assets.js?v=36';
+} from '../catalog/assets.js';
 import { FARM_RECIPES, PRIMARY_FARM_IDS } from '../catalog/recipes.js';
-import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js?v=3';
+import { createFarmerRoutes, pastureRoute } from './farmerRoutes.js';
+import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js';
 
 export const GENERATOR_VERSION = '1.6.6';
 
@@ -807,7 +809,7 @@ function keepInGroveMotif(pt, bounds, motif, rng) {
   return true;
 }
 
-function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
+function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, wantsApiary = true) {
   // Layout v2: full-parcel woven homestead glades, organic curved paths & interior woodland groves!
   const rootRng = createRng(attempt === 0 ? `${seed}::v2` : `${seed}::v2#retry${attempt}`);
   const terrainRng = rootRng.fork('terrain');
@@ -1027,12 +1029,17 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     gateSide = 'east';
 
     // Cottage in cozy south-west meadow below the brook
-    const cotX = zoneRng.range(-15.5, -9.2);
+    let cotX = zoneRng.range(-15.5, -9.2);
     let maxBotCot = -Infinity;
     for (let x = cotX - 4.5; x <= cotX + 4.5; x += 1) {
       maxBotCot = Math.max(maxBotCot, creekAtX(creek, x).bottomY);
     }
-    const cotY = Math.min(bounds.maxY - 5.8, maxBotCot + zoneRng.range(7.8, 10.6));
+    let cotY = Math.min(bounds.maxY - 5.8, maxBotCot + zoneRng.range(7.8, 10.6));
+    // Maple Brook: tuck the house a little closer to the brook so the south lane stays clear.
+    if (seed === 'MAPLE-31') {
+      cotX = Math.max(bounds.minX + 7.5, cotX - 2.8);
+      cotY = Math.max(maxBotCot + 5.6, Math.min(cotY - 3.2, bounds.maxY - 9.5));
+    }
     cottagePos = [cotX, cotY];
     cottageTarget = [bridgeEnd[0] - 2.0, bridgeEnd[1] + 1.0];
 
@@ -1313,54 +1320,57 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     pattern: patternSummary,
   });
 
-  // Build Honey Apiary cluster (4-5 hives)
-  const hiveCount = zoneRng.chance(0.72) ? 5 : 4;
+  // Honey apiary presence is decided once per seed (passed in) so layout retries don't flip bees on/off.
   const apiW = 8.4;
   const apiD = 6.2;
-  const apiOutline = obbCorners(apiaryCenter, 0, apiW, apiD);
-  const hiveHeading = headingFacingPoint(apiaryCenter, apiaryAccess) * 0.25;
-  const hiveOffsets =
-    hiveCount === 5
-      ? [
-          [-2.6, -1.35],
-          [0.0, -1.55],
-          [2.6, -1.35],
-          [-1.35, 1.25],
-          [1.45, 1.25],
-        ]
-      : [
-          [-2.2, -1.25],
-          [0.9, -1.4],
-          [-1.3, 1.25],
-          [1.8, 1.15],
-        ];
-  hiveOffsets.forEach(([ox, oy], idx) => {
-    const pos = [
-      apiaryCenter[0] + ox + propRng.range(-0.18, 0.18),
-      apiaryCenter[1] + oy + propRng.range(-0.15, 0.15),
-    ];
-    objects.push({
-      id: `hive_${idx}`,
-      assetId: 'hive_cedar',
-      position: pos,
-      heading: hiveHeading + propRng.range(-0.08, 0.08),
-      scale: 1,
-      variant: idx % 2,
+  let hiveCount = 0;
+  if (wantsApiary) {
+    hiveCount = zoneRng.chance(0.72) ? 5 : 4;
+    const apiOutline = obbCorners(apiaryCenter, 0, apiW, apiD);
+    const hiveHeading = headingFacingPoint(apiaryCenter, apiaryAccess) * 0.25;
+    const hiveOffsets =
+      hiveCount === 5
+        ? [
+            [-2.6, -1.35],
+            [0.0, -1.55],
+            [2.6, -1.35],
+            [-1.35, 1.25],
+            [1.45, 1.25],
+          ]
+        : [
+            [-2.2, -1.25],
+            [0.9, -1.4],
+            [-1.3, 1.25],
+            [1.8, 1.15],
+          ];
+    hiveOffsets.forEach(([ox, oy], idx) => {
+      const pos = [
+        apiaryCenter[0] + ox + propRng.range(-0.18, 0.18),
+        apiaryCenter[1] + oy + propRng.range(-0.15, 0.15),
+      ];
+      objects.push({
+        id: `hive_${idx}`,
+        assetId: 'hive_cedar',
+        position: pos,
+        heading: hiveHeading + propRng.range(-0.08, 0.08),
+        scale: 1,
+        variant: idx % 2,
+      });
     });
-  });
 
-  farmAreas.push({
-    id: 'area_honey',
-    farmId: 'honey',
-    label: 'Honey Apiary',
-    center: apiaryCenter,
-    heading: 0,
-    w: apiW,
-    d: apiD,
-    outline: apiOutline,
-    accessPoint: apiaryAccess,
-    pattern: { type: 'hive-cluster', count: hiveCount },
-  });
+    farmAreas.push({
+      id: 'area_honey',
+      farmId: 'honey',
+      label: 'Honey Apiary',
+      center: apiaryCenter,
+      heading: 0,
+      w: apiW,
+      d: apiD,
+      outline: apiOutline,
+      accessPoint: apiaryAccess,
+      pattern: { type: 'hive-cluster', count: hiveCount },
+    });
+  }
 
   // Bridge object spanning dry opposite landings (stone or cedar timber)
   const bridgeSpan = dist2(bridgeStart, bridgeEnd);
@@ -1455,15 +1465,17 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       ],
       2.0
     );
-    addPath(
-      'apiary_spur',
-      [
-        eastHub,
-        dryCurvedMid(eastHub, apiaryAccess, 2.2, 0.52),
-        apiaryAccess,
-      ],
-      1.5
-    );
+    if (wantsApiary) {
+      addPath(
+        'apiary_spur',
+        [
+          eastHub,
+          dryCurvedMid(eastHub, apiaryAccess, 2.2, 0.52),
+          apiaryAccess,
+        ],
+        1.5
+      );
+    }
   } else if (archetype === 'edge-creek') {
     const courtyardHub = [
       lerp(gateOutside[0], bridgeStart[0], 0.48),
@@ -1497,11 +1509,13 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     );
     addPath('farm_spur', [courtyardHub, gateOutside, gateObj.position, gateInside], 1.55);
     addPath('cottage_spur', [courtyardHub, cottageApproach, cottageDoor], 1.9);
-    addPath(
-      'apiary_spur',
-      [bridgeEnd, apiaryAccess, [apiaryCenter[0] - 2.6, apiaryCenter[1] + 0.2]],
-      1.55
-    );
+    if (wantsApiary) {
+      addPath(
+        'apiary_spur',
+        [bridgeEnd, apiaryAccess, [apiaryCenter[0] - 2.6, apiaryCenter[1] + 0.2]],
+        1.55
+      );
+    }
   } else if (archetype === 'upstream-crossing') {
     const northWestHub = [
       lerp(gateOutside[0], bridgeStart[0], 0.48),
@@ -1526,43 +1540,61 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     const eastHub = [bridgeEnd[0] + 4.5, bridgeEnd[1] + 0.8];
     throughEastHub = eastHub;
     addPath('east_lane', [bridgeEnd, eastHub, cottageApproach, cottageDoor], 2.0);
-    addPath(
-      'apiary_spur',
-      [
-        eastHub,
-        [lerp(eastHub[0], apiaryAccess[0], 0.52) - 1.2, lerp(eastHub[1], apiaryAccess[1], 0.5)],
-        apiaryAccess,
-      ],
-      1.55
-    );
+    if (wantsApiary) {
+      addPath(
+        'apiary_spur',
+        [
+          eastHub,
+          [lerp(eastHub[0], apiaryAccess[0], 0.52) - 1.2, lerp(eastHub[1], apiaryAccess[1], 0.5)],
+          apiaryAccess,
+        ],
+        1.55
+      );
+    }
   } else {
     // winding-brook: horizontal brook; entry lane enters from west on south bank,
-    // branches to cottage & apiary, and crosses bridge north to the primary farm!
+    // arcs *around* the cottage (never through the house), then crosses the bridge north!
     const southHub = [lerp(cottageApproach[0], bridgeEnd[0], 0.55), bridgeEnd[1] + 2.4];
     primaryHub = southHub;
     throughEastHub = southHub;
+    // Keep the through-lane south of the rotated cottage footprint so the house sits beside the road.
+    const cotPoly = objectFootprint(cottageObj, 0.35);
+    const cotMaxY = Math.max(...cotPoly.map((pt) => pt[1]));
+    const laneY = Math.min(
+      bounds.maxY - 2.4,
+      Math.max(cotMaxY + 2.6, cottageApproach[1] + 5.2, southHub[1] + 2.6)
+    );
+    const westLanePt = [Math.min(cottagePos[0] - 8.5, cotPoly.reduce((m, pt) => Math.min(m, pt[0]), Infinity) - 3.2), laneY];
+    const midLanePt = [lerp(cottagePos[0], southHub[0], 0.55), laneY - 0.6];
+    const spurJoin = [
+      lerp(cottageApproach[0], midLanePt[0], 0.35),
+      lerp(cottageApproach[1], laneY, 0.62),
+    ];
     addPath(
       'south_entry',
       [
         [bounds.minX - 24, bounds.maxY - 2.5],
         [bounds.minX - 6, bounds.maxY - 4.0],
-        [cottageApproach[0] - 5.5, cottageApproach[1] + 2.2],
-        cottageApproach,
+        westLanePt,
+        midLanePt,
+        [lerp(midLanePt[0], southHub[0], 0.55), lerp(midLanePt[1], southHub[1], 0.45)],
         southHub,
         bridgeEnd,
       ],
       2.2
     );
-    addPath('cottage_spur', [cottageApproach, cottageDoor], 1.8);
-    addPath(
-      'apiary_spur',
-      [
-        southHub,
-        [lerp(southHub[0], apiaryAccess[0], 0.5), lerp(southHub[1], apiaryAccess[1], 0.5)],
-        apiaryAccess,
-      ],
-      1.55
-    );
+    addPath('cottage_spur', [spurJoin, cottageApproach, cottageDoor], 1.8);
+    if (wantsApiary) {
+      addPath(
+        'apiary_spur',
+        [
+          southHub,
+          [lerp(southHub[0], apiaryAccess[0], 0.5), lerp(southHub[1], apiaryAccess[1], 0.5)],
+          apiaryAccess,
+        ],
+        1.55
+      );
+    }
     addPath(
       'north_farm_lane',
       [
@@ -1582,7 +1614,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   if (throughEastHub) {
     const cotGuard = objectFootprint(cottageObj, 1.9);
     const farmGuard = obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 1.6);
-    const apiGuard = obbCorners(apiaryCenter, 0, apiW, apiD, 2.05);
+    const apiGuard = wantsApiary ? obbCorners(apiaryCenter, 0, apiW, apiD, 2.05) : null;
     const hiveObjs = objects.filter((o) => o.assetId === 'hive_cedar');
     // If throughEastHub itself sits right next to a beehive (e.g. tight oxbow-bend), anchor east_exit
     // slightly back toward bridgeEnd so even the junction stays cleanly clear of every hive!
@@ -1603,11 +1635,15 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       !isPointInWater(creek, pt, 1.25) &&
       !pointInConvexPoly(pt, cotGuard) &&
       !pointInConvexPoly(pt, farmGuard) &&
-      !pointInConvexPoly(pt, apiGuard) &&
+      !(apiGuard && pointInConvexPoly(pt, apiGuard)) &&
       hiveObjs.every((h) => dist2(pt, h.position) >= 2.25);
 
-    const apiClearSouth = Math.min(bounds.maxY - 2.8, apiaryCenter[1] + apiD * 0.5 + 3.6);
-    const apiClearNorth = Math.max(bounds.minY + 2.8, apiaryCenter[1] - apiD * 0.5 - 3.6);
+    const apiClearSouth = wantsApiary
+      ? Math.min(bounds.maxY - 2.8, apiaryCenter[1] + apiD * 0.5 + 3.6)
+      : Math.min(bounds.maxY - 3.0, exitStart[1] + 4.5);
+    const apiClearNorth = wantsApiary
+      ? Math.max(bounds.minY + 2.8, apiaryCenter[1] - apiD * 0.5 - 3.6)
+      : Math.max(bounds.minY + 3.0, exitStart[1] - 4.5);
     const prefExitY =
       archetype === 'winding-brook'
         ? Math.min(bounds.maxY - 3.0, Math.max(exitStart[1] + 1.5, 8.5))
@@ -1683,14 +1719,14 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   const protectedPolys = [
     objectFootprint(cottageObj, 2.15),
     obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 2.35),
-    obbCorners(apiaryCenter, 0, apiW, apiD, 1.85),
+    ...(wantsApiary ? [obbCorners(apiaryCenter, 0, apiW, apiD, 1.85)] : []),
   ];
   // Balanced canopy clearance zones so woodland trees weave naturally into the grounds
   // around buildings & glades without ever crowding roofs or doorways
   const treeProtectedPolys = [
     objectFootprint(cottageObj, 3.25),
     obbCorners(farmBox.center, farmBox.heading, farmBox.w, farmBox.d, 3.1),
-    obbCorners(apiaryCenter, 0, apiW, apiD, 2.7),
+    ...(wantsApiary ? [obbCorners(apiaryCenter, 0, apiW, apiD, 2.7)] : []),
   ];
   const allPathLines = paths.map((p) => p.samples);
   const nearAnyPath = (pt, clearance) =>
@@ -2014,7 +2050,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
           heading: headingFacingPoint(pt, anchor),
           scale: 1,
           variant: standVariant,
-          withHoney: true,
+          withHoney: wantsApiary,
         };
         if (tryPlaceLandmark(spec)) {
           const frontPoint = resolveConnection2D(spec, 'front') || [pt[0], pt[1] + 1.55];
@@ -2043,7 +2079,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
             heading: headingFacingPoint(pt, lookAt),
             scale: 1,
             variant: standVariant,
-            withHoney: true,
+            withHoney: wantsApiary,
           };
           if (tryPlaceLandmark(spec)) {
             const frontPoint = resolveConnection2D(spec, 'front') || [pt[0], pt[1] + 1.55];
@@ -2711,6 +2747,80 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     }
   }
 
+  // Guarantee a cedar riverside bench when landmark placement missed it (Maple Brook & crowded layouts).
+  if (!objects.some((o) => o.assetId === 'dock_creek')) {
+    const forceMaple = seed === 'MAPLE-31';
+    const tryBenchAt = (pt, lookAt) => {
+      if (!pt || !lookAt) return false;
+      if (!pointInBounds(pt, bounds, 2.2)) return false;
+      if (dist2(pt, bridgeStart) < 4.0 || dist2(pt, bridgeEnd) < 4.0) return false;
+      const heading = headingFacingPoint(pt, lookAt);
+      const spec = {
+        id: 'landmark_dock',
+        assetId: 'dock_creek',
+        position: [...pt],
+        heading,
+        scale: 1,
+        variant: 0,
+      };
+      if (!landmarkFootprintDry(spec, creek, pond, forceMaple ? 0.85 : 1.0)) return false;
+      if (!forceMaple && nearAnyPath(pt, 1.35)) return false;
+      if (forceMaple && nearAnyPath(pt, 0.85)) return false;
+      const poly = objectFootprint(spec, 0.4);
+      if (protectedPolys.some((p) => convexPolysOverlap(p, poly))) return false;
+      objects.push(spec);
+      protectedPolys.push(objectFootprint(spec, 1.2));
+      treeProtectedPolys.push(objectFootprint(spec, 2.8));
+      landmarks.push('dock_creek');
+      nudgeBenchOntoDryLand(spec, creek, pond, bounds);
+      return true;
+    };
+
+    let placed = false;
+    // Prefer creek banks first…
+    const creekSpots =
+      creek.orientation === 'ew'
+        ? [-18, -12, -6, 0, 6, 12, 18, -22, 22, -9, 9, -15, 15]
+        : [-14, -8, -2, 4, 10, 16, -16, 8, -10, 12, 0, -6, 6];
+    for (const bankOffset of forceMaple ? [2.6, 3.3, 4.1, 5.0, 5.8] : [3.1, 3.9, 4.8, 5.6]) {
+      if (placed) break;
+      for (const coord of creekSpots) {
+        if (placed) break;
+        for (const side of [1, -1]) {
+          let pt;
+          let lookAt;
+          if (creek.orientation === 'ew') {
+            const row = creekAtX(creek, coord);
+            pt = [coord, side > 0 ? row.bottomY + bankOffset : row.topY - bankOffset];
+            lookAt = [coord, row.y];
+          } else {
+            const row = creekAtY(creek, coord);
+            pt = [side > 0 ? row.rightX + bankOffset : row.leftX - bankOffset, coord];
+            lookAt = [row.x, coord];
+          }
+          if (tryBenchAt(pt, lookAt)) {
+            placed = true;
+            break;
+          }
+        }
+      }
+    }
+    // …then a meadow-pond shore if the creek banks are too crowded.
+    if (!placed && pond?.center) {
+      const [pcx, pcy] = pond.center;
+      for (let k = 0; k < 20 && !placed; k++) {
+        const th = (k / 20) * Math.PI * 2 + 0.18;
+        for (let pad = 1.7; pad <= 5.2 && !placed; pad += 0.4) {
+          const pt = [
+            pcx + Math.cos(th) * ((pond.rx || 3.5) + pad),
+            pcy + Math.sin(th) * ((pond.ry || 3.0) + pad * 0.92),
+          ];
+          if (tryBenchAt(pt, [pcx, pcy])) placed = true;
+        }
+      }
+    }
+  }
+
   // Final safety: every cedar bench must sit fully on dry ground (creek + pond), never overhanging water.
   for (const bench of objects.filter((o) => o.assetId === 'dock_creek')) {
     if (landmarkFootprintDry(bench, creek, pond, 0.95)) continue;
@@ -2946,22 +3056,23 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       }
     });
   } else if (primaryFarmId === 'mushroom') {
-    // Cottontail bunnies hopping near the mossy grove + optional rosy truffle pigs
+    // Cottontail bunnies hopping near the mossy grove (pigs paused for now — product mapping TBD)
     spawnMeadowCluster('rabbit_cottontail', 4, 1.15, [toFarmWorld(0, -farmBox.d * 0.5 - 3.2)], 6);
-    if (faunaRng.chance(0.65)) {
-      spawnMeadowCluster('pig_meadow', 2, 1.6, barnSpots, 3);
+    if (faunaRng.chance(0.45)) {
+      spawnMeadowCluster('sheep_meadow', 2, 1.6, barnSpots, 3);
     }
   } else if (primaryFarmId === 'pumpkin') {
-    // Rosy meadow pigs rooting near the pumpkin patch & barn!
-    spawnMeadowCluster('pig_meadow', 3, 1.65, barnSpots, 3);
+    // Autumn meadow sheep (or cottontails) near the pumpkin patch — no pig farming for now.
+    spawnMeadowCluster('sheep_meadow', 3, 1.65, barnSpots, 3);
     if (faunaRng.chance(0.55)) {
       spawnMeadowCluster('rabbit_cottontail', 2, 1.1, [toFarmWorld(0, farmBox.d * 0.5 + 3.0)], 6);
     }
   } else {
     // Curated per-seed meadow species roll for orchard, vegetable, flower & vineyard!
+    // Milk animals: cows / goats. Wool: sheep. (Pigs paused until their product story is clear.)
     const pool = barnObj
-      ? ['sheep_meadow', 'goat_meadow', 'cow_dairy', 'pig_meadow']
-      : ['sheep_meadow', 'goat_meadow', 'rabbit_cottontail', 'pig_meadow'];
+      ? ['sheep_meadow', 'goat_meadow', 'cow_dairy']
+      : ['sheep_meadow', 'goat_meadow', 'rabbit_cottontail', 'cow_dairy'];
     const chosen =
       seed === 'WILLOW-07'
         ? 'sheep_meadow'
@@ -2972,13 +3083,13 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         : seed === 'VERDANT-64'
         ? 'goat_meadow'
         : seed === 'MAPLE-31'
-        ? 'pig_meadow'
+        ? 'sheep_meadow'
         : seed === 'CEDAR-14'
         ? 'cow_dairy'
         : seed === 'LILY-44'
         ? 'goat_meadow'
         : faunaRng.pick(pool);
-    const count = chosen === 'cow_dairy' ? 2 : chosen === 'pig_meadow' ? 3 : seed === 'LILY-44' ? 4 : 4;
+    const count = chosen === 'cow_dairy' ? 2 : seed === 'LILY-44' ? 4 : 4;
     const minSep = chosen === 'cow_dairy' ? 2.2 : chosen === 'rabbit_cottontail' ? 1.1 : 1.55;
     const variantCount = chosen === 'rabbit_cottontail' ? 6 : chosen === 'goat_meadow' ? 4 : 3;
     // Lily Pond: keep the whole goat flock on the RIGHT / Farm-Square side of the bridge
@@ -3195,164 +3306,39 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   };
 
   // ==================== LIVING STORYBOOK FARMERS (Path & Bridge Routines!) ====================
-  const buildPathGraphRoute = (startPt, endPt) => {
-    const nodes = [];
-    const polyOf = [];
-    const adj = [];
-    const addNode = (x, y, z, isBridge, polyId) => {
-      const idx = nodes.length;
-      nodes.push([x, y, z, isBridge]);
-      polyOf.push(polyId);
-      adj.push([]);
-      return idx;
-    };
-    const link = (i, j, w) => {
-      adj[i].push([j, w]);
-      adj[j].push([i, w]);
-    };
-
-    // 1. Add all dry path samples (clipped to visible parcel bounds so farmers never wander off-map)
-    let polyId = 0;
-    for (const p of paths) {
-      let prev = -1;
-      for (const s of p.samples) {
-        if (!pointInBounds(s, bounds, 0.8)) {
-          prev = -1;
-          continue;
-        }
-        const cur = addNode(s[0], s[1], 0, 0, polyId);
-        if (prev >= 0) link(prev, cur, dist2(nodes[prev], nodes[cur]));
-        prev = cur;
-      }
-      polyId++;
-    }
-
-    // 2. Add elevated arched bridge spine connecting landingWest <-> landingEast
-    let prevB = -1;
-    const bridgePolyId = polyId++;
-    for (let i = 0; i <= 8; i++) {
-      const t = i / 8;
-      const bx = lerp(bridge.landingWest[0], bridge.landingEast[0], t);
-      const by = lerp(bridge.landingWest[1], bridge.landingEast[1], t);
-      const bz = Math.sin(t * Math.PI) * 0.68;
-      const cur = addNode(bx, by, bz, i > 0 && i < 8 ? 1 : 0, bridgePolyId);
-      if (prevB >= 0) link(prevB, cur, dist2(nodes[prevB], nodes[cur]));
-      prevB = cur;
-    }
-
-    // 3. Stitch junctions between different polylines within 2.5m (dry midpoints only)
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        if (polyOf[i] === polyOf[j]) continue;
-        const d = dist2(nodes[i], nodes[j]);
-        if (d <= 2.55) {
-          const mid = [(nodes[i][0] + nodes[j][0]) * 0.5, (nodes[i][1] + nodes[j][1]) * 0.5];
-          const bridgeTouch = polyOf[i] === bridgePolyId || polyOf[j] === bridgePolyId;
-          if (bridgeTouch || !isPointInWater(creek, mid, 0.25)) {
-            link(i, j, d + 0.05);
-          }
-        }
-      }
-    }
-
-    const nearestNode = (pt) => {
-      let best = -1;
-      let bestD = Infinity;
-      for (let i = 0; i < nodes.length; i++) {
-        const d = dist2(pt, nodes[i]);
-        if (d < bestD) {
-          bestD = d;
-          best = i;
-        }
-      }
-      return best;
-    };
-
-    const sIdx = nearestNode(startPt);
-    const eIdx = nearestNode(endPt);
-    if (sIdx < 0 || eIdx < 0) return [[startPt[0], startPt[1], 0, 0]];
-    if (sIdx === eIdx) return [nodes[sIdx]];
-
-    // Tiny Dijkstra shortest path along the lane & bridge network
-    const n = nodes.length;
-    const dist = new Array(n).fill(Infinity);
-    const prev = new Array(n).fill(-1);
-    const used = new Array(n).fill(false);
-    dist[sIdx] = 0;
-    for (let step = 0; step < n; step++) {
-      let u = -1;
-      let best = Infinity;
-      for (let i = 0; i < n; i++) {
-        if (!used[i] && dist[i] < best) {
-          best = dist[i];
-          u = i;
-        }
-      }
-      if (u < 0 || u === eIdx) break;
-      used[u] = true;
-      for (const [v, w] of adj[u]) {
-        if (dist[u] + w < dist[v]) {
-          dist[v] = dist[u] + w;
-          prev[v] = u;
-        }
-      }
-    }
-    if (prev[eIdx] < 0) return [nodes[sIdx]];
-
-    const route = [];
-    for (let cur = eIdx; cur >= 0; cur = prev[cur]) route.push(nodes[cur]);
-    route.reverse();
-    return route;
-  };
-
   const farmerRng = rootRng.fork('farmers');
-  const farmers = [];
-  const primaryTool =
-    primaryFarmId === 'dairy'
-      ? 'milk_pail'
-      : primaryFarmId === 'orchard' || primaryFarmId === 'mushroom' || primaryFarmId === 'pumpkin'
-      ? 'harvest_basket'
-      : 'watering_can';
-
-  // Compute clean, obstacle-free interior harvest aisle spots INSIDE the stone mini walls!
-  const buildInteriorHarvestSpots = () => {
-    const id = primaryRecipe.farmId;
-    const aisleV =
-      id === 'vegetable' || id === 'mushroom' || id === 'pumpkin'
-        ? 0
-        : id === 'dairy'
-        ? farmBox.d * 0.08
-        : gateSide === 'north'
-        ? -farmBox.d * 0.16
-        : farmBox.d * 0.16;
-    const spanU = Math.min(2.8, farmBox.w * (id === 'dairy' ? 0.16 : 0.18));
-    const spotCenter = toFarmWorld(0, aisleV);
-    const spotWest = toFarmWorld(-spanU, aisleV);
-    const spotEast = toFarmWorld(spanU, aisleV);
-    return [spotCenter, spotWest, spotEast];
-  };
-  const interiorHarvestSpots = buildInteriorHarvestSpots();
-  const gatePortalPt = [gateObj.position[0], gateObj.position[1], 0, 0];
-  const insideEntryPt = [gateInside[0], gateInside[1], 0, 0];
-  const interiorAnchorPt = [interiorHarvestSpots[0][0], interiorHarvestSpots[0][1], 0, 0];
-
-  // Farmer 1: Homestead Steward strolling from Cottage Doorway -> over the Arched Bridge ->
-  // straight through the open stone wall gate to actively tend & harvest INSIDE the stone mini walls!
-  // Steps smoothly inside the cottage for a cozy stay (~5–7s) before heading back out along the lane!
-  const stewardRoute = buildPathGraphRoute(cottageDoor, gateOutside);
-  const cottageThreshold = [
-    lerp(cottageDoor[0], cottagePos[0], 0.24),
-    lerp(cottageDoor[1], cottagePos[1], 0.24),
-    0,
-    0,
-  ];
-  if (stewardRoute.length >= 1 && dist2(stewardRoute[0], cottageThreshold) > 0.35) {
-    stewardRoute.unshift(cottageThreshold);
+  const side = gateSide === 'north' ? -1 : 1;
+  // Enter through the opening, then follow a gap BETWEEN beds/trellises to the
+  // harvest aisle. A diagonal from gateInside to the centre cuts across the first row.
+  const fieldEntry = [gateOutside, gateObj.position];
+  let interiorHarvestSpots;
+  if (primaryFarmId === 'dairy') {
+    // Work along the inside of the fence, beside the herd rather than through
+    // its grazing loop. Orient the milking aisle parallel to the gate.
+    const inset = 1.05;
+    const east = gateSide === 'east';
+    const span = Math.min(2.8, (east ? farmBox.d : farmBox.w) * 0.16);
+    interiorHarvestSpots = [0, -span, span].map((u) => east
+      ? toFarmWorld(farmBox.w / 2 - inset, u)
+      : toFarmWorld(u, side * (farmBox.d / 2 - inset)));
+    fieldEntry.push(localToWorld2D(gateObj.position, gateObj.heading, [0, -inset]));
+  } else {
+    const aisleV = patternSummary.rows === 3 ? side * farmBox.d * 0.16 : 0;
+    const span = Math.min(2.8, farmBox.w * 0.16);
+    interiorHarvestSpots = [0, -span, span].map((u) => toFarmWorld(u, aisleV));
+    if (gateSide === 'east') {
+      fieldEntry.push(toFarmWorld(farmBox.w / 2 - 0.98, aisleV));
+    } else {
+      const margin = { orchard: 4.4, flower: 5.0, mushroom: 5.6 }[primaryFarmId] ?? 5.4;
+      const gapU = patternSummary.cols % 2 ? (farmBox.w - margin) / 4 : 0;
+      const inset = 0.86;
+      fieldEntry.push(localToWorld2D(gateObj.position, gateObj.heading, [0, -inset]));
+      fieldEntry.push(toFarmWorld(gapU, side * (farmBox.d / 2 - inset)));
+      if (gapU !== 0) fieldEntry.push(toFarmWorld(gapU, aisleV));
+    }
   }
-  // Continue through the open stone wall gate into the enclosed farm aisle!
-  if (stewardRoute.length >= 1) {
-    stewardRoute.push(gatePortalPt, insideEntryPt, interiorAnchorPt);
-  }
+  fieldEntry.push(interiorHarvestSpots[0]);
+  const gateToCrop = fieldEntry.map(([x, y]) => [x, y, 0, 0]);
   const heroObjForHand = objects.find((o) =>
     ['barn_timber', 'greenhouse_glass', 'greenhouse_large', 'watermill_stone'].includes(o.assetId)
   );
@@ -3409,8 +3395,9 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
         chosenFarmerIds.push(cand.id);
       }
     }
-    // Occasionally invite Bea Honeywell as slot 2 for the apiary hives if not already picked!
+    // Occasionally invite Bea Honeywell as slot 2 when this farm keeps an apiary.
     if (
+      wantsApiary &&
       targetCrewCount >= 2 &&
       !chosenFarmerIds.includes('farmer_bea_honeywell') &&
       farmerRng.chance(0.32)
@@ -3419,99 +3406,6 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     }
   }
 
-  // Build up to 4 distinct scenic lane routes across the homestead
-  const buildApiaryRoute = () => {
-    const beeDest =
-      archetype === 'edge-creek'
-        ? cottageApproach
-        : farmerRng.chance(0.55)
-        ? gateOutside
-        : primaryHub || cottageApproach;
-    let route = buildPathGraphRoute(apiaryAccess, beeDest);
-    const hiveSpot = [
-      lerp(apiaryAccess[0], apiaryCenter[0], 0.32),
-      lerp(apiaryAccess[1], apiaryCenter[1], 0.32),
-      0,
-      0,
-    ];
-    if (
-      !isPointInWater(creek, hiveSpot, 0.35) &&
-      route.length >= 1 &&
-      dist2(route[0], hiveSpot) > 0.4
-    ) {
-      route.unshift(hiveSpot);
-    }
-    if (route.length < 2) {
-      route = [hiveSpot, [apiaryAccess[0], apiaryAccess[1], 0, 0]];
-    }
-    return route;
-  };
-
-  const buildHeroRoute = () => {
-    const start = !isPointInWater(creek, heroDoorPt, 0.35) ? heroDoorPt : cottageApproach;
-    const dest =
-      dist2(start, gateOutside) > 8.5
-        ? gateOutside
-        : dist2(start, cottageApproach) > 8.5
-        ? cottageApproach
-        : primaryHub || apiaryAccess;
-    let route = buildPathGraphRoute(start, dest);
-    if (route.length < 2) route = buildPathGraphRoute(cottageApproach, gateOutside);
-    return route;
-  };
-
-  const buildLandmarkRoute = () => {
-    const lmObjs = objects.filter((o) =>
-      ['well_stone', 'farmstand_timber', 'dock_creek', 'cart_wooden'].includes(o.assetId)
-    );
-    const lmAnchor = lmObjs.length
-      ? resolveConnection2D(lmObjs[0], 'front') || lmObjs[0].position
-      : primaryHub || apiaryAccess;
-    const start = !isPointInWater(creek, lmAnchor, 0.35) ? lmAnchor : primaryHub || cottageApproach;
-    const destCandidates = [cottageApproach, gateOutside, apiaryAccess, primaryHub].filter(
-      (pt) => pt && dist2(pt, start) > 9.0
-    );
-    const dest = destCandidates.length
-      ? farmerRng.pick(destCandidates)
-      : dist2(start, gateOutside) > dist2(start, cottageApproach)
-      ? gateOutside
-      : cottageApproach;
-    let route = buildPathGraphRoute(start, dest);
-    if (route.length < 2) route = buildPathGraphRoute(apiaryAccess, gateOutside);
-    return route;
-  };
-
-  // Build Farm Stand delivery routes so farmers actively gather honey & crops and stock the stand!
-  const standFrontPt =
-    farmstand && farmstand.frontPoint && !isPointInWater(creek, farmstand.frontPoint, 0.45)
-      ? farmstand.frontPoint
-      : null;
-
-  const appendStandFront = (route) => {
-    if (!standFrontPt || !route || route.length === 0) return route;
-    const last = route[route.length - 1];
-    // Verify the short final step from path edge to stand front stays completely dry!
-    const d = dist2(last, standFrontPt);
-    if (d <= 0.35) return route;
-    const steps = Math.max(2, Math.ceil(d / 0.5));
-    for (let k = 1; k <= steps; k++) {
-      const f = k / steps;
-      const p = [lerp(last[0], standFrontPt[0], f), lerp(last[1], standFrontPt[1], f)];
-      if (isPointInWater(creek, p, 0.35)) return route;
-    }
-    return [...route, [standFrontPt[0], standFrontPt[1], 0, 0]];
-  };
-
-  const buildStandDeliveryRoute = (sourcePt) => {
-    if (!standFrontPt || !sourcePt) return null;
-    const start = !isPointInWater(creek, sourcePt, 0.35) ? sourcePt : cottageApproach;
-    let route = buildPathGraphRoute(start, standFrontPt);
-    if (route.length >= 1) {
-      route = appendStandFront(route);
-    }
-    return route && route.length >= 2 ? route : null;
-  };
-
   const slotPhaseWindows = [
     [0.16, 0.38],
     [0.44, 0.68],
@@ -3519,591 +3413,199 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     [0.72, 0.94],
   ];
 
-  const hasGreenhouse = Boolean(heroBuildingPlaced && heroBuildingPlaced.startsWith('greenhouse'));
-  const hasBarn = heroBuildingPlaced === 'barn_timber';
-  const hasWatermill = heroBuildingPlaced === 'watermill_stone';
-
-  // Barn Chore & Chicken-Feeding Spots (only when a Timber Barn is on the farm):
-  // Farmer gathers hay/feed supplies right at the barn doors (heroDoorPt), then walks
-  // smoothly along a guaranteed dry, obstacle-free segment to feed nearby barnyard chickens
-  // (or tend nearby barn livestock / stack hay beside the barn) before carrying fresh
-  // Pasture Eggs & Hay to the Roadside Farm Stand!
-  const isBarnChoreSegClear = (a, b) => {
-    const buildingIds = new Set([
-      'cottage_stone',
-      'barn_timber',
-      'greenhouse_glass',
-      'greenhouse_large',
-      'watermill_stone',
-      'farmstand_wood',
-    ]);
-    const solidBuildings = objects.filter((o) => buildingIds.has(o.assetId));
-    const steps = 10;
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-      if (!pointInBounds(p, bounds, 2.0)) return false;
-      if (isPointInWater(creek, p, 0.52)) return false;
-      if (pond && pond.kind === 'meadow-pond' && isPointInPond(pond, p, 0.52)) return false;
-      // Stay outside the enclosed stone-wall crop beds
-      if (farmAreas.some((fa) => Array.isArray(fa.polygon) && pointInConvexPoly(p, fa.polygon))) return false;
-      // Stay outside building interiors (allowing heroDoorPt right beside the barn doorway!)
-      for (const bld of solidBuildings) {
-        const minR = bld === heroObjForHand ? 2.15 : 2.6;
-        if (dist2(p, bld.position) < minR) return false;
-      }
+  const buildBarnChore = (door, clearWalk) => {
+    const feedsChickens = livestock.some((a) => a.assetId === 'hen_barnyard');
+    const nearby = livestock
+      .filter((a) => feedsChickens ? a.assetId === 'hen_barnyard'
+        : ['sheep_meadow', 'goat_meadow', 'cow_dairy', 'goose_white'].includes(a.assetId))
+      .sort((a, b) => dist2(a.position, door) - dist2(b.position, door));
+    const harvestSpots = [door];
+    let barnAnimalKind = feedsChickens ? 'hen_barnyard' : 'hay';
+    for (const animal of nearby) {
+      const d = dist2(door, animal.position);
+      if (d < 1.2 || d > 8) continue;
+      const t = Math.min(4.5, d - 1.05) / d;
+      const pt = [lerp(door[0], animal.position[0], t), lerp(door[1], animal.position[1], t)];
+      if (!clearWalk(door, pt)) continue;
+      if (!feedsChickens) barnAnimalKind = 'livestock';
+      harvestSpots.push(pt);
+      break;
     }
-    return true;
-  };
-
-  let barnChoreSpots = null;
-  let barnFeedsChickens = false;
-  let barnAnimalKind = 'hay';
-  if (hasBarn && heroDoorPt) {
-    const hens = livestock
-      .filter((a) => a.assetId === 'hen_barnyard')
-      .sort((a, b) => dist2(a.position, heroDoorPt) - dist2(b.position, heroDoorPt));
-    const barnStock = livestock
-      .filter((a) => ['sheep_meadow', 'goat_meadow', 'pig_meadow', 'cow_dairy', 'goose_white'].includes(a.assetId))
-      .sort((a, b) => dist2(a.position, heroDoorPt) - dist2(b.position, heroDoorPt));
-
-    let chosenSpot = null;
-    const tryAnimalCandidates = (list, isChicken) => {
-      for (const animal of list) {
-        const d = dist2(heroDoorPt, animal.position);
-        if (d > 14.0) continue;
-        // Stand ~1.1m on the barn-facing side of the hen/animal so we face them warmly
-        const dx = animal.position[0] - heroDoorPt[0];
-        const dy = animal.position[1] - heroDoorPt[1];
-        const standDist = Math.max(1.2, Math.min(d - 1.05, 7.0));
-        const ux = d > 1e-4 ? dx / d : 1;
-        const uy = d > 1e-4 ? dy / d : 0;
-        const cand = [heroDoorPt[0] + ux * standDist, heroDoorPt[1] + uy * standDist];
-        if (dist2(heroDoorPt, cand) >= 1.1 && isBarnChoreSegClear(heroDoorPt, cand)) {
-          chosenSpot = cand;
-          if (isChicken) {
-            barnFeedsChickens = true;
-            barnAnimalKind = 'hen_barnyard';
-          } else {
-            barnAnimalKind = 'livestock';
-          }
-          return true;
-        }
-      }
-      return false;
-    };
-
-    if (!tryAnimalCandidates(hens, true)) {
-      tryAnimalCandidates(barnStock, false);
-    }
-
-    // Fallback: dry hay-stacking / supply spot ~2.2m beside the barn doors
-    if (!chosenSpot) {
-      const hayAngles = [0, 0.65, -0.65, 1.35, -1.35, Math.PI, 2.2, -2.2];
-      for (const ang of hayAngles) {
-        const cand = [heroDoorPt[0] + Math.cos(ang) * 2.2, heroDoorPt[1] + Math.sin(ang) * 2.2];
-        if (isBarnChoreSegClear(heroDoorPt, cand)) {
-          chosenSpot = cand;
+    // Stack hay or scatter feed beside the doors when stock is sheltered or far away.
+    if (harvestSpots.length === 1) {
+      for (const ang of [0, 0.65, -0.65, 1.35, -1.35, Math.PI, 2.2, -2.2]) {
+        const pt = [door[0] + Math.cos(ang) * 2.2, door[1] + Math.sin(ang) * 2.2];
+        if (clearWalk(door, pt)) {
+          harvestSpots.push(pt);
           break;
         }
       }
     }
+    return { barnChore: true, feedsChickens, barnAnimalKind, harvestSpots };
+  };
 
-    barnChoreSpots = chosenSpot ? [heroDoorPt, chosenSpot] : [heroDoorPt];
-    // If hens exist anywhere on this Barn farm, the farmer scatters feed & collects Pasture Eggs!
-    if (!barnFeedsChickens && hens.length > 0) {
-      barnFeedsChickens = true;
-      barnAnimalKind = 'hen_barnyard';
-    }
-  }
-  const barnCrateKind = barnFeedsChickens ? 'eggs' : 'hay';
+  // A station has exactly one physical source and one catalog entry, independent
+  // of crew size. Build it once so the first assignment and rotations cannot diverge.
+  const buildFarmers = (parcel, ground) => {
+    const { route, clearWalk } = createFarmerRoutes(parcel, ground);
+    const front = farmstand?.frontPoint;
+    const homeToGate = route(cottageDoor, gateOutside);
+    const gateToStand = route(gateOutside, front);
+    const standToHome = route(front, cottageDoor);
+    if (!homeToGate || !gateToStand || !standToHome) return [];
 
-  for (let idx = 0; idx < chosenFarmerIds.length; idx++) {
-    const assetId = chosenFarmerIds[idx];
-    const spec = rosterById[assetId];
-    if (!spec) continue;
-
-    let route;
-    let entersHouse = false;
-    let worksStand = false;
-    let standGoodRole = 'primary';
-    let farmerCrateKind = primaryRecipe.crateVariant || 'apples';
-    let harvestAt = null;
-    let harvestSpots = null;
-    let barnChore = false;
-    let feedsChickens = false;
-    let farmerBarnAnimalKind = null;
-    let millChore = false;
-
-    if (idx === 0) {
-      route = stewardRoute;
-      entersHouse = true;
-      harvestAt = 'dest';
-      harvestSpots = [interiorHarvestSpots[0], interiorHarvestSpots[1], interiorHarvestSpots[2]];
-      if (chosenFarmerIds.length === 1 && standFrontPt) {
-        worksStand = true;
-        standGoodRole = hasGreenhouse ? 'bonus' : 'primary';
-        if (hasGreenhouse) farmerCrateKind = 'flowers';
-      }
-    } else if (idx === 1) {
-      // On 2-farmer Greenhouse farms, dedicate the stand runner to Greenhouse Botanicals -> Stand!
-      // On 2- or 3-farmer Barn farms, dedicate idx 1 to Barn Chores + Chicken Feeding -> Stand!
-      // On 2- or 3-farmer Watermill farms, dedicate idx 1 to Stone Watermill Milling -> Flour to Stand!
-      // (On 4-farmer crews, idx 3 handles Barn/Mill chores so idx 1 still runs Apiary Honey!)
-      const greenhouseStandRoute =
-        hasGreenhouse && chosenFarmerIds.length === 2 ? buildStandDeliveryRoute(heroDoorPt) : null;
-      const barnStandRoute =
-        hasBarn && (chosenFarmerIds.length === 2 || chosenFarmerIds.length === 3)
-          ? buildStandDeliveryRoute(heroDoorPt)
-          : null;
-      const millStandRoute =
-        hasWatermill && (chosenFarmerIds.length === 2 || chosenFarmerIds.length === 3)
-          ? buildStandDeliveryRoute(heroDoorPt)
-          : null;
-      const honeyStandRoute = buildStandDeliveryRoute(apiaryAccess);
-      if (greenhouseStandRoute) {
-        route = greenhouseStandRoute;
-        worksStand = true;
-        standGoodRole = 'bonus';
-        farmerCrateKind = 'flowers';
-        harvestAt = 'home';
-      } else if (barnStandRoute) {
-        const barnAnchor =
-          dist2(heroDoorPt, barnStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, barnStandRoute[0])
-            ? heroDoorPt
-            : [barnStandRoute[0][0], barnStandRoute[0][1]];
-        route =
-          dist2(barnAnchor, barnStandRoute[0]) > 0.25 ? [barnAnchor, ...barnStandRoute] : barnStandRoute;
-        worksStand = true;
-        standGoodRole = 'bonus';
-        farmerCrateKind = barnCrateKind;
-        harvestAt = 'home';
-        barnChore = true;
-        feedsChickens = barnFeedsChickens;
-        farmerBarnAnimalKind = barnAnimalKind;
-        harvestSpots =
-          barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
-            ? [barnAnchor, barnChoreSpots[1]]
-            : [barnAnchor];
-      } else if (millStandRoute) {
-        const millAnchor =
-          dist2(heroDoorPt, millStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, millStandRoute[0])
-            ? heroDoorPt
-            : [millStandRoute[0][0], millStandRoute[0][1]];
-        route =
-          dist2(millAnchor, millStandRoute[0]) > 0.25 ? [millAnchor, ...millStandRoute] : millStandRoute;
-        worksStand = true;
-        standGoodRole = 'bonus';
-        farmerCrateKind = 'flour';
-        harvestAt = 'home';
-        millChore = true;
-      } else if (honeyStandRoute) {
-        route = honeyStandRoute;
-        worksStand = true;
-        standGoodRole = 'honey';
-        harvestAt = 'home';
-      } else {
-        route = buildApiaryRoute();
-        harvestAt = 'home';
-      }
-    } else if (idx === 2) {
-      // On 3-farmer Greenhouse farms, gather Greenhouse Botanicals -> Roadside Farm Stand!
-      // Otherwise harvest INSIDE the stone mini walls -> walk out through the gate -> Roadside Farm Stand!
-      const ghRoute = hasGreenhouse ? buildStandDeliveryRoute(heroDoorPt) : null;
-      const cropStandBase = buildStandDeliveryRoute(gateOutside);
-      const cropStandRoute = cropStandBase
-        ? [interiorAnchorPt, insideEntryPt, gatePortalPt, ...cropStandBase]
-        : buildStandDeliveryRoute(heroDoorPt);
-      if (ghRoute) {
-        route = ghRoute;
-        worksStand = true;
-        standGoodRole = 'bonus';
-        farmerCrateKind = 'flowers';
-        harvestAt = 'home';
-      } else if (cropStandRoute) {
-        route = cropStandRoute;
-        worksStand = true;
-        standGoodRole = 'primary';
-        harvestAt = 'home';
-        if (cropStandBase) {
-          harvestSpots = [interiorHarvestSpots[0], interiorHarvestSpots[2], interiorHarvestSpots[1]];
-        }
-      } else {
-        route = buildHeroRoute();
-        harvestAt = 'home';
-      }
-    } else {
-      const bonusStandRoute = buildStandDeliveryRoute(heroDoorPt);
-      if (bonusStandRoute) {
-        route = bonusStandRoute;
-        worksStand = true;
-        standGoodRole = 'bonus';
-        if (hasGreenhouse) farmerCrateKind = 'flowers';
-        else if (hasBarn) {
-          const barnAnchor =
-            dist2(heroDoorPt, bonusStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, bonusStandRoute[0])
-              ? heroDoorPt
-              : [bonusStandRoute[0][0], bonusStandRoute[0][1]];
-          if (dist2(barnAnchor, bonusStandRoute[0]) > 0.25) {
-            route = [barnAnchor, ...bonusStandRoute];
-          }
-          farmerCrateKind = barnCrateKind;
-          barnChore = true;
-          feedsChickens = barnFeedsChickens;
-          farmerBarnAnimalKind = barnAnimalKind;
-          harvestSpots =
-            barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
-              ? [barnAnchor, barnChoreSpots[1]]
-              : [barnAnchor];
-        } else if (hasWatermill) {
-          const millAnchor =
-            dist2(heroDoorPt, bonusStandRoute[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, bonusStandRoute[0])
-              ? heroDoorPt
-              : [bonusStandRoute[0][0], bonusStandRoute[0][1]];
-          if (dist2(millAnchor, bonusStandRoute[0]) > 0.25) {
-            route = [millAnchor, ...bonusStandRoute];
-          }
-          farmerCrateKind = 'flour';
-          millChore = true;
-        }
-        harvestAt = 'home';
-      } else {
-        route = buildLandmarkRoute();
-        harvestAt = 'home';
-      }
-    }
-
-    if (!route || route.length < 2) route = stewardRoute;
-    const [pMin, pMax] = slotPhaseWindows[idx % slotPhaseWindows.length];
-    const hasInteriorHarvestHome = harvestAt === 'home' && Array.isArray(harvestSpots) && harvestSpots.length >= 2;
-    const hasInteriorHarvestDest = harvestAt === 'dest' && Array.isArray(harvestSpots) && harvestSpots.length >= 2;
-    farmers.push({
-      id: `${assetId}_${idx}`,
-      assetId,
-      name: spec.name,
-      shortName: spec.shortName,
-      specialty: spec.specialty,
-      tool: spec.defaultTool,
-      crateKind: farmerCrateKind,
-      variant: 0,
-      entersHouse,
-      worksStand,
-      standGoodRole,
-      harvestAt,
-      harvestSpots,
-      barnChore,
-      feedsChickens,
-      barnAnimalKind: farmerBarnAnimalKind,
-      millChore,
-      walkSpeed: farmerRng.range(0.92, 1.16),
-      dwellHome: entersHouse
-        ? farmerRng.range(5.2, 7.2)
-        : barnChore || millChore
-        ? farmerRng.range(13.5, 16.5)
-        : hasInteriorHarvestHome
-        ? farmerRng.range(15.5, 19.0)
-        : farmerRng.range(8.5, 11.5),
-      dwellDest: hasInteriorHarvestDest
-        ? farmerRng.range(14.5, 17.8)
-        : worksStand
-        ? farmerRng.range(3.2, 4.6)
-        : farmerRng.range(4.2, 5.8),
-      phase: farmerRng.range(pMin, pMax),
-      facing: idx % 2 === 0 ? 1 : -1,
-      home: route[0] || cottageThreshold,
-      waypoints: route,
-    });
-  }
-
-  // ==================== MULTI-STATION VARIED WORK ITINERARIES (ZERO-TELEPORT, ZERO RNG) ====================
-  // Farmers rotate naturally across each homestead's real stations (Main Farm inside the blue gate,
-  // Apiary Beehives, and Hero Building: Greenhouse / Timber Barn / Stone Watermill) so their paths
-  // stay varied, lively, and purposeful while keeping exact 0.000m seams between every leg!
-  const makeStandTemplate = (stationKind, pts, extra) => {
-    if (!pts || pts.length < 2 || !standFrontPt) return null;
-    if (dist2(pts[pts.length - 1], standFrontPt) > 0.45) return null;
-    return {
-      stationKind,
-      waypoints: pts,
-      worksStand: true,
-      harvestAt: 'home',
-      harvestSpots: null,
-      barnChore: false,
-      feedsChickens: false,
-      barnAnimalKind: null,
-      millChore: false,
-      dwellDest: 3.8,
-      ...extra,
+    const byRole = new Map(getFarmGoodsCatalog(parcel).map((g) => [g.role, g]));
+    const delivery = (stationKind, role, waypoints, dwellHome, extra = {}) => {
+      const good = byRole.get(role);
+      if (!good || !waypoints || dist2(waypoints.at(-1), front) > 1e-6) return null;
+      return {
+        stationKind, waypoints, entersHouse: false, worksStand: true,
+        standGoodRole: role, standGoodId: good.id, crateKind: good.crateKind,
+        harvestAt: 'home', harvestSpots: null, dwellHome, dwellDest: 3.8,
+        barnChore: false, feedsChickens: false, barnAnimalKind: null, millChore: false,
+        ...extra,
+      };
     };
-  };
-
-  const buildCottageLegRoute = (destPt) => {
-    if (!destPt || isPointInWater(creek, destPt, 0.35)) return null;
-    const base = buildPathGraphRoute(cottageDoor, destPt);
-    if (!base || base.length < 1) return null;
-    const r = [...base];
-    if (dist2(r[0], cottageThreshold) > 0.35) {
-      r.unshift(cottageThreshold);
-    } else {
-      r[0] = cottageThreshold;
-    }
-    if (r.length < 2 || dist2(r[0], r[r.length - 1]) < 3.5) return null;
-    return r;
-  };
-
-  const standPool = [];
-  if (standFrontPt) {
-    // 1. Main Farm -> Farm Stand (walks straight out through the swinging blue gate!)
-    const cropBase = buildStandDeliveryRoute(gateOutside);
-    if (cropBase && cropBase.length >= 2) {
-      const cropPts = [interiorAnchorPt, insideEntryPt, gatePortalPt, ...cropBase];
-      const tpl = makeStandTemplate('main_farm', cropPts, {
-        standGoodRole: 'primary',
-        crateKind: primaryRecipe.crateVariant || 'apples',
-        harvestSpots: [interiorHarvestSpots[0], interiorHarvestSpots[1], interiorHarvestSpots[2]],
-        dwellHome: 10.5,
-      });
-      if (tpl) standPool.push(tpl);
-      // 1b. Vineyard Oak Wine Barrels -> press harvested grapes into Estate Wine -> Farm Stand!
-      if (hasWineBarrels && wineBarrelWorkPt) {
-        const winePts = [wineBarrelWorkPt, ...cropBase];
-        const wineTpl = makeStandTemplate('winery', winePts, {
-          standGoodRole: 'wine',
-          crateKind: 'wine',
-          wineChore: true,
-          dwellHome: 8.8,
-        });
-        if (wineTpl) standPool.push(wineTpl);
+    const fieldToStand = [...gateToCrop].reverse().concat(gateToStand.slice(1));
+    const crop = delivery('main_farm', 'primary', fieldToStand, 16, { harvestSpots: interiorHarvestSpots });
+    // In tight edge-creek apiaries the access point can overlap a hive.
+    // Step slightly back along the approach, still within reach of the hives.
+    let hivePath = wantsApiary ? route(apiaryAccess, front) : null;
+    if (wantsApiary && !hivePath) {
+      for (const offset of [0.35, 0.7, 1]) {
+        hivePath = route([apiaryAccess[0] - offset, apiaryAccess[1]], front);
+        if (hivePath) break;
       }
     }
-    // 2. Beehives / Apiary -> Farm Stand
-    const beeBase = buildStandDeliveryRoute(apiaryAccess);
-    if (beeBase && beeBase.length >= 2) {
-      const tpl = makeStandTemplate('apiary', beeBase, {
-        standGoodRole: 'honey',
-        crateKind: 'honey',
-        dwellHome: 7.5,
-      });
-      if (tpl) standPool.push(tpl);
-    }
-    // 3. Hero Building (Greenhouse / Timber Barn / Stone Watermill) -> Farm Stand
-    if (hasGreenhouse || hasBarn || hasWatermill) {
-      const heroBase = buildStandDeliveryRoute(heroDoorPt);
-      if (heroBase && heroBase.length >= 2) {
-        if (hasBarn) {
-          const barnAnchor =
-            dist2(heroDoorPt, heroBase[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, heroBase[0])
-              ? heroDoorPt
-              : [heroBase[0][0], heroBase[0][1]];
-          const barnPts = dist2(barnAnchor, heroBase[0]) > 0.25 ? [barnAnchor, ...heroBase] : heroBase;
-          const barnSpots =
-            barnChoreSpots && barnChoreSpots.length >= 2 && isBarnChoreSegClear(barnAnchor, barnChoreSpots[1])
-              ? [barnAnchor, barnChoreSpots[1]]
-              : [barnAnchor];
-          const tpl = makeStandTemplate('barn', barnPts, {
-            standGoodRole: 'bonus',
-            crateKind: barnCrateKind,
-            barnChore: true,
-            feedsChickens: barnFeedsChickens,
-            barnAnimalKind: barnAnimalKind,
-            harvestSpots: barnSpots,
-            dwellHome: 11.5,
-          });
-          if (tpl) standPool.push(tpl);
-        } else if (hasWatermill) {
-          const millAnchor =
-            dist2(heroDoorPt, heroBase[0]) > 0.25 && isBarnChoreSegClear(heroDoorPt, heroBase[0])
-              ? heroDoorPt
-              : [heroBase[0][0], heroBase[0][1]];
-          const millPts = dist2(millAnchor, heroBase[0]) > 0.25 ? [millAnchor, ...heroBase] : heroBase;
-          const tpl = makeStandTemplate('watermill', millPts, {
-            standGoodRole: 'bonus',
-            crateKind: 'flour',
-            millChore: true,
-            dwellHome: 11.5,
-          });
-          if (tpl) standPool.push(tpl);
-        } else if (hasGreenhouse) {
-          const tpl = makeStandTemplate('greenhouse', heroBase, {
-            standGoodRole: 'bonus',
-            crateKind: 'flowers',
-            dwellHome: 8.5,
-          });
-          if (tpl) standPool.push(tpl);
-        }
+    const honey = delivery('apiary', 'honey', hivePath, 7.5);
+    const wine = hasWineBarrels
+      ? delivery('winery', 'wine', route(wineBarrelWorkPt, front), 8.8, { wineChore: true }) : null;
+
+    let hero = null;
+    if (heroObjForHand) {
+      if (heroBuildingPlaced === 'barn_timber') {
+        const porch = localToWorld2D(heroObjForHand.position, heroObjForHand.heading, [0, 3.8]);
+        const toStand = route(heroDoorPt, front) || route(porch, front);
+        if (toStand) hero = delivery('barn', 'bonus', toStand, 14, buildBarnChore(toStand[0], clearWalk));
+      } else {
+        // Mirrored mills turn around to keep the wheel creekside. Work one step
+        // outside the door, clear of the building's collision hull while packing.
+        const mill = heroBuildingPlaced === 'watermill_stone';
+        const heading = heroObjForHand.heading + (mill && style.mirrored && creek.orientation !== 'ew' ? Math.PI : 0);
+        const door = resolveConnection2D({ ...heroObjForHand, heading }, 'doorway');
+        const porch = localToWorld2D(door, heading, [0, 0.6]);
+        const toStand = route(porch, front) || route(door, front);
+        hero = mill
+          ? delivery('watermill', byRole.has('craft') ? 'craft' : 'bonus', toStand, 12, { millChore: true })
+          : delivery('greenhouse', 'bonus', toStand, 8.5);
       }
     }
-  }
+    const pasture = (role, species) => {
+      if (!byRole.has(role)) return null;
+      const herd = livestock.filter((a) => species.includes(a.assetId));
+      return delivery('pasture', role, pastureRoute(herd, front, route), 9);
+    };
+    const milk = pasture('livestock', ['cow_dairy', 'goat_meadow']);
+    const wool = pasture('wool', ['sheep_meadow']);
+    const stations = [crop, hero, honey, wine, milk, wool].filter(Boolean);
 
-  for (let idx = 0; idx < farmers.length; idx++) {
-    const f = farmers[idx];
-    if (f.entersHouse && f.waypoints && f.waypoints.length >= 2) {
-      // Cottage Steward anchored at cottageThreshold (0.000m seam on every errand!)
-      const stewardLegs = [
-        {
-          stationKind: 'main_farm',
-          waypoints: f.waypoints,
-          worksStand: false, // Only earns coins when physically depositing at the Farm Stand!
-          standGoodRole: 'primary',
-          crateKind: primaryRecipe.crateVariant || 'apples',
-          harvestAt: 'dest',
-          harvestSpots: f.harvestSpots,
-          barnChore: false,
-          feedsChickens: false,
-          barnAnimalKind: null,
-          millChore: false,
-          dwellHome: f.dwellHome,
-          dwellDest: f.dwellDest,
-        },
-      ];
-      // Solo 1-farmer homestead: lead with a physical Farm Stand delivery leg so the solo steward
-      // deposits harvest right at the Roadside Farm Stand before rotating to Main Farm & Hero/Bees!
-      if (farmers.length === 1 && standFrontPt) {
-        const soloStandBase = buildStandDeliveryRoute(cottageDoor);
-        if (soloStandBase && soloStandBase.length >= 2) {
-          const soloPts = [...soloStandBase];
-          if (dist2(soloPts[0], cottageThreshold) > 0.35) soloPts.unshift(cottageThreshold);
-          else soloPts[0] = cottageThreshold;
-          if (dist2(soloPts[soloPts.length - 1], standFrontPt) <= 0.45) {
-            stewardLegs.unshift({
-              stationKind: 'farmstand',
-              waypoints: soloPts,
-              worksStand: true,
-              standGoodRole: hasGreenhouse ? 'bonus' : 'primary',
-              crateKind: hasGreenhouse ? 'flowers' : primaryRecipe.crateVariant || 'apples',
-              harvestAt: null,
-              harvestSpots: null,
-              barnChore: false,
-              feedsChickens: false,
-              barnAnimalKind: null,
-              millChore: false,
-              dwellHome: f.dwellHome,
-              dwellDest: 3.8,
+    const crewSize = chosenFarmerIds.length;
+    const jobs = chosenFarmerIds.map(() => []);
+    // Preserve the crew's signature jobs. On a one- or two-person farm the steward
+    // brings in the crop, freeing the specialist for the mill/barn and apiary.
+    const stewardDelivers = crewSize <= 2;
+    if (stewardDelivers) jobs[0].push(crop);
+    if (crewSize >= 2) {
+      const heroSlot = crewSize === 4 ? 3 : crewSize === 3 && hero?.stationKind === 'greenhouse' ? 2 : 1;
+      if (hero) jobs[heroSlot].push(hero);
+      const sideline = honey || (crewSize === 4 && (milk || wool || wine));
+      for (let i = 1; i < crewSize; i++) {
+        if (!jobs[i].length) jobs[i].push(i === 1 && sideline ? sideline : crop);
+      }
+    }
+
+    // Cover every remaining source before repeating a station. Balance long hikes
+    // across workers, and only duplicate short chores for variety.
+    const metres = (pts) => pts.reduce((d, pt, i) => i ? d + dist2(pts[i - 1], pt) : 0, 0);
+    // Estimate seconds at ~1 m/s. The steward commutes from home instead of
+    // returning from the counter straight to the field.
+    const commute = metres(homeToGate) + metres(standToHome) - metres(gateToStand);
+    const load = (list) => list.reduce((s, leg) =>
+      s + leg.dwellHome + leg.dwellDest + 2 * metres(leg.waypoints), list === jobs[0] ? commute : 0);
+    const couriers = jobs.filter((list) => list.length);
+    const unassigned = stations.filter((leg) => !jobs.some((list) => list.includes(leg)));
+    unassigned.sort((a, b) => metres(b.waypoints) - metres(a.waypoints));
+    for (const leg of unassigned) {
+      const lightest = couriers.reduce((a, b) => load(a) < load(b) ? a : b);
+      lightest.push(leg);
+    }
+    const shortestFirst = [...stations].sort((a, b) => metres(a.waypoints) - metres(b.waypoints));
+    for (const list of jobs.slice(1)) {
+      if (list.length !== 1) continue;
+      const other = shortestFirst.find((leg) => leg !== list[0] && couriers.filter((c) => c.includes(leg)).length < 2);
+      if (other && load([list[0], other]) <= 175) list.push(other);
+    }
+
+    // Fade at the actual doorway, not inside the cottage collision hull. Trying
+    // to walk farther in can trigger an escape detour just as a break begins.
+    const stewardRoute = [...homeToGate, ...gateToCrop.slice(1)];
+    return chosenFarmerIds.map((assetId, idx) => {
+      const spec = rosterById[assetId];
+      const steward = idx === 0;
+      const first = jobs[idx][0] || crop;
+      const walkSpeed = farmerRng.range(0.92, 1.16);
+      const dwellHome = steward ? farmerRng.range(5.2, 7.2)
+        : first.millChore || first.barnChore ? farmerRng.range(13.5, 16.5)
+        : first === crop ? farmerRng.range(15.5, 19) : farmerRng.range(8.5, 11.5);
+      const dwellDest = steward ? farmerRng.range(14.5, 17.8) : farmerRng.range(3.2, 4.6);
+      const [pMin, pMax] = slotPhaseWindows[idx];
+
+      // Every delivery ends exactly at the counter. Walk empty-handed from there
+      // to the next pickup, or back to the cottage after the steward's last job.
+      const itinerary = jobs[idx].map((leg, i, list) => ({
+        ...leg,
+        ...(!steward && i === 0 ? { dwellHome, dwellDest } : {}),
+        returnWaypoints: steward && i === list.length - 1
+          ? standToHome
+          : [...list[(i + 1) % list.length].waypoints].reverse(),
+      }));
+      if (steward) {
+        const house = { entersHouse: true, worksStand: false, dwellHome, harvestAt: 'dest' };
+        if (stewardDelivers) {
+          // Pause at the gate, then continue to the actual harvest spot. No goods
+          // originate at the cottage and only this leg has an indoor break.
+          itinerary.unshift({
+            ...house, stationKind: 'cottage', waypoints: homeToGate, returnWaypoints: gateToCrop,
+            harvestAt: null, dwellDest: 1.8,
+          });
+        } else {
+          itinerary.push({ ...crop, ...house, waypoints: stewardRoute, dwellDest });
+          // Help at nearby stations instead of repeating a long bridge commute
+          // for every specialty that the other farmers already cover.
+          const visits = [hero, honey].filter(Boolean)
+            .map((station) => ({ station, path: route(cottageDoor, station.waypoints[0]) }))
+            .filter(({ path }) => path && metres(path) >= 3.5);
+          const local = visits.filter(({ path }) => !path.some((pt) => pt[3]));
+          for (const { station, path } of local.length ? local : visits.slice(0, 1)) {
+            itinerary.push({
+              ...house, stationKind: station.stationKind, standGoodRole: station.standGoodRole,
+              standGoodId: station.standGoodId, crateKind: station.crateKind,
+              waypoints: path, dwellDest: 10,
             });
           }
         }
       }
-      // Hero Building visit (Greenhouse / Barn / Watermill)
-      if ((hasGreenhouse || hasBarn || hasWatermill) && dist2(cottageThreshold, heroDoorPt) > 4.5) {
-        const heroPts = buildCottageLegRoute(heroDoorPt);
-        if (heroPts) {
-          stewardLegs.push({
-            stationKind: hasGreenhouse ? 'greenhouse' : hasBarn ? 'barn' : 'watermill',
-            waypoints: heroPts,
-            worksStand: false,
-            standGoodRole: 'bonus',
-            crateKind: hasGreenhouse ? 'flowers' : hasBarn ? barnCrateKind : 'flour',
-            harvestAt: 'dest',
-            harvestSpots: null,
-            barnChore: false,
-            feedsChickens: false,
-            barnAnimalKind: null,
-            millChore: false,
-            dwellHome: f.dwellHome,
-            dwellDest: 10.5,
-          });
-        }
-      }
-      // Beehives / Apiary visit
-      if (stewardLegs.length < 3 && dist2(cottageThreshold, apiaryAccess) > 4.5) {
-        const beePts = buildCottageLegRoute(apiaryAccess);
-        if (beePts) {
-          stewardLegs.push({
-            stationKind: 'apiary',
-            waypoints: beePts,
-            worksStand: false,
-            standGoodRole: 'honey',
-            crateKind: 'honey',
-            harvestAt: 'dest',
-            harvestSpots: null,
-            barnChore: false,
-            feedsChickens: false,
-            barnAnimalKind: null,
-            millChore: false,
-            dwellHome: f.dwellHome,
-            dwellDest: 9.5,
-          });
-        }
-      }
-      if (stewardLegs.length >= 2) {
-        f.itinerary = stewardLegs;
-      }
-    } else if (
-      f.worksStand &&
-      standFrontPt &&
-      standPool.length >= 2 &&
-      f.waypoints &&
-      f.waypoints.length >= 2 &&
-      dist2(f.waypoints[f.waypoints.length - 1], standFrontPt) <= 0.45
-    ) {
-      // Stand Runner anchored at standFrontPt (rotates cleanly through Main Farm, Bees & Hero Building!)
-      const leg0Kind = f.barnChore
-        ? 'barn'
-        : f.millChore
-        ? 'watermill'
-        : f.standGoodRole === 'bonus'
-        ? 'greenhouse'
-        : f.standGoodRole === 'honey'
-        ? 'apiary'
-        : 'main_farm';
-      const leg0 = {
-        stationKind: leg0Kind,
-        waypoints: f.waypoints,
-        worksStand: true,
-        standGoodRole: f.standGoodRole,
-        crateKind: f.crateKind,
-        harvestAt: f.harvestAt,
-        harvestSpots: f.harvestSpots,
-        barnChore: f.barnChore,
-        feedsChickens: f.feedsChickens,
-        barnAnimalKind: f.barnAnimalKind,
-        millChore: f.millChore,
-        dwellHome: f.dwellHome,
-        dwellDest: f.dwellDest,
+      const waypoints = steward ? stewardRoute : first.waypoints;
+      return {
+        ...first,
+        id: `${assetId}_${idx}`, assetId, name: spec.name, shortName: spec.shortName,
+        specialty: spec.specialty, tool: spec.defaultTool, variant: 0,
+        entersHouse: steward, worksStand: jobs[idx].length > 0, harvestAt: steward ? 'dest' : 'home',
+        walkSpeed, dwellHome, dwellDest, phase: farmerRng.range(pMin, pMax), facing: idx % 2 === 0 ? 1 : -1,
+        home: waypoints[0], waypoints, itinerary,
       };
-      const others = standPool.filter((tpl) => tpl.stationKind !== leg0Kind);
-      const estPolySec = (pts) => {
-        let d = 0;
-        for (let k = 0; k < pts.length - 1; k++) d += dist2(pts[k], pts[k + 1]);
-        return Math.max(2.0, d / (f.walkSpeed || 1.05));
-      };
-      const estLegSec = (l) => (l.dwellHome ?? f.dwellHome ?? 11) + (l.dwellDest ?? f.dwellDest ?? 3.8) + 2 * estPolySec(l.waypoints);
-      const leg0Sec = estLegSec(leg0);
-      // Offset rotation order by crew slot so multi-farmer crews fan out across different stations,
-      // and when a farmer's primary station is already a long cross-bridge hike (>75s), pair it
-      // with the closest secondary station first so every station rotates briskly!
-      const rot = idx % Math.max(1, others.length);
-      const orderedOthers =
-        leg0Sec > 75
-          ? [...others].sort((a, b) => estLegSec(a) - estLegSec(b))
-          : [...others.slice(rot), ...others.slice(0, rot)];
-      const pickedOthers = [];
-      let totalEst = leg0Sec;
-      for (const cand of orderedOthers) {
-        const cSec = estLegSec(cand);
-        if (pickedOthers.length === 0 || totalEst + cSec <= 135) {
-          pickedOthers.push(cand);
-          totalEst += cSec;
-        }
-      }
-      const runnerLegs = [leg0, ...pickedOthers].map((l) => ({ ...l }));
-      if (runnerLegs.length >= 2) {
-        for (let k = 0; k < runnerLegs.length; k++) {
-          const curLeg = runnerLegs[k];
-          const nextLeg = runnerLegs[(k + 1) % runnerLegs.length];
-          const ret = [...nextLeg.waypoints].reverse();
-          const curEnd = curLeg.waypoints[curLeg.waypoints.length - 1];
-          if (dist2(curEnd, ret[0]) > 0.04) {
-            ret.unshift(curEnd);
-          } else {
-            ret[0] = curEnd;
-          }
-          curLeg.returnWaypoints = ret;
-        }
-        f.itinerary = runnerLegs;
-      }
-    }
-  }
+    });
+  };
 
   // ==================== WANDERING FARM DOGS & CATS (Obstacle-Safe Ground Navigation!) ====================
   // Dogs & cats roam freely across the entire open grounds (and may trot cleanly across the
@@ -4282,10 +3784,10 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
   connectBridgeEnd(bridgeNodeIds[0]);
   connectBridgeEnd(bridgeNodeIds[bridgeNodeIds.length - 1]);
 
-  // Min-heap Dijkstra on the obstacle-free pet navigation graph
-  const findPetPath = (startIdx, endIdx) => {
+  // Min-heap Dijkstra shared by the meadow graph and its farmer lane overlay.
+  const findGroundPath = (startIdx, endIdx, graph) => {
     if (startIdx === endIdx) return [startIdx];
-    const n = navNodes.length;
+    const n = graph.length;
     const dist = new Float64Array(n).fill(Infinity);
     const prev = new Int32Array(n).fill(-1);
     const heapNode = [startIdx];
@@ -4335,7 +3837,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
       const [u, du] = pop();
       if (du > dist[u] + 1e-6) continue;
       if (u === endIdx) break;
-      const edges = navAdj[u];
+      const edges = graph[u];
       for (let k = 0; k < edges.length; k++) {
         const [v, w] = edges[k];
         const nd = du + w;
@@ -4460,7 +3962,7 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     for (let s = 0; s < targets.length; s++) {
       const fromId = targets[s];
       const toId = targets[(s + 1) % targets.length];
-      const raw = findPetPath(fromId, toId);
+      const raw = findGroundPath(fromId, toId, navAdj);
       if (!raw || raw.length < 2) return null;
       const smoothed = smoothPetChain(raw);
       if (s === 0) {
@@ -4588,8 +4090,10 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt) {
     objects,
     fireflies,
     fauna,
-    farmers,
   };
+  parcel.farmers = buildFarmers(parcel, {
+    nodes: navNodes, edges: navAdj, dryCount: dryNodeCount, findPath: findGroundPath,
+  });
 
   if (style.mirrored && creek.orientation !== 'ew') {
     mirrorParcelAcrossX(parcel);
@@ -4607,11 +4111,17 @@ export function generateParcel(rawSeed) {
   const archetype = pickArchetype(seed, createRng(`${seed}::archetype`));
   const primaryFarmId = pickPrimaryFarm(seed, createRng(`${seed}::farmType`));
   const style = pickStyle(seed, archetype, primaryFarmId, createRng(`${seed}::style`));
+  // Optional bees (~55%) — specialty sideline, locked for the seed so retries keep the same farm story.
+  const wantsApiary =
+    seed === 'WILLOW-07' ||
+    seed === 'DAISY-88' ||
+    seed === 'POPPY-08' ||
+    createRng(`${seed}::apiary`).chance(0.55);
 
   let lastParcel = null;
   let lastValidation = null;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const parcel = buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt);
+    const parcel = buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, wantsApiary);
     const validation = validateParcel(parcel);
     if (validation.ok) {
       parcel.validation = validation;

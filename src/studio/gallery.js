@@ -1,4 +1,6 @@
 import { normalizeSeed } from '../core/prng.js';
+import { cropAppearance } from '../core/crops.js';
+import { farmHours } from '../core/farmHours.js';
 import {
   evaluateLightingAtHour,
   evaluateTemperatureAtHour,
@@ -8,11 +10,11 @@ import {
   generateFarmAlmanac,
   getFarmNowMoment,
   getOrCreateFarmBirth,
-} from '../core/almanac.js?v=37';
-import { createFarmEconomyRuntime, getSavedYearRollNonce } from '../core/economy.js?v=27';
+} from '../core/almanac.js';
+import { createFarmEconomyRuntime } from '../core/economy.js';
 import { FARM_RECIPES } from '../catalog/recipes.js';
-import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js?v=65';
-import { renderIllustratedView } from '../render/illustratedRenderer.js?v=175';
+import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js';
+import { renderIllustratedView } from '../render/illustratedRenderer.js';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 const CREATED_STORAGE_KEY = 'artazen_created_seeds_v1';
@@ -157,11 +159,9 @@ export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
   const birth = getOrCreateFarmBirth(parcel, baseAlmanac, now.getTime());
   const moment = getFarmNowMoment(baseAlmanac, now, birth);
   const year = moment.year || new Date().getUTCFullYear();
-  const almanac = generateFarmAlmanac(parcel, {
-    year,
-    rerollNonce: getSavedYearRollNonce(parcel.seed, year),
-  });
+  const almanac = generateFarmAlmanac(parcel, { year });
   const econ = createFarmEconomyRuntime(parcel, year, {
+    readOnly: true,
     startingFunds: birth.startingFunds,
     bornAtRealMs: birth.bornAtRealMs,
     birthTimeLabel: formatHour12(birth.startHour),
@@ -181,6 +181,7 @@ export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
     birth,
     moment,
     walletBalance: econ.liveEarned,
+    market: { goods: econ.goods, stock: econ.stock, crops: cropAppearance(econ.cuts, farmHours(moment)) },
     startingFunds: econ.startingFunds,
     hour: moment.hour,
     dayInfo,
@@ -503,6 +504,9 @@ export function createGalleryController(rootEl, callbacks = {}) {
         const timeSec = 4.2 + (phaseIdx % 7) * 2.1;
         try {
           renderIllustratedView(canvas, snap.parcel, {
+            quiet: true,
+            market: snap.market,
+            worldHours: farmHours(snap.moment),
             lighting: snap.lighting,
             season: snap.season,
             weather: snap.weather,

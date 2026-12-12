@@ -12,15 +12,30 @@
  *   (sheep, cows, pigs, hens, geese, and hopping cottontail rabbits!)
  */
 
+import { CAMERA_TURN, SUN_DIR, worldToCameraSpace } from '../core/camera.js';
 import { createRng } from '../core/prng.js';
 import { localToWorld } from '../core/geometry.js';
-import { ARTAZEN_FARMERS } from './farmers.js?v=44';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=9';
+import { ARTAZEN_FARMERS } from './farmers.js';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js';
+import { edgedInk, harvestColors } from './palette.js';
 
 const TAU = Math.PI * 2;
+// Only local models use this shallower pitch; anchors still use the 40° world camera.
 const PITCH_RAD = (28 * Math.PI) / 180;
 const COS_P = Math.cos(PITCH_RAD);
 const SIN_P = Math.sin(PITCH_RAD);
+
+// Transform the same world key as buildings into model axes: right, up, toward.
+const LOCAL_SUN = [
+  SUN_DIR[0] * Math.cos(CAMERA_TURN) - SUN_DIR[1] * Math.sin(CAMERA_TURN),
+  SUN_DIR[2],
+  SUN_DIR[0] * Math.sin(CAMERA_TURN) + SUN_DIR[1] * Math.cos(CAMERA_TURN),
+];
+const FACET_LIGHT = {
+  day:     { fill: [0.76, 0.77, 0.76], key: [0.37, 0.35, 0.30] },
+  golden:  { fill: [0.76, 0.70, 0.67], key: [0.43, 0.35, 0.20] },
+  moonlit: { fill: [0.51, 0.58, 0.64], key: [0.20, 0.25, 0.32] },
+};
 
 // --- Shared Tiny 3D Engine (Flat-Shaded Boxes + Pyramids + Artazen Edged Facets) ---
 function matMul(a, b) {
@@ -88,6 +103,21 @@ function hexToRgb(hex) {
 
 function clampByte(v) {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
+}
+
+function mixCol(a, b, f) {
+  return `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
+}
+
+// A short contact, distinct from the longer cast shadow drawn with the parcel.
+function drawContact(ctx, sx, sy, radius, pal, strength = 0.6) {
+  ctx.save();
+  ctx.fillStyle = pal.ao;
+  ctx.globalAlpha *= strength;
+  ctx.beginPath();
+  ctx.ellipse(sx + radius * 0.08, sy + radius * 0.07, radius, radius * 0.44, 0.08, 0, TAU);
+  ctx.fill();
+  ctx.restore();
 }
 
 function pushFace(faces, pts, color, emissive = 0, depthBias = 0) {
@@ -196,7 +226,7 @@ function pushGroundedRock(faces, mat, rx, h, rz, color, skewX = 0, skewZ = 0, si
     pushFace(faces, [bot[i], top[i], top[j], bot[j]], color);
   }
   // Clean single flat chiseled top polygon (zero spiderweb lines!)
-  pushFace(faces, top, color);
+  pushFace(faces, top.reverse(), color); // Upward normal, so the cap survives backface culling.
 }
 
 function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
@@ -209,23 +239,7 @@ function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
     lanternStrength = 0,
   } = opts;
 
-  const sun =
-    lighting === 'golden'
-      ? [-0.62, 0.56, 0.55]
-      : lighting === 'moonlit'
-      ? [-0.35, 0.72, 0.60]
-      : [-0.48, 0.72, 0.50];
-  const sLen = Math.hypot(sun[0], sun[1], sun[2]);
-  sun[0] /= sLen; sun[1] /= sLen; sun[2] /= sLen;
-
-  const skyTint =
-    lighting === 'moonlit'
-      ? [125, 165, 185]
-      : lighting === 'golden'
-      ? [255, 214, 152]
-      : [248, 245, 232];
-  const ambBoost = lighting === 'moonlit' ? 0.54 : lighting === 'golden' ? 0.69 : 0.74;
-  const sunBoost = lighting === 'moonlit' ? 0.34 : lighting === 'golden' ? 0.45 : 0.42;
+  const { fill, key } = FACET_LIGHT[lighting] || FACET_LIGHT.day;
 
   const list = [];
   for (let i = 0; i < faces.length; i++) {
@@ -244,9 +258,9 @@ function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
     cx *= inv; cy *= inv; cz *= inv;
     const depth = cz * pitchCos + cy * pitchSin + (f.depthBias || 0);
 
-    const ndl = Math.max(0, n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]);
-    const hemi = 0.5 + 0.5 * n[1];
-    const shade = ambBoost * (0.76 + 0.36 * hemi) + sunBoost * ndl;
+    const ndl = Math.max(0, n[0] * LOCAL_SUN[0] + n[1] * LOCAL_SUN[1] + n[2] * LOCAL_SUN[2]);
+    // Soft sky and camera-side bounce keep faces legible under the backlit key.
+    const hemi = 0.96 + 0.14 * n[1] + 0.15 * Math.max(0, n[2]);
 
     let bounce = 0;
     if (lanternCamPos && lanternStrength > 0.04) {
@@ -261,9 +275,9 @@ function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
       g = base[1] * (0.85 + 0.25 * f.emissive);
       b = base[2] * (0.82 + 0.2 * f.emissive);
     } else {
-      r = base[0] * shade * (0.86 + 0.14 * (skyTint[0] / 255)) + bounce * 255;
-      g = base[1] * shade * (0.86 + 0.14 * (skyTint[1] / 255)) + bounce * 188;
-      b = base[2] * shade * (0.86 + 0.14 * (skyTint[2] / 255)) + bounce * 92;
+      r = base[0] * (fill[0] * hemi + key[0] * ndl) + bounce * 255;
+      g = base[1] * (fill[1] * hemi + key[1] * ndl) + bounce * 188;
+      b = base[2] * (fill[2] * hemi + key[2] * ndl) + bounce * 92;
     }
 
     list.push({ depth, sPts, fill: `rgb(${clampByte(r)},${clampByte(g)},${clampByte(b)})` });
@@ -273,8 +287,8 @@ function flushFaces(ctx, faces, sx, sy, u, lighting, opts = {}) {
 
   ctx.save();
   ctx.lineJoin = 'round';
-  const edgeW = edged ? Math.max(0.45, Math.min(1.55, u * 0.32)) : 0.55;
-  const edgeColor = `rgba(43, 22, 13, ${edgeAlpha})`;
+  const edgeW = edged ? Math.max(0.43, Math.min(1.38, u * 0.30)) : 0.55;
+  const edgeColor = edgedInk(edgeAlpha, lighting === 'moonlit');
   for (let i = 0; i < list.length; i++) {
     const q = list[i];
     const p = q.sPts;
@@ -324,7 +338,6 @@ function getTerrainTriGrid(parcel) {
     }
     pts.push(row);
   }
-  const sun = [-0.62, -0.24, 0.75];
   const tris = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -339,12 +352,10 @@ function getTerrainTriGrid(parcel) {
         let nz = ax * by - ay * bx;
         if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
         const nL = Math.hypot(nx, ny, nz) || 1;
-        const ndl = (nx * sun[0] + ny * sun[1] + nz * sun[2]) / nL;
-        const shade = Math.max(-1, Math.min(1, (ndl - 0.74) * 5.2));
-        tris.push({
-          tri: [[tri[0][0], tri[0][1]], [tri[1][0], tri[1][1]], [tri[2][0], tri[2][1]]],
-          shade,
-        });
+        const ndl = (nx * SUN_DIR[0] + ny * SUN_DIR[1] + nz * SUN_DIR[2]) / nL;
+        const shade = Math.round(Math.max(-6, Math.min(6, (ndl - SUN_DIR[2]) * 34)));
+        // Even flat faces contribute edges to the meadow linework.
+        tris.push({ tri, shade });
       }
     }
   }
@@ -374,7 +385,7 @@ function getTerrainTriGrid(parcel) {
     }
     return false;
   };
-  for (let i = 0; i < 560; i++) {
+  for (let i = 0; i < 460; i++) {
     const wx = rng.range(-92, 92);
     const wy = rng.range(-70, 70);
     if (nearPath(wx, wy) || nearCreek(wx, wy)) continue;
@@ -515,30 +526,28 @@ export function getOuterHorizonTrees(parcel) {
   return trees;
 }
 
-/**
- * Rolling 3D-normal-shaded low-poly meadow triangles + tactile 3D angled grass tuft blades!
- */
-export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec = 0) {
-  const { tris, tufts } = getTerrainTriGrid(parcel);
-  const night = lighting === 'moonlit';
-  const snowy = !!pal.snowy;
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = Math.max(0.45, Math.min(1.05, vp.scale * 0.026));
-  const edgeStroke = snowy
-    ? night ? 'rgba(90, 128, 162, 0.14)' : 'rgba(130, 166, 198, 0.15)'
-    : night
-    ? 'rgba(16, 38, 46, 0.14)'
-    : 'rgba(54, 82, 34, 0.085)';
-
+// Cache just the last view per parcel. Only fills and blade tips move at rest.
+function projectMeadow(grid, vp) {
   const cw = vp.canvasW || 1600;
   const ch = vp.canvasH || 900;
-  for (let i = 0; i < tris.length; i++) {
-    const { tri, shade } = tris[i];
-    const p0 = vp.projectGround(tri[0]);
-    const p1 = vp.projectGround(tri[1]);
-    const p2 = vp.projectGround(tri[2]);
-    // Fast viewport cull so huge horizon mesh renders blazingly fast!
+  const key = `${cw}:${ch}:${vp.originX}:${vp.originY}:${vp.scale}`;
+  if (vp.originX != null && grid.view?.key === key) return grid.view;
+  const planes = new Map();
+  const edges = [];
+  const projected = new Map();
+  const project = (point) => {
+    if (!projected.has(point)) projected.set(point, vp.projectGround(point));
+    return projected.get(point);
+  };
+  // Neighbours trace their shared edge in opposite directions. Keep just
+  // one direction so the line stays equally fine between all pairs of faces.
+  const addEdge = (a, b) => {
+    if (a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])) edges.push(a, b);
+  };
+  for (const { tri, shade } of grid.tris) {
+    const p0 = project(tri[0]);
+    const p1 = project(tri[1]);
+    const p2 = project(tri[2]);
     if (
       Math.max(p0[0], p1[0], p2[0]) < -32 ||
       Math.min(p0[0], p1[0], p2[0]) > cw + 32 ||
@@ -547,45 +556,64 @@ export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec
     ) {
       continue;
     }
+    addEdge(p0, p1);
+    addEdge(p1, p2);
+    addEdge(p2, p0);
+    if (!shade) continue;
+    if (!planes.has(shade)) planes.set(shade, []);
+    planes.get(shade).push([p0, p1, p2]);
+  }
+  const tufts = [];
+  for (const tuft of grid.tufts) {
+    const [sx, sy] = vp.projectGround(tuft.pos);
+    if (sx >= -24 && sx <= cw + 24 && sy >= -24 && sy <= ch + 24) tufts.push({ ...tuft, sx, sy });
+  }
+  grid.view = { key, planes, edges, tufts };
+  return grid.view;
+}
+
+export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec = 0) {
+  const { planes, edges, tufts } = projectMeadow(getTerrainTriGrid(parcel), vp);
+  const alpha = ctx.globalAlpha;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  for (const [shade, tris] of planes) {
+    ctx.fillStyle = shade > 0 ? pal.meadowSun : pal.meadowShade;
+    ctx.globalAlpha = alpha * Math.abs(shade) * (pal.snowy && shade > 0 ? 0.045 : 0.032);
     ctx.beginPath();
-    ctx.moveTo(p0[0], p0[1]);
-    ctx.lineTo(p1[0], p1[1]);
-    ctx.lineTo(p2[0], p2[1]);
-    ctx.closePath();
-    if (shade > 0) {
-      ctx.fillStyle = snowy
-        ? `rgba(255, 255, 255, ${(shade * 0.16).toFixed(3)})`
-        : night
-        ? `rgba(176, 232, 214, ${(shade * 0.075).toFixed(3)})`
-        : `rgba(255, 248, 186, ${(shade * 0.125).toFixed(3)})`;
-    } else {
-      ctx.fillStyle = snowy
-        ? `rgba(116, 152, 190, ${(-shade * 0.12).toFixed(3)})`
-        : night
-        ? `rgba(10, 26, 36, ${(-shade * 0.12).toFixed(3)})`
-        : `rgba(38, 76, 30, ${(-shade * 0.11).toFixed(3)})`;
+    for (const [p0, p1, p2] of tris) {
+      ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.closePath();
     }
     ctx.fill();
-    ctx.strokeStyle = edgeStroke;
-    ctx.stroke();
   }
 
-  // Tactile 3D low-poly grass tuft blades matching the seasonal meadow palette (never red oak leaves in Autumn!)
-  const bladeHi = snowy ? '#eef6fc' : pal.meadowSun || '#a2cc66';
-  const bladeMid = snowy ? '#c4dced' : pal.meadowMid || pal.meadowLight || '#74a852';
-  const bladeEdge = night ? 'rgba(16, 36, 44, 0.42)' : 'rgba(43, 62, 26, 0.42)';
   const sc = vp.scale;
-  ctx.lineWidth = Math.max(0.55, Math.min(1.1, sc * 0.032));
-  for (let i = 0; i < tufts.length; i++) {
-    const tf = tufts[i];
-    const [sx, sy] = vp.projectGround(tf.pos);
-    if (sx < -24 || sx > vp.canvasW + 24 || sy < -24 || sy > vp.canvasH + 24) continue;
-    const h = sc * 0.28 * tf.size;
-    const w = sc * 0.14 * tf.size;
-    const sway = Math.sin(timeSec * 1.05 + tf.phase) * w * 0.48;
+  ctx.strokeStyle = pal.snowy ? pal.meadowShade : pal.ink;
+  ctx.globalAlpha = alpha * (pal.snowy ? 0.28 : lighting === 'moonlit' ? 0.22 : 0.135);
+  ctx.lineWidth = Math.max(0.45, Math.min(1.05, sc * 0.026));
+  ctx.beginPath();
+  for (let i = 0; i < edges.length; i += 2) {
+    const a = edges[i], b = edges[i + 1];
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+  }
+  ctx.stroke();
+
+  const bladeHi = pal.meadowSun;
+  const bladeMid = pal.meadowMid;
+  ctx.globalAlpha = alpha * (pal.snowy ? 0.55 : 0.78);
+  ctx.lineWidth = Math.max(0.45, Math.min(0.9, sc * 0.026));
+  ctx.strokeStyle = edgedInk(0.26, lighting === 'moonlit');
+  for (const tf of tufts) {
+    const { sx, sy } = tf;
+    const h = sc * 0.235 * tf.size;
+    const w = sc * 0.125 * tf.size;
+    const sway = Math.sin(timeSec * 0.92 + tf.phase) * w * 0.38;
     // Left angled blade triangle
     ctx.fillStyle = tf.tone ? bladeMid : bladeHi;
-    ctx.strokeStyle = bladeEdge;
     ctx.beginPath();
     ctx.moveTo(sx - w * 1.15, sy);
     ctx.lineTo(sx - w * 0.15, sy);
@@ -612,7 +640,7 @@ export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec
     ctx.fill();
     ctx.stroke();
     // Extra 4th lush foreground blade on dense meadow clusters
-    if (tf.lush) {
+    if (tf.lush && h > 6) {
       ctx.fillStyle = bladeHi;
       ctx.beginPath();
       ctx.moveTo(sx - w * 0.9, sy + h * 0.14);
@@ -643,8 +671,6 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
   const lightRgb = hexToRgb(pathPal.light);
   const edgeRgb = hexToRgb(pathPal.edge);
   const stoneRgb = hexToRgb(pathPal.stone || pathPal.light);
-  const mixCol = (a, b, f) =>
-    `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
 
   const rawPaths = (parcel.paths || []).filter((p) => (p.samples || []).length >= 2);
   if (rawPaths.length === 0) return;
@@ -770,8 +796,8 @@ export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   const borderW = Math.max(0.95, Math.min(1.85, vp.scale * 0.044));
-  const facetStroke = night ? 'rgba(26, 40, 48, 0.24)' : 'rgba(68, 48, 30, 0.18)';
-  const edgeStroke = night ? 'rgba(22, 34, 42, 0.58)' : 'rgba(54, 34, 18, 0.50)';
+  const facetStroke = edgedInk(0.095, night);
+  const edgeStroke = edgedInk(0.45, night);
 
   const traceRibbon = (b) => {
     ctx.beginPath();
@@ -1124,6 +1150,54 @@ export function drawLowPolyFarmSquareLantern(ctx, sx, sy, scale, pal, opts = {})
   return { lightPos: [lampX, lampY], lit, partyColor: partyCol };
 }
 
+// Shade both shores by their inward-facing slope, even around a bend.
+function drawBank(ctx, a, b, c, d, dx, dy, pal) {
+  const exposure = (SUN_DIR[0] * dx + SUN_DIR[1] * dy) / (Math.hypot(dx, dy) || 1);
+  const earth = hexToRgb(pal.bankEarth);
+  ctx.fillStyle = exposure < 0
+    ? mixCol(earth, hexToRgb(pal.bankLip), -exposure * 0.8)
+    : mixCol(earth, hexToRgb(pal.pathLight), exposure * 0.46);
+  ctx.beginPath();
+  ctx.moveTo(a[0], a[1]);
+  ctx.lineTo(b[0], b[1]);
+  ctx.lineTo(c[0], c[1]);
+  ctx.lineTo(d[0], d[1]);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+// Seal the triangle seams in their own color. A few travelling slivers of sky,
+// not white lines around every face, describe the motion at parcel scale.
+function drawWaterPlane(ctx, a, b, c, tones, light) {
+  const [deep, mid, shallow] = tones;
+  const color = light < 0.5 ? mixCol(deep, mid, light * 2) : mixCol(mid, shallow, light * 2 - 1);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(a[0], a[1]);
+  ctx.lineTo(b[0], b[1]);
+  ctx.lineTo(c[0], c[1]);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawWaterGlints(ctx, points, scale, pal, timeSec) {
+  ctx.fillStyle = pal.rippleMid;
+  ctx.beginPath();
+  for (let i = 1; i < points.length - 1; i += 4) {
+    const [x, y] = points[i];
+    const w = scale * (0.13 + 0.11 * Math.sin(timeSec * 1.4 + i * 0.7));
+    ctx.moveTo(x - w, y);
+    ctx.lineTo(x, y - w * 0.18);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x, y + w * 0.12);
+    ctx.closePath();
+  }
+  ctx.fill();
+}
+
 /**
  * TRUE Low-Poly 3D Chiseled River & Pond (replaces smooth illustrated creek when `lowPoly3D` is ON!):
  * - Angled 3D polygonal carved sloped riverbanks (`z = 0 -> z = -0.52`)
@@ -1162,9 +1236,9 @@ export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = '
     const wr = [r[0] + (cx - r[0]) * 0.14, r[1] + (cy - r[1]) * 0.14];
 
     // Goldilocks calm-flowing *The Aviator* wave vertices on interior water nodes!
-    const waveA = Math.sin(timeSec * 1.05 + k * 1.15) * 0.12;
-    const waveB = Math.cos(timeSec * 0.92 + k * 1.45 + 0.8) * 0.12;
-    const waveC = Math.sin(timeSec * 1.15 + k * 0.92 + 2.1) * 0.13;
+    const waveA = Math.sin(timeSec * 0.85 + k * 0.85) * 0.09;
+    const waveB = Math.cos(timeSec * 0.78 + k * 1.1 + 0.8) * 0.08;
+    const waveC = Math.sin(timeSec * 0.95 + k * 0.72 + 2.1) * 0.10;
 
     const ml = [(wl[0] + cx) * 0.5 + waveA, (wl[1] + cy) * 0.5 + waveB];
     const mr = [(wr[0] + cx) * 0.5 - waveB, (wr[1] + cy) * 0.5 + waveA];
@@ -1179,56 +1253,28 @@ export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = '
     waterR.push(vp.project([wr[0], wr[1], waterZ]));
   }
 
-  const deepRgb = hexToRgb(pal.waterDeep);
-  const midRgb = hexToRgb(pal.waterMid);
-  const shalRgb = hexToRgb(pal.waterShallow);
-  const bankEarthRgb = hexToRgb(pal.bankEarth || '#7e6648');
-  const bankLipRgb = hexToRgb(pal.bankLip || '#52402c');
-  const mixCol = (a, b, f) =>
-    `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
-
+  const tones = [pal.waterDeep, pal.waterMid, pal.waterShallow].map(hexToRgb);
   ctx.save();
   ctx.lineJoin = 'round';
-  const bankEdge = night ? 'rgba(14, 28, 36, 0.62)' : 'rgba(43, 22, 13, 0.52)';
-  const waterEdge = snowy
-    ? 'rgba(220, 242, 255, 0.34)'
-    : night
-    ? 'rgba(130, 206, 226, 0.24)'
-    : 'rgba(235, 252, 255, 0.32)';
+  const bankEdge = edgedInk(0.42, night);
 
   // 1. Draw Carved 3D Polygonal Embankments (sunlit vs shaded angled dirt slopes!)
   ctx.lineWidth = Math.max(0.7, Math.min(1.3, vp.scale * 0.035));
+  ctx.strokeStyle = bankEdge;
   for (let k = 0; k < idxList.length - 1; k++) {
-    // Left bank slope (faces upper-right / shaded-cool)
-    ctx.fillStyle = mixCol(bankLipRgb, bankEarthRgb, (k % 2) * 0.35 + 0.25);
-    ctx.strokeStyle = bankEdge;
-    ctx.beginPath();
-    ctx.moveTo(bankTopL[k][0], bankTopL[k][1]);
-    ctx.lineTo(bankTopL[k + 1][0], bankTopL[k + 1][1]);
-    ctx.lineTo(waterL[k + 1][0], waterL[k + 1][1]);
-    ctx.lineTo(waterL[k][0], waterL[k][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Right bank slope (catches warm sun!)
-    ctx.fillStyle = mixCol(bankEarthRgb, snowy ? [220, 234, 246] : [188, 152, 108], (k % 2) * 0.25 + 0.22);
-    ctx.beginPath();
-    ctx.moveTo(bankTopR[k][0], bankTopR[k][1]);
-    ctx.lineTo(bankTopR[k + 1][0], bankTopR[k + 1][1]);
-    ctx.lineTo(waterR[k + 1][0], waterR[k + 1][1]);
-    ctx.lineTo(waterR[k][0], waterR[k][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    const i = idxList[k];
+    const dx = fullR[i][0] - fullL[i][0];
+    const dy = fullR[i][1] - fullL[i][1];
+    drawBank(ctx, bankTopL[k], bankTopL[k + 1], waterL[k + 1], waterL[k], dx, dy, pal);
+    drawBank(ctx, bankTopR[k], bankTopR[k + 1], waterR[k + 1], waterR[k], -dx, -dy, pal);
   }
 
   // 2. Full-Width Animated *The Aviator* Triangulated Water Mesh (4 faceted strips across the river!)
   const strips = [
-    [waterL, waterML, 0.72],
-    [waterML, waterC, 0.35],
-    [waterC, waterMR, 0.22],
-    [waterMR, waterR, 0.68],
+    [waterL, waterML, 0.65],
+    [waterML, waterC, 0.38],
+    [waterC, waterMR, 0.30],
+    [waterMR, waterR, 0.61],
   ];
   ctx.lineWidth = Math.max(0.55, Math.min(1.05, vp.scale * 0.028));
   for (let sIdx = 0; sIdx < strips.length; sIdx++) {
@@ -1236,34 +1282,17 @@ export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = '
     for (let k = 0; k < idxList.length - 1; k++) {
       const a0 = colA[k], a1 = colA[k + 1], b0 = colB[k], b1 = colB[k + 1];
       const flip = ((k + sIdx) & 1) === 0;
-      const tris = flip
-        ? [[a0, b0, b1], [a0, b1, a1]]
-        : [[a0, b0, a1], [b0, b1, a1]];
-      for (let ti = 0; ti < 2; ti++) {
-        const tri = tris[ti];
-        const waveGlint = Math.sin(timeSec * 1.12 + k * 1.1 + sIdx * 1.7 + ti * 2.1);
-        const tVal = Math.max(0, Math.min(1, shallowBias + waveGlint * 0.22));
-        ctx.fillStyle =
-          tVal > 0.55
-            ? mixCol(midRgb, shalRgb, (tVal - 0.55) * 2.1)
-            : mixCol(deepRgb, midRgb, tVal / 0.55);
-        ctx.strokeStyle = waterEdge;
-        ctx.beginPath();
-        ctx.moveTo(tri[0][0], tri[0][1]);
-        ctx.lineTo(tri[1][0], tri[1][1]);
-        ctx.lineTo(tri[2][0], tri[2][1]);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
+      const phase = timeSec * 0.94 + k * 0.68 + sIdx * 1.17;
+      drawWaterPlane(ctx, a0, b0, flip ? b1 : a1, tones, shallowBias + Math.sin(phase) * 0.11);
+      drawWaterPlane(ctx, flip ? a0 : b0, b1, a1, tones, shallowBias + Math.sin(phase + 1.45) * 0.11);
     }
   }
+  drawWaterGlints(ctx, waterC, vp.scale, pal, timeSec);
 
   // 3. Faceted Hexagonal Lily Pads + Angular Lotus Gems (when not frozen winter)
   if (!snowy) {
     const lRng = createRng(`${parcel.seed}:lp-lilies`);
-    const padCol = night ? '#2c5a4a' : '#4f944a';
-    const padHi = night ? '#3c7660' : '#74b85e';
+    const [, padCol, padHi] = pal.lilyPad;
     for (let k = 2; k < idxList.length - 2; k += 3) {
       if (!lRng.chance(0.58)) continue;
       const side = lRng.chance(0.5) ? waterML[k] : waterMR[k];
@@ -1287,7 +1316,7 @@ export function drawLowPolyRiver(ctx, parcel, vp, pal, timeSec = 0, lighting = '
       ctx.stroke();
       if (lRng.chance(0.4)) {
         // Faceted pink lotus diamond
-        ctx.fillStyle = night ? '#d48ca6' : '#f5a6be';
+        ctx.fillStyle = pal.lilyBloom;
         ctx.beginPath();
         ctx.moveTo(px, py - r * 0.45);
         ctx.lineTo(px + r * 0.36, py - r * 0.1);
@@ -1557,7 +1586,7 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
         : lighting === 'golden'
         ? `rgba(${214 + Math.round(shade * 26)}, ${226 + Math.round(shade * 18)}, ${242 + Math.round(shade * 10)}, 0.64)`
         : `rgba(${176 + Math.round(shade * 48)}, ${220 + Math.round(shade * 28)}, ${246 + Math.round(shade * 9)}, 0.66)`;
-      ctx.strokeStyle = night ? 'rgba(204, 234, 255, 0.34)' : 'rgba(255, 255, 255, 0.48)';
+      ctx.strokeStyle = night ? 'rgba(204, 234, 255, 0.15)' : 'rgba(255, 255, 255, 0.22)';
       ctx.beginPath();
       ctx.moveTo(centerPt[0], centerPt[1]);
       ctx.lineTo(a[0], a[1]);
@@ -1585,7 +1614,7 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
   for (let i = 0; i < n; i++) {
     const p = outline[i];
     const wo = [p[0] + (cx - p[0]) * 0.14, p[1] + (cy - p[1]) * 0.14];
-    const wave = isWinter ? 0 : Math.sin(timeSec * 1.1 + i * 0.9) * 0.08;
+    const wave = isWinter ? 0 : Math.sin(timeSec * 0.82 + i * 0.72) * 0.06;
     const wi = [cx + (wo[0] - cx) * 0.5 + wave, cy + (wo[1] - cy) * 0.5 - wave * 0.6];
     bankTop.push(vp.project([p[0], p[1], 0]));
     waterOuter.push(vp.project([wo[0], wo[1], waterZ]));
@@ -1593,106 +1622,35 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
   }
   const centerProj = vp.project([cx, cy, waterZ + (isWinter ? 0 : Math.sin(timeSec * 1.2) * 0.04)]);
 
-  const deepRgb = isWinter
-    ? night
-      ? [90, 140, 186]
-      : lighting === 'golden'
-      ? [186, 210, 232]
-      : [162, 212, 240]
-    : hexToRgb(pal.waterDeep);
-  const midRgb = isWinter
-    ? night
-      ? [118, 168, 210]
-      : lighting === 'golden'
-      ? [218, 230, 244]
-      : [198, 232, 250]
-    : hexToRgb(pal.waterMid);
-  const shalRgb = isWinter
-    ? night
-      ? [154, 198, 232]
-      : [236, 248, 255]
-    : hexToRgb(pal.waterShallow);
-  const bankEarthRgb = isWinter
-    ? night
-      ? [102, 128, 152]
-      : [194, 214, 230]
-    : hexToRgb(pal.bankEarth || '#7e6648');
-  const bankLipRgb = isWinter
-    ? night
-      ? [76, 100, 124]
-      : [152, 178, 200]
-    : hexToRgb(pal.bankLip || '#52402c');
-  const mixCol = (a, b, f) =>
-    `rgb(${clampByte(a[0] + (b[0] - a[0]) * f)},${clampByte(a[1] + (b[1] - a[1]) * f)},${clampByte(a[2] + (b[2] - a[2]) * f)})`;
+  const tones = !isWinter
+    ? [pal.waterDeep, pal.waterMid, pal.waterShallow].map(hexToRgb)
+    : night
+    ? [[90, 140, 186], [118, 168, 210], [154, 198, 232]]
+    : lighting === 'golden'
+    ? [[186, 210, 232], [218, 230, 244], [248, 246, 238]]
+    : [[162, 212, 240], [198, 232, 250], [236, 248, 255]];
 
   ctx.save();
   ctx.lineJoin = 'round';
-  const bankEdge = night ? 'rgba(14, 28, 36, 0.56)' : 'rgba(43, 22, 13, 0.44)';
-  const waterEdge = isWinter
-    ? night
-      ? 'rgba(204, 236, 255, 0.34)'
-      : 'rgba(255, 255, 255, 0.56)'
-    : night
-    ? 'rgba(130, 206, 226, 0.24)'
-    : 'rgba(235, 252, 255, 0.34)';
 
   // 1. Carved 3D sloped pond embankment
   ctx.lineWidth = Math.max(0.65, Math.min(1.15, vp.scale * 0.032));
+  ctx.strokeStyle = edgedInk(0.42, night);
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    const sunlit = i >= n * 0.2 && i <= n * 0.7;
-    ctx.fillStyle = mixCol(bankLipRgb, bankEarthRgb, sunlit ? 0.72 : 0.28 + (i % 2) * 0.18);
-    ctx.strokeStyle = bankEdge;
-    ctx.beginPath();
-    ctx.moveTo(bankTop[i][0], bankTop[i][1]);
-    ctx.lineTo(bankTop[j][0], bankTop[j][1]);
-    ctx.lineTo(waterOuter[j][0], waterOuter[j][1]);
-    ctx.lineTo(waterOuter[i][0], waterOuter[i][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    drawBank(ctx, bankTop[i], bankTop[j], waterOuter[j], waterOuter[i], cx - outline[i][0], cy - outline[i][1], pal);
   }
 
   // 2. Radial faceted water / glacial ice triangles
   ctx.lineWidth = Math.max(0.5, Math.min(0.95, vp.scale * 0.024));
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    const glint = isWinter
-      ? Math.sin(i * 1.45) * 0.24
-      : Math.sin(timeSec * 1.08 + i * 1.2) * 0.22;
-    // Outer ring quad split into 2 crisp facets
-    const tOut = Math.max(0, Math.min(1, 0.62 + glint));
-    ctx.fillStyle = tOut > 0.55 ? mixCol(midRgb, shalRgb, (tOut - 0.55) * 2.1) : mixCol(deepRgb, midRgb, tOut / 0.55);
-    ctx.strokeStyle = waterEdge;
-    ctx.beginPath();
-    ctx.moveTo(waterOuter[i][0], waterOuter[i][1]);
-    ctx.lineTo(waterOuter[j][0], waterOuter[j][1]);
-    ctx.lineTo(waterInner[j][0], waterInner[j][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    const tMid = Math.max(0, Math.min(1, 0.44 - glint * 0.8));
-    ctx.fillStyle = mixCol(deepRgb, midRgb, tMid);
-    ctx.beginPath();
-    ctx.moveTo(waterOuter[i][0], waterOuter[i][1]);
-    ctx.lineTo(waterInner[j][0], waterInner[j][1]);
-    ctx.lineTo(waterInner[i][0], waterInner[i][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Center fan facet
-    const tCen = Math.max(0, Math.min(1, 0.28 + glint * 0.9));
-    ctx.fillStyle = mixCol(deepRgb, midRgb, tCen);
-    ctx.beginPath();
-    ctx.moveTo(centerProj[0], centerProj[1]);
-    ctx.lineTo(waterInner[i][0], waterInner[i][1]);
-    ctx.lineTo(waterInner[j][0], waterInner[j][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    const glint = isWinter ? Math.sin(i * 1.45) * 0.15 : Math.sin(timeSec * 0.78 + i * 0.7) * 0.105;
+    drawWaterPlane(ctx, waterOuter[i], waterOuter[j], waterInner[j], tones, 0.63 + glint);
+    drawWaterPlane(ctx, waterOuter[i], waterInner[j], waterInner[i], tones, 0.42 - glint * 0.5);
+    drawWaterPlane(ctx, centerProj, waterInner[i], waterInner[j], tones, 0.28 + glint * 0.65);
   }
+  if (!isWinter) drawWaterGlints(ctx, waterInner, vp.scale, pal, timeSec);
 
   // 3. Winter skate arcs / cut ice-fishing hole OR Summer angular lily pads
   if (isWinter) {
@@ -1709,8 +1667,8 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
       const sinA = Math.sin(pond.angle || 0);
       const [px, py] = vp.project([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA, waterZ + 0.04]);
       const r = Math.max(3.6, vp.scale * 0.28);
-      ctx.fillStyle = night ? '#2c6848' : '#58a848';
-      ctx.strokeStyle = night ? 'rgba(18, 42, 30, 0.65)' : 'rgba(32, 68, 28, 0.55)';
+      ctx.fillStyle = pal.lilyPad[1 + (i % 2)];
+      ctx.strokeStyle = edgedInk(0.44, night);
       ctx.lineWidth = 0.85;
       ctx.beginPath();
       for (let v = 0; v < 6; v++) {
@@ -1724,7 +1682,7 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
       ctx.fill();
       ctx.stroke();
       if (i < 2) {
-        ctx.fillStyle = night ? '#d98aa8' : '#ffbfd8';
+        ctx.fillStyle = pal.lilyBloom;
         ctx.beginPath();
         ctx.moveTo(px, py - r * 0.45);
         ctx.lineTo(px + r * 0.34, py - r * 0.1);
@@ -1742,48 +1700,85 @@ export function drawLowPolyPond(ctx, parcel, vp, pal, timeSec = 0, lighting = 'd
 // =============================================================================
 // 1b. LOW-POLY 3D MUSHROOMS & ALL RAISED CROP BEDS (`drawLowPolyBedCrops`)!
 // =============================================================================
-export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = 'day') {
+const unit = (value) => Math.max(0, Math.min(1, value));
+const FRUIT_SET = 0.62; // Before this, fullness doesn't remove buds or green fruit.
+
+function pushLeafPair(faces, m, pal) {
+  pushPyramid(faces, m, 1.65, 2.5, 1.25, hexToRgb(pal.crops.carrotLeaf[2]), -1.75, 0.45);
+  pushPyramid(faces, m, 1.45, 1.95, 1.65, hexToRgb(pal.crops.carrotLeaf[1]), 1.85, -0.55);
+}
+
+function pushBedPumpkin(faces, m, color, patch, crop, ripe, pal) {
+  if (!ripe) {
+    pushLeafPair(faces, matMul(m, matS(1.5, 0.8, 1.4)), pal);
+    return;
+  }
+  const w = patch ? 4.2 : 3.8;
+  const h = patch ? 3.2 : 3;
+  const taper = patch ? 0.86 : 0.85;
+  const base = crop ? 0 : 0.3;
+  pushBox(faces, matMul(m, matT(0, h / 2 + base, 0)), w, h, w, color, { topX: taper, topZ: taper });
+  const stem = patch ? 0.9 : 0.8;
+  pushBox(faces, matMul(m, matT(0, h + base + 0.3, 0)), stem, stem + 0.3, stem, patch ? [74, 114, 46] : [76, 118, 48]);
+}
+
+/** crop: { growth, fullness } in [0, 1]. Omit for the mature workbench preview. */
+export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = 'day', crop = null) {
   const w = obj.width ?? 3.5;
   const d = obj.depth ?? 2.2;
-  const topZ = obj.assetId === 'bed_flowers' ? 0.28 : 0.42;
+  const vine = obj.assetId === 'trellis_vine';
+  const mushrooms = obj.assetId === 'bed_mushroom';
+  const topZ = obj.assetId === 'bed_flowers' ? 0.28 : crop && vine ? 0.16 : 0.42;
   const variant = obj.variant ?? 0;
   const rng = createRng(`lp-crop:${obj.id}`);
   const night = lighting === 'moonlit';
   const u = vp.scale / 11.5;
-
-  const projectLocal = (lu, lv, z = topZ) =>
-    vp.project(localToWorld(obj.position, obj.heading ?? 0, [lu, lv, z]));
-
-  if (obj.assetId === 'bed_mushroom') {
-    // 4 signature Low-Poly 3D Mushroom varieties: Crimson Toadstool, Golden Chanterelle, Shiitake Logs, Glowing Cyan Glow-Caps!
-    const isGlow = variant === 3;
-    const isLog = variant === 2;
-    const isGold = variant === 1;
-    const stemCol = isGlow ? [178, 242, 236] : isGold ? [232, 186, 86] : [242, 232, 212];
-    const capCol = isGlow
-      ? [78, 228, 212]
-      : isGold
-      ? [238, 174, 52]
-      : isLog
-      ? [144, 88, 52]
-      : [216, 56, 48];
-    const spotCol = [252, 248, 238];
-
-    const slots = [];
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < 4; c++) {
-        const lu = -w * 0.34 + (w * 0.68 * c) / 3 + (rng() - 0.5) * 0.28;
-        const lv = -d * 0.24 + d * 0.48 * r + (rng() - 0.5) * 0.2;
-        slots.push({ lu, lv, sc: rng.range(0.75, 1.28), rot: rng() * TAU });
-      }
+  const growth = unit(crop?.growth ?? 1);
+  const fullness = unit(crop?.fullness ?? 1);
+  const cols = vine || mushrooms ? 4 : 3;
+  const rows = vine ? 1 : 2;
+  const items = [];
+  for (let r = 0; r < rows; r++) {
+    // Live mushrooms sit on the two nurse logs; other roots touch the planter soil.
+    const rowY = crop && mushrooms ? (r ? d * 0.10 + 0.17 : -d * 0.29 + 0.18) : d * (r - 0.5) * 0.48;
+    const z = !crop ? topZ + 0.04 : mushrooms ? (r ? 0.50 : 0.52) : topZ;
+    for (let c = 0; c < cols; c++) {
+      const lu = -w * 0.34 + (w * 0.68 * c) / (cols - 1) + (mushrooms ? (rng() - 0.5) * 0.28 : 0);
+      const lv = vine ? 0 : rowY + (mushrooms ? (rng() - 0.5) * 0.2 : 0);
+      const [cx, cy] = vp.project(localToWorld(obj.position, obj.heading ?? 0, [lu, lv, z]));
+      const sc = mushrooms ? rng.range(0.75, 1.28) : rng.range(0.85, 1.15);
+      items.push({ cx, cy, sc, rot: rng() * TAU });
     }
-    slots.sort((a, b) => projectLocal(a.lu, a.lv)[1] - projectLocal(b.lu, b.lv)[1]);
+  }
+  if (crop) {
+    // A stable per-bed picking order: remaining heads stay in their own slots.
+    items.sort((a, b) => a.rot - b.rot);
+    items.forEach((it, i) => { it.picked = i >= fullness * items.length; });
+  }
+  items.sort((a, b) => a.cy - b.cy);
 
-    for (const sl of slots) {
-      const [mx, my] = projectLocal(sl.lu, sl.lv, topZ + 0.04);
-      const faces = [];
-      const m = matMul(matRY(sl.rot), matS(sl.sc, sl.sc, sl.sc));
-      if (isLog) {
+  for (const { cx, cy, sc, rot, picked } of items) {
+    const g = growth + Math.sin(rot) * growth * (1 - growth) * 0.32;
+    const growing = g < FRUIT_SET;
+    const ripe = !growing && !picked;
+    const size = sc * (0.48 + 0.52 * g);
+    const m = matMul(matRY(rot), matS(size, size, size));
+    const faces = [];
+    if (crop) drawContact(ctx, cx, cy, u * size * (mushrooms ? 1.5 : 2.25), pal, 0.52);
+
+    if (mushrooms) {
+      const isGlow = variant === 3;
+      const isLog = variant === 2;
+      const isGold = variant === 1;
+      const stemCol = isGlow ? [178, 242, 236] : isGold ? [232, 186, 86] : [242, 232, 212];
+      const capCol = isGlow ? [78, 228, 212] : isGold ? [238, 174, 52] : isLog ? [144, 88, 52] : [216, 56, 48];
+      const spotCol = [252, 248, 238];
+      if (!ripe) {
+        // Pale pins swell into buttons, or leave a small cut stem on the log.
+        const h = growing ? 1.2 + 2.4 * g : 0.54;
+        pushBox(faces, matMul(m, matT(0, h / 2, 0)), 1.65, h, 1.65, stemCol, { topX: 0.76, topZ: 0.76 });
+        if (growing) pushBox(faces, matMul(m, matT(0, h, 0)), 2.4, 1.2, 2.4, spotCol, { topX: 0.6, topZ: 0.6 });
+      } else if (isLog) {
         // Chunky low-poly oak mushroom log + protruding faceted shiitake shelf blocks!
         pushBox(faces, matMul(m, matT(0, 1.1, 0)), 4.2, 1.9, 2.0, [118, 76, 46]);
         pushBox(faces, matMul(m, matT(-0.6, 2.3, 0.3)), 2.2, 1.0, 2.1, capCol, { topX: 0.72, topZ: 0.72 });
@@ -1808,61 +1803,50 @@ export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = '
           }
         }
       }
-      flushFaces(ctx, faces, mx, my, u, lighting, { edged: true, edgeAlpha: 0.48 });
-    }
-    return;
-  }
-
-  // Vegetables, Flowers, Pumpkins & Vineyard Trellis in matching Low-Poly 3D!
-  const cols = obj.assetId === 'trellis_vine' ? 4 : 3;
-  const rows = obj.assetId === 'trellis_vine' ? 1 : 2;
-  const items = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const lu = -w * 0.34 + (w * 0.68 * c) / Math.max(1, cols - 1);
-      const lv = rows === 1 ? 0 : -d * 0.24 + d * 0.48 * r;
-      items.push({ lu, lv, sc: rng.range(0.85, 1.15), rot: rng() * TAU });
-    }
-  }
-  items.sort((a, b) => projectLocal(a.lu, a.lv)[1] - projectLocal(b.lu, b.lv)[1]);
-
-  for (const it of items) {
-    const [cx, cy] = projectLocal(it.lu, it.lv, topZ + 0.04);
-    const faces = [];
-    const m = matMul(matRY(it.rot), matS(it.sc, it.sc, it.sc));
-
-    if (obj.assetId === 'bed_vegetable') {
+    } else if (g < 0.28) {
+      pushLeafPair(faces, m, pal);
+    } else if (obj.assetId === 'bed_vegetable') {
       if (variant === 1) {
         // Pointy orange carrots + green frond pyramids
-        pushBox(faces, matMul(m, matT(0, 1.0, 0)), 1.6, 1.6, 1.6, [238, 126, 46], { botX: 0.65, botZ: 0.65 });
-        pushPyramid(faces, matMul(m, matT(0, 1.6, 0)), 2.8, 3.0, 2.8, [78, 152, 66]);
+        if (ripe) {
+          const carrot = crop ? hexToRgb(pal.crops.carrotOrange) : [238, 126, 46];
+          pushBox(faces, matMul(m, matT(0, crop ? 0.8 : 1.0, 0)), 1.6, 1.6, 1.6, carrot, { botX: 0.65, botZ: 0.65 });
+        }
+        pushPyramid(faces, matMul(m, matT(0, ripe ? 1.6 : 0, 0)), 2.8, picked && !growing ? 1.15 : 3.0, 2.8, [78, 152, 66]);
       } else if (variant === 2) {
         // Chunky ribbed low-poly pumpkin
-        pushBox(faces, matMul(m, matT(0, 1.8, 0)), 3.8, 3.0, 3.8, [236, 128, 38], { topX: 0.85, topZ: 0.85 });
-        pushBox(faces, matMul(m, matT(0, 3.6, 0)), 0.8, 1.1, 0.8, [76, 118, 48]);
+        pushBedPumpkin(faces, m, crop ? hexToRgb(pal.crops.pumpkin[1]) : [236, 128, 38], false, crop, ripe, pal);
       } else if (variant === 3) {
         // Tomato stake + leafy vine + bright red tomato cubes
         pushBox(faces, matMul(m, matT(0, 2.6, 0)), 0.7, 5.2, 0.7, [134, 94, 56]);
         pushCrystal(faces, matMul(m, matT(0, 2.6, 0)), 2.4, 2.2, 2.4, [72, 138, 58]);
-        pushBox(faces, matMul(m, matT(1.3, 2.5, 1.1)), 1.1, 1.1, 1.1, [224, 58, 46]);
-        pushBox(faces, matMul(m, matT(-1.1, 3.2, 0.8)), 1.0, 1.0, 1.0, [224, 58, 46]);
+        if (ripe) {
+          const tomato = crop ? hexToRgb(pal.crops.tomatoRed) : [224, 58, 46];
+          pushBox(faces, matMul(m, matT(1.3, 2.5, 1.1)), 1.1, 1.1, 1.1, tomato);
+          pushBox(faces, matMul(m, matT(-1.1, 3.2, 0.8)), 1.0, 1.0, 1.0, tomato);
+        }
       } else {
         // Grounded faceted leafy cabbages nestled snugly on the bed soil
-        pushBushDome(faces, matMul(m, matT(0, 0.05, 0)), 2.85, 2.15, 2.85, [92, 162, 80]);
-        pushBushDome(faces, matMul(m, matT(0, 0.55, 0)), 1.85, 1.85, 1.85, [148, 208, 118]);
+        pushBushDome(faces, matMul(m, matT(0, 0.05, 0)), 2.85, ripe ? 2.15 : 0.98, 2.85, [92, 162, 80]);
+        if (ripe) pushBushDome(faces, matMul(m, matT(0, 0.55, 0)), 1.85, 1.85, 1.85, [148, 208, 118]);
       }
     } else if (obj.assetId === 'bed_flowers') {
       const stem = [76, 138, 62];
-      const sway = Math.sin(timeSec * 2.1 + it.rot) * 0.08;
+      const sway = Math.sin(timeSec * 2.1 + rot) * 0.08;
       const sm = matMul(m, matRZ(sway));
-      if (variant === 0) {
+      if (!ripe) {
+        const h = growing ? (variant === 0 ? 4.5 : 3.2) : 1.35;
+        pushBox(faces, matMul(sm, matT(0, h / 2, 0)), 0.75, h, 0.75, stem);
+        pushLeafPair(faces, sm, pal);
+        if (growing) pushCrystal(faces, matMul(sm, matT(0, h, 0)), 1, 1.3, 1, hexToRgb(pal.crops.carrotLeaf[2]));
+      } else if (variant === 0) {
         // Blocky golden sunflowers!
         pushBox(faces, matMul(sm, matT(0, 2.4, 0)), 0.75, 4.8, 0.75, stem);
         pushBox(faces, matMul(sm, matT(0, 5.1, 0)), 3.2, 3.2, 1.1, [246, 198, 48]);
         pushBox(faces, matMul(sm, matT(0, 5.1, 0.35)), 1.6, 1.6, 0.8, [96, 56, 28]);
       } else if (variant === 1) {
         // Vertical purple lavender crystal spikes!
-        pushBox(faces, matMul(sm, matT(0, 1.6, 0)), 2.4, 1.8, 2.4, stem);
+        pushBox(faces, matMul(sm, matT(0, crop ? 1.22 : 1.6, 0)), 2.4, crop ? 2.44 : 1.8, 2.4, stem);
         pushPyramid(faces, matMul(sm, matT(-0.6, 2.2, 0.4)), 1.3, 3.4, 1.3, [154, 118, 212]);
         pushPyramid(faces, matMul(sm, matT(0.7, 2.1, -0.3)), 1.3, 3.2, 1.3, [176, 140, 232]);
       } else {
@@ -1884,7 +1868,7 @@ export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = '
           [1.65, 1.85, -0.5],
           [-0.6, 2.2, 1.95],
         ];
-        berries.forEach(([bx, by, bz], bi) => {
+        if (ripe) berries.forEach(([bx, by, bz], bi) => {
           pushCrystal(
             faces,
             matMul(m, matT(bx, by, bz)),
@@ -1896,25 +1880,29 @@ export function drawLowPolyBedCrops(ctx, obj, vp, pal, timeSec = 0, lighting = '
         });
       } else {
         // Chunky heirloom pumpkins!
-        const pCol = rng.chance(0.25) ? [232, 184, 72] : [234, 122, 36];
-        pushBox(faces, matMul(m, matT(0, 1.9, 0)), 4.2, 3.2, 4.2, pCol, { topX: 0.86, topZ: 0.86 });
-        pushBox(faces, matMul(m, matT(0, 3.8, 0)), 0.9, 1.2, 0.9, [74, 114, 46]);
+        const gold = rng.chance(0.25);
+        const pCol = crop ? hexToRgb(pal.crops.pumpkin[gold ? 2 : 1]) : gold ? [232, 184, 72] : [234, 122, 36];
+        pushBedPumpkin(faces, m, pCol, true, crop, ripe, pal);
       }
-    } else if (obj.assetId === 'trellis_vine') {
+    } else if (vine) {
       // Vineyard leafy cubes + hanging grape prisms
-      pushCrystal(faces, matMul(m, matT(0, 4.2, 0)), 2.8, 2.4, 2.2, [76, 134, 56]);
-      pushBox(faces, matMul(m, matT(0.6, 2.7, 1.1)), 1.3, 1.8, 1.3, [118, 62, 148], { botX: 0.5, botZ: 0.5 });
-      pushBox(faces, matMul(m, matT(-0.7, 2.9, 1.0)), 1.2, 1.6, 1.2, [142, 82, 174], { botX: 0.5, botZ: 0.5 });
+      if (crop) pushBox(faces, matMul(m, matT(0, 3.8, 0)), 0.65, 7.6, 0.65, hexToRgb(pal.trunk[2]));
+      const canopy = crop ? matMul(m, matT(0, 4, 0)) : m;
+      pushCrystal(faces, matMul(canopy, matT(0, 4.2, 0)), 2.8, 2.4, 2.2, [76, 134, 56]);
+      if (ripe) {
+        pushBox(faces, matMul(canopy, matT(0.6, 2.7, 1.1)), 1.3, 1.8, 1.3, crop ? hexToRgb(pal.crops.grape[1]) : [118, 62, 148], { botX: 0.5, botZ: 0.5 });
+        pushBox(faces, matMul(canopy, matT(-0.7, 2.9, 1.0)), 1.2, 1.6, 1.2, crop ? hexToRgb(pal.crops.grape[2]) : [142, 82, 174], { botX: 0.5, botZ: 0.5 });
+      }
     }
 
-    flushFaces(ctx, faces, cx, cy, u, lighting, { edged: true, edgeAlpha: 0.46 });
+    flushFaces(ctx, faces, cx, cy, u, lighting, { edged: true, edgeAlpha: mushrooms ? 0.48 : 0.46 });
   }
 }
 
 // =============================================================================
 // 2. FACETED LOW-POLY 3D TREES, BOULDERS, SHRUBS, REEDS & WILDFLOWERS
 // =============================================================================
-export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, lighting = 'day') {
+export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, lighting = 'day', crop = null) {
   const rng = createRng(`${obj.id}:lp-tree`);
   const faces = [];
   // Matches the exact lush silhouette & ground-shadow footprint of Artazen's full-scale trees!
@@ -1922,22 +1910,25 @@ export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, light
   const sway = Math.sin(timeSec * 1.4 + rng() * TAU) * 0.035;
   const yaw = rng() * TAU;
 
-  const trunkCol = hexToRgb(pal.wood?.[1] || '#7a5233');
+  const trunkCol = hexToRgb(pal.trunk?.[1] || pal.wood?.[1] || '#7a5233');
   const leafPal =
     obj.assetId === 'tree_pine'
       ? pal.pine || ['#2c5838', '#3c7348', '#52905c']
       : obj.assetId === 'tree_willow'
       ? pal.willow || ['#5d8c44', '#7ab056', '#98cc6c']
       : obj.assetId === 'tree_apple'
-      ? pal.appleTree || pal.oak || ['#3d7a36', '#569c42', '#7ac258']
+      ? pal.appleTree || pal.apple || pal.oak || ['#3d7a36', '#569c42', '#7ac258']
       : pal.oak || ['#3b7534', '#529642', '#74b856'];
 
-  const cDark = hexToRgb(leafPal[0]);
-  const cMid = hexToRgb(leafPal[1] || leafPal[0]);
-  const cHi = hexToRgb(leafPal[2] || leafPal[1] || leafPal[0]);
-  const snowCol = pal.snowy ? [238, 245, 250] : null;
+  // The first stop on a full ramp is ink. Keep it out of the large leaf planes.
+  const first = leafPal.length >= 4 ? 1 : 0;
+  const cDark = hexToRgb(leafPal[first]);
+  const cMid = hexToRgb(leafPal[first + 1]);
+  const cHi = hexToRgb(leafPal[first + 2]);
+  const snowCol = pal.snowy ? hexToRgb(pal.meadowSun) : null;
 
   const baseMat = matMul(matRY(yaw), matRZ(sway));
+  drawContact(ctx, sx, sy, u * (obj.assetId === 'tree_pine' ? 1.75 : 2.15), pal);
 
   if (obj.assetId === 'tree_pine') {
     // Iconic *Run Bunny Run* / *The Aviator* 3-tier stacked low-poly conifer pyramids!
@@ -1993,9 +1984,15 @@ export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, light
     pushBushDome(faces, matMul(baseMat, matT(-1.2, crownY - 1.9, -2.4)), 3.2, 3.6, 3.1, cMid);
     pushBushDome(faces, matMul(baseMat, matT(1.8, crownY - 2.0, 2.2)), 3.1, 3.5, 3.0, cMid);
 
-    // Neat ring of apples tucked under the outer canopy rim (skip only deep snow).
-    if (!pal.snowy) {
-      const appleCols = (pal.apples || ['#e04636', '#f26d3d', '#f7c548']).map(hexToRgb);
+    // Fruit renews on the same mature tree, not on a shrinking trunk. A live
+    // yield overrides the decorative off-season fruit colors used by previews.
+    const growth = unit(crop?.growth ?? 1);
+    const fullness = unit(crop?.fullness ?? 1);
+    const growing = growth < FRUIT_SET;
+    const showFruit = growing ? !pal.snowy : fullness > 0 && (crop || !pal.snowy);
+    if (showFruit) {
+      const fruit = crop ? harvestColors(pal, 'apples') : pal.apples;
+      const appleCols = (fruit || ['#e04636', '#f26d3d', '#f7c548']).map(hexToRgb);
       const stemCol = [72, 46, 28];
       // Even spacing around the crown equator + a few lower hangers — reads tidy at farm scale.
       const fruitSpots = [
@@ -2012,18 +2009,27 @@ export function drawLowPolyTree(ctx, sx, sy, scale, pal, obj, timeSec = 0, light
         [-4.05, crownY - 2.5, -2.2, 2],
         [2.2, crownY - 2.7, -4.0, 1],
       ];
-      for (const [ax, ay, az, ci] of fruitSpots) {
-        // Short stem tucked into the leaf edge, then a compact plump apple below it
-        const hx = ax * 0.86;
-        const hz = az * 0.86;
-        pushBox(faces, matMul(baseMat, matT(hx, ay + 0.95, hz)), 0.22, 0.55, 0.22, stemCol);
+      // Pick around the crown, saving a camera-facing fruit for last.
+      const front = (Math.round(yaw * 8 / TAU) + 2) % 8;
+      for (let i = 0; i < fruitSpots.length; i++) {
+        const [ax, ay, az, ci] = fruitSpots[i];
+        const rank = ((i + fruitSpots.length - front) * 5) % fruitSpots.length;
+        if (!growing && rank >= fullness * fruitSpots.length) continue;
+        if (growth < 0.32) {
+          if (rank % 2) continue;
+          const bud = hexToRgb(growth < 0.1 ? pal.crops.carrotLeaf[2] : pal.lilyBloom);
+          const radius = 0.44 + growth * 1.45;
+          pushCrystal(faces, matMul(baseMat, matT(ax, ay + 0.45, az)), radius, radius, radius, bud);
+          continue;
+        }
+        const size = 0.68 + growth * 0.87;
+        const inset = crop ? 0.96 : 0.86;
+        const col = growing ? hexToRgb(pal.crops.carrotLeaf[2]) : appleCols[ci % appleCols.length];
+        pushBox(faces, matMul(baseMat, matT(ax * inset, ay + 0.95, az * inset)), 0.22, 0.55, 0.22, stemCol);
         pushBox(
           faces,
-          matMul(baseMat, matT(ax, ay, az)),
-          1.55,
-          1.55,
-          1.55,
-          appleCols[ci % appleCols.length],
+          matMul(baseMat, matT(ax, ay + (1.55 - size) * 0.5, az)),
+          size, size, size, col,
           { topX: 0.9, topZ: 0.9, botX: 0.94, botZ: 0.94 }
         );
       }
@@ -2066,19 +2072,14 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
     const stoneMid = hexToRgb(pal.stone?.[2] || '#8e969c');
     const stoneLight = hexToRgb(pal.stone?.[3] || '#a7b0b5');
     // Calm, understated sage-moss tone (or fresh snow cap in winter)
-    const mossCol = pal.snowy ? [236, 244, 250] : [104, 142, 82];
-    const grassBlade = pal.snowy ? [216, 232, 242] : hexToRgb(pal.meadowSun || '#92bc5c');
+    const mossCol = hexToRgb(pal.snowy ? pal.meadowSun : pal.stoneMoss);
+    const grassBlade = hexToRgb(pal.meadowSun);
     const style = Math.floor(rng() * 3);
     const hasMoss = pal.snowy ? rng() < 0.68 : rng() < 0.38;
     const m = matRY(yaw);
 
     // Subtle soft grounded soil/turf shadow tucked right underneath the stone footprint
-    ctx.save();
-    ctx.fillStyle = lighting === 'moonlit' ? 'rgba(12, 22, 26, 0.24)' : 'rgba(34, 52, 24, 0.20)';
-    ctx.beginPath();
-    ctx.ellipse(sx, sy + u * 0.45, u * 4.35, u * 2.15, 0.08, 0, TAU);
-    ctx.fill();
-    ctx.restore();
+    drawContact(ctx, sx, sy, u * 4.35, pal);
 
     if (style === 0) {
       // Wide river-worn flat-topped boulder + 1 small nestled companion pebble
@@ -2112,11 +2113,11 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
     // Matches the seasonal tree foliage palette (rich warm terracotta/amber in Autumn,
     // fresh lush greens in Spring/Summer, snow-kissed evergreen in Winter) using bright mid-stops
     // so it stays vivid and cohesive with the surrounding orchard & oak trees.
-    const leafPal = pal.oak || ['#2c5c33', '#4b8f3e', '#74b856', '#9cd468'];
+    const leafPal = pal.shrub || pal.oak || ['#2c5c33', '#4b8f3e', '#74b856', '#9cd468'];
     const cDark = hexToRgb(leafPal[1] || leafPal[0]);
     const cMid = hexToRgb(leafPal[2] || leafPal[1] || leafPal[0]);
     const cBright = hexToRgb(leafPal[3] || leafPal[2] || leafPal[1]);
-    const cSnow = pal.snowy ? [234, 243, 248] : null;
+    const cSnow = pal.snowy ? hexToRgb(pal.meadowSun) : null;
     const stemCol = [96, 68, 44];
     const m = matRY(yaw);
 
@@ -2162,14 +2163,14 @@ export function drawLowPolyNature(ctx, sx, sy, scale, pal, obj, timeSec = 0, lig
     }
   } else if (obj.assetId === 'wildflowers') {
     // Ground-hugging crisp diamond bloom gems!
-    const cols = ['#f7e16d', '#f28b7d', '#a995eb', '#ffffff'];
+    const cols = pal.flowers;
     ctx.save();
     for (let i = 0; i < 4; i++) {
       const fx = sx + (rng() - 0.5) * scale * 1.1;
       const fy = sy + (rng() - 0.5) * scale * 0.6;
       const r = Math.max(1.8, scale * 0.11);
       ctx.fillStyle = cols[i % cols.length];
-      ctx.strokeStyle = 'rgba(43, 22, 13, 0.52)';
+      ctx.strokeStyle = edgedInk(0.46, lighting === 'moonlit');
       ctx.lineWidth = 0.7;
       ctx.beginPath();
       ctx.moveTo(fx, fy - r);
@@ -2976,8 +2977,8 @@ function buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hai
     // Slate field cap cleanly capping skull top
     pushBox(faces, matMul(head, matT(-0.25, 9.25, 0)), 9.6, 2.9, 10.0, hat, { topX: 0.86, topZ: 0.86, depthBias: 1.0 });
     pushBox(faces, matMul(head, matT(5.35, 8.05, 0)), 2.9, 0.8, 7.8, hatAcc, { depthBias: 1.1 });
-  } else if (hs === 'long_curls_cap') {
-    // Wren Fields: Lush cascading dark-chestnut curls framing BOTH sides & back + deep teal cap!
+  } else if (hs === 'long_curls_cap' || hs === 'curly_bandana') {
+    // Wren and Flora both wear chestnut curls around their faces.
     pushBox(faces, matMul(head, matT(-5.0, 4.7, 0)), 1.5, 7.4, 10.4, hairDark);
     const backCurls = [
       [-5.3, 5.4, -3.2, 2.1, 3.8, 3.2, hair, 0],
@@ -3000,9 +3001,22 @@ function buildFarmerHairAndHat(faces, head, spec, t, timeSec, walking, hair, hai
     // Side-swept curly forehead bangs
     pushBox(faces, matMul(head, matMul(matT(4.32, 7.35, -1.6), matRX(-0.18))), 1.05, 1.75, 4.6, hairLight, { depthBias: 1.5 });
     pushBox(faces, matMul(head, matMul(matT(4.32, 7.45, 2.6), matRX(0.16))), 0.95, 1.45, 2.8, hair, { depthBias: 1.5 });
-    // Deep teal field cap
-    pushBox(faces, matMul(head, matT(-0.25, 9.25, 0)), 9.6, 2.9, 10.0, hat, { topX: 0.86, topZ: 0.86, depthBias: 1.0 });
-    pushBox(faces, matMul(head, matT(5.35, 8.05, 0)), 2.9, 0.8, 7.8, hatAcc, { depthBias: 1.1 });
+    if (hs === 'curly_bandana') {
+      const scarf = matMul(head, matMul(matT(-0.2, 8.85, 0), matRZ(0.11)));
+      pushBox(faces, scarf, 9.5, 3.6, 10.2, hat, { topX: 0.8, topZ: 0.84, depthBias: 1.2 });
+      for (let i = -2; i <= 2; i++) {
+        const leaf = matMul(scarf, matMul(matT(4.75 - Math.abs(i) * 0.35, -0.35, i * 1.75), matRX(i * 0.35)));
+        pushBox(faces, leaf, 0.5, 0.85, 0.85, [196, 204, 106], { depthBias: 2.2 });
+      }
+      for (const side of [-1, 1]) {
+        const tail = matMul(scarf, matMul(matT(-6.2, -0.9, side * 1.35), matRY(side * 0.55 + sway(side))));
+        pushBox(faces, tail, 3.4, 0.9, 1.65, hat, { botZ: 0.55 });
+      }
+    } else {
+      // Wren's deep teal field cap
+      pushBox(faces, matMul(head, matT(-0.25, 9.25, 0)), 9.6, 2.9, 10.0, hat, { topX: 0.86, topZ: 0.86, depthBias: 1.0 });
+      pushBox(faces, matMul(head, matT(5.35, 8.05, 0)), 2.9, 0.8, 7.8, hatAcc, { depthBias: 1.1 });
+    }
   } else if (hs === 'newsboy_curls') {
     // Milo Meadows: Fluffy ginger curls framing BOTH temples & back + peeking ears + cream newsboy cap!
     pushEars();
@@ -3203,19 +3217,144 @@ function buildLowPolyRainHat(faces, head, rainMain, rainTrim) {
   });
 }
 
+// Both friends follow the same clock. The initiator offers the pie, but takes
+// the other farmer's load when helping with chores.
+function friendshipBeat(st) {
+  const snack = st.socialKind === 'snack_share';
+  if (!snack && st.socialKind !== 'chore_help') return null;
+  const p = unit(st.socialProgress ?? 0.5);
+  const lead = Boolean(st.socialLead);
+  const giving = lead === snack;
+  const reach = phaseWindow(p, giving ? 0.08 : 0.22, giving ? 0.72 : 0.84, 0.19);
+  const bend = snack ? 0 : giving ? phaseWindow(p, 0, 0.38, 0.15) : phaseWindow(p, 0.58, 0.96, 0.15);
+  const bite = snack && !giving ? phaseWindow(p, 0.61, 0.96, 0.13) : 0;
+  const nod = lead ? phaseWindow(p, 0.69, 0.86, 0.08) : phaseWindow(p, 0.81, 0.98, 0.08);
+  const hand = snack
+    ? (0.22 + reach * 1.45) * (1 - bite) + bite * 2.18
+    : 0.26 + 1.12 * reach + 0.3 * bend;
+  const support = snack ? 0.14 + 0.48 * nod : hand;
+  const inward = (snack ? 0.32 : 0.46) * reach + 0.56 * bite;
+  return { p, snack, giving, reach, bend, bite, nod, hand, support, inward };
+}
+
+function pushFriendProp(faces, arm, beat, st, pal, unitsPerMeter) {
+  const { p, snack, giving } = beat;
+  if (giving !== (p < 0.5)) return; // Exactly one prop, even on the exchange frame.
+  const size = phaseWindow(p, 0, snack ? 0.84 : 1, 0.08);
+  if (size < 0.02) return;
+  let [x, y, z] = xfPt(arm, [0, -7, 0]);
+  y += 0.95;
+  const pass = phaseWindow(p, 0.37, 0.63, 0.13);
+  if (pass && st.pos && st.socialPartnerPos) {
+    // Meet at the same projected midpoint, even with different local pitches
+    // for the world and the farmers or a slightly different character height.
+    const [dx, dy] = worldToCameraSpace([
+      st.socialPartnerPos[0] - st.pos[0], st.socialPartnerPos[1] - st.pos[1],
+      (st.socialPartnerPos[2] || 0) - (st.pos[2] || 0),
+    ]);
+    x += (dx * unitsPerMeter / 2 - x) * pass;
+    y += ((snack ? 0.92 : 0.74) * unitsPerMeter - y) * pass;
+    z += (dy * unitsPerMeter / (2 * SIN_P) - z) * pass;
+  }
+  const m = matMul(matT(x, y, z), matMul(matRY(0.35), matS(size, size, size)));
+  if (snack) {
+    // A little golden hand pie with a berry filling.
+    pushBox(faces, m, 3.9, 1.55, 3.1, hexToRgb(pal.crops.pumpkin[2]), { botX: 0.8, botZ: 0.8 });
+    pushBox(faces, matMul(m, matT(0, 0.86, 0)), 3.45, 0.55, 2.7, hexToRgb(pal.crops.poppy[1]));
+    pushBox(faces, matMul(m, matT(0, 1.26, 0)), 2.85, 0.6, 2.4, [255, 218, 142]);
+  } else {
+    // The two hands cradle a sheaf of wheat bound with twine.
+    const hay = pal.crops.hay;
+    pushBox(faces, m, 5.6, 3.3, 4.3, hexToRgb(hay[2]), { topX: 0.96, topZ: 0.88 });
+    pushBox(faces, matMul(m, matT(0, 0.1, 0)), 1.05, 3.55, 4.45, hexToRgb(hay[0]));
+    pushBox(faces, matMul(m, matT(-1.55, 1.82, 0)), 1.95, 0.55, 3.5, hexToRgb(hay[3]));
+  }
+}
+
+function pushCarriedBasket(faces, m, kind, pal) {
+  const [body, accent, third] = (harvestColors(pal, kind) || pal.apples).map(hexToRgb);
+  const block = (x, y, z, w, h, d, color, opts) =>
+    pushBox(faces, matMul(m, matT(x, y, z)), w, h, d, color, opts);
+  block(0, -0.5, 0, 0.7, 1.3, 3.0, [148, 102, 54]);
+  block(0, -2.4, 0, 3.3, 2.5, 3.7, [182, 130, 70], { botX: 0.82, botZ: 0.84 });
+  block(0, -1.33, 0, 3.55, 0.46, 3.95, [208, 154, 84]);
+  if (kind === 'wine' || kind === 'cider') {
+    for (const side of [-1, 1]) {
+      block(-side * 0.25, -0.5, side * 0.78, 1.35, 2.5, 1.35, kind === 'wine' && side > 0 ? [62, 74, 46] : body);
+      block(-side * 0.25, 1.0, side * 0.78, 0.72, 1.15, 0.72, accent);
+    }
+  } else if (kind === 'honey' || kind === 'sunleaf' || kind === 'flour' || kind === 'milk') {
+    // Cream jar caps, the cinch on flour sacks and the lids on tin churns.
+    const h = kind === 'milk' ? 2.1 : kind === 'flour' ? 2 : 1.7;
+    for (const side of [-1, 1]) {
+      block(-side * 0.25, -0.7, side * 0.75, 1.55, h, 1.55, body);
+      block(-side * 0.25, h / 2 - 0.5, side * 0.75, 1.26, 0.45, 1.26, accent);
+    }
+  } else if (kind === 'fish') {
+    pushBox(faces, matMul(m, matMul(matT(0.4, -0.6, -0.8), matRZ(0.42))), 2.8, 1.3, 1.2, body);
+    pushBox(faces, matMul(m, matMul(matT(-0.3, -0.5, 0.8), matRZ(-0.38))), 2.6, 1.2, 1.2, accent);
+  } else if (kind === 'eggs') {
+    block(0, -1.25, 0, 2.9, 0.75, 3.2, hexToRgb(pal.crops.hay[2]));
+    block(0.45, -0.5, -0.75, 1.25, 1.45, 1.25, body);
+    block(-0.45, -0.5, 0.75, 1.25, 1.45, 1.25, accent);
+    block(0, -0.25, 0, 1.2, 1.4, 1.2, [246, 232, 204]);
+  } else if (kind === 'hay') {
+    block(0, -0.75, 0, 2.9, 1.9, 3.2, body);
+    for (const z of [-0.65, 0.65]) block(0, -0.75, z, 3.05, 1.95, 0.35, accent);
+  } else if (kind === 'wool') {
+    block(0.35, -0.7, -0.7, 1.55, 1.55, 1.55, body);
+    block(-0.35, -0.7, 0.7, 1.55, 1.55, 1.55, accent);
+    block(0, -0.35, 0, 1.35, 1.35, 1.35, [238, 228, 214]);
+  } else if (kind === 'sweater') {
+    block(0, -1, 0, 2.8, 1.1, 2.4, body);
+    block(0, -0.15, 0, 2.6, 0.85, 2.2, accent);
+    for (const x of [-0.85, 0.85]) block(x, 0.15, 0, 0.7, 0.55, 1.8, body);
+  } else if (kind === 'mushrooms') {
+    for (const side of [-1, 1]) {
+      block(0, -0.68, side * 0.85, 0.9, 1.55, 0.9, [246, 228, 198]);
+      block(0, 0.18, side * 0.85, 1.95, 0.96, 1.75, side > 0 ? body : accent, { topX: 0.7, topZ: 0.7 });
+    }
+  } else {
+    block(0.5, -0.8, -0.8, 1.55, 1.55, 1.55, body);
+    block(-0.4, -0.7, 0.7, 1.55, 1.55, 1.55, accent);
+    block(0, -0.15, 0, 1.45, 1.45, 1.45, third || body);
+    if (kind === 'pumpkins' || kind === 'grapes') block(0, 0.75, 0, 0.8, 0.65, 0.7, hexToRgb(pal.crops.carrotLeaf[1]));
+  }
+}
+
 export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts = {}) {
   const { lighting = 'day', timeSec = 0, variant = 0, forceLantern = false, season = 'summer', weather = 'clear' } = opts;
+  const friend = friendshipBeat(st);
+  const partnerHeading = friend && st.pos && st.socialPartnerPos
+    ? Math.atan2(st.socialPartnerPos[1] - st.pos[1], st.socialPartnerPos[0] - st.pos[0]) + CAMERA_TURN
+    : null;
   const headingRad =
-    st.screenHeading ??
+    st.screenHeading ?? partnerHeading ??
     (((st.backView ? 180 : (st.profileAmt ?? 0.5) > 0.42 ? (st.facing >= 0 ? 270 : 90) : 0) + 90) *
       Math.PI) /
       180;
 
+  const isFlora = farmerObj.assetId === 'farmer_flora_green';
+  const picking = st.state === 'harvesting';
+  const harvesting = picking || st.state === 'barn_chores' || st.state === 'feeding_chickens' ||
+    st.state === 'tending_animals' || st.state === 'making_wine' || st.state === 'ice_drilling' ||
+    st.state === 'checking_wheel';
+  const stocking = st.workPhase === 'stocking' || st.workPhase === 'stocking_fish' || st.state === 'stocking';
+  const handingOff = !friend && stocking && (st.handingOff ?? st.state === 'stocking');
+  const handoffReach = handingOff ? unit(st.handoffReach ?? 0.85) : 0;
+  const carrying = !friend && !!st.carryingGood && !st.handoffComplete;
+  const handsBusy = friend || harvesting || stocking || carrying;
+  const role = st.carryingGood || st.harvestKind || st.standGoodRole;
+  const roleKind = role === 'livestock' ? 'milk' : role === 'craft' ? 'sweater'
+    : role !== 'primary' && role !== 'bonus' ? role : null;
+  const crateKind = st.crateKind || roleKind || farmerObj.crateKind || (role === 'bonus' ? 'flowers' : 'apples');
+  const nearHand = Math.cos(headingRad) < 0 ? -1 : 1;
   const skating = st.state === 'skating';
   const stargazeRecline = Boolean(st.stargazeRecline);
   const lawnChairSit = st.state === 'lovers_stargaze' && !stargazeRecline;
   const benchSittingTop =
     st.state === 'bench_relaxing' ||
+    st.state === 'bench_reading' ||
     st.state === 'bench_date' ||
     st.state === 'lovers_picnic' ||
     lawnChairSit ||
@@ -3297,8 +3436,9 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ctx.restore();
   };
 
-  // Flora Green uses our dedicated sculpted hero Low-Poly 3D rig (Artazen Edged!) when dry
-  if (farmerObj.assetId === 'farmer_flora_green' && !wearsRainGear) {
+  // Flora's hero rig has a fixed herb basket. Use the shared articulated hands
+  // when the job or exchange needs another prop, including the empty return.
+  if (isFlora && !wearsRainGear && !handsBusy && !st.workPhase) {
     const uFlora = (scale * 1.56) / 30.0;
     if (skating) {
       // Glinting steel skate blades + icy spray sparkles when ice skating!
@@ -3351,7 +3491,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       benchBackFacing: Boolean(opts.benchBackFacing),
       pettingPet: pettingPetTop,
     });
-    if (st.burglarPopup) {
+    if (!opts.quiet && st.burglarPopup) {
       const calling = st.state === 'calling_out_burglar';
       const py = sy - uFlora * 27.5 + Math.sin(timeSec * 9.0) * uFlora * 1.1;
       const fs = Math.max(10, Math.round(scale * 0.36));
@@ -3404,8 +3544,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const lawnChairSitPose = st.state === 'lovers_stargaze' && !stargazeRecline;
   const porchNightcap = st.state === 'porch_nightcap';
   const greenhouseSmoke = st.state === 'greenhouse_smoke';
+  const readingOnBench = st.state === 'bench_reading' || st.benchActivity === 'reading';
   const benchSitting =
     st.state === 'bench_relaxing' ||
+    st.state === 'bench_reading' ||
     st.state === 'bench_date' ||
     st.state === 'lovers_picnic' ||
     lawnChairSitPose ||
@@ -3420,8 +3562,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const fleeingSprint = st.state === 'fleeing_burglar' && (st.speed || 0) > 0.1;
   const yieldingPose = st.state === 'yielding';
   const wavingHello = yieldingPose && Boolean(st.waving);
-  const walking =
+  const walkChat = Boolean(st.walkChat) && ((st.strideAmp || 0) >= 0.18 || (st.speed || 0) > 0.2);
+  const walking = !friend && (
     st.state === 'walking' ||
+    walkChat ||
     st.state === 'entering' ||
     st.state === 'exiting' ||
     st.state === 'entering_barn' ||
@@ -3430,12 +3574,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     st.state === 'exiting_mill' ||
     skating ||
     fleeingSprint ||
-    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !reclining && !dancing && !pettingPet && !kissing && !yieldingPose);
-  const t = st.walkCycle || timeSec * 5.2;
-  const u = (scale * 1.52) / 30.0;
+    ((st.strideAmp || 0) >= 0.18 && !benchSitting && !reclining && !dancing && !pettingPet && !kissing && !yieldingPose)
+  );
+  const t = st.walkCycle ?? timeSec * 5.2;
+  const u = (scale * (isFlora ? 1.56 : 1.52)) / 30.0;
+  const stride = walking ? unit(st.strideAmp ?? 1) : 0;
+  const carrySwing = carrying ? Math.sin(t - 0.65) * stride * 0.11 : 0;
   const night = lighting === 'moonlit';
-  // Lanterns stay pocketed while reclining under the stars — hands free to rest on the blanket.
-  const carriesLantern = (forceLantern || night) && !reclining;
+  // A lantern should never replace the actual delivery, even at dusk.
+  const carriesLantern = (forceLantern || night) && !reclining && !handsBusy;
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
   const campfireSmores = st.state === 'campfire_smores';
@@ -3456,25 +3603,23 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const cryingPose = moodExpress === 'cry' || heartbrokenShock;
   const singingWalk = moodExpress === 'sing' && !cryingPose;
   const angryMood = moodExpress === 'angry' || st.state === 'soft_spat' || steppedInPoop;
-  const iceDrilling = st.state === 'ice_drilling';
-  const iceFishing = st.state === 'ice_fishing';
   const makingWine = st.state === 'making_wine';
   const sharingWine = st.state === 'sharing_wine';
   const sharingSunleaf = st.state === 'sharing_sunleaf';
   const callingOutBurglar = st.state === 'calling_out_burglar';
   const fleeingBurglar = st.state === 'fleeing_burglar';
-  const harvesting =
-    st.state === 'harvesting' ||
-    st.state === 'barn_chores' ||
-    st.state === 'feeding_chickens' ||
-    st.state === 'tending_animals' ||
-    makingWine ||
-    iceDrilling ||
-    st.state === 'checking_wheel';
-  const harvestWave = harvesting ? Math.sin(timeSec * 4.6 + (farmerObj.phase || 0) * 6) : 0;
+  const workCycle = harvesting
+    ? (timeSec * 0.57 + (farmerObj.phase || 0) + (st.harvestProgress ?? st.dwellProgress ?? 0) * 0.82) % 1
+    : 0;
+  const pluck = harvesting ? phaseWindow(workCycle, 0, 0.5, 0.19) : 0;
+  const lift = harvesting ? phaseWindow(workCycle, 0.34, 0.92, 0.22) : 0;
+  const overhead = picking && crateKind === 'apples';
+  const bend = friend ? friend.bend : overhead ? 0 : pluck + handoffReach * 0.32;
   const petWave = pettingPet ? Math.sin(timeSec * 7.8 + (farmerObj.phase || 0) * 4) : 0;
   const danceBeat = timeSec * 6.4 + (farmerObj.phase || 0) * 5;
-  const bob = reclining
+  const bob = friend || harvesting || handingOff
+    ? -1.15 * bend * bend + lift * 0.22
+    : reclining
     ? Math.sin(timeSec * 1.05 + (farmerObj.phase || 0) * 4) * 0.1
     : benchSitting
     ? Math.sin(timeSec * 1.45 + (farmerObj.phase || 0) * 5) * 0.22
@@ -3488,17 +3633,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ? Math.abs(Math.sin(timeSec * 15.5)) * 1.25
     : heartbrokenShock
     ? Math.abs(Math.sin(timeSec * 11.5)) * 0.65
+    : walking
+    ? Math.abs(Math.sin(t)) * (carrying ? 0.86 : walkChat ? 1.15 : 1.3) * stride
     : chatting || flirting || meadowChat
     ? Math.sin(timeSec * 4.4 + (farmerObj.phase || 0) * 3) * 0.35
     : pettingPet
     ? -0.45 + Math.sin(timeSec * 3.9) * 0.28
     : skating
     ? Math.sin(t * 2) * 0.55 + 1.15
-    : walking
-    ? Math.abs(Math.sin(t)) * 1.3
-    : harvesting
-    ? -Math.max(0, harvestWave) * 1.15
-    : Math.sin(timeSec * 2.1 + farmerObj.phase) * 0.2;
+    : Math.sin(timeSec * 2.1 + (farmerObj.phase || 0)) * 0.2;
   const hipTwist = reclining || benchSitting || pettingPet || kissing || heartbrokenShock
     ? reclining
       ? Math.sin(timeSec * 0.55 + (farmerObj.phase || 0)) * 0.04
@@ -3510,9 +3653,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : skating
     ? Math.cos(t) * 0.22
     : walking
-    ? Math.cos(t) * 0.15
+    ? Math.cos(t) * 0.15 * stride
     : 0;
-  const shTwist = reclining
+  const shTwist = friend
+    ? nearHand * 0.14 * (friend.reach - friend.bite)
+    : reclining
     ? Math.sin(timeSec * 0.6 + (farmerObj.phase || 0) * 3) * 0.08
     : benchSitting
     ? Math.sin(timeSec * 0.72 + (farmerObj.phase || 0) * 4) * (meadowChat ? 0.22 : 0.14)
@@ -3529,11 +3674,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : skating
     ? -Math.cos(t) * 0.24
     : walking
-    ? -Math.cos(t) * 0.18
+    ? -Math.cos(t) * (carrying ? 0.09 : 0.18) * stride
     : harvesting
-    ? harvestWave * 0.16
+    ? nearHand * (pluck - lift) * 0.19
     : 0;
-  const headBob = walking ? Math.cos(t * 2 - Math.PI * 0.5) * (skating ? 0.22 : 0.36) : reclining ? Math.sin(timeSec * 0.9) * 0.12 : 0;
+  const headBob = walking ? Math.sin(t * 2) * (skating ? 0.22 : 0.36) * stride : reclining ? Math.sin(timeSec * 0.9) * 0.12 : 0;
 
   const faces = [];
   const skateRoll = skating ? (st.skateLean ?? 0) * 1.1 : 0;
@@ -3552,7 +3697,9 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const pelvis = matMul(root, matMul(matT(seatBackX, pelvisY, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
-  const torsoLean = reclining
+  const torsoLean = friend
+    ? -friend.reach * 0.16 - friend.bend * 0.35 + friend.bite * 0.04
+    : reclining
     ? 0.08 + Math.sin(timeSec * 0.85) * 0.02
     : benchSitting
     ? 0.16 + Math.sin(timeSec * 1.1) * 0.03
@@ -3560,6 +3707,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ? -0.26 - Math.sin(timeSec * 2.4) * 0.04
     : heartbrokenShock
     ? 0.18
+    : handingOff
+    ? -handoffReach * 0.26
     : flirting
     ? -0.08
     : pettingPet
@@ -3567,7 +3716,9 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     : fleeingSprint
     ? -0.18
     : harvesting
-    ? -0.22 - Math.max(0, harvestWave) * 0.14
+    ? overhead ? pluck * 0.12 : -0.13 - pluck * 0.32
+    : carrying
+    ? -0.04 + carrySwing * 0.24
     : 0;
   const torso = matMul(
     pelvis,
@@ -3600,6 +3751,11 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     for (const side of [-1, 1]) {
       pushBox(faces, matMul(torso, matT(0, 5.15, side * 1.9)), 5.75, 0.7, 1.05, main, { depthBias: 1.05 });
     }
+    if (isFlora) {
+      const daisy = matMul(torso, matT(3.22, 2.55, -1.05));
+      pushBox(faces, daisy, 0.45, 1.55, 1.55, white, { depthBias: frontBibBias });
+      pushBox(faces, matMul(daisy, matT(0.22, 0, 0)), 0.45, 0.75, 0.75, brass, { depthBias: frontBibBias + 0.3 });
+    }
   }
   // Cozy fluttering 3D winter scarf in winter or when ice skating!
   if (wearsScarf) {
@@ -3617,13 +3773,19 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
 
   // Head counter-rotates torso twist so gaze stays steady (zero dizzy left/right shake!)
   // Eyes, catchlights, eyebrows, cheeks & nose use `depthBias` so BOTH eyes stay crisp at every 3/4 diagonal angle!
-  const head = matMul(torso, matMul(matT(0.15, 6.2 + headBob, 0), matRY(-shTwist * 0.85)));
+  const look = partnerHeading == null ? 0 : Math.sin(headingRad - partnerHeading) * 0.32;
+  const nod = friend
+    ? -0.18 * friend.nod - 0.16 * friend.bite + 0.08 * friend.reach
+    : 0.18 * handoffReach + (overhead ? 0.15 : -0.09) * pluck;
+  const eyeOpen = friend ? 1 - 0.55 * friend.nod - 0.16 * friend.bite : 1;
+  const turn = matRY(-shTwist * 0.85 + look);
+  const head = matMul(torso, matMul(matT(0.15, 6.2 + headBob, 0), nod ? matMul(turn, matRZ(nod)) : turn));
   pushBox(faces, matMul(head, matT(0, 4.6, 0)), 8.4, 8.8, 9.2, skin, { topX: 0.92, topZ: 0.92 });
   pushBox(faces, matMul(head, matT(4.45, 3.8, 0)), 0.75, 1.05, 1.2, skin, { depthBias: 1.8 });
   for (const side of [-1, 1]) {
     pushBox(faces, matMul(head, matT(4.32, 3.0, side * 3.0)), 0.55, 1.3, 1.7, cheek, { depthBias: 2.0 });
-    pushBox(faces, matMul(head, matT(4.38, 4.8, side * 2.1)), 0.55, 1.9, 1.7, darkEye, { depthBias: 2.2 });
-    pushBox(faces, matMul(head, matT(4.62, 5.2, side * 1.8)), 0.3, 0.65, 0.6, white, { depthBias: 2.6 });
+    pushBox(faces, matMul(head, matT(4.38, 4.8, side * 2.1)), 0.55, 1.9 * eyeOpen, 1.7, darkEye, { depthBias: 2.2 });
+    pushBox(faces, matMul(head, matT(4.62, 4.8 + 0.4 * eyeOpen, side * 1.8)), 0.3, 0.65 * eyeOpen, 0.6, white, { depthBias: 2.6 });
     // Angry / cry brows tip harder; sad brows soften downward.
     const browTilt =
       angryMood || cryingPose ? side * -0.22 : moodExpress === 'sad' ? side * 0.12 : side * -0.08;
@@ -3653,25 +3815,22 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   // Arms (+ glowing Dusk Lantern, OR harvest basket, OR wine goblet / Sunleaf sprig, OR s'mores stick, OR dancing!)
   let flameCam = null;
   for (const side of [-1, 1]) {
+    const mainHand = side === nearHand;
     const holdsSmores = campfireSmores && side === 1;
     const holdsWineCup = sharingWine && side === 1;
     const holdsSunleaf = sharingSunleaf && side === 1;
     const holdsMug = Boolean(st.holdingMug || porchNightcap) && side === 1 && !holdsWineCup && !holdsSunleaf;
     const holdsLantern =
       carriesLantern && !holdsSmores && !holdsWineCup && !holdsSunleaf && !holdsMug && !campfireWarm && side === 1;
-    const holdsBasket =
-      !carriesLantern &&
-      !holdsSmores &&
-      !holdsWineCup &&
-      !holdsSunleaf &&
-      !holdsMug &&
-      !campfireWarm &&
-      (opts.showProp || !!st.carryingGood) &&
-      side === 1;
+    const holdsBasket = carrying ? mainHand : opts.showProp && !handsBusy && !holdsLantern &&
+      !holdsSmores && !holdsWineCup && !holdsSunleaf && !holdsMug && !campfireWarm && side === 1;
     const holdsBouquet = Boolean(st.carryingBouquet) && side === (st.facing >= 0 ? 1 : -1);
     const offeringBouquet = Boolean(st.bouquetOffering) && holdsBouquet;
-    const swing =
-      holdsSmores
+    const swing = friend
+        ? mainHand ? friend.hand : friend.support
+        : handingOff
+        ? (holdsBasket ? 0.78 : 0.06) * (1 - handoffReach) + (mainHand ? 2.5 : 2.25) * handoffReach
+        : holdsSmores
         ? 1.18 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 4) * 0.08
         : holdsWineCup
         ? 1.52 + Math.sin(timeSec * 3.8 + (farmerObj.phase || 0) * 3) * 0.16
@@ -3695,7 +3854,9 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 1.12 + Math.sin(timeSec * 4.2 + side * 1.4) * 0.10
         : dancing && !holdsLantern && !holdsBasket
         ? 2.15 + Math.sin(danceBeat + (side < 0 ? 0 : Math.PI)) * 0.45
-        : holdsLantern || holdsBasket
+        : holdsBasket
+        ? 0.78 + carrySwing
+        : holdsLantern
         ? 0.42
         : pettingPet
         ? side === 1
@@ -3707,9 +3868,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? // Inner arm reaches across to hold their partner's hand between the lawn chairs!
           1.12 + Math.sin(timeSec * 1.15 + side) * 0.05
         : benchSitting
-        ? (meadowChat || porchNightcap ? 0.62 : lawnChairSitPose ? 0.4 : 0.46) +
+        ? (readingOnBench
+            ? 0.88 + side * 0.04
+            : meadowChat || porchNightcap
+              ? 0.62
+              : lawnChairSitPose
+                ? 0.4
+                : 0.46) +
           side * 0.06 +
-          Math.sin(timeSec * 1.4 + side) * (meadowChat || porchNightcap ? 0.1 : 0.04)
+          Math.sin(timeSec * 1.4 + side) * (readingOnBench ? 0.03 : meadowChat || porchNightcap ? 0.1 : 0.04)
         : yieldingPose
         ? 0.28 + side * 0.04
 
@@ -3717,21 +3884,31 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? // Both hands up covering the face — sob / wipe tears
           2.42 + Math.sin(timeSec * 3.2 + side) * 0.06
         : harvesting
-        ? 0.58 + side * harvestWave * 0.34
+        ? mainHand ? 0.44 + (overhead ? 1.94 : 0.46) * pluck + 1.03 * lift : 0.33 + 0.36 * lift
         : skating
         ? -side * Math.cos(t) * 0.58 + 0.14
         : singingWalk && side === -1
         ? 1.55 + Math.sin(timeSec * 5.2 + (farmerObj.phase || 0)) * 0.22
         : angryMood && walking
-        ? -side * Math.cos(t) * 0.62
+        ? -side * Math.cos(t) * 0.62 * stride
         : walking
-        ? -side * Math.cos(t) * 0.46
+        ? -side * Math.cos(t) * 0.46 * stride
         : 0;
     const armRoll = skating && !holdsLantern ? side * 0.32 : campfireWarm ? -side * 0.18 : 0;
-    const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), matMul(matRX(armRoll), matRZ(swing))));
+    const inward = friend ? friend.inward : handoffReach * 0.58;
+    const armRot = matMul(inward ? matRY(side * inward) : matRX(armRoll), matRZ(swing));
+    const armM = matMul(torso, matMul(matT(0, 4.4, side * 4.5), armRot));
     pushBox(faces, matMul(armM, matT(0, -1.8, 0)), 3.0, 3.7, 3.0, shirt);
     pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
-    if (holdsBouquet) {
+    if (friend) {
+      if (mainHand) pushFriendProp(faces, armM, friend, st, pal, scale / u);
+    } else if (picking && mainHand && workCycle > 0.21 && workCycle < 0.84) {
+      const size = phaseWindow(workCycle, 0.21, 0.84, 0.1) * 2.45;
+      const sample = matMul(armM, matMul(matT(0, -7, 0), matRZ(-swing - torsoLean)));
+      const color = harvestColors(pal, crateKind)?.[0] || pal.crops.cabbage[1];
+      pushBox(faces, sample, size, size, size, hexToRgb(color), { botX: 0.78, botZ: 0.78 });
+      if (overhead) pushBox(faces, matMul(sample, matT(0.12, size * 0.55, 0)), size * 0.48, size * 0.28, size * 0.34, hexToRgb(pal.crops.carrotLeaf[1]));
+    } else if (holdsBouquet) {
       // Low-poly kraft wrap + chunky blossom cubes (hand-held, then passed off!)
       const bqM = matMul(armM, matMul(matT(0.35, offeringBouquet ? -7.2 : -6.6, 0.15), matRZ(-swing * 0.35)));
       pushBox(faces, matMul(bqM, matT(0, 0.2, 0)), 2.4, 3.4, 2.4, [214, 176, 118], { topX: 1.25, topZ: 1.25, botX: 0.55, botZ: 0.55 });
@@ -3778,51 +3955,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       pushBox(faces, matMul(lanM, matT(0, -4.0, 0)), 2.6, 0.7, 2.6, brass);
       flameCam = xfPt(lanM, [0, -2.3, 0]);
     } else if (holdsBasket) {
-      const bskM = matMul(armM, matMul(matT(0.3, -6.9, 0.2), matRZ(-swing)));
-      pushBox(faces, matMul(bskM, matT(0, -0.5, 0)), 0.7, 1.3, 3.0, [148, 102, 54]);
-      pushBox(faces, matMul(bskM, matT(0, -2.4, 0)), 3.3, 2.5, 3.7, [182, 130, 70], { botX: 0.82, botZ: 0.84 });
-      if (st.carryingGood === 'wine' || farmerObj.crateKind === 'wine') {
-        // Two gleaming dark-burgundy Estate Wine bottles with golden foil necks!
-        pushBox(faces, matMul(bskM, matT(0.25, -0.5, -0.78)), 1.35, 2.5, 1.35, [96, 26, 54]);
-        pushBox(faces, matMul(bskM, matT(0.25, 1.0, -0.78)), 0.72, 1.15, 0.72, [218, 174, 72]);
-        pushBox(faces, matMul(bskM, matT(-0.25, -0.5, 0.78)), 1.35, 2.5, 1.35, [62, 74, 46]);
-        pushBox(faces, matMul(bskM, matT(-0.25, 1.0, 0.78)), 0.72, 1.15, 0.72, [218, 174, 72]);
-      } else if (st.carryingGood === 'honey') {
-        // Golden amber honey jars with cream lids!
-        pushBox(faces, matMul(bskM, matT(0.2, -0.8, -0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
-        pushBox(faces, matMul(bskM, matT(-0.2, -0.8, 0.8)), 1.5, 1.7, 1.5, [242, 178, 42]);
-        pushBox(faces, matMul(bskM, matT(0.2, 0.2, -0.8)), 1.3, 0.45, 1.3, [252, 242, 214]);
-        pushBox(faces, matMul(bskM, matT(-0.2, 0.2, 0.8)), 1.3, 0.45, 1.3, [252, 242, 214]);
-      } else if (st.carryingGood === 'fish') {
-        // Two shimmering faceted Low-Poly fresh pond fish peeking out of the woven basket!
-        pushBox(faces, matMul(bskM, matMul(matT(0.4, -0.6, -0.8), matRZ(0.42))), 2.8, 1.3, 1.2, [120, 192, 218]);
-        pushBox(faces, matMul(bskM, matMul(matT(-0.3, -0.5, 0.8), matRZ(-0.38))), 2.6, 1.2, 1.2, [90, 162, 192]);
-      } else if (farmerObj.crateKind === 'eggs') {
-        // Golden straw nest + 3 crisp 3D cream & speckled tan egg cubes!
-        pushBox(faces, matMul(bskM, matT(0, -1.25, 0)), 2.9, 0.75, 3.2, [230, 190, 86]);
-        pushBox(faces, matMul(bskM, matT(0.45, -0.5, -0.75)), 1.25, 1.45, 1.25, [252, 245, 230]);
-        pushBox(faces, matMul(bskM, matT(-0.45, -0.5, 0.75)), 1.25, 1.45, 1.25, [235, 208, 168]);
-        pushBox(faces, matMul(bskM, matT(0.0, -0.25, 0.0)), 1.2, 1.4, 1.2, [246, 232, 204]);
-      } else if (farmerObj.crateKind === 'hay') {
-        // Bundled golden 3D hay bales tied with barn twine!
-        pushBox(faces, matMul(bskM, matT(0, -0.75, 0)), 2.9, 1.9, 3.2, [232, 192, 84]);
-        pushBox(faces, matMul(bskM, matT(0, -0.75, -0.65)), 3.05, 1.95, 0.35, [156, 104, 40]);
-        pushBox(faces, matMul(bskM, matT(0, -0.75, 0.65)), 3.05, 1.95, 0.35, [156, 104, 40]);
-      } else if (farmerObj.crateKind === 'flour') {
-        // Two plump 3D cream Stoneground Flour sacks cinched with wheat twine!
-        pushBox(faces, matMul(bskM, matT(0.25, -0.7, -0.75)), 1.7, 2.0, 1.6, [245, 238, 220]);
-        pushBox(faces, matMul(bskM, matT(-0.25, -0.7, 0.75)), 1.7, 2.0, 1.6, [238, 228, 206]);
-        pushBox(faces, matMul(bskM, matT(0.25, 0.25, -0.75)), 1.15, 0.45, 1.15, [166, 118, 56]);
-        pushBox(faces, matMul(bskM, matT(-0.25, 0.25, 0.75)), 1.15, 0.45, 1.15, [166, 118, 56]);
-      } else if (st.carryingGood === 'bonus' || farmerObj.crateKind === 'flowers') {
-        // Vibrant Greenhouse Botanicals flower cubes!
-        pushBox(faces, matMul(bskM, matT(0.5, -0.8, -0.8)), 1.45, 1.45, 1.45, [242, 124, 166]);
-        pushBox(faces, matMul(bskM, matT(-0.4, -0.7, 0.7)), 1.45, 1.45, 1.45, [184, 133, 235]);
-        pushBox(faces, matMul(bskM, matT(0.0, -0.4, 0.0)), 1.35, 1.35, 1.35, [255, 217, 102]);
-      } else {
-        pushBox(faces, matMul(bskM, matT(0.3, -1.0, -0.6)), 1.5, 1.2, 1.5, [218, 72, 62]);
-        pushBox(faces, matMul(bskM, matT(-0.3, -1.0, 0.6)), 1.5, 1.2, 1.5, [242, 198, 66]);
-      }
+      // Suspend from the moving wrist; counter-rotate to keep the load upright.
+      const grip = matMul(armM, matT(0.3, -6.9, side * 0.2));
+      const basket = matMul(grip, matRZ(-swing - torsoLean - carrySwing * 0.65));
+      pushCarriedBasket(faces, carrying ? matMul(basket, matS(1.25, 1.25, 1.25)) : basket, crateKind, pal);
     }
   }
 
@@ -3845,8 +3981,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       : skating
       ? Math.sin(ph) * 0.52
       : walking
-      ? Math.sin(ph) * 0.44
-      : 0;
+      ? Math.sin(ph) * 0.44 * stride
+      : 0.52 * bend;
     const kneeBend = reclining
       ? bentSkyLeg
         ? -1.72 + Math.sin(timeSec * 1.35 + li) * 0.06
@@ -3860,8 +3996,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       : skating
       ? -Math.max(0, -Math.sin(ph)) * 0.52 - 0.12
       : walking
-      ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 - 0.06
-      : -0.04;
+      ? -Math.max(0, Math.cos(ph - 0.25)) * 0.58 * stride - 0.06
+      : -0.04 - 1.04 * bend;
     const thighLen = reclining ? (bentSkyLeg ? 5.1 : 4.6) : benchSitting ? 4.8 : 4.1;
     const hipM = matMul(pelvis, matMul(matT(0, -0.3, side * 2.0), matRZ(hipSwing)));
     pushBox(faces, matMul(hipM, matT(0, -thighLen * 0.52, 0)), 3.3, thighLen + 0.2, 3.3, pants);
@@ -3896,11 +4032,16 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       );
     }
   }
+  // Open paperback resting in the lap while reading on the cedar bench
+  if (readingOnBench && benchSitting) {
+    const bookM = matMul(torso, matMul(matT(1.1, -1.2, 0.35), matRX(0.85)));
+    pushBox(faces, bookM, 3.6, 0.55, 4.4, [92, 58, 42]);
+    pushBox(faces, matMul(bookM, matT(-0.95, 0.35, 0)), 1.55, 0.28, 4.0, [248, 242, 228]);
+    pushBox(faces, matMul(bookM, matT(0.95, 0.35, 0)), 1.55, 0.28, 4.0, [248, 242, 228]);
+  }
+
   if (!benchSitting && !reclining) {
-    ctx.fillStyle = 'rgba(20, 30, 38, 0.30)';
-    ctx.beginPath();
-    ctx.ellipse(sx, sy + u * 0.4, u * 5.4, u * 5.4 * SIN_P * 0.72, 0, 0, TAU);
-    ctx.fill();
+    drawContact(ctx, sx, sy + u * 0.4, u * 5.4, pal, 0.75);
   } else if (reclining) {
     ctx.fillStyle = 'rgba(12, 18, 28, 0.22)';
     ctx.beginPath();
@@ -3915,7 +4056,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   });
   drawPartyHatAndBouquetOverlay(u);
   // Crisp minimal reaction popup when calling out or fleeing a nighttime burglar!
-  if (st.burglarPopup) {
+  if (!opts.quiet && st.burglarPopup) {
     const bobP = Math.sin(timeSec * 9.0) * u * 1.1;
     const py = sy - u * 27.5 + bobP;
     const fs = Math.max(10, Math.round(scale * 0.36));
@@ -3957,7 +4098,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         }
       }
     }
-    if (a > 0.06) {
+    if (!opts.quiet && a > 0.06) {
       ctx.globalAlpha = a;
       ctx.font = `${Math.max(10, Math.round(scale * 0.46))}px ui-sans-serif, system-ui, sans-serif`;
       ctx.textAlign = 'center';
@@ -3988,8 +4129,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
 
   const flameScreen = flameCam
     ? [sx + flameCam[0] * u, sy - (flameCam[1] * COS_P - flameCam[2] * SIN_P) * u]
-    : [sx, sy - scale * 0.42];
-  return { flame: flameScreen, lanternPower: night ? flamePower : 0 };
+    : null;
+  return { flame: flameScreen, lanternPower: night && flameCam ? flamePower : 0 };
 }
 
 /**
@@ -5354,6 +5495,10 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
   }
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.54 });
 
+  if (opts.quiet) {
+    ctx.restore();
+    return;
+  }
   // Nighttime Burglar crisp reaction badge ("😱!", "😈", "💰", "💦")
   if (isBurglar && st.reactionPopup) {
     const bobB = Math.sin(timeSec * 9.5) * u * 1.1;
@@ -6084,6 +6229,56 @@ export function drawLowPolyFestivalLantern(ctx, sx, sy, scale, pal, opts = {}) {
   ctx.arc(sx + u * 5.8, sy - u * 17.6, u * 12, 0, TAU);
   ctx.fill();
   flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.5 });
+  ctx.restore();
+}
+
+/**
+ * Floating Low-Poly Artazen Edged paper sky-lantern (Blossom Lantern Festival atmosphere).
+ * Faceted paper body + dark rings + warm flame core — not flat roundRects.
+ */
+export function drawLowPolySkyLantern(ctx, sx, sy, size = 14, opts = {}) {
+  const {
+    timeSec = 0,
+    phase = 0,
+    lighting = 'day',
+    color = [255, 166, 198],
+    yaw = 0.35,
+  } = opts;
+  const u = Math.max(0.55, size / 9.2);
+  const sway = Math.sin(timeSec * 1.55 + phase) * 0.2;
+  const spin = yaw + Math.sin(timeSec * 0.55 + phase * 0.7) * 0.22;
+  const faces = [];
+  const cap = [58, 38, 30];
+  const flame = [255, 244, 186];
+  const root = matMul(matRY(spin), matRZ(sway));
+
+  // Top ring + little hanging loop
+  pushBox(faces, matMul(root, matT(0, 5.35, 0)), 3.8, 0.7, 3.8, cap);
+  pushBox(faces, matMul(root, matT(0, 6.2, 0)), 1.1, 1.0, 0.55, cap);
+  // Faceted paper lantern body (tapered)
+  pushBox(faces, matMul(root, matT(0, 2.55, 0)), 5.6, 5.1, 5.6, color, {
+    emissive: 0.9,
+    topX: 0.7,
+    topZ: 0.7,
+    botX: 0.78,
+    botZ: 0.78,
+  });
+  // Warm flame core
+  pushBox(faces, matMul(root, matT(0, 2.35, 0)), 1.7, 2.4, 1.7, flame, { emissive: 1 });
+  // Bottom ring + tassel
+  pushBox(faces, matMul(root, matT(0, -0.35, 0)), 3.4, 0.65, 3.4, cap);
+  pushBox(faces, matMul(root, matT(0, -1.55, 0)), 0.5, 1.7, 0.5, cap);
+
+  ctx.save();
+  const glowA = lighting === 'moonlit' || lighting === 'golden' ? 0.5 : 0.3;
+  const glow = ctx.createRadialGradient(sx, sy - u * 2.4, u * 0.8, sx, sy - u * 2.4, u * 11);
+  glow.addColorStop(0, `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${glowA})`);
+  glow.addColorStop(1, `rgba(${color[0]}, ${color[1]}, ${color[2]}, 0)`);
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(sx, sy - u * 2.4, u * 11, 0, TAU);
+  ctx.fill();
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.48 });
   ctx.restore();
 }
 

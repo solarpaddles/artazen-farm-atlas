@@ -1,19 +1,17 @@
 import { cameraDepth, createIllustratedViewport, TOWARD_CAMERA } from '../core/camera.js';
 import { lerp } from '../core/geometry.js';
-import { getSeasonalPalette } from './palette.js?v=21';
-import { getTerrainLayer } from './terrain.js?v=23';
-import { renderCreekWater, renderMeadowPond } from './water.js?v=38';
-import { renderAtmosphere } from './atmosphere.js?v=34';
+import { evaluateFarmFrame } from '../simulation/farmFrame.js';
+import { getSeasonalPalette } from './palette.js';
+import { getTerrainLayer } from './terrain.js';
+import { renderCreekWater, renderMeadowPond } from './water.js';
+import { renderAtmosphere } from './atmosphere.js';
 import {
   collectEventDrawables,
-  getActiveCampfirePos,
-  getActiveCiderStandPos,
-  getActivePieBakerPos,
   renderEventAtmosphere,
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
-} from './events.js?v=54';
-import { renderStardewPixelBuffer } from './pixelArt.js?v=20';
+} from './events.js';
+import { renderStardewPixelBuffer } from './pixelArt.js';
 import {
   drawAppleTree,
   drawMossyRock,
@@ -23,7 +21,7 @@ import {
   drawShrub,
   drawWildflowers,
   drawWillowTree,
-} from './sprites.js?v=26';
+} from './sprites.js';
 import {
   buildBarnMesh,
   buildBridgeMesh,
@@ -33,6 +31,7 @@ import {
   buildWineBarrelMesh,
   buildDockMesh,
   buildFarmstandMesh,
+  getStockedStandMesh,
   buildGateMesh,
   buildGreenhouseMesh,
   buildHayBaleMesh,
@@ -49,8 +48,8 @@ import {
   buildWellMesh,
   drawProjectedMesh,
   finalizeMesh,
-} from './projection3d.js?v=51';
-import { drawBedCrops } from './crops.js?v=25';
+} from './projection3d.js';
+import { drawBedCrops } from './crops.js';
 import {
   drawCat,
   drawCow,
@@ -63,34 +62,24 @@ import {
   drawSheep,
   evaluateDuckState,
   evaluateLivestockState,
-  evaluateParcelBarnAnimals,
   drawPetPoop,
-  evaluateParcelPets,
   evaluatePetState,
-  getParcelPetPoops,
   renderWaterFauna,
-} from './fauna.js?v=59';
+} from './fauna.js';
 import {
   drawFarmer,
   drawFarmerCozyEmote,
   drawFarmerUmbrella,
   drawFishingRodAndBobber,
   drawHarvestWorkProp,
-  evaluateParcelFarmers,
-  getActiveIceFishingHole,
   getActiveLoversPicnic,
   getActiveLoversStargaze,
   getActiveGreenhouseSmoke,
-  getActivePetCuddles,
-  getActivePartyDanceBoost,
-  isFishingBreakActive,
-  isIceSkatingActive,
-  isNightSleepHour,
-} from './farmers.js?v=125';
-import { drawFloraPaintedTrial } from './floraPaintedTrial.js?v=1';
-import { drawFloraPainterlyCode } from './floraPainterlyCode.js?v=9';
-import { drawFloraSpriteStack } from './floraSpriteStack.js?v=3';
-import { drawFloraLowPoly3D } from './floraLowPoly3D.js?v=9';
+} from './farmers.js';
+import { drawFloraPaintedTrial } from './floraPaintedTrial.js';
+import { drawFloraPainterlyCode } from './floraPainterlyCode.js';
+import { drawFloraSpriteStack } from './floraSpriteStack.js';
+import { drawFloraLowPoly3D } from './floraLowPoly3D.js';
 import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
@@ -108,15 +97,7 @@ import {
   drawLowPolyStargazeBlanket,
   drawLowPolySmokePlume,
   drawLowPolyFarmSquareLantern,
-} from './lowPolyWorld.js?v=63';
-import {
-  evaluateParcelVillagers,
-  getActiveVillagerPetCuddles,
-  getActiveSquareDancers,
-  getActiveVillagerPicnics,
-  getLastWavingVillagerHints,
-} from './villagers.js?v=30';
-import { evaluateNightBurglar } from './burglar.js?v=5';
+} from './lowPolyWorld.js';
 
 /**
  * Clean Illustrated View orchestrator.
@@ -369,14 +350,17 @@ function getRawStructures(parcel) {
   return cached;
 }
 
-function buildFinalizedStructures(parcel, vp, isObjVisible) {
+function buildFinalizedStructures(parcel, vp, isObjVisible, market) {
   const rawMeshes = getRawStructures(parcel);
   const meshes = new Map();
   for (const obj of parcel.objects) {
     const raw = rawMeshes.get(obj.id);
     if (!raw) continue;
     if (isObjVisible && !isObjVisible(obj)) continue;
-    meshes.set(obj.id, finalizeMesh(raw, vp));
+    const live = market && obj.assetId === 'farmstand_timber'
+      ? getStockedStandMesh(raw, obj, market.goods, market.stock)
+      : raw;
+    meshes.set(obj.id, finalizeMesh(live, vp));
     const frontKey = `${obj.id}__front`;
     const rawFront = rawMeshes.get(frontKey);
     if (rawFront) meshes.set(frontKey, finalizeMesh(rawFront, vp));
@@ -385,6 +369,12 @@ function buildFinalizedStructures(parcel, vp, isObjVisible) {
 }
 
 export function renderIllustratedView(canvas, parcel, options = {}) {
+  // Live frames are already simulated. A gallery/export may need its own sample.
+  // Both halves of a light transition always paint the *same* actors.
+  if (!options.frame) {
+    const still = evaluateFarmFrame({ ...parcel }, options.timeSec ?? 0, { ...options, ignoreStorage: true });
+    options = { ...options, frame: still };
+  }
   // Seamless synchronized daylight crossfade (e.g. Day <-> Golden <-> Moonlit over ~0.72s):
   // renders both lighting states at the exact same animation timestamp so moving farmers,
   // animals, water, clouds, window glows, stars & fireflies dissolve smoothly with zero ghosting!
@@ -444,16 +434,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     pixelArt = false,
     lowPoly3D = true,
     floraTrial = false,
-    forceSkating = false,
-    forceFishing = false,
-    forceIceFishing = false,
-    forceBench = false,
-    forcePetCuddle = false,
-    forceSquareDance = false,
-    forceSquareRomance = false,
-    forceCampfire = false,
-    crewProfiles = null,
-    hour = null,
+    frame, market, quiet = false,
     newYearsRollover = false,
     economyPopups = null,
     isFadePass = false,
@@ -462,41 +443,16 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     dpr: overrideDpr,
   } = options;
   const night = lighting === 'moonlit';
-  const forceStargaze = Boolean(options.forceStargaze);
-  const nightSleep =
-    !forceSkating &&
-    !forceFishing &&
-    !forceIceFishing &&
-    !forceSquareDance &&
-    !forceSquareRomance &&
-    !forceCampfire &&
-    !forceStargaze &&
-    isNightSleepHour(hour, lighting);
-  const worldHours = Number.isFinite(options.worldHours) ? options.worldHours : timeSec / 360;
-  const activeIceHole = getActiveIceFishingHole(parcel, timeSec, {
-    season,
-    worldHours,
-  });
-  const skatingActive =
-    !nightSleep &&
-    !forceIceFishing &&
-    isIceSkatingActive(parcel, season, phenology, forceSkating, {
-      timeSec,
-      worldHours,
-      weather,
-    });
-  const fishingActive =
-    !nightSleep &&
-    !skatingActive &&
-    !forceSquareDance &&
-    !forceSquareRomance &&
-    isFishingBreakActive(parcel, season, weather, phenology, forceFishing);
+  const {
+    worldHours, activeIceHole, skatingActive, barnAnimals, petStates, petPoops: activePoops,
+    farmerStates, farmerSquareDancers, villagers, burglarState,
+  } = frame;
   const pal = getSeasonalPalette(lighting, season, phenology);
   const phenoKey = `${phenology ? (phenology.blossomActive ? 1 : 0) : 'm'}${
     phenology && phenology.snowOnRoofs ? 1 : 0
   }${phenology && phenology.seasonProgress !== undefined ? `p${Math.round(phenology.seasonProgress * 8)}` : ''}${
     activeEvent ? `:${activeEvent.id}` : ''
-  }${skatingActive ? ':sk' : ''}`;
+  }${skatingActive ? ':sk' : ''}${quiet ? ':quiet' : ''}:${market?.version ?? ''}`;
 
   const displayCtx = canvas.getContext('2d');
   const dpr = overrideDpr ?? (window.devicePixelRatio || 1);
@@ -512,6 +468,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
 
   const clampedZoom = Math.max(1, Math.min(4.5, zoom));
   const isExport = !isFadePass && (overrideW !== undefined || overrideH !== undefined);
+  const showLabels = !quiet && !isExport;
 
   const baseVp = createIllustratedViewport(parcel.bounds, cssW, cssH, 1, 0, 0);
   const vp =
@@ -780,7 +737,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   };
 
   // 3. Project all visible 3D constructed structures & signature landmarks
-  const meshes = buildFinalizedStructures(parcel, vp, isObjVisible);
+  const meshes = buildFinalizedStructures(parcel, vp, isObjVisible, market);
 
   // 4. Flat ground wildflowers + seasonal holiday meadow carpets (Rose Day roses, Blossom Fest petals!)
   for (const obj of parcel.objects) {
@@ -926,11 +883,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
     drawables.push({ kind: 'object', obj, depth: cameraDepth(sortPt) });
   }
-  const barnAnimals = evaluateParcelBarnAnimals(parcel, renderTimeSec, {
-    weather,
-    lighting,
-    tempC: options.tempC,
-  });
   (parcel.fauna?.livestock || []).forEach((aObj, idx) => {
     const lst = barnAnimals.states[idx] || evaluateLivestockState(aObj, parcel, renderTimeSec, idx);
     if (lst.visible === false || (lst.opacity ?? 1) <= 0.01) return;
@@ -943,18 +895,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       depth: cameraDepth([lst.pos[0], lst.pos[1], 0]),
     });
   });
-  const rawFCuddles = getActivePetCuddles(parcel);
-  const mergedPetCuddles = [
-    ...(rawFCuddles instanceof Map ? rawFCuddles.values() : Array.isArray(rawFCuddles) ? rawFCuddles : []),
-    ...(getActiveVillagerPetCuddles(parcel) || []),
-  ];
-  const petStates = evaluateParcelPets(parcel, renderTimeSec, {
-    activePetCuddles: mergedPetCuddles,
-    nightSleep,
-    worldHours,
-    isFollower: Boolean(options.isFollower),
-  });
-  const activePoops = getParcelPetPoops(parcel, worldHours);
   for (const pp of activePoops) {
     if (!pp || !pp.pos) continue;
     const [px, py] = vp.project(pp.pos);
@@ -995,78 +935,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   const indoorsFarmers = [];
   const barnFarmers = [];
   const millFarmers = [];
-  const ciderStandPosEarly = getActiveCiderStandPos(parcel, activeEvent);
-  const pieBakerEarly = getActivePieBakerPos(parcel, activeEvent, renderTimeSec);
-  const activePicnics = getActiveVillagerPicnics(parcel, renderTimeSec, {
-    nightSleep,
-    weather,
-    hasStock: options.standHasStock !== false,
-    petStates,
-    forceActivity: options.forceVisitorActivity || null,
-    activeEvent,
-    ciderStandPos: ciderStandPosEarly,
-    bakerPos: pieBakerEarly?.pos || null,
-  });
-  const squareDanceInfo = getActiveSquareDancers(parcel, renderTimeSec, {
-    nightSleep,
-    weather,
-    hasStock: options.standHasStock !== false,
-    petStates,
-    forceActivity: options.forceVisitorActivity || null,
-    activeEvent,
-    ciderStandPos: ciderStandPosEarly,
-    bakerPos: pieBakerEarly?.pos || null,
-  });
-  const campfirePos = getActiveCampfirePos(parcel, activeEvent);
-  const burglarState = evaluateNightBurglar(parcel, renderTimeSec, {
-    nightSleep,
-    lighting,
-    weather,
-    worldHours,
-    crewProfiles,
-    forceBurglar: Boolean(options.forceBurglar),
-    forceBurglarOutcome: options.forceBurglarOutcome || null,
-  });
-  const farmerStates = evaluateParcelFarmers(parcel, renderTimeSec, {
-    season,
-    worldHours,
-    skatingActive,
-    forceSkating,
-    fishingActive,
-    forceFishing,
-    forceIceFishing,
-    forceBench,
-    forceCoupleBench: Boolean(options.forceCoupleBench),
-    forceDrama: options.forceDrama || null,
-    forcePetCuddle,
-    weather,
-    nightSleep,
-    crewProfiles,
-    activePicnics,
-    squareDanceActive: squareDanceInfo.active,
-    occupiedSquareSpots: squareDanceInfo.spots,
-    villagerSquareDancerCount: Array.isArray(squareDanceInfo.spots) ? squareDanceInfo.spots.length : 0,
-    forceSquareDance,
-    forceSquareRomance,
-    campfirePos,
-    forceCampfire,
-    birthdayFarmerIds: options.birthdayFarmerIds || null,
-    forceBirthday: Boolean(options.forceBirthday),
-    forceLoversBouquet: Boolean(options.forceLoversBouquet),
-    forceLoversPicnic: Boolean(options.forceLoversPicnic),
-    forceStargaze,
-    forceNightcap: Boolean(options.forceNightcap),
-    forceSmokeCircle: Boolean(options.forceSmokeCircle),
-    hour,
-    lighting,
-    burglarState,
-    barnContext: barnAnimals,
-    petStates,
-    petPoops: activePoops,
-    relationshipGraph: options.relationshipGraph || null,
-    isFollower: Boolean(options.isFollower),
-    wavingVillagers: getLastWavingVillagerHints(parcel),
-  });
 
   // Cute Swinging Blue Gate Animation: smoothly swings both gate leaves inward whenever a farmer or pet passes through!
   const gateObj = (parcel.objects || []).find(
@@ -1221,7 +1089,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       ? bridgeDeckSlotDepth(st.pos)
       : cameraDepth([st.pos[0], st.pos[1], st.pos[2]]);
     if (benchSortInfo && !st.isBridge) {
-      const isSit = st.state === 'bench_relaxing' || st.state === 'bench_date';
+      const isSit =
+        st.state === 'bench_relaxing' || st.state === 'bench_reading' || st.state === 'bench_date';
       const isTrans = Boolean(st.benchDockPos) && (st.benchPhase === 'walk_to_bench' || st.benchPhase === 'walk_from_bench');
       fDepth = resolveBenchPersonDepth(st.pos, fDepth, isSit, isTrans);
     }
@@ -1236,25 +1105,6 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
 
   // Visiting Low-Poly 3D Townsfolk shopping at the Farm Stand & enjoying farm activities
   // (sitting on bench, fishing, petting dogs, or picnicking on open grass!)
-  const partyBoost = getActivePartyDanceBoost(parcel, renderTimeSec);
-  const farmerSquareDancers = farmerStates.filter(
-    (st) => st && st.visible && (st.state === 'dancing' || st.state === 'square_romance')
-  ).length;
-  const villagers = evaluateParcelVillagers(parcel, renderTimeSec, {
-    nightSleep,
-    weather,
-    hasStock: options.standHasStock !== false,
-    farmerStates,
-    petStates,
-    petPoops: activePoops,
-    squareDanceBoost: partyBoost.active,
-    squarePartyMode: farmerSquareDancers + (squareDanceInfo.spots?.length || 0) >= 3,
-    ciderDanceBoost: Boolean(squareDanceInfo.ciderDanceBoost),
-    forceActivity: options.forceVisitorActivity || null,
-    activeEvent: options.activeEvent || null,
-    bakerPos: pieBakerEarly?.pos || null,
-    ciderStandPos: ciderStandPosEarly,
-  });
   for (const vst of villagers) {
     const [vx, vy] = vp.project(vst.pos);
     if (!inScreen(vx, vy, objMargin)) continue;
@@ -1345,7 +1195,9 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   const villagerSquareDancers = villagers.filter((v) => v && v.dancing).length;
   const totalSquareDancers = farmerSquareDancers + villagerSquareDancers;
   const partyLanterns = totalSquareDancers >= 3;
-  const anySquareDancer = squareDanceInfo.active || totalSquareDancers > 0;
+  const anySquareDancer = totalSquareDancers > 0 || villagers.some(
+    (v) => v.activity === 'square_dance' && v.phase === 'walking_to_activity'
+  );
   if (parcel.farmSquare?.lanternPosts?.length) {
     parcel.farmSquare.lanternPosts.forEach((lp, lpIdx) => {
       const [lx, ly] = vp.project([lp.position[0], lp.position[1], 0]);
@@ -1394,8 +1246,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
 
   drawables.sort((a, b) => a.depth - b.depth);
 
-  const selChar = options.selectedCharacter || null;
-  const hovChar = options.hoveredCharacter || null;
+  const selChar = showLabels && options.selectedCharacter;
+  const hovChar = showLabels && options.hoveredCharacter;
   const drawSelectionRing = (sx, sy, isSelected, isPet = false) => {
     const pulse = 0.5 + 0.5 * Math.sin(renderTimeSec * 4.2);
     const baseRx = Math.max(isPet ? 7 : 9, vp.scale * (isPet ? 0.52 : 0.66));
@@ -1493,6 +1345,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         if (isSelV || isHovV) drawSelectionRing(vx, vy, isSelV, false);
       }
       drawLowPolyVillager(ctx, vx, vy, vp.scale, pal, vst, {
+        quiet: !showLabels,
         lighting,
         timeSec: renderTimeSec,
         benchBackFacing: benchHasFrontBackrest,
@@ -1506,7 +1359,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           lowPoly3D,
         });
       }
-      if (vst.steppedInPoop) {
+      if (showLabels && vst.steppedInPoop) {
         const shakeX = Math.sin(renderTimeSec * 28) * vp.scale * 0.06;
         const bx = vx + shakeX;
         const by = vy - vp.scale * 1.48;
@@ -1542,6 +1395,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const bobberScreenPos = isAnyFishing && st.bobberPos ? vp.project(st.bobberPos) : null;
       if (lowPoly3D && !floraTrial) {
         const res = drawLowPolyFarmer(ctx, sx, sy, vp.scale, pal, f, st, {
+          quiet: !showLabels,
           lighting,
           season,
           weather,
@@ -1558,9 +1412,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             fishPhase: st.fishPhase,
             lowPoly3D: true,
           });
-        } else if (
+        } else if (showLabels && (
           st.state === 'petting_pet' ||
           st.state === 'bench_relaxing' ||
+          st.state === 'bench_reading' ||
           (st.state === 'bench_date' && st.benchDateLead !== false) ||
           st.state === 'birthday_star' ||
           st.state === 'birthday_cheer' ||
@@ -1568,13 +1423,15 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           (st.state === 'lovers_picnic' && st.loversLead !== false) ||
           (st.state === 'lovers_stargaze' && st.loversLead !== false) ||
           st.state === 'chatting' ||
+          st.state === 'joking' ||
           st.state === 'comforting' ||
           st.state === 'flirting' ||
           st.state === 'kissing' ||
           st.state === 'apologizing' ||
           st.state === 'heartbroken_shock' ||
-          st.state === 'stepped_in_poop'
-        ) {
+          st.state === 'stepped_in_poop' ||
+          st.state === 'stocking'
+        )) {
           drawFarmerCozyEmote(ctx, sx, sy, vp.scale, pal, {
             kind: st.state,
             facing: st.facing,
@@ -1606,7 +1463,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
             crateKind: st.crateKind || f.crateKind,
             lowPoly3D: true,
           });
-        } else if (st.poopDodged && !isExport) {
+        } else if (st.poopDodged && showLabels) {
           // Funny brief sidestep relief pill when an alert farmer spots & dodges a fresh pet poop!
           const bob = Math.sin(renderTimeSec * 9.0) * vp.scale * 0.04;
           const bx = sx;
@@ -1629,7 +1486,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           ctx.textBaseline = 'middle';
           ctx.fillText(lbl, bx, by + 0.5);
           ctx.restore();
-        } else if (st.goingToBed && (st.opacity ?? 1) > 0.45 && !isExport) {
+        } else if (st.goingToBed && (st.opacity ?? 1) > 0.45 && showLabels) {
           // Subtle drifting crescent moon above farmers walking home at dusk
           const bob = Math.sin(renderTimeSec * 3.2 + (f.phase || 0) * 5) * vp.scale * 0.04;
           ctx.save();
@@ -1863,7 +1720,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         obj.assetId === 'patch_pumpkin'
       ) {
         if (lowPoly3D) {
-          drawLowPolyBedCrops(ctx, obj, vp, pal, renderTimeSec, lighting);
+          drawLowPolyBedCrops(ctx, obj, vp, pal, renderTimeSec, lighting, market?.crops?.[obj.id]);
         } else {
           drawBedCrops(ctx, obj, vp, pal, renderTimeSec, phenology);
         }
@@ -1883,7 +1740,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         obj.assetId === 'tree_apple' ||
         obj.assetId === 'tree_willow'
       ) {
-        drawLowPolyTree(ctx, sx, sy, vp.scale, pal, obj, renderTimeSec, lighting);
+        drawLowPolyTree(ctx, sx, sy, vp.scale, pal, obj, renderTimeSec, lighting, market?.crops?.[obj.id]);
       } else if (
         obj.assetId === 'shrub_meadow' ||
         obj.assetId === 'rock_mossy' ||
@@ -1930,7 +1787,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     renderNewYearsRolloverFireworks(ctx, vp, renderTimeSec);
   }
   // Cozy world-anchored "Inside House" badge above the farmhouse cottage whenever farmers or pets are resting/sleeping indoors!
-  if ((indoorsFarmers.length > 0 || cottageSleepingPets.length > 0) && !isExport) {
+  if ((indoorsFarmers.length > 0 || cottageSleepingPets.length > 0) && showLabels) {
     const cottage = parcel.objects?.find((o) => o.id === 'cottage_main');
     if (cottage?.position) {
       const allSleeping =
@@ -1996,7 +1853,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   }
   // Cozy world-anchored status pill above the Timber Barn when a farmer, barn pets, or sheltered animals are inside!
-  if ((barnFarmers.length > 0 || barnAnimals.shelteredCount > 0 || barnSleepingPets.length > 0) && !isExport) {
+  if ((barnFarmers.length > 0 || barnAnimals.shelteredCount > 0 || barnSleepingPets.length > 0) && showLabels) {
     const barn = parcel.objects?.find((o) => o.assetId === 'barn_timber');
     if (barn?.position) {
       const bob = Math.sin(renderTimeSec * 2.0 + 1.1) * 2.0;
@@ -2052,7 +1909,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   }
   // Cozy world-anchored status pill above the Stone Watermill when a farmer is actively milling flour!
-  if (millFarmers.length > 0 && !isExport) {
+  if (millFarmers.length > 0 && showLabels) {
     const mill = parcel.objects?.find((o) => o.assetId === 'watermill_stone');
     if (mill?.position) {
       const bob = Math.sin(renderTimeSec * 2.3 + 2.2) * 2.0;
@@ -2085,7 +1942,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       ctx.restore();
     }
   }
-  if (economyPopups && economyPopups.length && !isExport) {
+  if (economyPopups && economyPopups.length && showLabels) {
     ctx.save();
     const visiblePops = economyPopups.filter((p) => {
       const a = renderTimeSec - p.bornAt;

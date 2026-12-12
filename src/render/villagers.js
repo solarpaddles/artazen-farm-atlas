@@ -6,7 +6,7 @@ import {
   findFishingSpots,
   findRiversideBench,
   noteBenchSeatClaims,
-} from './farmers.js?v=125';
+} from './farmers.js';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -183,6 +183,7 @@ const visitFishSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotId>
 const visitPicnicSpotCache = new WeakMap(); // parcel -> Map<visitKey, spotIdx>
 const visitBenchSeatCache = new WeakMap(); // parcel -> Map<visitKey, 'left'|'right'>
 const visitSquarePlanCache = new WeakMap(); // parcel -> Map<visitKey, { activity, spotIdx }>
+const activeCastByParcel = new WeakMap(); // visitKey -> cast index, or null once off-screen
 const treeObsCache = new WeakMap();
 const lastWavingHintsByParcel = new WeakMap(); // parcel -> waving visitor hints for farmer reciprocal greets
 
@@ -983,7 +984,7 @@ function getLockedDogPlan(parcel, route, visitKey, petStates, activePoops = []) 
     dogVisitRouteCache.set(parcel, byVisit);
   }
   if (byVisit.has(visitKey)) return byVisit.get(visitKey);
-  if (byVisit.size > 24) byVisit.clear();
+  if (byVisit.size >= 24) byVisit.delete(byVisit.keys().next().value);
 
   const target = getStableDogTarget(parcel, petStates, route.browsePt, activePoops);
   if (!target) {
@@ -1013,7 +1014,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const {
     nightSleep = false,
     weather = 'clear',
-    hasStock = true,
+    purchasedVisits = null,
     farmerStates = null,
     petStates = null,
     forceActivity = null,
@@ -1021,6 +1022,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   } = options;
   if (nightSleep) {
     villagerPetCuddlesByParcel.set(parcel, []);
+    activeCastByParcel.delete(parcel);
+    lastWavingHintsByParcel.set(parcel, []);
+    noteBenchSeatClaims(parcel, new Set());
     return [];
   }
   const route = buildVillagerStandRoute(parcel);
@@ -1031,6 +1035,10 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
 
   // Scarecrow & Cider Fair Day: denser crowds, more picnics, square dancing & Farm Stand shopping!
   const fairDay = activeEvent?.id === 'harvest_moon' || Boolean(options.forceFairDay);
+  const holidayFest =
+    activeEvent?.kind === 'holiday' ||
+    activeEvent?.id === 'scarecrow_fair' ||
+    Boolean(options.festivityBoost);
   const pieDay =
     fairDay || activeEvent?.id === 'harvest_supper' || Boolean(options.forcePieDay);
   // Live pie baker stroll (same road cycle as the holiday guest) so townsfolk can receive a slice!
@@ -1059,7 +1067,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     poopMadByVisit = new Map();
     villagerPoopMadCache.set(parcel, poopMadByVisit);
   }
-  if (poopMadByVisit.size > 32) poopMadByVisit.clear();
+  for (const [key, until] of poopMadByVisit) {
+    if (timeSec >= until || timeSec < until - 6) poopMadByVisit.delete(key);
+  }
   const rainOrSnow = weather === 'rain' || weather === 'storm' || weather === 'snow' || weather === 'blizzard';
   const hasAnyPets = (parcel?.fauna?.pets?.length || 0) > 0;
 
@@ -1128,7 +1138,6 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     squarePlanCache = new Map();
     visitSquarePlanCache.set(parcel, squarePlanCache);
   }
-  if (squarePlanCache.size > 48) squarePlanCache.clear();
 
   // Track ALL fishing spots currently claimed by live fishing farmers (or earlier villager slots in this frame)
   // so no two people ever fish on top of each other!
@@ -1154,7 +1163,6 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     visitFishCache = new Map();
     visitFishSpotCache.set(parcel, visitFishCache);
   }
-  if (visitFishCache.size > 48) visitFishCache.clear();
 
   // Two-seat cedar bench occupancy (farmers default left; visitors prefer right — never stack on center!)
   const benchSeatOptions =
@@ -1169,11 +1177,16 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       if (!fst?.pos || !fst.visible) continue;
       const onBench =
         fst.state === 'bench_relaxing' ||
+        fst.state === 'bench_reading' ||
         fst.state === 'bench_date' ||
         fst.benchPhase === 'sitting' ||
         fst.benchPhase === 'walk_to_bench' ||
         fst.onBenchDeck;
       if (!onBench) continue;
+      if (fst.benchSeat === 'left' || fst.benchSeat === 'right') {
+        claimedBenchSeats.add(fst.benchSeat);
+        continue;
+      }
       const dL = leftPt ? Math.hypot(fst.pos[0] - leftPt[0], fst.pos[1] - leftPt[1]) : Infinity;
       const dR = rightPt ? Math.hypot(fst.pos[0] - rightPt[0], fst.pos[1] - rightPt[1]) : Infinity;
       if (dL <= dR) claimedBenchSeats.add('left');
@@ -1185,7 +1198,6 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     visitBenchCache = new Map();
     visitBenchSeatCache.set(parcel, visitBenchCache);
   }
-  if (visitBenchCache.size > 48) visitBenchCache.clear();
 
   const claimOpenBenchSeat = (visitKey) => {
     if (benchSeatOptions.length === 0) return null;
@@ -1215,11 +1227,17 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     visitPicnicCache = new Map();
     visitPicnicSpotCache.set(parcel, visitPicnicCache);
   }
-  if (visitPicnicCache.size > 48) visitPicnicCache.clear();
   const claimedPicnicIdx = new Set();
 
-  // Never show two copies of the same townsfolk on-screen at once.
-  const usedCastIds = new Set();
+  // Retire old plans individually: a full cache mustn't reroute a visitor
+  // midway through an outing. Reserve returning faces before assigning arrivals.
+  for (const cache of [squarePlanCache, visitFishCache, visitBenchCache, visitPicnicCache]) {
+    while (cache.size > 16) cache.delete(cache.keys().next().value);
+  }
+  const previousCast = activeCastByParcel.get(parcel) || new Map();
+  const reserved = new Set(previousCast.values());
+  const cast = new Map();
+  const used = new Set();
 
   for (let slot = 0; slot < slotCount; slot++) {
     const speed = 1.18 + rng() * 0.14;
@@ -1280,14 +1298,22 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       if (
         someoneDancingInSquare &&
         avail.includes('square_dance') &&
-        actRng() < (fairDay ? (ciderHappyBoost ? 0.95 : 0.9) : 0.82)
+        actRng() <
+          (fairDay || holidayFest
+            ? ciderHappyBoost
+              ? 0.96
+              : 0.9
+            : 0.82)
       ) {
         activity = 'square_dance';
-      } else if (fairDay) {
+      } else if (fairDay || holidayFest) {
+        // Holidays & fair days: townsfolk linger for cider, dancing, and picnics more than shopping.
         const roll = actRng();
-        if (roll < 0.28 && avail.includes('cider')) activity = 'cider';
-        else if (roll < (ciderHappyBoost ? 0.72 : 0.58) && avail.includes('square_dance')) activity = 'square_dance';
-        else if (roll < 0.78 && avail.includes('picnic')) activity = 'picnic';
+        const ciderOdds = fairDay ? 0.28 : 0.22;
+        const danceOdds = ciderHappyBoost ? 0.74 : fairDay ? 0.58 : 0.52;
+        if (roll < ciderOdds && avail.includes('cider')) activity = 'cider';
+        else if (roll < danceOdds && avail.includes('square_dance')) activity = 'square_dance';
+        else if (roll < 0.8 && avail.includes('picnic')) activity = 'picnic';
         else if (roll < 0.9) activity = 'shop';
         else {
           const leisure = avail.filter((a) => a !== 'shop');
@@ -1483,19 +1509,25 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const excursionDur = subRoute ? subLegSec + actDwell + subLegSec : 0;
     const activeDur = legInSec + browseDur + excursionDur + legOutSec;
 
-    if (t >= activeDur) continue; // Currently peacefully away off-screen
+    if (t >= activeDur) {
+      // Share their completed plan until the slot turns over, too. A newcomer
+      // must not reroll a longer outing and bring someone back onto the road.
+      cast.set(visitKey, null);
+      continue;
+    }
 
-    // Unique on-screen cast: never draw two Mayas (etc.) overlapping at once.
-    let castIdx = preferredIdx;
-    for (let attempt = 0; attempt < VILLAGER_CAST.length; attempt++) {
-      const cand = (preferredIdx + attempt * 3) % VILLAGER_CAST.length;
-      if (!usedCastIds.has(VILLAGER_CAST[cand].id)) {
+    let castIdx = previousCast.get(visitKey);
+    if (!VILLAGER_CAST[castIdx] || used.has(castIdx)) {
+      for (let attempt = 0; attempt < VILLAGER_CAST.length; attempt++) {
+        const cand = (preferredIdx + attempt * 3) % VILLAGER_CAST.length;
+        if (used.has(cand)) continue;
         castIdx = cand;
-        break;
+        if (!reserved.has(cand)) break;
       }
     }
+    cast.set(visitKey, castIdx);
+    used.add(castIdx);
     const villager = VILLAGER_CAST[castIdx];
-    usedCastIds.add(villager.id);
 
     let phase = 'walking_in';
     let sampled;
@@ -1506,6 +1538,9 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     let pettingDog = false;
     let picnicking = false;
     let dancing = false;
+    // A visit can include a walk, picnic or dance even when the counter is empty.
+    // A bag, on the other hand, belongs to a specific *completed* transaction.
+    const bought = purchasedVisits?.has(visitKey) === true;
     let carryingBag = false;
     let purchaseReady = false;
 
@@ -1524,23 +1559,22 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       dir = route.browseDir;
       walking = false;
       const browseProg = (t - legInSec) / browseDur;
-      purchaseReady = browseProg >= 0.72;
-      carryingBag = browseProg >= 0.72;
+      purchaseReady = !bought && browseProg >= 0.72;
+      carryingBag = bought;
     } else if (subRoute && t < tSubGoEnd) {
       phase = 'walking_to_activity';
       sampled = sampleRoute(subRoute, ((t - tBrowseEnd) / subLegSec) * subRoute.totalDist, true);
       dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
-      carryingBag = true;
-      purchaseReady = true;
+      carryingBag = bought;
     } else if (subRoute && t < tActEnd) {
       sampled = sampleRoute(subRoute, subRoute.totalDist, true);
       dir = actFacingDir || route.browseDir;
       walking = false;
-      purchaseReady = true;
-      carryingBag = false;
       if (activity === 'bench') {
         phase = 'sitting_bench';
         sitting = true;
+        // About half of quiet bench visits include a paperback by the water.
+        extraMeta.reading = createRng(`${visitKey}:paperback`)() < 0.5;
       } else if (activity === 'fish') {
         phase = 'fishing';
         fishing = true;
@@ -1613,14 +1647,12 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       phase = 'walking_from_activity';
       sampled = sampleRoute(subRoute, (1 - (t - tActEnd) / subLegSec) * subRoute.totalDist, false);
       dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
-      carryingBag = true;
-      purchaseReady = true;
+      carryingBag = bought;
     } else {
       phase = 'walking_out';
       sampled = sampleRoute(outRoute, (1 - (t - tSubBackEnd) / legOutSec) * outRoute.totalDist, false);
       dir = { facing: sampled.facing, screenHeading: sampled.screenHeading };
-      carryingBag = true;
-      purchaseReady = true;
+      carryingBag = bought;
     }
 
     // Check if villager just stepped right onto a fresh dog/cat poop pile -> stay mad for ~4s (never love poop!)
@@ -1676,7 +1708,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       Array.isArray(farmerStates) &&
       farmerStates.length > 0
     ) {
-      let bestD = 2.55;
+      let bestScore = Infinity;
       for (let fi = 0; fi < farmerStates.length; fi++) {
         const fst = farmerStates[fi];
         if (!fst || !fst.visible || fst.indoors) continue;
@@ -1689,11 +1721,15 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
           continue;
         }
         const df = Math.hypot(fst.pos[0] - sampled.pos[0], fst.pos[1] - sampled.pos[1]);
-        if (df <= bestD) {
-          bestD = df;
+        if (df > 1.68 || fst.isBridge || sampled.isBridge) continue;
+        const farmerId = fst.farmerId || parcel.farmers?.[fi]?.id;
+        const familiarity = options.relationshipGraph?.getVisitorFamiliarity?.(villager.id, farmerId) || 0;
+        const score = df - familiarity * 0.8;
+        if (score < bestScore) {
+          bestScore = score;
           waving = true;
           wavingAtFarmerIdx = fi;
-          wavingAtFarmerId = fst.farmerId || parcel.farmers?.[fi]?.id || null;
+          wavingAtFarmerId = farmerId || null;
         }
       }
     }
@@ -1747,6 +1783,8 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       isBridge: sampled.isBridge,
       walking,
       sitting,
+      benchSeat: extraMeta.benchSeat ?? null,
+      reading: Boolean(sitting && activity === 'bench' && extraMeta.reading),
       fishing,
       pettingDog,
       picnicking,
@@ -1827,6 +1865,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
 
   villagerPetCuddlesByParcel.set(parcel, activePetCuddles);
   // Publish seat occupancy so next farmer frame won't stack onto a visitor.
+  activeCastByParcel.set(parcel, cast);
   noteBenchSeatClaims(parcel, claimedBenchSeats);
   lastWavingHintsByParcel.set(
     parcel,
@@ -1850,7 +1889,10 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
  * so farmers (and other visitors) cleanly steer AROUND every picnic blanket!
  */
 export function getActiveVillagerPicnics(parcel, timeSec = 0, options = {}) {
-  const villagers = evaluateParcelVillagers(parcel, timeSec, options);
+  return picnicZones(evaluateParcelVillagers(parcel, timeSec, options));
+}
+
+export function picnicZones(villagers) {
   return villagers
     .filter((v) => v.picnicking && v.picnicPos)
     .map((v) => ({
@@ -1867,7 +1909,10 @@ export function getActiveVillagerPicnics(parcel, timeSec = 0, options = {}) {
  * along with the danceSpot indices they have claimed so farmers can smoothly join an unoccupied spot!
  */
 export function getActiveSquareDancers(parcel, timeSec = 0, options = {}) {
-  const villagers = evaluateParcelVillagers(parcel, timeSec, options);
+  return squareDancers(evaluateParcelVillagers(parcel, timeSec, options));
+}
+
+export function squareDancers(villagers) {
   const spots = [];
   let ciderBoost = false;
   for (const v of villagers) {
@@ -1885,25 +1930,19 @@ export function getActiveSquareDancers(parcel, timeSec = 0, options = {}) {
  */
 export function exportVillagerSimSnapshot(parcel) {
   if (!parcel) return null;
-  const squarePlans = {};
-  const sqMap = visitSquarePlanCache.get(parcel);
-  if (sqMap) {
-    for (const [k, v] of [...sqMap.entries()].slice(-16)) {
-      if (v) squarePlans[k] = { activity: v.activity, spotIdx: v.spotIdx };
-    }
-  }
-  const fishSpots = {};
-  const fMap = visitFishSpotCache.get(parcel);
-  if (fMap) {
-    for (const [k, v] of [...fMap.entries()].slice(-16)) {
-      if (v != null) fishSpots[k] = v;
-    }
-  }
+  // Only the current cast travels over the socket. Keep the whole plan:
+  // omitting partyExtended can put a late viewer 68 seconds ahead on the path.
+  const cast = activeCastByParcel.get(parcel) || new Map();
+  const current = (cache) => Object.fromEntries(
+    [...(cache.get(parcel) || [])].filter(([key]) => cast.has(key))
+  );
   const dogVisits = {};
   const dMap = dogVisitRouteCache.get(parcel);
   if (dMap) {
-    for (const [k, v] of [...dMap.entries()].slice(-12)) {
-      if (v && v.standPt && v.petPos) {
+    for (const [k, v] of dMap) {
+      if (!cast.has(k)) continue;
+      if (!v) dogVisits[k] = null;
+      else if (v.standPt && v.petPos) {
         dogVisits[k] = {
           petId: v.petId,
           petPos: [Number(v.petPos[0].toFixed(2)), Number(v.petPos[1].toFixed(2)), 0],
@@ -1912,20 +1951,16 @@ export function exportVillagerSimSnapshot(parcel) {
       }
     }
   }
-  const poopMads = {};
-  const pMap = villagerPoopMadCache.get(parcel);
-  if (pMap) {
-    for (const [k, v] of [...pMap.entries()].slice(-12)) {
-      if (Number.isFinite(v)) poopMads[k] = Number(v.toFixed(2));
-    }
-  }
   return {
     v: 1,
     savedAtMs: Date.now(),
-    squarePlans,
-    fishSpots,
+    cast: Object.fromEntries(cast),
+    benchSeats: current(visitBenchSeatCache),
+    squarePlans: current(visitSquarePlanCache),
+    picnicSpots: current(visitPicnicSpotCache),
+    fishSpots: current(visitFishSpotCache),
     dogVisits,
-    poopMads,
+    poopMads: current(villagerPoopMadCache),
   };
 }
 
@@ -1935,37 +1970,32 @@ export function exportVillagerSimSnapshot(parcel) {
  */
 export function applyLiveVillagerSync(parcel, snap) {
   if (!parcel || !snap || snap.v !== 1) return false;
-  if (snap.squarePlans && typeof snap.squarePlans === 'object') {
-    let sqMap = visitSquarePlanCache.get(parcel);
-    if (!sqMap) {
-      sqMap = new Map();
-      visitSquarePlanCache.set(parcel, sqMap);
-    }
-    for (const [k, v] of Object.entries(snap.squarePlans)) {
-      if (v && typeof v === 'object') sqMap.set(k, { activity: v.activity, spotIdx: v.spotIdx });
-    }
-  }
-  if (snap.fishSpots && typeof snap.fishSpots === 'object') {
-    let fMap = visitFishSpotCache.get(parcel);
-    if (!fMap) {
-      fMap = new Map();
-      visitFishSpotCache.set(parcel, fMap);
-    }
-    for (const [k, v] of Object.entries(snap.fishSpots)) {
-      fMap.set(k, v);
-    }
-  }
+  const restore = (cache, entries) => {
+    if (entries) cache.set(parcel, new Map(Object.entries(entries)));
+  };
+  restore(activeCastByParcel, snap.cast);
+  restore(visitBenchSeatCache, snap.benchSeats);
+  restore(visitSquarePlanCache, snap.squarePlans);
+  restore(visitPicnicSpotCache, snap.picnicSpots);
+  restore(visitFishSpotCache, snap.fishSpots);
+  restore(villagerPoopMadCache, snap.poopMads);
   if (snap.dogVisits && typeof snap.dogVisits === 'object') {
     const route = buildVillagerStandRoute(parcel);
     if (route?.browsePt) {
-      let dMap = dogVisitRouteCache.get(parcel);
-      if (!dMap) {
-        dMap = new Map();
-        dogVisitRouteCache.set(parcel, dMap);
-      }
+      const prev = dogVisitRouteCache.get(parcel);
+      const dMap = new Map();
+      dogVisitRouteCache.set(parcel, dMap);
       for (const [k, v] of Object.entries(snap.dogVisits)) {
-        if (!v || !Array.isArray(v.standPt) || !Array.isArray(v.petPos)) continue;
-        if (dMap.has(k)) continue;
+        if (!v) {
+          dMap.set(k, null);
+          continue;
+        }
+        if (!Array.isArray(v.standPt) || !Array.isArray(v.petPos)) continue;
+        const old = prev?.get(k);
+        if (old && old.petId === v.petId && old.standPt[0] === v.standPt[0] && old.standPt[1] === v.standPt[1]) {
+          dMap.set(k, old);
+          continue;
+        }
         const subRoute = buildDrySubRoute(parcel, route.browsePt, v.standPt);
         if (subRoute) {
           dMap.set(k, {
@@ -1976,16 +2006,6 @@ export function applyLiveVillagerSync(parcel, snap) {
           });
         }
       }
-    }
-  }
-  if (snap.poopMads && typeof snap.poopMads === 'object') {
-    let pMap = villagerPoopMadCache.get(parcel);
-    if (!pMap) {
-      pMap = new Map();
-      villagerPoopMadCache.set(parcel, pMap);
-    }
-    for (const [k, v] of Object.entries(snap.poopMads)) {
-      if (Number.isFinite(v)) pMap.set(k, v);
     }
   }
   return true;

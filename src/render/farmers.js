@@ -6,7 +6,7 @@
  * and hold warm glowing brass lanterns during Moonlit Dusk.
  */
 
-import { lerp, localToWorld } from '../core/geometry.js';
+import { lerp, localToWorld, localToWorld2D } from '../core/geometry.js';
 import { resolveConnection2D } from '../catalog/assets.js';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater } from '../generator/validate.js';
 import { evaluateLivestockState } from './fauna.js';
@@ -813,48 +813,21 @@ export function getActiveLoversStargaze(parcel) {
 }
 
 /**
- * Side-by-side porch seats just outside the cottage doorway for a late-night mug nightcap.
+ * Side-by-side seats on the cottage front porch for a late-night mug nightcap.
  */
 export function findCottagePorchSeats(parcel) {
   const cottage =
     (parcel?.objects || []).find((o) => o.id === 'cottage_main') ||
     (parcel?.objects || []).find((o) => o.assetId === 'cottage_timber' || o.assetId === 'cottage_farmhouse');
   if (!cottage?.position) return null;
-  const door =
-    resolveConnection2D(cottage, 'doorway') ||
-    resolveConnection2D(cottage, 'approach') ||
-    [cottage.position[0], cottage.position[1]];
-  const approach =
-    resolveConnection2D(cottage, 'approach') ||
-    resolveConnection2D(cottage, 'doorway') ||
-    door;
-  const midX = (door[0] + approach[0]) * 0.5;
-  const midY = (door[1] + approach[1]) * 0.5;
   const h = cottage.heading || 0;
-  const sideX = Math.cos(h);
-  const sideY = Math.sin(h);
-  const seatA = [midX + sideX * 0.92, midY + sideY * 0.92];
-  const seatB = [midX - sideX * 0.92, midY - sideY * 0.92];
-  const enc = getPrimaryEnclosureInfo(parcel);
-  const harden = (pt) => {
-    let [x, y] = pt;
-    if (enc?.pushPointOffWalls) {
-      const p = enc.pushPointOffWalls([x, y, 0, 0], 0.45);
-      x = p[0];
-      y = p[1];
-    }
-    if (parcel?.creek && isPointInWater(parcel.creek, [x, y], 0.7)) {
-      const dry = pushPointOffWater(parcel, [x, y, 0, 0], 0, 0.7);
-      x = dry[0];
-      y = dry[1];
-    }
-    return [x, y];
-  };
-  const a = harden(seatA);
-  const b = harden(seatB);
-  if (isPointInWater(parcel?.creek, a, 0.55) || isPointInPond(parcel, a[0], a[1], 0.55)) return null;
-  if (isPointInWater(parcel?.creek, b, 0.55) || isPointInPond(parcel, b[0], b[1], 0.55)) return null;
-  return { center: [midX, midY], seatA: a, seatB: b, cottage };
+  const seatA = localToWorld2D(cottage.position, h, [-0.82, 2.86]);
+  const seatB = localToWorld2D(cottage.position, h, [0.82, 2.86]);
+  const center = localToWorld2D(cottage.position, h, [0, 2.86]);
+  const wet = (pt) =>
+    isPointInWater(parcel?.creek, pt, 0.55) || isPointInPond(parcel, pt[0], pt[1], 0.55);
+  if (wet(seatA) || wet(seatB)) return null;
+  return { center, seatA, seatB, cottage, heading: h };
 }
 
 /**
@@ -1089,9 +1062,9 @@ export function findLoversPicnicSpot(parcel, anchorPos = null) {
   for (const cand of candidates) {
     const [cx, cy] = cand.pt;
     if (!isDryOpenMeadowSpot(parcel, cx, cy, 1.95)) continue;
-    // Wide side-by-side seats for picnic chat OR stargaze lawn chairs (never stacked on the blanket!).
-    const seatA = [cx - 0.95, cy - 0.06];
-    const seatB = [cx + 0.95, cy + 0.06];
+    // Side-by-side seats, matching the stargaze lawn chairs at local x = ±12.2.
+    const seatA = [cx - 0.78, cy];
+    const seatB = [cx + 0.78, cy];
     if (
       !isPointInWater(parcel.creek, seatA, 1.25) &&
       !isPointInWater(parcel.creek, seatB, 1.25) &&
@@ -2779,7 +2752,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
-    // Porch nightcap: platonic friends sit with mugs on the cottage stoop before bed.
+    // Porch nightcap: platonic friends sit with mugs on the cottage porch before bed.
     if (
       !sim.nightcapDetour &&
       stayUpWeatherOk &&
@@ -2841,6 +2814,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             for (let m = 0; m < ptsB.length - 1; m++) distB += Math.hypot(ptsB[m + 1][0] - ptsB[m][0], ptsB[m + 1][1] - ptsB[m][1]);
             sim.nightcapDetour = {
               porchCenter: porch.center,
+              porchHeading: porch.heading,
               recorded: false,
               actorA: {
                 farmerIdx: pair.idxA,
@@ -3125,11 +3099,11 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           sim.actualPos[i] = [actor.spotPos[0], actor.spotPos[1]];
           return {
             pos: [actor.spotPos[0], actor.spotPos[1], 0],
-            // Side-by-side lawn chairs under the stars — shared skyward gaze, inner hands linked.
+            // Both sit in the lawn chairs, looking the same way the seats face.
             facing: 1,
             backView: false,
-            profileAmt: 0.62,
-            screenHeading: -Math.PI * 0.5,
+            profileAmt: 0.55,
+            screenHeading: Math.PI * 0.5,
             isBridge: false,
             walkCycle: 0,
             strideAmp: 0,
@@ -3167,11 +3141,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         const actor = isA ? nd.actorA : nd.actorB;
         const partner = isA ? nd.actorB : nd.actorA;
         if (actor.phase === 'sipping') {
-          const dx = (partner?.spotPos?.[0] ?? actor.spotPos[0] + 1) - actor.spotPos[0];
-          const dy = (partner?.spotPos?.[1] ?? actor.spotPos[1]) - actor.spotPos[1];
-          const dLen = Math.hypot(dx, dy) || 1;
-          const ux = dx / dLen;
-          const uy = dy / dLen;
+          const h = (nd.porchHeading || 0) + (isA ? -0.42 : 0.42);
+          const ux = -Math.sin(h);
+          const uy = Math.cos(h);
           const screenDx = 0.866 * ux - 0.5 * uy;
           const screenToward = 0.5 * ux + 0.866 * uy;
           sim.actualPos[i] = [actor.spotPos[0], actor.spotPos[1]];
@@ -5742,19 +5714,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
             ? !isGiver
             : isGiver
           : false;
-        // Picnic: face each other on the blanket. Stargaze: sit side-by-side in lawn chairs, hands linked, eyes on the sky.
+        // Picnic: face each other on the blanket. Stargaze: both look the way the lawn chairs face.
         const facePartnerHeading = Math.atan2(screenToward, screenDx);
         return {
           pos: [actor.spotPos[0], actor.spotPos[1], 0],
           facing: isStargaze ? 1 : screenDx >= -0.02 ? 1 : -1,
           backView: isStargaze ? false : isPicnic ? screenToward < -0.42 : screenToward < -0.58,
           profileAmt: isStargaze
-            ? 0.62
+            ? 0.55
             : Math.max(
                 0.18,
                 Math.min(1, isPicnic ? 0.55 + Math.abs(screenDx) * 0.2 : (Math.abs(screenDx) - 0.35) / 0.55)
               ),
-          screenHeading: isStargaze ? -Math.PI * 0.5 : facePartnerHeading,
+          screenHeading: isStargaze ? Math.PI * 0.5 : facePartnerHeading,
           isBridge: false,
           walkCycle: 0,
           strideAmp: 0,

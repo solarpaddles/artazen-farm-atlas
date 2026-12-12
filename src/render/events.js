@@ -3552,8 +3552,8 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
         // Twin sculpted Low-Poly 3D blooming rose topiary planters flanking the cottage front stoop!
         const h = cottage.heading || 0;
         [
-          localToWorld2D(cottage.position, h, [-1.58, 2.88]),
-          localToWorld2D(cottage.position, h, [1.58, 2.88]),
+          localToWorld2D(cottage.position, h, [-2.18, 3.42]),
+          localToWorld2D(cottage.position, h, [2.18, 3.42]),
         ].forEach((pt, idx) => {
           const [px, py] = vp.projectGround(pt);
           drawables.push({
@@ -3753,7 +3753,7 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       const h = cottage.heading || 0;
       const outDir = worldDirToScreen(-Math.sin(h), Math.cos(h));
       const stoopYaw = -outDir.screenHeading;
-      [localToWorld2D(cottage.position, h, [-1.65, 2.95]), localToWorld2D(cottage.position, h, [1.65, 2.95])].forEach(
+      [localToWorld2D(cottage.position, h, [-2.22, 3.44]), localToWorld2D(cottage.position, h, [2.22, 3.44])].forEach(
         (pt, idx) => {
           const [px, py] = vp.projectGround(pt);
           const yaw = stoopYaw + (idx === 0 ? -0.14 : 0.14);
@@ -3774,8 +3774,8 @@ export function collectEventDrawables(parcel, activeEvent, vp, pal, timeSec, nig
       const h = cottage.heading || 0;
       const outDir = worldDirToScreen(-Math.sin(h), Math.cos(h));
       const stoopYaw = -outDir.screenHeading;
-      pumpkinEntries.push({ pt: localToWorld2D(cottage.position, h, [-1.65, 2.95]), yaw: stoopYaw - 0.14 });
-      pumpkinEntries.push({ pt: localToWorld2D(cottage.position, h, [1.65, 2.95]), yaw: stoopYaw + 0.14 });
+      pumpkinEntries.push({ pt: localToWorld2D(cottage.position, h, [-2.22, 3.44]), yaw: stoopYaw - 0.14 });
+      pumpkinEntries.push({ pt: localToWorld2D(cottage.position, h, [2.22, 3.44]), yaw: stoopYaw + 0.14 });
       drawables.push({
         kind: 'event',
         depth: cameraDepth([cottage.position[0], cottage.position[1], 0]) + 1.8,

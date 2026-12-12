@@ -147,6 +147,15 @@ body {
   color: var(--muted);
 }
 
+.meta:empty {
+  display: none;
+}
+
+body.is-home #gallery-style-group,
+body.is-home #btn-view-gallery {
+  display: none;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -383,6 +392,8 @@ body {
 
 .stage.mode-gallery {
   grid-template-columns: 1fr;
+  padding: 0;
+  gap: 0;
 }
 
 .stage.mode-gallery .panel-illustrated,
@@ -1636,156 +1647,148 @@ body {
 }
 
 /* ===========================
-   Home Page: Living Farm Gallery
+   Home Page: Artazen Farms
    =========================== */
 .panel-gallery {
-  background: radial-gradient(circle at 18% 0%, #fbfaf2 0%, #f1f4ea 58%, #e9f0e4 100%);
+  background: #eef4e9;
   overflow-y: auto;
-  padding: 22px 24px 32px;
+  overflow-x: hidden;
+  padding: 0;
+  min-height: 0;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(49, 120, 67, 0.28) transparent;
 }
 
 .gal-shell {
-  max-width: 1460px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  margin: 0;
+  max-width: none;
+  display: block;
+  height: auto;
 }
 
 .gal-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px 18px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(48, 92, 62, 0.14);
-}
-
-.gal-kicker {
-  display: inline-block;
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: var(--accent);
-  text-transform: uppercase;
-  margin-bottom: 4px;
-}
-
-.gal-heading {
-  margin: 0;
-  font-size: 25px;
-  line-height: 1.15;
-  font-weight: 800;
-  color: var(--ink);
-  letter-spacing: -0.015em;
-}
-
-.gal-sub {
-  margin: 5px 0 0;
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.gal-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.gal-seed-form {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: #ffffff;
-  border: 1px solid rgba(48, 92, 62, 0.22);
-  border-radius: 9px;
-  padding: 3px 4px 3px 9px;
-}
-
-.gal-seed-form input {
-  border: none;
-  background: transparent;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-  width: 112px;
-  outline: none;
-}
-
-.gal-seed-form input::placeholder {
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.gal-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-}
-
-.gal-filter-pill {
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(48, 92, 62, 0.2);
-  background: rgba(255, 255, 255, 0.82);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
+  position: relative;
+  flex: 0 0 100%;
+  height: 100%;
+  min-height: 100%;
+  overflow: hidden;
+  background: #7eb56f;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 
-.gal-filter-pill:hover {
-  background: #ffffff;
-  border-color: var(--accent);
-  transform: translateY(-1px);
+.gal-hero-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
-.gal-filter-pill.is-active {
-  background: var(--chip-active-bg);
-  border-color: var(--chip-active-bg);
-  color: var(--chip-active-fg);
+.gal-hero-veil {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 44%, rgba(12, 24, 18, 0.04) 0%, rgba(12, 24, 18, 0.16) 78%),
+    linear-gradient(to top, rgba(16, 28, 20, 0.18) 0%, transparent 28%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.gal-hero-title {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  color: #ffffff;
+  font-size: clamp(40px, 7.4vw, 96px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 0.95;
+  white-space: nowrap;
+  text-shadow: 0 2px 28px rgba(12, 24, 18, 0.38);
+  pointer-events: none;
+  z-index: 3;
+  will-change: transform;
+}
+
+.gal-hero-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 28px;
+  z-index: 3;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 4px rgba(12, 24, 18, 0.45));
+}
+
+.gal-hero-hint span {
+  display: block;
+  width: 9px;
+  height: 9px;
+  margin: 6px auto 0;
+  border-right: 1.5px solid #ffffff;
+  border-bottom: 1.5px solid #ffffff;
+  animation: galHint 1.7s ease-in-out infinite;
+}
+
+@keyframes galHint {
+  0%, 100% { opacity: 0.2; transform: rotate(45deg) translateY(-3px); }
+  50% { opacity: 0.95; transform: rotate(45deg) translateY(5px); }
 }
 
 .gallery-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 36px 28px 72px;
 }
 
 .gal-card {
+  position: relative;
   display: flex;
   flex-direction: column;
+  border: none;
   border-radius: 14px;
   overflow: hidden;
-  background: #ffffff;
-  border: 1px solid rgba(48, 92, 62, 0.18);
-  box-shadow: 0 6px 20px rgba(20, 48, 30, 0.08);
+  background: #1d3a28;
+  box-shadow: 0 8px 22px rgba(20, 48, 30, 0.12);
   cursor: pointer;
-  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 
 .gal-card:hover,
 .gal-card:focus-visible {
-  transform: translateY(-3px);
-  box-shadow: 0 14px 30px rgba(20, 48, 30, 0.15);
-  border-color: rgba(49, 120, 67, 0.5);
   outline: none;
+  transform: translateY(-3px);
+  box-shadow: 0 16px 32px rgba(20, 48, 30, 0.18);
 }
 
-.gal-card.is-current {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(49, 120, 67, 0.2), 0 8px 22px rgba(20, 48, 30, 0.12);
+.gal-card:focus-visible .gal-media::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border: 1px solid rgba(247, 251, 244, 0.5);
+  border-radius: 8px;
+  pointer-events: none;
+  z-index: 3;
 }
 
 .gal-media {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 10;
-  background: linear-gradient(120deg, #dde9d8 0%, #eef4e6 50%, #dce8d6 100%);
+  background: linear-gradient(120deg, #2a4a32 0%, #3d5c3e 50%, #2d4a36 100%);
   overflow: hidden;
 }
 
@@ -1793,8 +1796,8 @@ body {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.42) 50%, transparent 100%);
-  animation: galShimmer 1.2s infinite;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.18) 50%, transparent 100%);
+  animation: galShimmer 1.4s infinite;
 }
 
 @keyframes galShimmer {
@@ -1809,104 +1812,45 @@ body {
   object-fit: cover;
 }
 
-.gal-badge {
+.gal-caption {
   position: absolute;
-  top: 9px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  box-shadow: 0 2px 8px rgba(12, 24, 18, 0.18);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 36px 16px 14px;
+  background: linear-gradient(to top, rgba(16, 28, 20, 0.55) 0%, rgba(16, 28, 20, 0.12) 70%, transparent 100%);
+  color: #f7fbf4;
   pointer-events: none;
+  z-index: 2;
 }
 
-.gal-badge-season {
-  left: 9px;
-  background: rgba(251, 252, 248, 0.9);
-  color: #1b3826;
-  border: 1px solid rgba(255, 255, 255, 0.65);
+.gal-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: #f7fbf4;
+  text-shadow: 0 1px 12px rgba(12, 24, 18, 0.35);
 }
 
-.gal-badge-season.season-spring {
-  background: rgba(255, 244, 248, 0.92);
-  color: #8f2d52;
+.gal-whisper {
+  margin: 5px 0 0;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(247, 251, 244, 0.72);
 }
 
-.gal-badge-season.season-summer {
-  background: rgba(244, 252, 240, 0.92);
-  color: #1f5c30;
-}
-
-.gal-badge-season.season-autumn {
-  background: rgba(255, 246, 236, 0.92);
-  color: #8e4214;
-}
-
-.gal-badge-season.season-winter {
-  background: rgba(240, 248, 255, 0.93);
-  color: #1f4f78;
-}
-
-.gal-badge-time {
-  right: 9px;
-  background: rgba(25, 42, 32, 0.72);
-  color: #f6fbf2;
-}
-
-.gal-badge-time.light-golden {
-  background: rgba(112, 56, 24, 0.8);
-  color: #fff6e4;
-}
-
-.gal-badge-time.light-moonlit {
-  background: rgba(20, 32, 58, 0.82);
-  color: #e6f0ff;
-}
-
-.gal-pin-btn {
-  position: absolute;
-  right: 9px;
-  bottom: 9px;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.5);
-  background: rgba(24, 38, 30, 0.56);
-  color: #ffffff;
-  font-size: 14px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  transition: transform 0.14s ease, background 0.14s ease, color 0.14s ease;
-}
-
-.gal-pin-btn:hover {
-  transform: scale(1.1);
-  background: rgba(24, 38, 30, 0.82);
-}
-
-.gal-pin-btn.is-pinned {
-  background: rgba(255, 244, 206, 0.95);
-  border-color: #d49622;
-  color: #b8740c;
-}
-
+.gal-pin-btn,
 .gal-delete-btn {
   position: absolute;
-  left: 9px;
-  bottom: 9px;
+  bottom: 12px;
   width: 28px;
   height: 28px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  background: rgba(58, 24, 24, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.4);
   color: #ffffff;
   font-size: 13px;
   line-height: 1;
@@ -1914,100 +1858,55 @@ body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  z-index: 4;
+  opacity: 0;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  transition: transform 0.14s ease, background 0.14s ease;
+  transition: opacity 0.16s ease, transform 0.14s ease, background 0.14s ease;
+}
+
+.gal-card:hover .gal-pin-btn,
+.gal-card:hover .gal-delete-btn,
+.gal-card:focus-within .gal-pin-btn,
+.gal-card:focus-within .gal-delete-btn {
+  opacity: 1;
+}
+
+.gal-pin-btn {
+  right: 12px;
+  background: rgba(24, 38, 30, 0.56);
+}
+
+.gal-delete-btn {
+  right: 46px;
+  background: rgba(58, 24, 24, 0.55);
+}
+
+.gal-pin-btn:hover {
+  transform: scale(1.08);
+  background: rgba(24, 38, 30, 0.82);
+}
+
+.gal-pin-btn.is-pinned {
+  background: rgba(255, 244, 206, 0.95);
+  border-color: #d49622;
+  color: #b8740c;
+  opacity: 1;
 }
 
 .gal-delete-btn:hover {
-  transform: scale(1.1);
+  transform: scale(1.08);
   background: rgba(120, 28, 28, 0.88);
 }
 
-.gal-body {
-  padding: 11px 13px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.gal-head-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.gal-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.gal-seed {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
-  font-weight: 700;
-  color: #466651;
-  background: #edf4ea;
-  border: 1px solid #d2e2cc;
-  border-radius: 5px;
-  padding: 1px 6px;
-  flex-shrink: 0;
-}
-
-.gal-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.gal-dot {
-  opacity: 0.5;
-}
-
-.gal-cond-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: 2px;
-}
-
-.gal-cond-chip {
-  font-size: 10.5px;
-  font-weight: 700;
-  color: #355440;
-  background: #f3f7f0;
-  border: 1px solid rgba(48, 92, 62, 0.14);
-  border-radius: 6px;
-  padding: 2px 6px;
-}
-
-.gal-empty {
-  grid-column: 1 / -1;
-  text-align: center;
-  padding: 40px 20px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px dashed rgba(48, 92, 62, 0.25);
-  border-radius: 14px;
-  color: var(--muted);
-}
-
 @media (max-width: 960px) {
-  .panel-gallery {
-    padding: 14px 14px 24px;
+  .gallery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 24px 16px 48px;
+    gap: 14px;
   }
-  .gal-heading {
-    font-size: 20px;
+  .gal-hero {
+    min-height: 440px;
   }
   .stage.mode-split {
     grid-template-columns: 1fr;
@@ -5046,6 +4945,12 @@ body.has-almanac-open .farm-viewport-hud {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .gallery-grid {
+    grid-template-columns: 1fr;
+  }
+  .gal-hero-title {
+    font-size: clamp(36px, 11vw, 64px);
   }
   .brand-text .meta {
     font-size: 10.5px;

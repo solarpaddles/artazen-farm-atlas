@@ -178,6 +178,19 @@ export const SHOWCASE_SEEDS = {
     farmAngle: 0.07,
     groveMotif: 'corner-groves',
   },
+  'FERN-12': {
+    archetype: 'pond-meadow',
+    primaryFarm: 'mushroom',
+    title: 'Fern Dell',
+    mirrored: false,
+    roofStyle: 'moss',
+    bridgeType: 'bridge_timber',
+    heroBuilding: 'barn_timber',
+    barnStyle: 'sage',
+    pathStyle: 'flagstone',
+    farmAngle: -0.05,
+    groveMotif: 'north-woods',
+  },
 };
 
 export const ARCHETYPES = [

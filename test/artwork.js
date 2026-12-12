@@ -151,6 +151,13 @@ for (const assetId of ['farmer_milo_meadows', 'farmer_flora_green']) {
     assert.ok(count(giver, 0.50) < count(!giver, 0.50));
     assert.notDeepEqual(exchange(kind, false, 0.25), exchange(kind, false, 0.78));
   }
+  const sky = {
+    state: 'lovers_stargaze', screenHeading: Math.PI * 0.5, holdingHands: true, socialPartnerPos: [1, 0, 0],
+  };
+  assert.notDeepEqual(
+    pose({ ...sky, loversLead: true }).paths,
+    pose({ ...sky, screenHeading: -Math.PI * 0.5, loversLead: true }).paths
+  );
   const harvest = { state: 'harvesting', crateKind: 'apples' };
   assert.notDeepEqual(pose(harvest), pose({ ...harvest, crateKind: 'produce' }));
   const walk = { state: 'walking', strideAmp: 0.9, walkCycle: 0.8 };

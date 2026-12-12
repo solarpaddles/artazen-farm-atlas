@@ -301,4 +301,22 @@ let release;
   assert.ok(Math.abs(released - release) < 0.04);
 }
 
+{
+  const p = generateParcel('WILLOW-07');
+  const g = graphFor(p);
+  const rel = g.getPair(p.farmers[0].id, p.farmers[1].id);
+  Object.assign(rel, { stage: 'partners', aRomance: 80, bRomance: 80 });
+  let sitters = [];
+  for (let t = 0; t < 40 && sitters.length < 2; t += 0.25) {
+    sitters = step(p, t, {
+      hour: 20.2, lighting: 'moonlit', season: 'summer', weather: 'clear',
+      forceStargaze: true, relationshipGraph: g, ignoreStorage: true,
+    }).filter((s) => s.state === 'lovers_stargaze');
+  }
+  assert.equal(sitters.length, 2);
+  assert.equal(sitters[0].screenHeading, sitters[1].screenHeading);
+  assert.equal(sitters[0].screenHeading, Math.PI * 0.5);
+  assert.ok(Math.abs(sitters[0].pos[1] - sitters[1].pos[1]) < 0.05);
+}
+
 console.log('✓ Friendship routines, paired gestures, visitor recognition, promotion, cottage routes and handoffs');

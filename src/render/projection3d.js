@@ -1028,48 +1028,60 @@ export function buildCottageMesh(obj) {
     top: false,
   });
 
-  // Cozy 2-step front stone stoop + cheerful warm red welcome mat at local +Y doorway
-  addBox(mesh, -1.02, hd, 0, 2.04, 0.62, 0.28, 'stone');
-  addBox(mesh, -0.86, hd + 0.60, 0, 1.72, 0.34, 0.14, 'stone');
+  // Farmhouse front porch: timber deck, posts, shed roof — two people can sit with a nightcap.
+  const porchW = 5.18;
+  const porchD = 1.56;
+  const porchH = 0.34;
+  const porchX = -porchW * 0.5;
+  const porchY = hd - 0.05;
+  const porchFront = porchY + porchD;
+  addBox(mesh, porchX, porchY, 0, porchW, porchD, porchH, 'beam');
+  addBox(mesh, -1.08, porchFront - 0.08, 0, 2.16, 0.42, 0.16, 'stone');
   addFace(
     mesh,
     [
-      [-0.48, hd + 0.08, 0.29],
-      [0.48, hd + 0.08, 0.29],
-      [0.48, hd + 0.54, 0.29],
-      [-0.48, hd + 0.54, 0.29],
+      [-0.46, hd + 0.28, porchH + 0.012],
+      [0.46, hd + 0.28, porchH + 0.012],
+      [0.46, hd + 0.78, porchH + 0.012],
+      [-0.46, hd + 0.78, porchH + 0.012],
     ],
     'welcome-mat',
     false
   );
 
-  // Cute potted doorstep planter barrel tucked beside left stoop edge
-  addBox(mesh, -1.52, hd + 0.06, 0, 0.44, 0.44, 0.42, 'fence', { top: 'soil' });
-  mesh.crateKind = 'flowers';
-  mesh.frontApplesOnly = true;
-  mesh.apples.push(
-    mesh.put(-1.38, hd + 0.22, 0.48),
-    mesh.put(-1.24, hd + 0.30, 0.52),
-    mesh.put(-1.32, hd + 0.34, 0.46)
-  );
-
-  // Charming small side awning, timber porch posts & neatly stacked firewood cord on front-right!
-  const awL = hw * 0.44;
-  const awR = hw * 0.96;
-  addBox(mesh, awL + 0.08, hd + 0.02, 0, awR - awL - 0.18, 0.54, 1.16, 'firewood');
-  addBox(mesh, awL + 0.06, hd + 0.78, 0, 0.16, 0.16, 1.92, 'beam');
-  addBox(mesh, awR - 0.22, hd + 0.78, 0, 0.16, 0.16, 1.92, 'beam');
+  const postW = 0.15;
+  const postH = 2.06;
+  const postFrontY = porchFront - 0.22;
+  const postBackY = hd + 0.06;
+  const postXs = [porchX + 0.16, porchW * 0.5 - 0.31];
+  for (const px of postXs) {
+    addBox(mesh, px, postBackY, porchH, postW, postW, postH, 'beam');
+    addBox(mesh, px, postFrontY, porchH, postW, postW, postH, 'beam');
+  }
+  addBox(mesh, porchX, postFrontY - 0.02, porchH + postH - 0.14, porchW, 0.18, 0.16, 'beam');
   addFace(
     mesh,
     [
-      [awL, hd, 2.28],
-      [awR, hd, 2.28],
-      [awR, hd + 1.05, 1.85],
-      [awL, hd + 1.05, 1.85],
+      [porchX - 0.08, hd, 2.38],
+      [porchX + porchW + 0.08, hd, 2.38],
+      [porchX + porchW + 0.08, porchFront + 0.16, 1.94],
+      [porchX - 0.08, porchFront + 0.16, 1.94],
     ],
     'awning',
     false
   );
+
+  addBox(mesh, porchW * 0.5 - 1.18, hd + 0.14, porchH, 0.92, 0.5, 0.9, 'firewood');
+
+  addBox(mesh, porchX + 0.18, hd + 0.18, porchH, 0.44, 0.44, 0.42, 'fence', { top: 'soil' });
+  mesh.crateKind = 'flowers';
+  mesh.frontApplesOnly = true;
+  mesh.apples.push(
+    mesh.put(porchX + 0.32, hd + 0.34, porchH + 0.48),
+    mesh.put(porchX + 0.44, hd + 0.42, porchH + 0.52),
+    mesh.put(porchX + 0.38, hd + 0.46, porchH + 0.46)
+  );
+  mesh.lights.push(mesh.put(postXs[1] + 0.08, postFrontY + 0.08, porchH + postH - 0.12));
 
   // Gable triangles (front +Y with attic window, back -Y)
   addFace(mesh, [[-hw, hd, eave], [hw, hd, eave], [0, hd, peak]], 'timber', true, 'cottage-gable');

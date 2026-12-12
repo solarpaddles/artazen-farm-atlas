@@ -3687,8 +3687,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   // Stargaze recline: tip nearly flat on the blanket, gaze soft toward the sky.
   const benchBackFacing = Boolean(opts.benchBackFacing);
   const reclinePitch = reclining ? 1.28 + Math.sin(timeSec * 0.7) * 0.025 : 0;
-  const pelvisY = reclining ? 2.35 : benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
-  const seatBackX = reclining ? 1.2 : benchSitting ? -2.0 : 0;
+  const pelvisY = reclining ? 2.35 : lawnChairSitPose ? 5.5 : porchNightcap ? 6.35 : benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
+  const seatBackX = reclining ? 1.2 : lawnChairSitPose ? -1.15 : porchNightcap ? -1.65 : benchSitting ? -2.0 : 0;
   const root = matMul(
     matT(0, bob, 0),
     matMul(matRY(-headingRad), matMul(matRX(skateRoll), matRZ(reclinePitch)))
@@ -3863,8 +3863,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
           : 0.38
         : reclining
         ? 0.22 + side * 0.12 + Math.sin(timeSec * 0.9 + side) * 0.05
-        : holdingHands && ((st.loversLead && side === 1) || (!st.loversLead && side === -1))
-        ? // Inner arm reaches across to hold their partner's hand between the lawn chairs!
+        : holdingHands && ((st.loversLead && side === -1) || (!st.loversLead && side === 1))
+        ? // Inner arms meet between the chairs while both look the same way.
           1.12 + Math.sin(timeSec * 1.15 + side) * 0.05
         : benchSitting
         ? (readingOnBench
@@ -5779,7 +5779,7 @@ export function drawLowPolyStargazeBlanket(ctx, sx, sy, scale, pal, opts = {}) {
     }
   }
 
-  // Twin folding lawn chairs — offsets match widened seatA / seatB (~±0.95 world).
+  // Twin folding lawn chairs, both facing +Z with the sitters.
   pushLowPolyLawnChair(faces, root, -12.2, 1.2, chairWood, chairCanvas, chairTrim);
   pushLowPolyLawnChair(faces, root, 12.2, 1.2, chairWood, chairCanvas, chairTrim);
 

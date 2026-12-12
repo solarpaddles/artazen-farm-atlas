@@ -15,6 +15,7 @@ import { createFarmEconomyRuntime } from '../core/economy.js';
 import { FARM_RECIPES } from '../catalog/recipes.js';
 import { generateParcel, SHOWCASE_SEEDS } from '../generator/parcel.js';
 import { renderIllustratedView } from '../render/illustratedRenderer.js';
+import { createHeroDirector, pickHeroSeed } from './heroScene.js';
 
 const PINNED_STORAGE_KEY = 'artazen_pinned_seeds_v1';
 const CREATED_STORAGE_KEY = 'artazen_created_seeds_v1';
@@ -138,21 +139,6 @@ function seasonMeta(season) {
   return { label: 'Winter', glyph: '❄' };
 }
 
-function weatherWordFor(weather, season) {
-  if (weather === 'blizzard') return 'Blizzard';
-  if (weather === 'snow') return 'Snow';
-  if (weather === 'storm') return 'Storm';
-  if (weather === 'rain') return 'Rain';
-  if (weather === 'blossoms') return season === 'autumn' ? 'Leaves' : 'Petals';
-  return 'Clear';
-}
-
-function lightingGlyph(lighting) {
-  if (lighting === 'moonlit') return '☾';
-  if (lighting === 'golden') return '◐';
-  return '☀';
-}
-
 export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
   const parcel = getCachedParcel(seed);
   const baseAlmanac = generateFarmAlmanac(parcel);
@@ -213,16 +199,23 @@ export function evaluateGalleryCardSnapshot(seed, now = new Date()) {
 export function createGalleryController(rootEl, callbacks = {}) {
   const { onOpenSeed, onNewFarm, onTogglePin, onDeleteFarm } = callbacks;
   const elGrid = rootEl.querySelector('#gallery-grid');
-  const elFilters = rootEl.querySelector('#gallery-filters');
   const elSub = rootEl.querySelector('#gallery-live-sub');
   const elBtnNew = rootEl.querySelector('#btn-gallery-new');
+  const elHero = rootEl.querySelector('#gal-hero');
+  const heroDirector = elHero
+    ? createHeroDirector(elHero, {
+        onOpen: (seed, snap) => {
+          if (onOpenSeed) onOpenSeed(seed, snap);
+        },
+      })
+    : null;
 
-  let activeFilter = 'all';
   let styleState = { lowPoly3D: true, pixelArt: false };
   let activeSeed = '';
   let renderSeq = 0;
   let rafId = 0;
   let lazyObserver = null;
+  let scrollAbort = null;
   let lastSnapshots = [];
 
   if (elBtnNew) {
@@ -231,7 +224,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
     });
   }
 
-  function cancelQueue() {
+  function cancelCardQueue() {
     renderSeq++;
     if (rafId) {
       cancelAnimationFrame(rafId);
@@ -241,6 +234,15 @@ export function createGalleryController(rootEl, callbacks = {}) {
       lazyObserver.disconnect();
       lazyObserver = null;
     }
+    if (scrollAbort) {
+      scrollAbort.abort();
+      scrollAbort = null;
+    }
+  }
+
+  function cancelQueue() {
+    cancelCardQueue();
+    heroDirector?.stop();
   }
 
   function collectSeeds() {
@@ -249,59 +251,12 @@ export function createGalleryController(rootEl, callbacks = {}) {
     const pinnedCustom = loadPinnedSeeds().filter(
       (s) => !SHOWCASE_SEEDS[s] && !createdSet.has(s)
     );
-    // User farms first, then the curated showcase collection
-    return [...created, ...pinnedCustom, ...SHOWCASE_GALLERY_SEEDS];
-  }
-
-  function renderFilterPills(snapshots, pinnedSet) {
-    if (!elFilters) return;
-    const counts = {
-      all: snapshots.length,
-      mine: snapshots.filter((s) => !s.isShowcase).length,
-      pinned: snapshots.filter((s) => pinnedSet.has(s.seed)).length,
-      spring: snapshots.filter((s) => s.season === 'spring').length,
-      summer: snapshots.filter((s) => s.season === 'summer').length,
-      autumn: snapshots.filter((s) => s.season === 'autumn').length,
-      winter: snapshots.filter((s) => s.season === 'winter').length,
-    };
-
-    const items = [
-      { id: 'all', label: `All Farms (${counts.all})` },
-      ...(counts.mine > 0 ? [{ id: 'mine', label: `Yours (${counts.mine})` }] : []),
-      ...(counts.pinned > 0 ? [{ id: 'pinned', label: `★ Saved (${counts.pinned})` }] : []),
-      { id: 'spring', label: `✿ Spring (${counts.spring})`, season: 'spring' },
-      { id: 'summer', label: `☀ Summer (${counts.summer})`, season: 'summer' },
-      { id: 'autumn', label: `❧ Autumn (${counts.autumn})`, season: 'autumn' },
-      { id: 'winter', label: `❄ Winter (${counts.winter})`, season: 'winter' },
-    ];
-
-    if (
-      (activeFilter === 'pinned' && counts.pinned === 0) ||
-      (activeFilter === 'mine' && counts.mine === 0)
-    ) {
-      activeFilter = 'all';
-    }
-
-    elFilters.innerHTML = '';
-    for (const it of items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `gal-filter-pill${it.id === activeFilter ? ' is-active' : ''}`;
-      if (it.season) btn.dataset.season = it.season;
-      btn.textContent = it.label;
-      btn.addEventListener('click', () => {
-        activeFilter = it.id;
-        render({ ...styleState, activeSeed });
-      });
-      elFilters.appendChild(btn);
-    }
+    return [...SHOWCASE_GALLERY_SEEDS, ...created, ...pinnedCustom];
   }
 
   function buildCardElement(snap, pinnedSet) {
     const isPinned = pinnedSet.has(snap.seed);
     const sMeta = seasonMeta(snap.season);
-    const wWord = weatherWordFor(snap.weather, snap.season);
-    const lGlyph = lightingGlyph(snap.lighting);
     const dateStr = formatDayOfYear(snap.moment.dayOfYear);
     const timeStr = formatHour12(snap.moment.hour);
 
@@ -324,36 +279,33 @@ export function createGalleryController(rootEl, callbacks = {}) {
     canvas.className = 'gal-canvas';
     media.appendChild(canvas);
 
-    // Top-left seasonal + temperature badge
-    const badgeSeason = document.createElement('span');
-    badgeSeason.className = `gal-badge gal-badge-season season-${snap.season}`;
-    badgeSeason.textContent = snap.activeEvent
-      ? `★ ${snap.activeEvent.shortName} · ${snap.temp.tempF}°F`
-      : `${sMeta.glyph} ${sMeta.label} · ${snap.temp.tempF}°F`;
-    media.appendChild(badgeSeason);
-
-    // Top-right local time + lighting badge
-    const badgeTime = document.createElement('span');
-    badgeTime.className = `gal-badge gal-badge-time light-${snap.lighting}`;
-    badgeTime.textContent = `${lGlyph} ${dateStr} · ${timeStr}`;
-    media.appendChild(badgeTime);
-
-    // Subtle Pin / Save star button
-    const btnPin = document.createElement('button');
-    btnPin.type = 'button';
-    btnPin.className = `gal-pin-btn${isPinned ? ' is-pinned' : ''}`;
-    btnPin.title = isPinned ? 'Remove from Saved Farms' : 'Pin to Saved Farms';
-    btnPin.setAttribute('aria-label', btnPin.title);
-    btnPin.textContent = isPinned ? '★' : '☆';
-    btnPin.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const res = togglePinnedSeed(snap.seed);
-      if (onTogglePin) onTogglePin(snap.seed, res.pinned);
-      render({ ...styleState, activeSeed });
-    });
-    media.appendChild(btnPin);
+    const caption = document.createElement('div');
+    caption.className = 'gal-caption';
+    const title = document.createElement('h3');
+    title.className = 'gal-title';
+    title.textContent = snap.parcel.title;
+    caption.appendChild(title);
+    const whisper = document.createElement('p');
+    whisper.className = 'gal-whisper';
+    whisper.textContent = sMeta.label;
+    caption.appendChild(whisper);
+    media.appendChild(caption);
 
     if (!snap.isShowcase) {
+      const btnPin = document.createElement('button');
+      btnPin.type = 'button';
+      btnPin.className = `gal-pin-btn${isPinned ? ' is-pinned' : ''}`;
+      btnPin.title = isPinned ? 'Remove from Saved Farms' : 'Pin to Saved Farms';
+      btnPin.setAttribute('aria-label', btnPin.title);
+      btnPin.textContent = isPinned ? '★' : '☆';
+      btnPin.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const res = togglePinnedSeed(snap.seed);
+        if (onTogglePin) onTogglePin(snap.seed, res.pinned);
+        render({ ...styleState, activeSeed });
+      });
+      media.appendChild(btnPin);
+
       const btnDelete = document.createElement('button');
       btnDelete.type = 'button';
       btnDelete.className = 'gal-delete-btn';
@@ -363,7 +315,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
       btnDelete.addEventListener('click', (e) => {
         e.stopPropagation();
         const ok = window.confirm(
-          `Delete ${snap.parcel.title}? It will leave your Living Farm Gallery. This can’t be undone.`
+          `Delete ${snap.parcel.title}? This can’t be undone.`
         );
         if (!ok) return;
         const res = deleteUserFarm(snap.seed);
@@ -374,29 +326,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
       media.appendChild(btnDelete);
     }
 
-    const body = document.createElement('div');
-    body.className = 'gal-body';
-    body.innerHTML = `
-      <div class="gal-head-row">
-        <h3 class="gal-title">${snap.parcel.title}</h3>
-        <span class="gal-seed">${snap.seed}</span>
-      </div>
-      <div class="gal-meta-row">
-        <span>${snap.recipeName}</span>
-        <span class="gal-dot">·</span>
-        <span>${snap.almanac.isRare ? '★ ' : ''}${snap.almanac.climateShort}</span>
-        <span class="gal-dot">·</span>
-        <span>${snap.almanac.regionTag}</span>
-      </div>
-      <div class="gal-cond-row">
-        <span class="gal-cond-chip">${snap.dayInfo.phaseLabel}</span>
-        <span class="gal-cond-chip">${wWord} · ${snap.timeLabel}</span>
-        <span class="gal-cond-chip">${snap.temp.tempF}°F · 🪙 $${Math.round(snap.walletBalance || 0).toLocaleString()}</span>
-      </div>
-    `;
-
     card.appendChild(media);
-    card.appendChild(body);
 
     const open = () => {
       if (onOpenSeed) onOpenSeed(snap.seed, snap);
@@ -413,7 +343,7 @@ export function createGalleryController(rootEl, callbacks = {}) {
   }
 
   function render(opts = {}) {
-    cancelQueue();
+    cancelCardQueue();
     if (opts.lowPoly3D !== undefined) styleState.lowPoly3D = !!opts.lowPoly3D;
     if (opts.pixelArt !== undefined) styleState.pixelArt = !!opts.pixelArt;
     if (opts.activeSeed !== undefined) activeSeed = opts.activeSeed;
@@ -425,48 +355,18 @@ export function createGalleryController(rootEl, callbacks = {}) {
     lastSnapshots = snapshots;
 
     if (elSub) {
-      const distinctSeasons = new Set(snapshots.map((s) => s.season)).size;
-      const distinctLights = new Set(snapshots.map((s) => s.lighting)).size;
-      const styleLabel = styleState.pixelArt ? 'Low-Poly Pixel' : 'Low-Poly 3D';
-      elSub.textContent = `${snapshots.length} living parcels · ${distinctSeasons} seasons & ${distinctLights} skies active right now · ${styleLabel}`;
+      elSub.textContent = `${snapshots.length} living parcels`;
     }
-
-    renderFilterPills(snapshots, pinnedSet);
-
-    const visible = snapshots.filter((s) => {
-      if (activeFilter === 'all') return true;
-      if (activeFilter === 'mine') return !s.isShowcase;
-      if (activeFilter === 'pinned') return pinnedSet.has(s.seed);
-      return s.season === activeFilter;
-    });
 
     if (!elGrid) return;
     elGrid.innerHTML = '';
-
-    if (visible.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'gal-empty';
-      empty.innerHTML = `
-        <p>No parcels are currently experiencing <strong>${activeFilter}</strong> at this exact moment.</p>
-        <button type="button" class="btn btn-primary" id="gal-empty-reset">Show All Living Farms</button>
-      `;
-      elGrid.appendChild(empty);
-      const resetBtn = empty.querySelector('#gal-empty-reset');
-      if (resetBtn) {
-        resetBtn.addEventListener('click', () => {
-          activeFilter = 'all';
-          render({ ...styleState, activeSeed });
-        });
-      }
-      return;
-    }
 
     const itemsByCard = new WeakMap();
     const pendingQueue = [];
     const queuedSet = new WeakSet();
     const allBuilt = [];
-    for (let i = 0; i < visible.length; i++) {
-      const snap = visible[i];
+    for (let i = 0; i < snapshots.length; i++) {
+      const snap = snapshots[i];
       const built = buildCardElement(snap, pinnedSet);
       built.phaseIdx = i + 1;
       built.rendered = false;
@@ -477,9 +377,9 @@ export function createGalleryController(rootEl, callbacks = {}) {
 
     const mySeq = renderSeq;
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 720;
-    const dpr = Math.min(window.devicePixelRatio || 1, isNarrow ? 1.25 : 1.5);
-    const thumbW = isNarrow ? 440 : 520;
-    const thumbH = isNarrow ? 275 : 325;
+    const dpr = Math.min(window.devicePixelRatio || 1, isNarrow ? 1.15 : 1.35);
+    const thumbW = isNarrow ? 560 : 480;
+    const thumbH = isNarrow ? 350 : 300;
 
     function schedulePump() {
       if (mySeq !== renderSeq || rafId || pendingQueue.length === 0) return;
@@ -534,7 +434,31 @@ export function createGalleryController(rootEl, callbacks = {}) {
       }
     }
 
-    // Lazy viewport-prioritized rendering via IntersectionObserver (keeps scrolling locked at 60fps!)
+    function enqueueVisible() {
+      if (mySeq !== renderSeq) return;
+      const pad = 200;
+      const rootRect = rootEl.getBoundingClientRect();
+      for (const built of allBuilt) {
+        if (built.rendered || queuedSet.has(built)) continue;
+        const r = built.card.getBoundingClientRect();
+        if (r.bottom > rootRect.top - pad && r.top < rootRect.bottom + pad) {
+          enqueueItem(built);
+        }
+      }
+    }
+
+    scrollAbort = new AbortController();
+    const heroSeed = pickHeroSeed(snapshots);
+    const heroSnap = snapshots.find((s) => s.seed === heroSeed) || snapshots[0];
+    if (heroDirector && heroSnap) {
+      heroDirector.start(heroSnap, styleState);
+    }
+    rootEl.addEventListener('scroll', enqueueVisible, {
+      passive: true,
+      signal: scrollAbort.signal,
+    });
+    enqueueVisible();
+
     if (typeof IntersectionObserver !== 'undefined') {
       lazyObserver = new IntersectionObserver(
         (entries) => {
@@ -548,13 +472,11 @@ export function createGalleryController(rootEl, callbacks = {}) {
             if (lazyObserver) lazyObserver.unobserve(entry.target);
           }
         },
-        { rootMargin: '240px 0px', threshold: 0.01 }
+        { root: rootEl, rootMargin: '180px 0px', threshold: 0.01 }
       );
       for (const built of allBuilt) {
         lazyObserver.observe(built.card);
       }
-    } else {
-      for (const built of allBuilt) enqueueItem(built);
     }
   }
 

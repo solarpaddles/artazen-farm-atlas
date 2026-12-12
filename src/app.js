@@ -1052,9 +1052,12 @@ function deleteCurrentUserFarm() {
 
 function updateUI() {
   syncWorldSyncActiveFlag();
+  if (typeof document !== 'undefined') {
+    document.body.classList.toggle('is-home', viewMode === 'gallery');
+  }
   if (viewMode === 'gallery') {
-    elTitle.textContent = 'Artazen Farm Atlas';
-    elMeta.textContent = 'Living Farm Gallery · Real-time seasons, skies & temperatures';
+    elTitle.textContent = 'Artazen Farms';
+    elMeta.textContent = '';
   } else {
     elTitle.textContent = currentParcel.title;
     const tempPart =
@@ -1082,7 +1085,7 @@ function updateUI() {
     elChkPixelArt.checked = pixelArt;
   }
   if (elGalleryStyleGroup) {
-    elGalleryStyleGroup.hidden = viewMode !== 'gallery';
+    elGalleryStyleGroup.hidden = true;
   }
   if (elBtnGalPixel) elBtnGalPixel.classList.toggle('is-active', pixelArt);
   if (elChkGalPixel) elChkGalPixel.checked = pixelArt;
@@ -1128,7 +1131,10 @@ function updateUI() {
   updateLiveGossipDockVisibility();
   updateAlmanacReadout();
 
-  if (elBtnViewGallery) elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
+  if (elBtnViewGallery) {
+    elBtnViewGallery.hidden = viewMode === 'gallery';
+    elBtnViewGallery.classList.toggle('is-active', viewMode === 'gallery');
+  }
   if (elBtnTestSkate) {
     const skateOn = !!(
       currentParcel &&

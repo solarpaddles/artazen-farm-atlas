@@ -525,7 +525,7 @@ export function drawFloraLowPoly3D(ctx, sx, sy, scale, palette, opts = {}) {
       : isCarryArm
       ? 0.42 + (walking ? Math.cos(t) * 0.14 : Math.sin(timeSec * 1.8) * 0.03)
       : walking
-      ? -Math.cos(t) * (bouncy ? 0.65 : 0.48)
+      ? -Math.cos(t) * (bouncy ? 0.32 : 0.22)
       : Math.sin(timeSec * 1.8 + 0.8) * 0.04;
     const shMat = matMul(
       torsoMat,

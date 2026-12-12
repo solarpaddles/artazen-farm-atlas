@@ -3601,7 +3601,6 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const steppedInPoop = st.state === 'stepped_in_poop';
   const moodExpress = st.moodExpress || null;
   const cryingPose = moodExpress === 'cry' || heartbrokenShock;
-  const singingWalk = moodExpress === 'sing' && !cryingPose;
   const angryMood = moodExpress === 'angry' || st.state === 'soft_spat' || steppedInPoop;
   const makingWine = st.state === 'making_wine';
   const sharingWine = st.state === 'sharing_wine';
@@ -3887,12 +3886,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? mainHand ? 0.44 + (overhead ? 1.94 : 0.46) * pluck + 1.03 * lift : 0.33 + 0.36 * lift
         : skating
         ? -side * Math.cos(t) * 0.58 + 0.14
-        : singingWalk && side === -1
-        ? 1.55 + Math.sin(timeSec * 5.2 + (farmerObj.phase || 0)) * 0.22
         : angryMood && walking
-        ? -side * Math.cos(t) * 0.62 * stride
+        ? -side * Math.cos(t) * 0.32 * stride
         : walking
-        ? -side * Math.cos(t) * 0.46 * stride
+        ? -side * Math.cos(t) * 0.22 * stride
         : 0;
     const armRoll = skating && !holdsLantern ? side * 0.32 : campfireWarm ? -side * 0.18 : 0;
     const inward = friend ? friend.inward : handoffReach * 0.58;
@@ -5441,7 +5438,7 @@ export function drawLowPolyVillager(ctx, sx, sy, scale, pal, st = {}, opts = {})
       : running
       ? -Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.92
       : walking
-      ? -Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.48
+      ? -Math.sin(wc + (side < 0 ? 0 : Math.PI)) * 0.22
       : st.phase === 'browsing' && side === 1
       ? 0.55 + Math.sin(timeSec * 3.5) * 0.14
       : 0;

@@ -153,6 +153,9 @@ for (const assetId of ['farmer_milo_meadows', 'farmer_flora_green']) {
   }
   const harvest = { state: 'harvesting', crateKind: 'apples' };
   assert.notDeepEqual(pose(harvest), pose({ ...harvest, crateKind: 'produce' }));
+  const walk = { state: 'walking', strideAmp: 0.9, walkCycle: 0.8 };
+  assert.deepEqual(pose(walk).paths, pose({ ...walk, moodExpress: 'sing' }).paths);
+  assert.notDeepEqual(pose(walk).paths, pose({ state: 'yielding', waving: true }).paths);
   const carry = { state: 'walking', carryingGood: 'primary', crateKind: 'fish', strideAmp: 0.9 };
   const night = pose(carry, 'wine', 'moonlit');
   assert.equal(night.result.flame, null);

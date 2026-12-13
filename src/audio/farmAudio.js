@@ -893,7 +893,7 @@ function tickFootsteps(ac, walkers, winter) {
   const rate = hit.bridge === 'bridge_timber' ? 0.88 : hit.bridge ? 1.04 : 1;
   src.playbackRate.value = rate - 0.04 + Math.random() * 0.08;
   const gain = ac.createGain();
-  gain.gain.value = 0.0342 * (surface === 'snow' ? 0.81 : 1) * hit.amount * (0.85 + Math.random() * 0.15);
+  gain.gain.value = 0.029 * (surface === 'snow' ? 0.81 : 1) * hit.amount * (0.85 + Math.random() * 0.15);
   if (hit.bridge === 'bridge_stone') {
     // Emphasize the heel impact and trim the softer scuff at the end.
     const tap = ac.createBiquadFilter();
@@ -1069,7 +1069,7 @@ export function tickFarmAudio(opts = {}) {
   danceParty?.(dancing, Math.min(1, (near.dance || 0) * danceFocus), near.farmerListener);
   if (started && !muted && active && bed > 0.3) {
     if (skateAmt > 0.08 && now >= nextSkateAt) {
-      playSkateScrape(ac, 0.08 * skateAmt);
+      playSkateScrape(ac, 0.068 * skateAmt);
       // Slower carve cadence — one blade stroke at a time.
       nextSkateAt = now + 0.62 + Math.random() * 0.28;
     }

@@ -1,0 +1,63 @@
+// Adjacent pairs in each 24 kHz voice bank are two readings of the same intent.
+const greetings = { warm: 0, bright: 2, soft: 4 };
+const question = 6;
+const answer = 8;
+const amused = 10;
+const story = 12;
+
+export function createDialogue() {
+  const greeted = new Set();
+  const lastTake = new Map();
+  let previous = null;
+  let replyDue = false;
+  let pauseUntil = 0;
+
+  function take(who, pair) {
+    const key = `${who.cast}:${pair}`;
+    const variant = lastTake.has(key) ? 1 - lastTake.get(key) : Math.floor(Math.random() * 2);
+    lastTake.set(key, variant);
+    return pair + variant;
+  }
+
+  function next(voices, now, busyUntil) {
+    for (const key of greeted) {
+      if (!voices.some(v => v.key === key && v.greeting)) greeted.delete(key);
+    }
+    if (now < busyUntil) return null;
+    const audible = voices.filter(v => v.presence > 0.05).sort((a, b) => b.presence - a.presence);
+    const hello = audible.find(v => v.greeting && !greeted.has(v.key));
+    if (hello) {
+      greeted.add(hello.key);
+      replyDue = false;
+      previous = hello.key;
+      return { who: hello, index: take(hello, greetings[hello.mood]), pause: 0.7 };
+    }
+    if (now < pauseUntil) return null;
+    const nearby = (a, b) => a !== b && Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]) < 4;
+    const chat = audible.filter(v => v.talking && !v.greeting &&
+      voices.some(other => other.talking && nearby(v, other)));
+    const last = chat.find(v => v.key === previous);
+    const partner = last && chat.find(v => nearby(last, v));
+    const replying = Boolean(replyDue && partner);
+    const who = replying ? partner : chat[0] === last && partner ? partner : chat[0];
+    if (!who) {
+      replyDue = false;
+      return null;
+    }
+    previous = who.key;
+    replyDue = !replying;
+    const pair = who.mood === 'soft' ? answer
+      : replying ? (who.mood === 'bright' || Math.random() < 0.25 ? amused : answer)
+      : Math.random() < 0.55 ? question : story;
+    return {
+      who, index: take(who, pair),
+      pause: replying || chat.length === 1 ? 1.8 + Math.random() * 2.8 : 0.3 + Math.random() * 0.5,
+    };
+  }
+
+  return {
+    next,
+    pauseUntil(time) { pauseUntil = time; },
+    petTake(who) { return take(who, amused); },
+  };
+}

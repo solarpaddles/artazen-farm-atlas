@@ -75,6 +75,7 @@ import {
   getActiveLoversPicnic,
   getActiveLoversStargaze,
   getActiveGreenhouseSmoke,
+  getActiveSquareCocoa,
 } from './farmers.js';
 import { drawFloraPaintedTrial } from './floraPaintedTrial.js';
 import { drawFloraPainterlyCode } from './floraPainterlyCode.js';
@@ -95,6 +96,7 @@ import {
   drawLowPolyVillager,
   drawLowPolyPicnicBlanket,
   drawLowPolyStargazeBlanket,
+  drawLowPolyLawnChair,
   drawLowPolySmokePlume,
   drawLowPolyFarmSquareLantern,
 } from './lowPolyWorld.js';
@@ -313,12 +315,9 @@ function getRawStructures(parcel) {
   for (const obj of parcel.objects) {
     let raw = null;
     if (obj.assetId === 'cottage_timber') {
-      if (headingTowardCamera(obj.heading || 0) > PORCH_CAMERA_NEAR) {
-        raw = buildCottageMesh(obj, 'base');
-        cached.set(`${obj.id}__front`, buildCottageMesh(obj, 'front'));
-      } else {
-        raw = buildCottageMesh(obj, 'all');
-      }
+      // Always split the porch cloth so it can depth-sort above sitters from every heading.
+      raw = buildCottageMesh(obj, 'base');
+      cached.set(`${obj.id}__front`, buildCottageMesh(obj, 'front'));
     }
     else if (obj.assetId === 'watermill_stone') raw = buildWatermillMesh(obj);
     else if (obj.assetId === 'greenhouse_glass' || obj.assetId === 'greenhouse_large') raw = buildGreenhouseMesh(obj);
@@ -868,24 +867,29 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         const ch = cottageObj.heading || 0;
         const cosH = Math.cos(ch);
         const sinH = Math.sin(ch);
-        const porchNear = headingTowardCamera(ch) > PORCH_CAMERA_NEAR;
+        const porchFacing = headingTowardCamera(ch);
+        const porchNear = porchFacing > PORCH_CAMERA_NEAR;
         const deckLocalY = 2.86;
         const deckX = cx - deckLocalY * sinH;
         const deckY = cy + deckLocalY * cosH;
         const deckDepth = cameraDepth([deckX, deckY, 0.35]);
-        return { cx, cy, cosH, sinH, deckDepth, roofDepth: deckDepth + 0.62, porchNear };
+        // When the porch faces us, keep cloth after sitters so hats don't paint through it.
+        const roofDepth = porchFacing > 0.08 ? deckDepth + 1.15 : deckDepth + 0.35;
+        return { cx, cy, cosH, sinH, deckDepth, roofDepth, porchNear, porchFacing };
       })()
     : null;
   const resolvePorchPersonDepth = (pos, rawDepth) => {
-    if (!porchSortInfo?.porchNear || !pos) return rawDepth;
-    const { cx, cy, cosH, sinH, deckDepth } = porchSortInfo;
+    if (!porchSortInfo || !pos) return rawDepth;
+    const { cx, cy, cosH, sinH, deckDepth, porchFacing } = porchSortInfo;
+    // Still slot people under the cloth when the porch is camera-side or camera-near.
+    if (porchFacing <= 0.08) return rawDepth;
     const dx = pos[0] - cx;
     const dy = pos[1] - cy;
     const lx = dx * cosH + dy * sinH;
     const ly = -dx * sinH + dy * cosH;
     if (Math.abs(lx) > 2.72 || ly < 2.02 || ly > 3.92) return rawDepth;
     const rel = cameraDepth([pos[0], pos[1], (pos[2] || 0) + 0.4]) - deckDepth;
-    return deckDepth + 0.28 + Math.max(-0.22, Math.min(0.22, rel * 0.16));
+    return deckDepth + 0.22 + Math.max(-0.18, Math.min(0.18, rel * 0.14));
   };
 
   const drawables = [];
@@ -1208,6 +1212,21 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     }
   }
 
+  // Square cocoa lawn chairs under sippers (so nobody floats on the dance floor).
+  const activeSquareCocoa = getActiveSquareCocoa(parcel);
+  if (activeSquareCocoa?.chairs?.length) {
+    for (const chair of activeSquareCocoa.chairs) {
+      const [chx, chy] = vp.project(chair.pos);
+      if (!inScreen(chx, chy, objMargin)) continue;
+      drawables.push({
+        kind: 'cocoa_chair',
+        pos: chair.pos,
+        heading: chair.heading || 0,
+        depth: cameraDepth([chair.pos[0], chair.pos[1], 0]) - 0.12,
+      });
+    }
+  }
+
   // Soft greenhouse smoke plume while friends linger after dark
   const activeSmoke = getActiveGreenhouseSmoke(parcel);
   if (activeSmoke && activeSmoke.pos) {
@@ -1365,6 +1384,14 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       drawLowPolyStargazeBlanket(ctx, px, py, vp.scale, pal, { lighting, timeSec: renderTimeSec });
       continue;
     }
+    if (item.kind === 'cocoa_chair') {
+      const [px, py] = vp.project(item.pos);
+      drawLowPolyLawnChair(ctx, px, py, vp.scale, pal, {
+        lighting,
+        heading: item.heading || 0,
+      });
+      continue;
+    }
     if (item.kind === 'smoke_plume') {
       const [px, py] = vp.project(item.pos);
       drawLowPolySmokePlume(ctx, px, py, vp.scale, pal, { lighting, timeSec: renderTimeSec });
@@ -1466,6 +1493,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           st.state === 'bench_relaxing' ||
           st.state === 'bench_reading' ||
           (st.state === 'bench_date' && st.benchDateLead !== false) ||
+          st.state === 'porch_nightcap' ||
+          st.state === 'day_cards' ||
+          st.state === 'moonlit_cards' ||
+          st.state === 'day_square_cocoa' ||
+          st.state === 'square_cocoa' ||
+          st.state === 'campfire_chat' ||
           st.state === 'birthday_star' ||
           st.state === 'birthday_cheer' ||
           (st.state === 'bouquet_give' && st.loversLead !== false) ||
@@ -1481,8 +1514,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           st.state === 'stepped_in_poop' ||
           st.state === 'stocking'
         )) {
+          // Only paired hangouts (annotated before paint) get the chatting dots bubble.
+          const emoteKind = st.hangoutChat ? 'chatting' : st.state;
           drawFarmerCozyEmote(ctx, sx, sy, vp.scale, pal, {
-            kind: st.state,
+            kind: emoteKind,
             facing: st.facing,
             timeSec: renderTimeSec,
             phase: f.phase,

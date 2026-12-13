@@ -976,6 +976,88 @@ export function getActiveGreenhouseSmoke(parcel) {
   return { pos: sd.center, friends: true };
 }
 
+/**
+ * Peek spots just outside the timber barn door for a quiet barn check.
+ */
+export function findBarnCheckSpots(parcel, count = 2) {
+  const barn =
+    (parcel?.objects || []).find((o) => o.assetId === 'barn_timber' && o.position) || null;
+  if (!barn) return null;
+  const door =
+    resolveConnection2D(barn, 'approach') ||
+    resolveConnection2D(barn, 'doorway') ||
+    [barn.position[0], barn.position[1]];
+  const h = barn.heading || 0;
+  const fwdX = -Math.sin(h);
+  const fwdY = Math.cos(h);
+  const sideX = Math.cos(h);
+  const sideY = Math.sin(h);
+  const candidates = [
+    [door[0] + fwdX * 0.35 + sideX * 0.95, door[1] + fwdY * 0.35 + sideY * 0.95],
+    [door[0] + fwdX * 0.35 - sideX * 0.95, door[1] + fwdY * 0.35 - sideY * 0.95],
+    [door[0] + fwdX * 1.15, door[1] + fwdY * 1.15],
+  ];
+  const spots = [];
+  for (const raw of candidates) {
+    if (spots.length >= count) break;
+    if (isPointInWater(parcel?.creek, raw, 0.7) || isPointInPond(parcel, raw[0], raw[1], 0.7)) continue;
+    spots.push(raw);
+  }
+  if (!spots.length) return null;
+  return { center: [door[0], door[1]], spots, barn, heading: h };
+}
+
+/**
+ * Ring of cozy mug seats around the farm square for day/night cocoa.
+ */
+export function findSquareCocoaSpots(parcel, count = 3) {
+  const sq = parcel?.farmSquare;
+  if (!sq?.center) return null;
+  const [cx, cy] = sq.center;
+  const rad = Math.max(2.4, (sq.radius || 4.2) * 0.55);
+  const dance = Array.isArray(sq.danceSpots) ? sq.danceSpots : null;
+  const spots = [];
+  if (dance?.length) {
+    for (const p of dance) {
+      if (spots.length >= count) break;
+      if (isPointInWater(parcel?.creek, p, 0.65) || isPointInPond(parcel, p[0], p[1], 0.65)) continue;
+      spots.push([p[0], p[1]]);
+    }
+  }
+  if (spots.length < Math.min(2, count)) {
+    spots.length = 0;
+    for (let k = 0; k < 8 && spots.length < count; k++) {
+      const a = (k / 8) * Math.PI * 2 + 0.22;
+      const pt = [cx + Math.cos(a) * rad, cy + Math.sin(a) * rad];
+      if (isPointInWater(parcel?.creek, pt, 0.65) || isPointInPond(parcel, pt[0], pt[1], 0.65)) continue;
+      spots.push(pt);
+    }
+  }
+  if (spots.length < Math.min(2, count)) return null;
+  return { center: [cx, cy], spots };
+}
+
+/**
+ * Active square cocoa sippers + lawn-chair poses (day or night), or null.
+ */
+export function getActiveSquareCocoa(parcel) {
+  const sim = farmerSimCache.get(parcel);
+  const kd = sim?.squareCocoaDetour;
+  if (!kd?.center || !Array.isArray(kd.actors)) return null;
+  const chairs = [];
+  for (const actor of kd.actors) {
+    if (!actor || actor.phase !== 'sipping' || !actor.spotPos) continue;
+    const dx = kd.center[0] - actor.spotPos[0];
+    const dy = kd.center[1] - actor.spotPos[1];
+    chairs.push({
+      pos: [actor.spotPos[0], actor.spotPos[1]],
+      heading: Math.atan2(dx, dy),
+    });
+  }
+  if (!chairs.length) return null;
+  return { center: kd.center, chairs, night: Boolean(kd.night) };
+}
+
 function isDryOpenMeadowSpot(parcel, x, y, extraClear = 1.65) {
   const hw = (parcel?.width || 64) * 0.5 - 3.6;
   const hh = (parcel?.height || 42) * 0.5 - 3.2;
@@ -2777,6 +2859,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const keepNightcap = Boolean(sim.nightcapDetour);
     const keepSmoke = Boolean(sim.smokeDetour);
     const keepNightDock = Boolean(sim.nightDockDetour);
+    const keepBarnCheck = Boolean(sim.barnCheckDetour?.night);
+    const keepCardGame = Boolean(sim.cardGameDetour?.night);
+    const keepSquareCocoa = Boolean(sim.squareCocoaDetour?.night);
     // Cancel active daytime detours cleanly as dusk arrives (preserve in-progress night stay-ups!)
     sim.benchDetour = null;
     sim.squareDetour = null;
@@ -2787,6 +2872,9 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (!keepNightcap) sim.nightcapDetour = null;
     if (!keepSmoke) sim.smokeDetour = null;
     if (!keepNightDock) sim.nightDockDetour = null;
+    if (!keepBarnCheck) sim.barnCheckDetour = null;
+    if (!keepCardGame) sim.cardGameDetour = null;
+    if (!keepSquareCocoa) sim.squareCocoaDetour = null;
     sim.iceFishDetour = null;
     sim.skateDetours = [];
     sim.fishingTrips = [];
@@ -2824,6 +2912,15 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (sim.nightDockDetour) {
       if (sim.nightDockDetour.actorA) markNightBusy(sim.nightDockDetour.actorA.farmerIdx);
       if (sim.nightDockDetour.actorB) markNightBusy(sim.nightDockDetour.actorB.farmerIdx);
+    }
+    if (sim.barnCheckDetour?.night) {
+      for (const a of sim.barnCheckDetour.actors || []) markNightBusy(a.farmerIdx);
+    }
+    if (sim.cardGameDetour?.night) {
+      for (const a of sim.cardGameDetour.actors || []) markNightBusy(a.farmerIdx);
+    }
+    if (sim.squareCocoaDetour?.night) {
+      for (const a of sim.squareCocoaDetour.actors || []) markNightBusy(a.farmerIdx);
     }
 
     const nightDayKeyStr = Number.isFinite(options.worldHours)
@@ -3067,6 +3164,165 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
+    // Night barn check: one or two farmers peek in on the flock before bed.
+    if (
+      !sim.barnCheckDetour &&
+      stayUpWeatherOk &&
+      !isFollowerNight &&
+      farmers.length >= 1 &&
+      sim.barnCheckNightKey !== nightDayKey
+    ) {
+      sim.barnCheckNightKey = nightDayKey;
+      const barnSpots = findBarnCheckSpots(parcel, Math.min(2, farmers.length));
+      if (barnSpots) {
+        const free = [];
+        for (let i = 0; i < farmers.length; i++) {
+          if (!nightBusy.has(i)) free.push(i);
+        }
+        const chance = festivityBoost ? 0.28 : 0.16;
+        const roll =
+          Math.abs(Math.sin((nightDayKey + 11) * 5.917 + (parcel.seed || '').length * 0.19)) % 1;
+        const need = Math.min(barnSpots.spots.length, free.length >= 2 ? 2 : 1);
+        if (free.length >= need && roll < chance) {
+          const chosen = free.slice(0, need);
+          const actors = chosen.map((idx, k) => {
+            const spotPos = barnSpots.spots[k];
+            const start = sim.actualPos?.[idx] || cottageDoor;
+            const pts = buildDryRouteBetween(parcel, start, spotPos);
+            let totalDist = 0;
+            for (let m = 0; m < pts.length - 1; m++) {
+              totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+            }
+            return {
+              farmerIdx: idx,
+              pts,
+              totalDist,
+              spotPos,
+              phase: 'to_barn',
+              dist: 0,
+              dwellTimer: 0,
+              dwellDur: 11.0 + k * 1.4,
+            };
+          });
+          sim.barnCheckDetour = {
+            night: true,
+            center: barnSpots.center,
+            barnHeading: barnSpots.heading,
+            actors,
+          };
+          for (const a of actors) {
+            sim.bedStates[a.farmerIdx] = null;
+            markNightBusy(a.farmerIdx);
+          }
+        }
+      }
+    }
+
+    // Moonlit card game on the cottage porch.
+    if (
+      !sim.cardGameDetour &&
+      stayUpWeatherOk &&
+      !isFollowerNight &&
+      farmers.length >= 2 &&
+      sim.cardGameNightKey !== nightDayKey
+    ) {
+      sim.cardGameNightKey = nightDayKey;
+      const porch = findCottagePorchSeats(parcel);
+      if (porch) {
+        const free = [];
+        for (let i = 0; i < farmers.length; i++) {
+          if (!nightBusy.has(i)) free.push(i);
+        }
+        const chance = festivityBoost ? 0.26 : 0.14;
+        const roll =
+          Math.abs(Math.sin((nightDayKey + 13) * 8.441 + (parcel.seed || '').length * 0.27)) % 1;
+        if (free.length >= 2 && roll < chance) {
+          const seats = [porch.seatA, porch.seatB];
+          const actors = free.slice(0, 2).map((idx, k) => {
+            const spotPos = seats[k];
+            const start = sim.actualPos?.[idx] || cottageDoor;
+            const pts = buildDryRouteBetween(parcel, start, spotPos);
+            let totalDist = 0;
+            for (let m = 0; m < pts.length - 1; m++) {
+              totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+            }
+            return {
+              farmerIdx: idx,
+              pts,
+              totalDist,
+              spotPos,
+              phase: 'to_cards',
+              dist: 0,
+              dwellTimer: 0,
+              dwellDur: 16.0 + k * 1.2,
+            };
+          });
+          sim.cardGameDetour = {
+            night: true,
+            center: porch.center,
+            porchHeading: porch.heading,
+            actors,
+          };
+          for (const a of actors) {
+            sim.bedStates[a.farmerIdx] = null;
+            markNightBusy(a.farmerIdx);
+          }
+        }
+      }
+    }
+
+    // Hot cocoa on the square under lantern light.
+    if (
+      !sim.squareCocoaDetour &&
+      stayUpWeatherOk &&
+      !isFollowerNight &&
+      farmers.length >= 2 &&
+      sim.squareCocoaNightKey !== nightDayKey
+    ) {
+      sim.squareCocoaNightKey = nightDayKey;
+      const cocoaSpots = findSquareCocoaSpots(parcel, Math.min(3, farmers.length));
+      if (cocoaSpots) {
+        const free = [];
+        for (let i = 0; i < farmers.length; i++) {
+          if (!nightBusy.has(i)) free.push(i);
+        }
+        const chance = festivityBoost ? 0.3 : 0.15;
+        const roll =
+          Math.abs(Math.sin((nightDayKey + 17) * 6.773 + (parcel.seed || '').length * 0.21)) % 1;
+        const need = Math.min(cocoaSpots.spots.length, free.length >= 3 ? 3 : 2);
+        if (free.length >= need && roll < chance) {
+          const actors = free.slice(0, need).map((idx, k) => {
+            const spotPos = cocoaSpots.spots[k];
+            const start = sim.actualPos?.[idx] || cottageDoor;
+            const pts = buildDryRouteBetween(parcel, start, spotPos);
+            let totalDist = 0;
+            for (let m = 0; m < pts.length - 1; m++) {
+              totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+            }
+            return {
+              farmerIdx: idx,
+              pts,
+              totalDist,
+              spotPos,
+              phase: 'to_cocoa',
+              dist: 0,
+              dwellTimer: 0,
+              dwellDur: 14.0 + k * 1.5,
+            };
+          });
+          sim.squareCocoaDetour = {
+            night: true,
+            center: cocoaSpots.center,
+            actors,
+          };
+          for (const a of actors) {
+            sim.bedStates[a.farmerIdx] = null;
+            markNightBusy(a.farmerIdx);
+          }
+        }
+      }
+    }
+
     // Advance an active nighttime stargaze before bedtime routing!
     if (sim.loversDetour?.mode === 'stargaze') {
       const ld = sim.loversDetour;
@@ -3224,6 +3480,97 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       }
     }
 
+    // Advance night barn check / moonlit cards / square cocoa
+    if (sim.barnCheckDetour?.night) {
+      const bd = sim.barnCheckDetour;
+      const bSpeed = 1.34;
+      let allDone = true;
+      for (const actor of bd.actors || []) {
+        if (actor.phase === 'to_barn') {
+          if (!stayUpWeatherOk) {
+            actor.phase = 'from_barn';
+          } else {
+            actor.dist += bSpeed * dtBed;
+            if (actor.dist >= actor.totalDist) {
+              actor.dist = actor.totalDist;
+              actor.phase = 'checking';
+              actor.dwellTimer = 0;
+            }
+          }
+        } else if (actor.phase === 'checking') {
+          actor.dwellTimer += dtBed;
+          if (!stayUpWeatherOk || actor.dwellTimer >= actor.dwellDur) actor.phase = 'from_barn';
+        } else if (actor.phase === 'from_barn') {
+          actor.dist = Math.max(0, actor.dist - bSpeed * dtBed);
+        }
+        if (!(actor.phase === 'from_barn' && actor.dist <= 0)) allDone = false;
+      }
+      if (allDone) {
+        for (const a of bd.actors || []) sim.bedStates[a.farmerIdx] = null;
+        sim.barnCheckDetour = null;
+      }
+    }
+    if (sim.cardGameDetour?.night) {
+      const cd = sim.cardGameDetour;
+      const cSpeed = 1.32;
+      let allDone = true;
+      for (const actor of cd.actors || []) {
+        if (actor.phase === 'to_cards') {
+          if (!stayUpWeatherOk) {
+            actor.phase = 'from_cards';
+          } else {
+            actor.dist += cSpeed * dtBed;
+            if (actor.dist >= actor.totalDist) {
+              actor.dist = actor.totalDist;
+              actor.phase = 'playing';
+              actor.dwellTimer = 0;
+            }
+          }
+        } else if (actor.phase === 'playing') {
+          actor.dwellTimer += dtBed;
+          if (!stayUpWeatherOk || actor.dwellTimer >= actor.dwellDur) actor.phase = 'from_cards';
+        } else if (actor.phase === 'from_cards') {
+          actor.dist = Math.max(0, actor.dist - cSpeed * dtBed);
+        }
+        if (!(actor.phase === 'from_cards' && actor.dist <= 0)) allDone = false;
+      }
+      if (allDone) {
+        for (const a of cd.actors || []) sim.bedStates[a.farmerIdx] = null;
+        sim.cardGameDetour = null;
+      }
+    }
+    if (sim.squareCocoaDetour?.night) {
+      const kd = sim.squareCocoaDetour;
+      const kSpeed = 1.3;
+      let allDone = true;
+      for (const actor of kd.actors || []) {
+        if (actor.phase === 'to_cocoa') {
+          if (!stayUpWeatherOk) {
+            actor.phase = 'from_cocoa';
+          } else {
+            actor.dist += kSpeed * dtBed;
+            if (actor.dist >= actor.totalDist) {
+              actor.dist = actor.totalDist;
+              actor.phase = 'sipping';
+              actor.dwellTimer = 0;
+            }
+          }
+        } else if (actor.phase === 'sipping') {
+          actor.dwellTimer += dtBed;
+          const company = (kd.actors || []).filter((a) => a.phase === 'to_cocoa' || a.phase === 'sipping').length;
+          // Don't leave someone alone floating on the square with a mug.
+          if (!stayUpWeatherOk || actor.dwellTimer >= actor.dwellDur || company < 2) actor.phase = 'from_cocoa';
+        } else if (actor.phase === 'from_cocoa') {
+          actor.dist = Math.max(0, actor.dist - kSpeed * dtBed);
+        }
+        if (!(actor.phase === 'from_cocoa' && actor.dist <= 0)) allDone = false;
+      }
+      if (allDone) {
+        for (const a of kd.actors || []) sim.bedStates[a.farmerIdx] = null;
+        sim.squareCocoaDetour = null;
+      }
+    }
+
     const stargazeIdx = new Set();
     if (sim.loversDetour?.mode === 'stargaze') {
       if (sim.loversDetour.actorA) stargazeIdx.add(sim.loversDetour.actorA.farmerIdx);
@@ -3237,6 +3584,18 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const smokeIdx = new Set();
     if (sim.smokeDetour) {
       for (const a of sim.smokeDetour.actors || []) smokeIdx.add(a.farmerIdx);
+    }
+    const barnCheckIdx = new Set();
+    if (sim.barnCheckDetour?.night) {
+      for (const a of sim.barnCheckDetour.actors || []) barnCheckIdx.add(a.farmerIdx);
+    }
+    const cardGameIdx = new Set();
+    if (sim.cardGameDetour?.night) {
+      for (const a of sim.cardGameDetour.actors || []) cardGameIdx.add(a.farmerIdx);
+    }
+    const squareCocoaIdx = new Set();
+    if (sim.squareCocoaDetour?.night) {
+      for (const a of sim.squareCocoaDetour.actors || []) squareCocoaIdx.add(a.farmerIdx);
     }
 
     const bDirNight = options.burglarState?.farmerDirective || null;
@@ -3368,6 +3727,143 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         }
         if (actor) {
           const fwd = actor.phase === 'to_smoke';
+          const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
+          sim.actualPos[i] = [s.pos[0], s.pos[1]];
+          return {
+            ...s,
+            walkCycle: timeSec * 6.2 + i * 1.9,
+            strideAmp: 0.86,
+            speed: 1.3,
+            state: 'walking',
+            visible: true,
+            opacity: 1,
+          };
+        }
+      }
+
+      // Quiet night barn check — peeking in on the flock.
+      if (barnCheckIdx.has(i) && sim.barnCheckDetour?.night) {
+        const bd = sim.barnCheckDetour;
+        const actor = (bd.actors || []).find((a) => a.farmerIdx === i);
+        if (actor?.phase === 'checking') {
+          const h = bd.barnHeading || 0;
+          const ux = -Math.sin(h);
+          const uy = Math.cos(h);
+          const screenDx = 0.866 * ux - 0.5 * uy;
+          const screenToward = 0.5 * ux + 0.866 * uy;
+          sim.actualPos[i] = [actor.spotPos[0], actor.spotPos[1]];
+          return {
+            pos: [actor.spotPos[0], actor.spotPos[1], 0],
+            facing: screenDx >= -0.02 ? 1 : -1,
+            backView: screenToward < -0.5,
+            profileAmt: Math.max(0.2, Math.min(1, (Math.abs(screenDx) - 0.2) / 0.55)),
+            screenHeading: Math.atan2(screenToward, screenDx),
+            isBridge: false,
+            walkCycle: 0,
+            strideAmp: 0,
+            speed: 0,
+            state: 'night_barn_check',
+            happyGlow: 0.7,
+            visible: true,
+            opacity: 1,
+          };
+        }
+        if (actor) {
+          const fwd = actor.phase === 'to_barn';
+          const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
+          sim.actualPos[i] = [s.pos[0], s.pos[1]];
+          return {
+            ...s,
+            walkCycle: timeSec * 6.2 + i * 1.8,
+            strideAmp: 0.86,
+            speed: 1.34,
+            state: 'walking',
+            visible: true,
+            opacity: 1,
+          };
+        }
+      }
+
+      // Moonlit porch card game.
+      if (cardGameIdx.has(i) && sim.cardGameDetour?.night) {
+        const cd = sim.cardGameDetour;
+        const actor = (cd.actors || []).find((a) => a.farmerIdx === i);
+        const partner = (cd.actors || []).find((a) => a.farmerIdx !== i);
+        if (actor?.phase === 'playing') {
+          const h = (cd.porchHeading || 0) + (actor === cd.actors[0] ? -0.35 : 0.35);
+          const ux = -Math.sin(h);
+          const uy = Math.cos(h);
+          const screenDx = 0.866 * ux - 0.5 * uy;
+          const screenToward = 0.5 * ux + 0.866 * uy;
+          sim.actualPos[i] = [actor.spotPos[0], actor.spotPos[1]];
+          return {
+            pos: [actor.spotPos[0], actor.spotPos[1], 0],
+            facing: screenDx >= -0.02 ? 1 : -1,
+            backView: screenToward < -0.42,
+            profileAmt: Math.max(0.28, Math.min(1, 0.55 + Math.abs(screenDx) * 0.2)),
+            screenHeading: Math.atan2(screenToward, screenDx),
+            isBridge: false,
+            walkCycle: 0,
+            strideAmp: 0,
+            speed: 0,
+            state: 'moonlit_cards',
+            meadowSit: true,
+            holdingCards: true,
+            socialPartnerPos: partner ? [partner.spotPos[0], partner.spotPos[1], 0] : null,
+            happyGlow: 0.9,
+            visible: true,
+            opacity: 1,
+          };
+        }
+        if (actor) {
+          const fwd = actor.phase === 'to_cards';
+          const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
+          sim.actualPos[i] = [s.pos[0], s.pos[1]];
+          return {
+            ...s,
+            walkCycle: timeSec * 6.3 + i * 2.0,
+            strideAmp: 0.86,
+            speed: 1.32,
+            state: 'walking',
+            visible: true,
+            opacity: 1,
+          };
+        }
+      }
+
+      // Hot cocoa on the lantern-lit square.
+      if (squareCocoaIdx.has(i) && sim.squareCocoaDetour?.night) {
+        const kd = sim.squareCocoaDetour;
+        const actor = (kd.actors || []).find((a) => a.farmerIdx === i);
+        if (actor?.phase === 'sipping') {
+          const dx = kd.center[0] - actor.spotPos[0];
+          const dy = kd.center[1] - actor.spotPos[1];
+          const dLen = Math.hypot(dx, dy) || 1;
+          const ux = dx / dLen;
+          const uy = dy / dLen;
+          const screenDx = 0.866 * ux - 0.5 * uy;
+          const screenToward = 0.5 * ux + 0.866 * uy;
+          sim.actualPos[i] = [actor.spotPos[0], actor.spotPos[1]];
+          return {
+            pos: [actor.spotPos[0], actor.spotPos[1], 0],
+            facing: screenDx >= -0.02 ? 1 : -1,
+            backView: screenToward < -0.55,
+            profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.3) / 0.55)),
+            screenHeading: Math.atan2(screenToward, screenDx),
+            isBridge: false,
+            walkCycle: 0,
+            strideAmp: 0,
+            speed: 0,
+            state: 'square_cocoa',
+            meadowSit: true,
+            holdingMug: true,
+            happyGlow: 0.94,
+            visible: true,
+            opacity: 1,
+          };
+        }
+        if (actor) {
+          const fwd = actor.phase === 'to_cocoa';
           const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
           sim.actualPos[i] = [s.pos[0], s.pos[1]];
           return {
@@ -3517,6 +4013,12 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const elapsed = Math.max(0, timeSec - sim.lastTime);
   const dt = Math.min(0.12, elapsed);
   sim.lastTime = timeSec;
+  // Dawn cleanup: night stay-ups that didn't finish overnight shouldn't linger into day.
+  if (!nightSleep) {
+    if (sim.barnCheckDetour?.night) sim.barnCheckDetour = null;
+    if (sim.cardGameDetour?.night) sim.cardGameDetour = null;
+    if (sim.squareCocoaDetour?.night) sim.squareCocoaDetour = null;
+  }
   // Follower screens (and pre-welcome initial hydration) never start unforced local detours —
   // only the authoritative room leader initiates new detours so two screens never diverge or teleport!
   const isFollower = Boolean(options.isFollower);
@@ -3637,6 +4139,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (!cf) return false;
     return cf.actors.some((a) => a.farmerIdx === idx && !(a.phase === 'from_fire' && a.dist <= 0));
   };
+  const isOnBarnCheckDetour = (idx) => {
+    const bd = sim.barnCheckDetour;
+    if (!bd || bd.night) return false;
+    return (bd.actors || []).some((a) => a.farmerIdx === idx && !(a.phase === 'from_barn' && a.dist <= 0));
+  };
+  const isOnCardGameDetour = (idx) => {
+    const cd = sim.cardGameDetour;
+    if (!cd || cd.night) return false;
+    return (cd.actors || []).some((a) => a.farmerIdx === idx && !(a.phase === 'from_cards' && a.dist <= 0));
+  };
+  const isOnSquareCocoaDetour = (idx) => {
+    const kd = sim.squareCocoaDetour;
+    if (!kd || kd.night) return false;
+    return (kd.actors || []).some((a) => a.farmerIdx === idx && !(a.phase === 'from_cocoa' && a.dist <= 0));
+  };
   const isOnIceFishDetour = (idx) => {
     const ic = sim.iceFishDetour;
     if (!ic) return false;
@@ -3673,7 +4190,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const onDetour = (i) => Boolean(
     isOnSkateDetour(i) || fishingTrip(i) || isOnBenchDetour(i) || isOnSquareDetour(i) ||
     isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) ||
-    isOnBirthdayDetour(i) || isOnLoversDetour(i) || isOnUnstuckRoute(i) ||
+    isOnBirthdayDetour(i) || isOnLoversDetour(i) || isOnBarnCheckDetour(i) ||
+    isOnCardGameDetour(i) || isOnSquareCocoaDetour(i) || isOnUnstuckRoute(i) ||
     sim.bedStates[i] || sim.petCuddles[i] || sim.heartbreakShock[i] || sim.poopMad[i] ||
     options.burglarState?.farmerDirective?.farmerIdx === i
   );
@@ -4500,6 +5018,267 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
           };
         });
         sim.campfireDetour = { firePos: [fx, fy], actors, recordedAutumn: false };
+        markLeisure(...actors.map((a) => a.farmerIdx));
+        noteLeisureStart();
+      }
+    }
+  }
+
+  // ==================== DAY BARN CHECK / CARD GAME / SQUARE COCOA ====================
+  const dayLeisureWeatherOk =
+    (options.weather || 'clear') !== 'storm' && (options.weather || 'clear') !== 'blizzard';
+
+  if (sim.barnCheckDetour && !sim.barnCheckDetour.night) {
+    const bd = sim.barnCheckDetour;
+    const bSpeed = 1.36;
+    let allDone = true;
+    for (const actor of bd.actors || []) {
+      if (actor.phase === 'to_barn') {
+        if (!dayLeisureWeatherOk) {
+          actor.phase = 'from_barn';
+        } else {
+          actor.dist += bSpeed * dt;
+          if (actor.dist >= actor.totalDist) {
+            actor.dist = actor.totalDist;
+            actor.phase = 'checking';
+            actor.dwellTimer = 0;
+          }
+        }
+      } else if (actor.phase === 'checking') {
+        actor.dwellTimer += dt;
+        if (!dayLeisureWeatherOk || actor.dwellTimer >= actor.dwellDur) actor.phase = 'from_barn';
+      } else if (actor.phase === 'from_barn') {
+        actor.dist = Math.max(0, actor.dist - bSpeed * dt);
+      }
+      if (!(actor.phase === 'from_barn' && actor.dist <= 0)) allDone = false;
+    }
+    if (allDone) {
+      markLeisure(...(bd.actors || []).map((a) => a.farmerIdx));
+      sim.barnCheckDetour = null;
+      sim.nextBarnCheckAt = timeSec + jitterCooldown(52, 14, 3.3);
+    }
+  } else if (
+    !nightSleep &&
+    dayLeisureWeatherOk &&
+    !sim.barnCheckDetour &&
+    !isFollower &&
+    timeSec >= (sim.nextBarnCheckAt ?? 95) &&
+    canStartNewLeisure(false)
+  ) {
+    const barnSpots = findBarnCheckSpots(parcel, Math.min(2, farmers.length));
+    if (barnSpots) {
+      const eligible = [];
+      for (let i = 0; i < farmers.length; i++) {
+        const st = cur[i];
+        // Don't pull the dedicated barn-chore worker off hay/egg cycles for a leisure peek.
+        if (farmers[i]?.barnChore) continue;
+        if (st.isBridge || !canTakeBreak(i, false)) continue;
+        if (isInsideEnclosedFarm(st.pos) && !barnSpots.spots.some((p) => isInsideEnclosedFarm(p))) continue;
+        eligible.push({
+          idx: i,
+          dist: Math.hypot(st.pos[0] - barnSpots.center[0], st.pos[1] - barnSpots.center[1]) + leisureRecencyPenalty(i),
+        });
+      }
+      eligible.sort((a, b) => a.dist - b.dist);
+      const chosen = eligible.slice(0, Math.min(barnSpots.spots.length, eligible.length >= 2 ? 2 : 1));
+      if (chosen.length > 0) {
+        const actors = chosen.map((c, k) => {
+          const spotPos = barnSpots.spots[k];
+          const pts = buildDryRouteBetween(parcel, sim.actualPos[c.idx] || cur[c.idx].pos, spotPos);
+          let totalDist = 0;
+          for (let m = 0; m < pts.length - 1; m++) {
+            totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+          }
+          return {
+            farmerIdx: c.idx,
+            pts,
+            totalDist,
+            spotPos,
+            phase: 'to_barn',
+            dist: 0,
+            dwellTimer: 0,
+            dwellDur: 10.5 + k * 1.3,
+          };
+        });
+        sim.barnCheckDetour = {
+          night: false,
+          center: barnSpots.center,
+          barnHeading: barnSpots.heading,
+          actors,
+        };
+        markLeisure(...actors.map((a) => a.farmerIdx));
+        noteLeisureStart();
+      }
+    }
+  }
+
+  if (sim.cardGameDetour && !sim.cardGameDetour.night) {
+    const cd = sim.cardGameDetour;
+    const cSpeed = 1.32;
+    let allDone = true;
+    for (const actor of cd.actors || []) {
+      if (actor.phase === 'to_cards') {
+        if (!dayLeisureWeatherOk) {
+          actor.phase = 'from_cards';
+        } else {
+          actor.dist += cSpeed * dt;
+          if (actor.dist >= actor.totalDist) {
+            actor.dist = actor.totalDist;
+            actor.phase = 'playing';
+            actor.dwellTimer = 0;
+          }
+        }
+      } else if (actor.phase === 'playing') {
+        actor.dwellTimer += dt;
+        if (!dayLeisureWeatherOk || actor.dwellTimer >= actor.dwellDur) actor.phase = 'from_cards';
+      } else if (actor.phase === 'from_cards') {
+        actor.dist = Math.max(0, actor.dist - cSpeed * dt);
+      }
+      if (!(actor.phase === 'from_cards' && actor.dist <= 0)) allDone = false;
+    }
+    if (allDone) {
+      markLeisure(...(cd.actors || []).map((a) => a.farmerIdx));
+      sim.cardGameDetour = null;
+      sim.nextCardGameAt = timeSec + jitterCooldown(68, 16, 3.5);
+    }
+  } else if (
+    !nightSleep &&
+    dayLeisureWeatherOk &&
+    !sim.cardGameDetour &&
+    !isFollower &&
+    farmers.length >= 2 &&
+    timeSec >= (sim.nextCardGameAt ?? 62) &&
+    canStartNewLeisure(false)
+  ) {
+    const porch = findCottagePorchSeats(parcel);
+    if (porch) {
+      const eligible = [];
+      for (let i = 0; i < farmers.length; i++) {
+        const st = cur[i];
+        if (st.isBridge || !canTakeBreak(i, false)) continue;
+        eligible.push({
+          idx: i,
+          dist:
+            Math.hypot(st.pos[0] - porch.center[0], st.pos[1] - porch.center[1]) +
+            leisureRecencyPenalty(i) +
+            (farmers[i]?.barnChore ? 18 : 0),
+        });
+      }
+      eligible.sort((a, b) => a.dist - b.dist);
+      const chosen = eligible.slice(0, 2);
+      if (chosen.length >= 2) {
+        const seats = [porch.seatA, porch.seatB];
+        const actors = chosen.map((c, k) => {
+          const spotPos = seats[k];
+          const pts = buildDryRouteBetween(parcel, sim.actualPos[c.idx] || cur[c.idx].pos, spotPos);
+          let totalDist = 0;
+          for (let m = 0; m < pts.length - 1; m++) {
+            totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+          }
+          return {
+            farmerIdx: c.idx,
+            pts,
+            totalDist,
+            spotPos,
+            phase: 'to_cards',
+            dist: 0,
+            dwellTimer: 0,
+            dwellDur: 15.0 + k * 1.2,
+          };
+        });
+        sim.cardGameDetour = {
+          night: false,
+          center: porch.center,
+          porchHeading: porch.heading,
+          actors,
+        };
+        markLeisure(...actors.map((a) => a.farmerIdx));
+        noteLeisureStart();
+      }
+    }
+  }
+
+  if (sim.squareCocoaDetour && !sim.squareCocoaDetour.night) {
+    const kd = sim.squareCocoaDetour;
+    const kSpeed = 1.3;
+    let allDone = true;
+    for (const actor of kd.actors || []) {
+      if (actor.phase === 'to_cocoa') {
+        if (!dayLeisureWeatherOk) {
+          actor.phase = 'from_cocoa';
+        } else {
+          actor.dist += kSpeed * dt;
+          if (actor.dist >= actor.totalDist) {
+            actor.dist = actor.totalDist;
+            actor.phase = 'sipping';
+            actor.dwellTimer = 0;
+          }
+        }
+      } else if (actor.phase === 'sipping') {
+        actor.dwellTimer += dt;
+        const company = (kd.actors || []).filter((a) => a.phase === 'to_cocoa' || a.phase === 'sipping').length;
+        if (!dayLeisureWeatherOk || actor.dwellTimer >= actor.dwellDur || company < 2) actor.phase = 'from_cocoa';
+      } else if (actor.phase === 'from_cocoa') {
+        actor.dist = Math.max(0, actor.dist - kSpeed * dt);
+      }
+      if (!(actor.phase === 'from_cocoa' && actor.dist <= 0)) allDone = false;
+    }
+    if (allDone) {
+      markLeisure(...(kd.actors || []).map((a) => a.farmerIdx));
+      sim.squareCocoaDetour = null;
+      sim.nextSquareCocoaAt = timeSec + jitterCooldown(58, 14, 3.4);
+    }
+  } else if (
+    !nightSleep &&
+    dayLeisureWeatherOk &&
+    !sim.squareCocoaDetour &&
+    !isFollower &&
+    farmers.length >= 2 &&
+    timeSec >= (sim.nextSquareCocoaAt ?? 55) &&
+    canStartNewLeisure(false)
+  ) {
+    const cocoaSpots = findSquareCocoaSpots(parcel, Math.min(3, farmers.length));
+    if (cocoaSpots) {
+      const eligible = [];
+      for (let i = 0; i < farmers.length; i++) {
+        const st = cur[i];
+        if (st.isBridge || !canTakeBreak(i, false)) continue;
+        if (isInsideEnclosedFarm(st.pos)) continue;
+        eligible.push({
+          idx: i,
+          dist:
+            Math.hypot(st.pos[0] - cocoaSpots.center[0], st.pos[1] - cocoaSpots.center[1]) +
+            leisureRecencyPenalty(i) +
+            (farmers[i]?.barnChore ? 18 : 0),
+        });
+      }
+      eligible.sort((a, b) => a.dist - b.dist);
+      const need = Math.min(cocoaSpots.spots.length, eligible.length >= 3 ? 3 : 2);
+      const chosen = eligible.slice(0, need);
+      if (chosen.length >= 2) {
+        const actors = chosen.map((c, k) => {
+          const spotPos = cocoaSpots.spots[k];
+          const pts = buildDryRouteBetween(parcel, sim.actualPos[c.idx] || cur[c.idx].pos, spotPos);
+          let totalDist = 0;
+          for (let m = 0; m < pts.length - 1; m++) {
+            totalDist += Math.hypot(pts[m + 1][0] - pts[m][0], pts[m + 1][1] - pts[m][1]);
+          }
+          return {
+            farmerIdx: c.idx,
+            pts,
+            totalDist,
+            spotPos,
+            phase: 'to_cocoa',
+            dist: 0,
+            dwellTimer: 0,
+            dwellDur: 13.5 + k * 1.4,
+          };
+        });
+        sim.squareCocoaDetour = {
+          night: false,
+          center: cocoaSpots.center,
+          actors,
+        };
         markLeisure(...actors.map((a) => a.farmerIdx));
         noteLeisureStart();
       }
@@ -5960,6 +6739,132 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
         ...s,
         walkCycle: timeSec * 6.2 + i * 2.1,
         strideAmp: 0.88,
+        speed: 1.3,
+        state: 'walking',
+        visible: true,
+        opacity: 1,
+      };
+    }
+
+    // Day barn check
+    if (isOnBarnCheckDetour(i)) {
+      const bd = sim.barnCheckDetour;
+      const actor = (bd.actors || []).find((a) => a.farmerIdx === i);
+      if (actor?.phase === 'checking') {
+        const h = bd.barnHeading || 0;
+        const ux = -Math.sin(h);
+        const uy = Math.cos(h);
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.5,
+          profileAmt: Math.max(0.2, Math.min(1, (Math.abs(screenDx) - 0.2) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'day_barn_check',
+          happyGlow: 0.68,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = actor.phase === 'to_barn';
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.2 + i * 1.8,
+        strideAmp: 0.86,
+        speed: 1.36,
+        state: 'walking',
+        visible: true,
+        opacity: 1,
+      };
+    }
+
+    // Daytime porch card game
+    if (isOnCardGameDetour(i)) {
+      const cd = sim.cardGameDetour;
+      const actor = (cd.actors || []).find((a) => a.farmerIdx === i);
+      const partner = (cd.actors || []).find((a) => a.farmerIdx !== i);
+      if (actor?.phase === 'playing') {
+        const isA = actor === cd.actors[0];
+        const h = (cd.porchHeading || 0) + (isA ? -0.35 : 0.35);
+        const ux = -Math.sin(h);
+        const uy = Math.cos(h);
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.42,
+          profileAmt: Math.max(0.28, Math.min(1, 0.55 + Math.abs(screenDx) * 0.2)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'day_cards',
+          meadowSit: true,
+          holdingCards: true,
+          socialPartnerPos: partner ? [partner.spotPos[0], partner.spotPos[1], 0] : null,
+          happyGlow: 0.88,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = actor.phase === 'to_cards';
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.3 + i * 2.0,
+        strideAmp: 0.86,
+        speed: 1.32,
+        state: 'walking',
+        visible: true,
+        opacity: 1,
+      };
+    }
+
+    // Day square cocoa
+    if (isOnSquareCocoaDetour(i)) {
+      const kd = sim.squareCocoaDetour;
+      const actor = (kd.actors || []).find((a) => a.farmerIdx === i);
+      if (actor?.phase === 'sipping') {
+        const dx = kd.center[0] - actor.spotPos[0];
+        const dy = kd.center[1] - actor.spotPos[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const screenDx = 0.866 * ux - 0.5 * uy;
+        const screenToward = 0.5 * ux + 0.866 * uy;
+        return {
+          pos: [actor.spotPos[0], actor.spotPos[1], 0],
+          facing: screenDx >= -0.02 ? 1 : -1,
+          backView: screenToward < -0.55,
+          profileAmt: Math.max(0, Math.min(1, (Math.abs(screenDx) - 0.3) / 0.55)),
+          screenHeading: Math.atan2(screenToward, screenDx),
+          isBridge: false,
+          walkCycle: 0,
+          strideAmp: 0,
+          speed: 0,
+          state: 'day_square_cocoa',
+          meadowSit: true,
+          holdingMug: true,
+          happyGlow: 0.92,
+          visible: true,
+          opacity: 1,
+        };
+      }
+      const fwd = actor.phase === 'to_cocoa';
+      const s = sampleFarmerPath(actor.pts, actor.dist, fwd);
+      return {
+        ...s,
+        walkCycle: timeSec * 6.2 + i * 1.9,
+        strideAmp: 0.86,
         speed: 1.3,
         state: 'walking',
         visible: true,

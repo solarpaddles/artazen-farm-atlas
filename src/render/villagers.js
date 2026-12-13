@@ -1089,7 +1089,11 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
   const entranceRoutes = route.entranceRoutes && route.entranceRoutes.length > 0 ? route.entranceRoutes : [route];
   const maxLegDist = Math.max(...entranceRoutes.map((r) => r.totalDist || 12));
 
-  const fishOptions = route.fishOptions && route.fishOptions.length > 0 ? route.fishOptions : [];
+  // Keep the cached routes and visit clock season-independent. Only farmers use ice holes.
+  const allFishOptions = route.fishOptions || [];
+  const fishOptions = options.season === 'winter'
+    ? allFishOptions.filter(o => o.spot.kind !== 'pond')
+    : allFishOptions;
   // Prefer Farm Square; else rotate meadow / dock / barn / cider rings so dances feel placeful!
   let squareOptions = route.squareOptions && route.squareOptions.length > 0 ? [...route.squareOptions] : [];
   const meadow = route.meadowDanceSpots && route.meadowDanceSpots.length > 0 ? route.meadowDanceSpots : [];
@@ -1122,7 +1126,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
         : [];
   const maxSubDist = Math.max(
     route.benchRoute?.totalDist || 0,
-    ...fishOptions.map((o) => o.route?.totalDist || 0),
+    ...allFishOptions.map((o) => o.route?.totalDist || 0),
     ...squareOptions.map((o) => o.route?.totalDist || 0),
     ...picnicOptions.map((o) => o.route?.totalDist || 0),
     ciderRoute?.totalDist || 0,
@@ -1292,7 +1296,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
     const avail = ['shop'];
     if (!rainOrSnow) {
       if (benchSeatOptions.some((o) => o?.route && !claimedBenchSeats.has(o.side))) avail.push('bench');
-      if (route.fishRoute && route.fishSpot) avail.push('fish');
+      if (fishOptions.length) avail.push('fish');
       if (picnicOptions.length > 0 || (route.picnicRoute && route.picnicSpot)) avail.push('picnic');
       if (squareOptions.length > 0) avail.push('square_dance');
       if (ciderRoute && ciderStandPos) avail.push('cider');
@@ -1356,7 +1360,7 @@ export function evaluateParcelVillagers(parcel, timeSec = 0, options = {}) {
       } else {
         activity = 'shop';
       }
-    } else if (activity === 'fish' && fishOptions.length > 0) {
+    } else if (activity === 'fish') {
       // Pick an UNOCCUPIED fishing spot! Prefer spots 1, 2, 3, ..., 0 so spot 0 stays open for the farm's primary angler
       // by default, while rotating by slot so two fishing visitors naturally fan out across distinct spots!
       let chosenOpt = null;

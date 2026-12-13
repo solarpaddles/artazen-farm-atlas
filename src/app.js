@@ -3,7 +3,7 @@ import { cropAppearance } from './core/crops.js';
 import { farmHours } from './core/farmHours.js';
 import { evaluateFarmFrame, recordSharedLeisure } from './simulation/farmFrame.js';
 import { settleFarmerWork, settleVisitors } from './simulation/farmTrade.js';
-import { createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
+import { cameraGroundPoint, createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
 import {
   ODD_CROP_EVENTS,
   ODD_CROP_EVENT_IDS,
@@ -63,6 +63,14 @@ import {
   findCottagePorchSeats,
   findGreenhouseSmokeSpots,
 } from './render/farmers.js';
+import {
+  getFarmAudioVolume,
+  isFarmAudioMuted,
+  setFarmAudioVolume,
+  tickFarmAudio,
+  toggleFarmAudioMuted,
+  unlockFarmAudio,
+} from './audio/farmAudio.js';
 import { renderOverheadPlan } from './render/planRenderer.js';
 import { preloadAssetSprites } from './render/sprites.js';
 import { extractParcelTraits } from './studio/traits.js';
@@ -261,8 +269,29 @@ const elBtnVpZoomOut = document.getElementById('btn-vp-zoom-out');
 const elBtnVpZoomReset = document.getElementById('btn-vp-zoom-reset');
 const elBtnVpFullscreen = document.getElementById('btn-vp-fullscreen');
 const elBtnWatch = document.getElementById('btn-vp-watch');
+const elBtnVpMute = document.getElementById('btn-vp-mute');
+const elVpVolume = document.getElementById('vp-volume');
 const elBtnReturnLive = document.getElementById('btn-return-live');
 let isFullscreenMode = false;
+let farmAudioUnlocked = false;
+let lastAudioTickMs = 0;
+
+function syncMuteHud() {
+  if (!elBtnVpMute) return;
+  const muted = isFarmAudioMuted();
+  elBtnVpMute.classList.toggle('is-muted', muted);
+  elBtnVpMute.setAttribute('aria-pressed', String(muted));
+  elBtnVpMute.title = muted ? 'Unmute farm ambience' : 'Mute farm ambience';
+  elBtnVpMute.setAttribute('aria-label', muted ? 'Unmute farm ambience' : 'Mute farm ambience');
+  elBtnVpMute.textContent = muted ? '🔇' : '🔊';
+}
+
+async function ensureFarmAudioUnlocked() {
+  if (farmAudioUnlocked) return true;
+  const ok = await unlockFarmAudio();
+  farmAudioUnlocked = Boolean(ok);
+  return farmAudioUnlocked;
+}
 
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const openInWatch = new URLSearchParams(location.search).get('watch') === '1';
@@ -1352,6 +1381,37 @@ function setWatchMode(enabled) {
 }
 
 elBtnWatch.addEventListener('click', () => setWatchMode(!watchMode));
+if (elBtnVpMute) {
+  syncMuteHud();
+  elBtnVpMute.addEventListener('click', async () => {
+    await ensureFarmAudioUnlocked();
+    toggleFarmAudioMuted();
+    syncMuteHud();
+  });
+}
+if (elVpVolume) {
+  const startVol = Math.round(getFarmAudioVolume() * 100);
+  elVpVolume.value = String(startVol);
+  elVpVolume.setAttribute('aria-valuenow', String(startVol));
+  elVpVolume.addEventListener('input', async () => {
+    await ensureFarmAudioUnlocked();
+    const v = Number(elVpVolume.value) / 100;
+    setFarmAudioVolume(v);
+    elVpVolume.setAttribute('aria-valuenow', elVpVolume.value);
+    if (v <= 0.001 && !isFarmAudioMuted()) {
+      toggleFarmAudioMuted();
+      syncMuteHud();
+    } else if (v > 0.001 && isFarmAudioMuted()) {
+      toggleFarmAudioMuted();
+      syncMuteHud();
+    }
+  });
+}
+const unlockAudioOnce = () => {
+  ensureFarmAudioUnlocked();
+};
+window.addEventListener('pointerdown', unlockAudioOnce, { once: true, passive: true });
+window.addEventListener('keydown', unlockAudioOnce, { once: true });
 elBtnReturnLive.addEventListener('click', () => jumpToLiveToday({ toast: false }));
 
 function resetCamera(instant = false) {
@@ -2416,6 +2476,15 @@ function getFarmerActivityLabel(st) {
     const good = economyRuntime?.goods.find((g) => g.id === st.standGoodId);
     if (good) return `${good.icon} Taking ${good.shortName} to the stand`;
   }
+  if (st?.state === 'night_barn_check') return '🏚 Night Barn Check';
+  if (st?.state === 'day_barn_check') return '🏚 Day Barn Check';
+  if (st?.state === 'moonlit_cards') return '🃏 Moonlit Card Game';
+  if (st?.state === 'day_cards') return '🃏 Porch Card Game';
+  if (st?.state === 'square_cocoa') return '☕ Hot Cocoa on the Square';
+  if (st?.state === 'day_square_cocoa') return '☕ Cocoa on the Square';
+  if (st?.state === 'porch_nightcap') return '🍵 Porch Nightcap';
+  if (st?.state === 'dancing') return '🎶 Dancing';
+  if (st?.state === 'square_romance') return '💕 Slow Dance';
   return st?.state === 'sleeping'
     ? '💤 Sleeping'
     : st?.state === 'indoors'
@@ -3473,6 +3542,7 @@ function stepFarmEconomy(timeSec) {
     birthdayFarmerIds: getTodayBirthdayFarmerIds(),
     forceVisitorActivity: forceSquareDance ? 'square_dance' : null,
   });
+  liveFrame.voiceCrew = crewProfile.crew;
   const { farmerStates: states, villagers, burglarState, pieBakerPos, ciderStandPos } = liveFrame;
   rememberFarmerStatesForContagion(states);
   economyRuntime.prunePopups(timeSec);
@@ -4034,6 +4104,8 @@ function drawIllustratedFrame() {
   const dayInfoNow = currentAlmanac?.days?.[Math.max(0, Math.min(364, (almanacState.dayOfYear || 1) - 1))];
   const tempNow = dayInfoNow ? evaluateTemperatureAtHour(dayInfoNow, almanacState.hour) : null;
   const { lightingFrom, lightingBlend } = getLightingFadeState();
+  // Mark hangout chatters before paint so speech bubbles + audio share the same rules.
+  annotateFarmerHangoutChat(liveFrame?.farmerStates || []);
   renderIllustratedView(canvasIllustrated, currentParcel, {
     lighting,
     lightingFrom,
@@ -4062,6 +4134,308 @@ function drawIllustratedFrame() {
     hoveredCharacter,
     isFollower: isWorldSyncFollower(),
   });
+
+  // Soft weather bed + zoom-aware event peeps (dance gets a little louder when you lean in).
+  const nowAudio = performance.now();
+  const audioDt = lastAudioTickMs ? Math.min(0.12, (nowAudio - lastAudioTickMs) / 1000) : 1 / 60;
+  lastAudioTickMs = nowAudio;
+  const farmerStates = liveFrame?.farmerStates || [];
+  const villagerStates = liveFrame?.villagers || [];
+  let danceN = 0;
+  let barnN = 0;
+  let cardsN = 0;
+  let cocoaN = 0;
+  let poopN = 0;
+  let campfireN = 0;
+  for (const st of farmerStates) {
+    if (!st || st.visible === false) continue;
+    if (st.dancing || st.state === 'dancing' || st.state === 'square_romance') danceN += 1;
+    if (st.state === 'day_barn_check' || st.state === 'night_barn_check') barnN += 1;
+    if (st.state === 'day_cards' || st.state === 'moonlit_cards' || st.holdingCards) cardsN += 1;
+    if (st.state === 'day_square_cocoa' || st.state === 'square_cocoa' || st.state === 'porch_nightcap') cocoaN += 1;
+    if (st.state === 'campfire_smores' || st.state === 'campfire_warm' || st.state === 'campfire_chat' || st.state === 'campfire_romance') {
+      campfireN += 1;
+    }
+    if (st.steppedInPoop) poopN += 1;
+  }
+  for (const v of villagerStates) {
+    if (!v || v.visible === false) continue;
+    if (v.dancing) danceN += 1;
+    if (v.holdingMug || v.drinkingCider) cocoaN += 0.35;
+  }
+  const livestock = currentParcel?.fauna?.livestock || [];
+  let chickenN = 0;
+  let cowN = 0;
+  let goatN = 0;
+  for (const a of livestock) {
+    if (a?.assetId === 'hen_barnyard') chickenN += 1;
+    else if (a?.assetId === 'cow_dairy') cowN += 1;
+    else if (a?.assetId === 'goat_meadow') goatN += 1;
+  }
+  const duckN = (currentParcel?.fauna?.ducks || currentParcel?.fauna?.waterfowl || []).length;
+  tickFarmAudio({
+    weather,
+    lighting,
+    season,
+    zoom: camState.zoom,
+    dt: audioDt,
+    active: viewMode === 'illustrated' || viewMode === 'split',
+    dance: danceN,
+    barnCheck: barnN,
+    cards: cardsN,
+    cocoa: cocoaN,
+    poop: poopN,
+    campfire: campfireN,
+    animals: { chicken: chickenN, cow: cowN, goat: goatN, duck: duckN },
+    voices: collectFarmerVoices(farmerStates, liveFrame?.voiceCrew),
+    near: collectProximityCues(farmerStates),
+  });
+}
+
+function proximityAmount(ear, pos, near = 4, far = 16) {
+  if (!ear || !pos) return 0;
+  const d = Math.hypot(pos[0] - ear[0], pos[1] - ear[1]);
+  if (d <= near) return 1;
+  if (d >= far) return 0;
+  return 1 - (d - near) / (far - near);
+}
+
+function listeningEar(farmerStates) {
+  const watchingFarmer =
+    camState.followFarmer && camState.followKind === 'farmer' && camState.followIdx >= 0
+      ? camState.followIdx
+      : selectedCharacter?.kind === 'farmer'
+        ? selectedCharacter.idx
+        : -1;
+  const watched = watchingFarmer >= 0 ? farmerStates[watchingFarmer] : null;
+  if (watched?.pos && (camState.followFarmer || camState.zoom > 1.45)) {
+    return { ear: [watched.pos[0], watched.pos[1]], watchingFarmer };
+  }
+  return {
+    ear: cameraGroundPoint(currentParcel?.bounds, camState.panU, camState.panV),
+    watchingFarmer,
+  };
+}
+
+function footstepBridge(st, parcel) {
+  const bridge = parcel.bridge;
+  const material = bridge?.assetId || parcel.style?.bridgeType || 'bridge_stone';
+  if (st.isBridge) return material;
+  // Smoothed feet can still be on the deck after the route changes segments.
+  if (!bridge?.landingWest || !bridge.landingEast) return null;
+  const [x, y] = bridge.landingWest;
+  const dx = bridge.landingEast[0] - x;
+  const dy = bridge.landingEast[1] - y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return null;
+  const px = st.pos[0] - x;
+  const py = st.pos[1] - y;
+  const along = (px * dx + py * dy) / length;
+  const across = Math.abs(px * dy - py * dx) / length;
+  return along >= 0 && along <= length && across <= bridge.width / 2 ? material : null;
+}
+
+function collectProximityCues(states) {
+  const { ear, watchingFarmer } = listeningEar(states);
+  // A selected farmer still hears the party from their own position at wide zoom.
+  const listener = states[watchingFarmer]?.pos;
+  const danceDistance = pos => listener
+    ? proximityAmount(listener, pos, 3, 18) ** 1.6
+    : proximityAmount(ear, pos, 5, 18);
+  let skate = 0;
+  let dance = 0;
+  let pet = null;
+  const walkers = [];
+  const stepEar = listener || ear;
+  const farmers = currentParcel?.farmers || [];
+  for (let i = 0; i < states.length; i++) {
+    const st = states[i];
+    if (!st?.pos || st.visible === false) continue;
+    const watched = i === watchingFarmer;
+    const here = watched ? 1 : proximityAmount(ear, st.pos, 3.5, 14);
+    if (Number.isFinite(st.walkCycle) && (st.strideAmp ?? 0) >= 0.18 &&
+        st.state !== 'skating' && st.state !== 'dancing' && st.state !== 'square_romance' &&
+        !st.dancing && !st.partyDance) {
+      const distance = proximityAmount(stepEar, st.pos, 1, 8);
+      const amount = distance ** 2 * (st.opacity ?? 1) * (watched ? 1 : listener ? 0.48 : 0.72);
+      if (amount > 0.02) {
+        const [dx] = worldToCameraSpace([st.pos[0] - stepEar[0], st.pos[1] - stepEar[1]]);
+        walkers.push({
+          key: farmers[i]?.id ?? i, phase: st.walkCycle, amount,
+          bridge: footstepBridge(st, currentParcel),
+          watched,
+          x: st.pos[0], y: st.pos[1], pan: dx / 8,
+        });
+      }
+    }
+    if (st.state === 'skating') skate = Math.max(skate, watched ? 1 : proximityAmount(ear, st.pos, 4, 16));
+    if (st.dancing || st.state === 'dancing' || st.state === 'square_romance' || st.partyDance) {
+      const party = st.partyDance || st.squarePartyMode ? 1 : 0.72;
+      dance = Math.max(dance, danceDistance(st.pos) * party);
+    }
+    if (st.state === 'petting_pet' && (st.pettingKind === 'dog_farm' || st.pettingKind === 'dog')) {
+      const amount = watched ? 1 : here;
+      if (amount > (pet?.amount || 0)) {
+        pet = {
+          key: `${farmers[i]?.id || i}:${st.petCuddleCycle ?? 'pet'}`,
+          speaker: farmers[i]?.id || String(i),
+          dog: true,
+          amount,
+        };
+      }
+    }
+  }
+  const villagers = liveFrame?.villagers || [];
+  for (const v of villagers) {
+    if (!v?.pos || v.visible === false || !v.dancing) continue;
+    dance = Math.max(dance, danceDistance(v.pos) * (v.partyDance ? 1 : 0.7));
+  }
+  return { skate, dance, farmerListener: Boolean(listener), pet, walkers };
+}
+
+function isPorchPairState(st) {
+  return st?.state === 'porch_nightcap' || st?.state === 'day_cards' || st?.state === 'moonlit_cards';
+}
+
+function isCocoaHangoutState(st) {
+  return st?.state === 'day_square_cocoa' || st?.state === 'square_cocoa';
+}
+
+function isBenchHangoutState(st) {
+  return (
+    st?.state === 'bench_relaxing' ||
+    st?.state === 'bench_reading' ||
+    st?.state === 'bench_date' ||
+    st?.state === 'lovers_picnic' ||
+    st?.state === 'campfire_chat'
+  );
+}
+
+/** Mark hangout chat only when 2+ farmers are actually together. */
+function annotateFarmerHangoutChat(states) {
+  const hangoutKeys = new Set();
+
+  const markGroup = (pred, nearOnly = false) => {
+    const idxs = [];
+    for (let i = 0; i < states.length; i++) {
+      const st = states[i];
+      if (!st?.pos || st.visible === false || !pred(st)) continue;
+      idxs.push(i);
+    }
+    if (idxs.length < 2) return;
+    if (!nearOnly) {
+      for (const i of idxs) hangoutKeys.add(i);
+      return;
+    }
+    for (let a = 0; a < idxs.length; a++) {
+      for (let b = a + 1; b < idxs.length; b++) {
+        const i = idxs[a];
+        const j = idxs[b];
+        const A = states[i];
+        const B = states[j];
+        if (Math.hypot(A.pos[0] - B.pos[0], A.pos[1] - B.pos[1]) < 3.2) {
+          hangoutKeys.add(i);
+          hangoutKeys.add(j);
+        }
+      }
+    }
+  };
+
+  markGroup(isPorchPairState);
+  markGroup(isCocoaHangoutState, true);
+  markGroup(isBenchHangoutState, true);
+  // Partner flags only count when the partner is actually nearby (no solo bench chat).
+  for (let i = 0; i < states.length; i++) {
+    const st = states[i];
+    if (!st?.pos || st.visible === false) continue;
+    const partner = st.socialPartnerPos || st.benchPartnerPos;
+    if (!partner) continue;
+    let hasCompany = false;
+    for (let j = 0; j < states.length; j++) {
+      if (i === j) continue;
+      const other = states[j];
+      if (!other?.pos || other.visible === false) continue;
+      if (!isBenchHangoutState(other) && !isPorchPairState(other) && !isCocoaHangoutState(other)) continue;
+      if (Math.hypot(st.pos[0] - other.pos[0], st.pos[1] - other.pos[1]) < 3.2) {
+        hasCompany = true;
+        hangoutKeys.add(j);
+        break;
+      }
+    }
+    if (hasCompany) hangoutKeys.add(i);
+  }
+
+  for (let i = 0; i < states.length; i++) {
+    const st = states[i];
+    if (!st) continue;
+    st.hangoutChat = hangoutKeys.has(i);
+  }
+  return hangoutKeys;
+}
+
+function farmerVoiceProfile(farmer, idx) {
+  const s = String(farmer?.id || idx);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  const u = (n) => ((h >>> n) & 255) / 255;
+  // Cast by the immutable character asset, not the crew slot or display name.
+  const cast = farmer?.assetId?.split('_')[1];
+  const lower = ['milo', 'corro', 'rowan'].includes(cast);
+  return {
+    cast,
+    pitch: (lower ? 135 : 195) + u(8) * 38,
+    formant: 0.78 + u(16) * 0.5,
+    rate: 0.72 + u(24) * 0.6,
+    breath: 0.28 + u(4) * 0.45,
+    vibrato: 3.5 + u(12) * 4.0,
+    nasal: 0.25 + u(20) * 0.5,
+  };
+}
+
+function collectFarmerVoices(states, crew) {
+  const voices = [];
+  if (!states.length) return voices;
+  const farmers = currentParcel?.farmers || [];
+  const width = canvasIllustrated.clientWidth || 1200;
+  const height = canvasIllustrated.clientHeight || 675;
+  const { zoom, panU, panV } = camState;
+  const vp = createIllustratedViewport(currentParcel.bounds, width, height, zoom, panU, panV);
+  const { ear } = listeningEar(states);
+  const hangoutKeys = annotateFarmerHangoutChat(states);
+  const talking = (st, idx) =>
+    st?.walkChat ||
+    hangoutKeys.has(idx) ||
+    st?.hangoutChat ||
+    st?.state === 'chatting' ||
+    st?.state === 'joking' ||
+    st?.state === 'flirting' ||
+    st?.state === 'comforting' ||
+    st?.state === 'apologizing';
+  for (let i = 0; i < states.length; i++) {
+    const st = states[i];
+    if (!st?.pos || st.visible === false || (st.opacity ?? 1) <= 0.1) continue;
+    const farmer = farmers[i];
+    const [x, y] = vp.project(st.pos);
+    const pan = 2 * x / width - 1;
+    const edge = Math.max(Math.abs(pan), Math.abs(2 * y / height - 1));
+    const inFrame = Math.max(0, Math.min(1, (1.25 - edge) * 3));
+    const close = proximityAmount(ear, st.pos, 2, 22) * Math.min(1, zoom / 2.4);
+    const happiness = crew?.[i]?.happiness ?? 55;
+    const soft = happiness <= 42 || ['comforting', 'apologizing'].includes(st.state);
+    const bright = happiness >= 72 || st.visitorFamiliarity > 0 || ['joking', 'flirting'].includes(st.state);
+    voices.push({
+      key: farmer?.id || String(i),
+      ...farmerVoiceProfile(farmer, i),
+      pos: st.pos,
+      pan: Math.max(-0.8, Math.min(0.8, pan * 0.75)),
+      presence: inFrame * (0.24 + 0.76 * close) * (st.opacity ?? 1),
+      greeting: Boolean(st.greetingVisitor || st.waving),
+      talking: Boolean(talking(st, i)),
+      mood: soft ? 'soft' : bright ? 'bright' : 'warm',
+      hangout: hangoutKeys.has(i),
+    });
+  }
+  return voices;
 }
 
 function drawWorkbenchFrame() {
@@ -4127,8 +4501,13 @@ function tick(nowMs = performance.now()) {
           });
         }
       }
-    } else if (viewMode === 'workbench') {
-      drawWorkbenchFrame();
+    } else {
+      // Ambience only while watching a farm — hush gallery / plan / workbench.
+      const nowAudio = performance.now();
+      const audioDt = lastAudioTickMs ? Math.min(0.12, (nowAudio - lastAudioTickMs) / 1000) : 1 / 60;
+      lastAudioTickMs = nowAudio;
+      tickFarmAudio({ active: false, dt: audioDt });
+      if (viewMode === 'workbench') drawWorkbenchFrame();
     }
   } catch (err) {
     console.error('Artazen frame render error:', err);

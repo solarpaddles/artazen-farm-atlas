@@ -1,0 +1,29 @@
+Ambient loops (rain, forest, night, river, wind, campfire):
+  SpritePilot — https://spritepilot.com/free-game-assets/sound-effects/ambient
+  License: Creative Commons CC0 1.0 Universal
+
+Animal one-shots (chicken, cow, goat, duck):
+  Mixkit free sound effects — https://mixkit.co/free-sound-effects/
+  License: Mixkit Sound Effects Free License (free for commercial use)
+  Files: chicken.mp3 (1769), cow.mp3 (1744), goat.mp3 (1763), duck.mp3 (1882), dog.mp3 (1)
+
+Walking (assets/audio/steps/, CC0, trimmed and level-matched):
+  Ground and bridges: Fantozzi's Footsteps (Sand and Stone L1/R1/L2/R2)
+  https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+  Snow: 4 dry snow steps by Iwan "qubodup" Gabovitch
+  https://opengameart.org/content/4-dry-snow-steps
+
+Dance party music by Kevin MacLeod (https://incompetech.com):
+  "Corncob" — https://incompetech.com/music/royalty-free/mp3-royaltyfree/Corncob.mp3
+  "Bama Country" — https://incompetech.com/music/royalty-free/mp3-royaltyfree/Bama%20Country.mp3
+  Licensed under Creative Commons Attribution 4.0: https://creativecommons.org/licenses/by/4.0/
+  Both tracks normalized and re-encoded; Bama Country shortened to 58 seconds with a fade.
+
+Farmer chatter (assets/audio/voices/):
+  Original greetings and nonsense phrases synthesized locally using kokoro-js 1.2.1.
+  Kokoro-82M v1.0 (Apache-2.0 model): https://huggingface.co/hexgrad/Kokoro-82M
+  cast.json lists the voice model preset for each farmer and [start, length]
+  in 24 kHz frames in their named WAV. No game audio sampled.
+  Each bank has pairs of warm, bright and quiet greetings, followed by
+  questions, soft replies, amused reactions and longer conversational lines.
+  The original four generic voices and porch-preview.m4a are unused prototypes.

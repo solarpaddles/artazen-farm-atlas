@@ -3541,9 +3541,12 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
-  const lawnChairSitPose = st.state === 'lovers_stargaze' && !stargazeRecline;
   const porchNightcap = st.state === 'porch_nightcap';
   const greenhouseSmoke = st.state === 'greenhouse_smoke';
+  const cardGameSit = st.state === 'moonlit_cards' || st.state === 'day_cards' || Boolean(st.holdingCards);
+  const cocoaSit = st.state === 'square_cocoa' || st.state === 'day_square_cocoa';
+  // Square cocoa uses the same folding lawn chairs as stargaze.
+  const lawnChairSitPose = (st.state === 'lovers_stargaze' && !stargazeRecline) || cocoaSit;
   const readingOnBench = st.state === 'bench_reading' || st.benchActivity === 'reading';
   const benchSitting =
     st.state === 'bench_relaxing' ||
@@ -3551,7 +3554,9 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     st.state === 'bench_date' ||
     st.state === 'lovers_picnic' ||
     lawnChairSitPose ||
-    porchNightcap;
+    porchNightcap ||
+    cardGameSit ||
+    cocoaSit;
   const reclining = stargazeRecline;
   const holdingHands = Boolean(st.holdingHands) && Boolean(st.socialPartnerPos) && lawnChairSitPose;
   const meadowChat = Boolean(st.romanticTalk) && benchSitting;
@@ -3693,6 +3698,14 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     matT(0, bob, 0),
     matMul(matRY(-headingRad), matMul(matRX(skateRoll), matRZ(reclinePitch)))
   );
+  // Cocoa sippers bring their own lawn chair so they never float on the square.
+  if (cocoaSit) {
+    const chairWood = [118, 78, 42];
+    const chairCanvas = lighting === 'moonlit' ? [64, 78, 148] : [92, 118, 156];
+    const chairTrim = [214, 196, 148];
+    pushLowPolyLawnChair(faces, root, 0, 0.4, chairWood, chairCanvas, chairTrim);
+  }
+
   const pelvis = matMul(root, matMul(matT(seatBackX, pelvisY, 0), matRY(hipTwist)));
   pushBox(faces, matMul(pelvis, matT(0, 0.8, 0)), 5.8, 3.6, 7.6, pants);
 
@@ -3818,11 +3831,24 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const holdsSmores = campfireSmores && side === 1;
     const holdsWineCup = sharingWine && side === 1;
     const holdsSunleaf = sharingSunleaf && side === 1;
-    const holdsMug = Boolean(st.holdingMug || porchNightcap) && side === 1 && !holdsWineCup && !holdsSunleaf;
+    const holdsMug =
+      Boolean(st.holdingMug || porchNightcap || cocoaSit) &&
+      side === 1 &&
+      !holdsWineCup &&
+      !holdsSunleaf &&
+      !cardGameSit;
+    const holdsCards = cardGameSit && side === 1 && !holdsWineCup && !holdsSunleaf;
     const holdsLantern =
-      carriesLantern && !holdsSmores && !holdsWineCup && !holdsSunleaf && !holdsMug && !campfireWarm && side === 1;
+      carriesLantern &&
+      !holdsSmores &&
+      !holdsWineCup &&
+      !holdsSunleaf &&
+      !holdsMug &&
+      !holdsCards &&
+      !campfireWarm &&
+      side === 1;
     const holdsBasket = carrying ? mainHand : opts.showProp && !handsBusy && !holdsLantern &&
-      !holdsSmores && !holdsWineCup && !holdsSunleaf && !holdsMug && !campfireWarm && side === 1;
+      !holdsSmores && !holdsWineCup && !holdsSunleaf && !holdsMug && !holdsCards && !campfireWarm && side === 1;
     const holdsBouquet = Boolean(st.carryingBouquet) && side === (st.facing >= 0 ? 1 : -1);
     const offeringBouquet = Boolean(st.bouquetOffering) && holdsBouquet;
     const swing = friend
@@ -3837,6 +3863,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 1.32 + Math.sin(timeSec * 2.6 + (farmerObj.phase || 0) * 3) * 0.14
         : holdsMug
         ? 0.98 + Math.sin(timeSec * 1.8 + (farmerObj.phase || 0) * 2) * 0.06
+        : holdsCards
+        ? 0.82 + Math.sin(timeSec * 2.4 + (farmerObj.phase || 0) * 2) * 0.05
         : offeringBouquet
         ? 1.55 + Math.sin(timeSec * 3.2) * 0.08
         : holdsBouquet
@@ -3869,13 +3897,22 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         : benchSitting
         ? (readingOnBench
             ? 0.88 + side * 0.04
-            : meadowChat || porchNightcap
+            : meadowChat || porchNightcap || cocoaSit
               ? 0.62
-              : lawnChairSitPose
+              : cardGameSit
+                ? 0.74
+                : lawnChairSitPose
                 ? 0.4
                 : 0.46) +
           side * 0.06 +
-          Math.sin(timeSec * 1.4 + side) * (readingOnBench ? 0.03 : meadowChat || porchNightcap ? 0.1 : 0.04)
+          Math.sin(timeSec * 1.4 + side) *
+            (readingOnBench
+              ? 0.03
+              : meadowChat || porchNightcap || cocoaSit
+                ? 0.1
+                : cardGameSit
+                  ? 0.08
+                  : 0.04)
         : yieldingPose
         ? 0.28 + side * 0.04
 
@@ -3928,11 +3965,18 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       pushBox(faces, matMul(cupM, matT(0, 2.2, 0)), 2.2, 2.2, 2.2, [142, 34, 72]);
       pushBox(faces, matMul(cupM, matT(0, 3.0, 0)), 1.9, 0.5, 1.9, [186, 52, 92]);
     } else if (holdsMug) {
-      // Steaming cottage nightcap mug!
+      // Steaming cottage nightcap / square cocoa mug!
       const mugM = matMul(armM, matMul(matT(0.35, -6.35, 0.15), matRZ(-swing * 0.35)));
       pushBox(faces, mugM, 2.35, 2.55, 2.35, [255, 236, 210], { topX: 0.92, topZ: 0.92 });
       pushBox(faces, matMul(mugM, matT(0, 1.05, 0)), 1.85, 0.65, 1.85, [168, 108, 62], { depthBias: 0.8 });
       pushBox(faces, matMul(mugM, matT(1.55, 0.15, 0)), 0.7, 1.35, 0.5, [255, 236, 210]);
+    } else if (holdsCards) {
+      // Tiny hand of playing cards for porch card games.
+      const cardM = matMul(armM, matMul(matT(0.2, -6.1, 0.1), matRZ(-swing * 0.25)));
+      pushBox(faces, matMul(cardM, matT(-0.35, 0, 0.15)), 1.55, 2.15, 0.22, [248, 244, 236]);
+      pushBox(faces, matMul(cardM, matT(0.45, 0.1, -0.1)), 1.55, 2.15, 0.22, [248, 244, 236]);
+      pushBox(faces, matMul(cardM, matT(-0.35, 0.55, 0.22)), 0.55, 0.55, 0.12, [196, 48, 58]);
+      pushBox(faces, matMul(cardM, matT(0.45, 0.65, -0.02)), 0.55, 0.55, 0.12, [42, 72, 128]);
     } else if (holdsSunleaf) {
       // Cozy glowing emerald Greenhouse Sunleaf botanical jar & herbal sprig!
       const jarM = matMul(armM, matMul(matT(0.4, -6.3, 0), matRZ(-swing)));
@@ -5702,6 +5746,27 @@ export function drawLowPolyPicnicBlanket(ctx, sx, sy, scale, pal, opts = {}) {
       ctx.restore();
     }
   }
+  ctx.restore();
+}
+
+/**
+ * Single folding lawn chair at a screen point (square cocoa sitters, etc.).
+ */
+export function drawLowPolyLawnChair(ctx, sx, sy, scale, pal, opts = {}) {
+  const { lighting = 'day', heading = 0 } = opts;
+  const u = (scale * 1.92) / 30.0;
+  const faces = [];
+  const chairWood = [118, 78, 42];
+  const chairCanvas = lighting === 'moonlit' ? [64, 78, 148] : [92, 118, 156];
+  const chairTrim = [214, 196, 148];
+  const root = matRY(heading);
+  ctx.save();
+  ctx.fillStyle = pal?.ao || 'rgba(18, 32, 20, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + u * 0.6, u * 7.2, u * 6.4 * SIN_P * 0.72, 0, 0, TAU);
+  ctx.fill();
+  pushLowPolyLawnChair(faces, root, 0, 0, chairWood, chairCanvas, chairTrim);
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.46 });
   ctx.restore();
 }
 

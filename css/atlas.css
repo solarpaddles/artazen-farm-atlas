@@ -4845,6 +4845,22 @@ body.is-home #btn-view-gallery {
   font-size: 15px;
 }
 
+.farm-viewport-hud .vp-hud-mute {
+  font-size: 14px;
+  letter-spacing: 0;
+}
+.farm-viewport-hud .vp-hud-mute.is-muted {
+  opacity: 0.72;
+}
+
+.farm-viewport-hud .vp-hud-volume {
+  width: 72px;
+  height: 18px;
+  margin: 0 4px 0 2px;
+  accent-color: #3d7a4a;
+  cursor: pointer;
+}
+
 .farm-viewport-hud .vp-hud-watch {
   padding: 0 10px 0 7px;
   gap: 5px;

@@ -36,6 +36,25 @@ export function worldToCameraSpace([x, y, z = 0]) {
   return [u, v];
 }
 
+/** Ground point under the camera focus (parcel center plus pan), for proximity audio. */
+export function cameraGroundPoint(bounds, panU = 0, panV = 0) {
+  if (!bounds) return [0, 0];
+  const corners = [
+    [bounds.minX, bounds.minY, 0],
+    [bounds.maxX, bounds.minY, 0],
+    [bounds.maxX, bounds.maxY, 0],
+    [bounds.minX, bounds.maxY, 0],
+  ].map(worldToCameraSpace);
+  const minU = Math.min(...corners.map((c) => c[0]));
+  const maxU = Math.max(...corners.map((c) => c[0]));
+  const minV = Math.min(...corners.map((c) => c[1]));
+  const maxV = Math.max(...corners.map((c) => c[1]));
+  const focusU = (minU + maxU) * 0.5 + panU;
+  const focusV = (minV + maxV) * 0.5 + panV;
+  const ground = focusV / SIN_PITCH;
+  return [focusU * COS_TURN + ground * SIN_TURN, ground * COS_TURN - focusU * SIN_TURN];
+}
+
 /**
  * Depth along the camera view axis (smaller = further away, drawn first).
  */

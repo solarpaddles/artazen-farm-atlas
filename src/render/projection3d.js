@@ -1049,8 +1049,9 @@ export function buildCottageMesh(obj, part = 'all') {
   const awningBackY = hd + 0.28;
   const postBackY = awningBackY + 0.03;
   const awningFrontY = postFrontY + postW + 0.05;
-  const awningBackZ = eave - 0.05;
-  const awningFrontZ = awningBackZ - 0.10;
+  // Keep the cloth clearly above seated farmers (hats included) — old eave-0.05 sat too low.
+  const awningBackZ = eave + 0.28;
+  const awningFrontZ = awningBackZ - 0.14;
   const awningZAt = (y) => {
     const t = (y - awningBackY) / (awningFrontY - awningBackY);
     return awningBackZ + t * (awningFrontZ - awningBackZ);
@@ -1559,9 +1560,13 @@ export function buildWineBarrelMesh(obj) {
   };
 
   // Helper: horizontal aging wine cask resting on a sturdy timber cradle (facing +Y spigot!)
-  const addHorizontalCask = (cx, cy, cz, len, rEnd, rMid) => {
-    addBox(mesh, cx - rMid * 0.92, cy - len * 0.36, 0, rMid * 1.84, 0.14, cz - rEnd * 0.55, 'beam');
-    addBox(mesh, cx - rMid * 0.92, cy + len * 0.22, 0, rMid * 1.84, 0.14, cz - rEnd * 0.55, 'beam');
+  // Staves are double-sided so the barrel stays a closed cask from the high camera
+  // (single-sided cylinders cull into a floating arch).
+  const addHorizontalCask = (cx, cy, len, rEnd, rMid) => {
+    const cradleH = 0.16;
+    addBox(mesh, cx - rMid * 0.92, cy - len * 0.36, 0, rMid * 1.84, 0.14, cradleH, 'beam');
+    addBox(mesh, cx - rMid * 0.92, cy + len * 0.22, 0, rMid * 1.84, 0.14, cradleH, 'beam');
+    const cz = cradleH + rEnd * 0.62;
     const yBands = [
       { y: cy - len * 0.5, r: rEnd },
       { y: cy - len * 0.22, r: rMid * 0.96 },
@@ -1569,6 +1574,10 @@ export function buildWineBarrelMesh(obj) {
       { y: cy + len * 0.22, r: rMid * 0.96 },
       { y: cy + len * 0.5, r: rEnd },
     ];
+    const addShell = (poly, material) => {
+      addFace(mesh, poly, material);
+      addFace(mesh, poly.slice().reverse(), material);
+    };
     for (let bi = 0; bi < yBands.length - 1; bi++) {
       const b0 = yBands[bi];
       const b1 = yBands[bi + 1];
@@ -1579,22 +1588,21 @@ export function buildWineBarrelMesh(obj) {
         const p1 = [cx + Math.cos(a1) * b0.r, b0.y, cz + Math.sin(a1) * b0.r];
         const p2 = [cx + Math.cos(a1) * b1.r, b1.y, cz + Math.sin(a1) * b1.r];
         const p3 = [cx + Math.cos(a0) * b1.r, b1.y, cz + Math.sin(a0) * b1.r];
-        addFace(mesh, [p0, p3, p2, p1], 'barrel-oak');
+        addShell([p0, p1, p2, p3], 'barrel-oak');
       }
     }
     for (const hy of [cy - len * 0.28, cy + len * 0.28]) {
-      const hr = rMid * 1.015;
-      const hw = 0.085;
+      const hr = rMid * 1.02;
+      const hw = 0.07;
       for (let i = 0; i < segs; i++) {
         const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
         const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
-        addFace(
-          mesh,
+        addShell(
           [
             [cx + Math.cos(a0) * hr, hy - hw * 0.5, cz + Math.sin(a0) * hr],
-            [cx + Math.cos(a0) * hr, hy + hw * 0.5, cz + Math.sin(a0) * hr],
-            [cx + Math.cos(a1) * hr, hy + hw * 0.5, cz + Math.sin(a1) * hr],
             [cx + Math.cos(a1) * hr, hy - hw * 0.5, cz + Math.sin(a1) * hr],
+            [cx + Math.cos(a1) * hr, hy + hw * 0.5, cz + Math.sin(a1) * hr],
+            [cx + Math.cos(a0) * hr, hy + hw * 0.5, cz + Math.sin(a0) * hr],
           ],
           'iron-hoop'
         );
@@ -1607,17 +1615,17 @@ export function buildWineBarrelMesh(obj) {
       frontHead.push([cx + Math.cos(a) * rEnd, cy + len * 0.5, cz + Math.sin(a) * rEnd]);
       backHead.unshift([cx + Math.cos(a) * rEnd, cy - len * 0.5, cz + Math.sin(a) * rEnd]);
     }
-    addFace(mesh, frontHead, 'beam');
-    addFace(mesh, backHead, 'beam');
-    // Brass spigot tap + ruby cork bung on top
-    addBox(mesh, cx - 0.05, cy + len * 0.5, cz - 0.16, 0.10, 0.18, 0.10, 'lantern-glass');
-    addBox(mesh, cx - 0.06, cy - 0.06, cz + rMid - 0.02, 0.12, 0.12, 0.08, 'wine-ruby');
+    addShell(frontHead, 'beam');
+    addShell(backHead, 'beam');
+    // Brass spigot on the near head + small bung on the top stave
+    addBox(mesh, cx - 0.05, cy + len * 0.5, cz - 0.12, 0.10, 0.16, 0.10, 'lantern-glass');
+    addBox(mesh, cx - 0.05, cy - 0.05, cz + rMid * 0.72, 0.10, 0.10, 0.06, 'wine-ruby');
   };
 
   // Left: Upright open fermentation oak barrel with purple grape bunches beside it!
   addUprightCask(-0.54, -0.02, 0, 1.02, 0.36, 0.44);
   // Right: Cradled horizontal aging oak wine cask with brass tap!
-  addHorizontalCask(0.46, 0.02, 0.56, 0.98, 0.34, 0.42);
+  addHorizontalCask(0.46, 0.02, 0.98, 0.34, 0.42);
   // Standing estate wine bottle tucked beside the cradle!
   addBox(mesh, 0.96, 0.18, 0, 0.14, 0.14, 0.34, 'wine-ruby');
   addBox(mesh, 0.99, 0.21, 0.34, 0.08, 0.08, 0.14, 'wine-ruby');

@@ -56,7 +56,7 @@ export function evaluateFarmFrame(parcel, timeSec, options = {}) {
     (st) => st?.visible && (st.state === 'dancing' || st.state === 'square_romance')
   ).length;
   const villagers = evaluateParcelVillagers(parcel, timeSec, {
-    nightSleep, weather, farmerStates, petStates, petPoops, activeEvent, ciderStandPos,
+    nightSleep, weather, season, farmerStates, petStates, petPoops, activeEvent, ciderStandPos,
     bakerPos: pieBakerPos, forceActivity: options.forceVisitorActivity,
     squareDanceBoost: getActivePartyDanceBoost(parcel, timeSec).active,
     ciderDanceBoost: square.ciderDanceBoost,

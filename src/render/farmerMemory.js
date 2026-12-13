@@ -6,12 +6,14 @@ const DELAYS = {
   nextBenchAt: 14, nextSquareAt: 125, nextSquareJoinAt: 0, nextCraftShareAt: 38,
   nextCampfireAt: 28, nextBirthdayAt: 4, nextLoversAt: 24, nextStargazeAt: 40,
   nextIceFishAt: 9, nextSkateAt: 2, nextFishingAt: 0,
+  nextBarnCheckAt: 95, nextCardGameAt: 78, nextSquareCocoaAt: 88,
   nextAnyLeisureAt: 0, nextGreetingAt: 0, nextSocialAt: 0,
 };
 const PERSONAL_CLOCKS = ['lastLeisureAt', 'petCooldownUntil', 'socialCooldownUntil', 'visitorGreetCooldown'];
 const DETOURS = [
   'benchDetour', 'squareDetour', 'craftShareDetour', 'campfireDetour', 'birthdayDetour',
   'loversDetour', 'nightcapDetour', 'smokeDetour', 'iceFishDetour',
+  'barnCheckDetour', 'cardGameDetour', 'squareCocoaDetour',
 ];
 
 export function newFarmerSim(farmers, time, asleep = false) {
@@ -32,6 +34,7 @@ export function newFarmerSim(farmers, time, asleep = false) {
     partyBoostUntil: 0, partyKind: null, iceHole: null, skateDetours: [], fishingTrips: [], fishingSeq: 0,
     lastVisualPatch: each(null),
     stargazeDuskKey: null, stargazeNightKey: null, nightcapNightKey: null, smokeNightKey: null,
+    barnCheckNightKey: null, cardGameNightKey: null, squareCocoaNightKey: null,
   };
   for (const key of DETOURS) sim[key] = null;
   for (const [key, delay] of Object.entries(DELAYS)) sim[key] = time + delay;
@@ -148,6 +151,9 @@ export function resumeFarmerSim(farmers, snap, bench, now, age, live = false) {
     if (!valid(sim[key]?.actorA?.farmerIdx) || !valid(sim[key]?.actorB?.farmerIdx)) sim[key] = null;
   }
   if (!(sim.smokeDetour?.actors?.length >= 2)) sim.smokeDetour = null;
+  if (!(sim.barnCheckDetour?.actors?.length >= 1)) sim.barnCheckDetour = null;
+  if (!(sim.cardGameDetour?.actors?.length >= 2)) sim.cardGameDetour = null;
+  if (!(sim.squareCocoaDetour?.actors?.length >= 2)) sim.squareCocoaDetour = null;
   const visit = sim.benchDetour;
   if (bench && valid(visit?.farmerIdx)) {
     visit.bench = bench;

@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createDialogue } from '../src/audio/farmerDialogue.js';
+import { ARTAZEN_FARMERS } from '../src/render/farmers.js';
+
+const base = new URL('../assets/audio/voices/', import.meta.url);
+const cast = JSON.parse(readFileSync(new URL('cast.json', base)));
+const presets = new Set();
+for (const farmer of ARTAZEN_FARMERS) {
+  const name = farmer.id.split('_')[1];
+  const { voice, takes } = cast[name];
+  presets.add(voice);
+  assert.notEqual(voice, 'bm_george');
+  assert.equal(voice[1], ['milo', 'corro', 'rowan'].includes(name) ? 'm' : 'f');
+  const wav = readFileSync(new URL(`${name}.wav`, base));
+  assert.equal(wav.readUInt32LE(24), 24000);
+  assert.equal(takes.length, 14);
+  let frame = 0;
+  for (const [start, length] of takes) {
+    assert.equal(start, frame);
+    assert.ok(length > 3500 && length < 24000 * 4);
+    frame += length;
+  }
+  assert.equal(wav.length, 44 + 2 * frame);
+}
+assert.equal(presets.size, ARTAZEN_FARMERS.length);
+
+const a = { cast: 'milo', key: 'a', mood: 'warm', pos: [1, 2], presence: 1, talking: true };
+const b = { ...a, cast: 'flora', key: 'b', pos: [2, 2], presence: 0.8, mood: 'bright' };
+const dialogue = createDialogue();
+assert.equal(dialogue.next([a, b], 0, 1), null);
+assert.equal(dialogue.next([a, b], 1, 1).who, a);
+dialogue.pauseUntil(3);
+assert.equal(dialogue.next([a, b], 2, 1), null);
+const reply = dialogue.next([a, b], 3, 1);
+assert.equal(reply.who, b);
+assert.ok([10, 11].includes(reply.index));
+for (const [mood, first] of [['warm', 0], ['bright', 2], ['soft', 4]]) {
+  const wave = { ...a, mood, greeting: true };
+  const hello = dialogue.next([wave], 4, 0);
+  assert.ok([first, first + 1].includes(hello.index));
+  assert.equal(dialogue.next([wave], 5, 0), null);
+  assert.equal(dialogue.next([], 6, 0), null);
+  assert.notEqual(dialogue.next([wave], 7, 0).index, hello.index);
+  dialogue.next([], 8, 0);
+}
+assert.equal(dialogue.next([{ ...a, presence: 0 }], 9, 0), null);
+console.log('Farmer cast, phrase boundaries, greetings and turn-taking passed.');

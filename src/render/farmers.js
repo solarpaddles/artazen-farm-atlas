@@ -7126,6 +7126,51 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   });
   if (completedSocial && !isFollower) rawStates[completedSocial.idxA].socialCompleted = completedSocial;
 
+  // Keep harvest / hive / barn workers from stacking on the exact same cell.
+  {
+    const MIN_HARVEST_SEP = 1.55;
+    const isStationWork = (st) => {
+      if (!st?.pos || st.visible === false || (st.opacity ?? 1) < 0.2) return false;
+      if ((st.speed || 0) > 0.08) return false;
+      return (
+        st.state === 'harvesting' ||
+        st.state === 'tending' ||
+        st.state === 'barn_chores' ||
+        st.state === 'feeding_chickens' ||
+        st.state === 'making_wine' ||
+        st.workPhase === 'gathering'
+      );
+    };
+    const workers = [];
+    for (let i = 0; i < rawStates.length; i++) {
+      if (isStationWork(rawStates[i])) workers.push(i);
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (let a = 0; a < workers.length; a++) {
+        for (let b = a + 1; b < workers.length; b++) {
+          const i = workers[a];
+          const j = workers[b];
+          const pa = rawStates[i].pos;
+          const pb = rawStates[j].pos;
+          const dx = pb[0] - pa[0];
+          const dy = pb[1] - pa[1];
+          const d = Math.hypot(dx, dy);
+          if (d >= MIN_HARVEST_SEP) continue;
+          const ux = d < 0.08 ? (j % 2 === 0 ? 1 : -1) : dx / d;
+          const uy = d < 0.08 ? (j % 2 === 0 ? 0.55 : -0.55) : dy / d;
+          const need = MIN_HARVEST_SEP - d + 0.08;
+          rawStates[j] = {
+            ...rawStates[j],
+            pos: [pb[0] + ux * need, pb[1] + uy * need, pb[2] || 0],
+          };
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
   // ==================== 4. LIVE COW, CRATE & FENCE AVOIDANCE (GLITCH-FREE, WATER-SAFE, ZERO-TELEPORT) ====================
   const livestockList = parcel.fauna?.livestock || [];
   const activeObstacles = [];

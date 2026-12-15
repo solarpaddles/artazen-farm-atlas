@@ -263,7 +263,7 @@ async function ensureLoaded(ac) {
     );
 
     try {
-      const res = await fetch(new URL('voices/cast.json?v=2', AUDIO_BASE));
+      const res = await fetch(new URL('voices/cast.json?v=3', AUDIO_BASE));
       if (res.ok) voiceCast = await res.json();
     } catch (err) {
       console.warn('[farmAudio] Voice cast unavailable', err);
@@ -667,7 +667,7 @@ function playSimVowel(ac, dest, noise, vKey, when, f0, endF0, dur, amp, formantB
 function prepareVoice(ac, cast) {
   if (!voiceCast[cast] || banks.has(cast)) return;
   banks.set(cast, null);
-  decodeUrl(ac, new URL(`voices/${cast}.wav?v=2`, AUDIO_BASE).href)
+  decodeUrl(ac, new URL(`voices/${cast}.wav?v=3`, AUDIO_BASE).href)
     .then(buffer => banks.set(cast, buffer))
     .catch(err => {
       banks.set(cast, false);
@@ -686,6 +686,40 @@ function positionVoice(line, who, now, initial = false) {
   if (line.pan) set(line.pan.pan, who?.pan ?? 0);
 }
 
+/** Stretch the phrase shape so greetings bounce, questions rise, soft lines fall. */
+function applyPhraseInflection(src, when, dur, index, mood) {
+  const r = src.playbackRate;
+  const end = when + Math.max(0.08, dur);
+  // Light live shaping on top of the baked phrase arcs in each take.
+  if (index === 14) {
+    r.setValueAtTime(1.05, when);
+    r.linearRampToValueAtTime(0.95, when + dur * 0.4);
+    r.linearRampToValueAtTime(1.02, end);
+  } else if (index >= 6 && index <= 7) {
+    r.setValueAtTime(0.98, when);
+    r.linearRampToValueAtTime(1.08, end);
+  } else if (index <= 3) {
+    r.setValueAtTime(1.0, when);
+    r.linearRampToValueAtTime(1.07, when + dur * 0.32);
+    r.linearRampToValueAtTime(1.0, end);
+  } else if (index <= 5) {
+    r.setValueAtTime(1.02, when);
+    r.linearRampToValueAtTime(0.95, end);
+  } else if (index >= 10 && index <= 11) {
+    r.setValueAtTime(0.99, when);
+    r.linearRampToValueAtTime(1.08, when + dur * 0.38);
+    r.linearRampToValueAtTime(1.01, end);
+  } else if (mood === 'soft') {
+    r.setValueAtTime(1.02, when);
+    r.linearRampToValueAtTime(0.95, end);
+  } else {
+    const lift = mood === 'bright' ? 1.07 : 1.04;
+    r.setValueAtTime(0.99, when);
+    r.linearRampToValueAtTime(lift, when + dur * 0.42);
+    r.linearRampToValueAtTime(0.97, end);
+  }
+}
+
 function playGibberishFromSamples(ac, voice, amp, index) {
   const buffer = banks.get(voice.cast);
   const take = voiceCast[voice.cast]?.takes[index];
@@ -696,6 +730,7 @@ function playGibberishFromSamples(ac, voice, amp, index) {
   const dur = frames / 24000;
   const src = ac.createBufferSource();
   src.buffer = buffer;
+  applyPhraseInflection(src, when, dur, index, voice.mood);
   const lp = ac.createBiquadFilter();
   lp.type = 'lowpass';
   lp.Q.value = 0.55;
@@ -718,9 +753,13 @@ function playGibberishFromSamples(ac, voice, amp, index) {
   activeVoice = line;
   src.onended = () => { if (activeVoice === line) activeVoice = null; };
   const peak = Math.max(0.0002, amp);
+  // A touch more dynamic so soft starts and stressed peaks read as acted speech.
+  const attack = Math.min(0.05, dur * 0.18);
+  const swell = index <= 3 || (index >= 10 && index <= 11) || index === 14 ? 1.12 : 1.0;
   g.gain.setValueAtTime(0.0001, when);
-  g.gain.linearRampToValueAtTime(peak, when + 0.02);
-  g.gain.setValueAtTime(peak, when + dur - Math.min(0.04, dur / 2));
+  g.gain.linearRampToValueAtTime(peak * swell, when + attack);
+  g.gain.linearRampToValueAtTime(peak, when + Math.min(dur * 0.55, attack + 0.12));
+  g.gain.setValueAtTime(peak * (voice.mood === 'soft' ? 0.92 : 1), when + dur - Math.min(0.05, dur / 2));
   g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
   src.start(when, offset / 24000, dur);
   return when + dur;
@@ -746,9 +785,9 @@ function playSynthGibberish(ac, pitchOrVoice = 220, amp = 0.05, syllableCount = 
   }
 
   // Phrase contour: statement (fall) or curious (rise) — big Sims emotion cue.
-  const rising = Math.random() < 0.35;
-  const startMul = rising ? 0.92 : 1.06;
-  const endMul = rising ? 1.22 : 0.82;
+  const rising = Math.random() < 0.4;
+  const startMul = rising ? 0.88 : 1.12;
+  const endMul = rising ? 1.34 : 0.74;
 
   let t = ac.currentTime + 0.02;
   const noise = ensureBreathNoise(ac);
@@ -762,10 +801,10 @@ function playSynthGibberish(ac, pitchOrVoice = 220, amp = 0.05, syllableCount = 
       const progress = unit / totalUnits;
       const contour = startMul + (endMul - startMul) * progress;
       const stressed = si === word.length - 1;
-      const f0 = Math.max(110, pitch * contour * (stressed ? 1.06 : 0.96) * (0.97 + Math.random() * 0.06));
-      const endF0 = f0 * (rising && wi === words.length - 1 && stressed ? 1.12 : stressed ? 0.94 : 0.98);
-      const baseDur = (stressed ? 0.13 : 0.09) / rate;
-      const peak = Math.max(0.0002, amp * (stressed ? 1.05 : 0.82) * (0.85 + Math.random() * 0.25));
+      const f0 = Math.max(110, pitch * contour * (stressed ? 1.1 : 0.93) * (0.96 + Math.random() * 0.08));
+      const endF0 = f0 * (rising && wi === words.length - 1 && stressed ? 1.2 : stressed ? 0.9 : 0.97);
+      const baseDur = (stressed ? 0.14 : 0.085) / rate;
+      const peak = Math.max(0.0002, amp * (stressed ? 1.14 : 0.78) * (0.82 + Math.random() * 0.3));
 
       let phon = SIM_PHONEME[token];
       if (!phon) {

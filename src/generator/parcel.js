@@ -3490,7 +3490,26 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, w
         if (hivePath) break;
       }
     }
-    const honey = delivery('apiary', 'honey', hivePath, 7.5);
+    // One stand-beside-hive spot per cedar hive so two beekeepers never share the same cell.
+    let honeyHarvestSpots = null;
+    if (wantsApiary && apiaryAccess) {
+      const hivePts = objects
+        .filter((o) => o.assetId === 'hive_cedar' && o.position)
+        .map((h) => {
+          const dx = apiaryAccess[0] - h.position[0];
+          const dy = apiaryAccess[1] - h.position[1];
+          const d = Math.hypot(dx, dy) || 1;
+          return [h.position[0] + (dx / d) * 1.2, h.position[1] + (dy / d) * 1.2];
+        });
+      if (hivePts.length) honeyHarvestSpots = [apiaryAccess, ...hivePts];
+    }
+    const honey = delivery(
+      'apiary',
+      'honey',
+      hivePath,
+      7.5,
+      honeyHarvestSpots ? { harvestSpots: honeyHarvestSpots } : {}
+    );
     const wine = hasWineBarrels
       ? delivery('winery', 'wine', route(wineBarrelWorkPt, front), 8.8, { wineChore: true }) : null;
 
@@ -3522,18 +3541,39 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, w
     const wool = pasture('wool', ['sheep_meadow']);
     const stations = [crop, hero, honey, wine, milk, wool].filter(Boolean);
 
+    // Clone a station per worker and rotate harvest cells so shared chores don't stack feet.
+    const personalizeStation = (leg, slot) => {
+      if (!leg) return leg;
+      const copy = { ...leg };
+      if (Array.isArray(leg.harvestSpots) && leg.harvestSpots.length > 2) {
+        const home = leg.harvestSpots[0];
+        const rest = leg.harvestSpots.slice(1);
+        if (leg.stationKind === 'apiary') {
+          const a = rest[slot % rest.length];
+          const b = rest[(slot + 1) % rest.length];
+          copy.harvestSpots = [home, a, b];
+        } else {
+          const rot = slot % rest.length;
+          copy.harvestSpots = [home, ...rest.slice(rot), ...rest.slice(0, rot)];
+        }
+      }
+      return copy;
+    };
+
     const crewSize = chosenFarmerIds.length;
     const jobs = chosenFarmerIds.map(() => []);
     // Preserve the crew's signature jobs. On a one- or two-person farm the steward
     // brings in the crop, freeing the specialist for the mill/barn and apiary.
     const stewardDelivers = crewSize <= 2;
-    if (stewardDelivers) jobs[0].push(crop);
+    if (stewardDelivers) jobs[0].push(personalizeStation(crop, 0));
     if (crewSize >= 2) {
       const heroSlot = crewSize === 4 ? 3 : crewSize === 3 && hero?.stationKind === 'greenhouse' ? 2 : 1;
-      if (hero) jobs[heroSlot].push(hero);
+      if (hero) jobs[heroSlot].push(personalizeStation(hero, heroSlot));
       const sideline = honey || (crewSize === 4 && (milk || wool || wine));
       for (let i = 1; i < crewSize; i++) {
-        if (!jobs[i].length) jobs[i].push(i === 1 && sideline ? sideline : crop);
+        if (!jobs[i].length) {
+          jobs[i].push(personalizeStation(i === 1 && sideline ? sideline : crop, i));
+        }
       }
     }
 
@@ -3546,17 +3586,25 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, w
     const load = (list) => list.reduce((s, leg) =>
       s + leg.dwellHome + leg.dwellDest + 2 * metres(leg.waypoints), list === jobs[0] ? commute : 0);
     const couriers = jobs.filter((list) => list.length);
-    const unassigned = stations.filter((leg) => !jobs.some((list) => list.includes(leg)));
+    const unassigned = stations.filter((leg) => !jobs.some((list) => list.some((j) => j.stationKind === leg.stationKind && j.standGoodRole === leg.standGoodRole)));
     unassigned.sort((a, b) => metres(b.waypoints) - metres(a.waypoints));
     for (const leg of unassigned) {
       const lightest = couriers.reduce((a, b) => load(a) < load(b) ? a : b);
-      lightest.push(leg);
+      const slot = jobs.indexOf(lightest);
+      lightest.push(personalizeStation(leg, Math.max(0, slot)));
     }
     const shortestFirst = [...stations].sort((a, b) => metres(a.waypoints) - metres(b.waypoints));
     for (const list of jobs.slice(1)) {
       if (list.length !== 1) continue;
-      const other = shortestFirst.find((leg) => leg !== list[0] && couriers.filter((c) => c.includes(leg)).length < 2);
-      if (other && load([list[0], other]) <= 175) list.push(other);
+      const slot = jobs.indexOf(list);
+      const other = shortestFirst.find((leg) => {
+        if (leg.stationKind === list[0].stationKind && leg.standGoodRole === list[0].standGoodRole) return false;
+        const holders = couriers.filter((c) =>
+          c.some((j) => j.stationKind === leg.stationKind && j.standGoodRole === leg.standGoodRole)
+        ).length;
+        return holders < 2;
+      });
+      if (other && load([list[0], other]) <= 175) list.push(personalizeStation(other, Math.max(0, slot)));
     }
 
     // Fade at the actual doorway, not inside the cottage collision hull. Trying
@@ -3600,10 +3648,17 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, w
             .filter(({ path }) => path && metres(path) >= 3.5);
           const local = visits.filter(({ path }) => !path.some((pt) => pt[3]));
           for (const { station, path } of local.length ? local : visits.slice(0, 1)) {
+            const visit = personalizeStation(station, idx);
             itinerary.push({
               ...house, stationKind: station.stationKind, standGoodRole: station.standGoodRole,
               standGoodId: station.standGoodId, crateKind: station.crateKind,
               waypoints: path, dwellDest: 10,
+              harvestSpots: visit?.harvestSpots || station.harvestSpots || null,
+              barnChore: Boolean(visit?.barnChore),
+              feedsChickens: Boolean(visit?.feedsChickens),
+              barnAnimalKind: visit?.barnAnimalKind || null,
+              millChore: Boolean(visit?.millChore),
+              wineChore: Boolean(visit?.wineChore),
             });
           }
         }

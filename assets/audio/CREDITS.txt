@@ -2,10 +2,13 @@ Ambient loops (rain, forest, night, river, wind, campfire):
   SpritePilot — https://spritepilot.com/free-game-assets/sound-effects/ambient
   License: Creative Commons CC0 1.0 Universal
 
-Animal one-shots (chicken, cow, goat, duck):
+Animal one-shots (chicken, cow, goat, sheep, duck, dog):
   Mixkit free sound effects — https://mixkit.co/free-sound-effects/
   License: Mixkit Sound Effects Free License (free for commercial use)
-  Files: chicken.mp3 (1769), cow.mp3 (1744), goat.mp3 (1763), duck.mp3 (1882), dog.mp3 (1)
+  Files: chicken.mp3 (1769), cow.mp3 (1744), goat.mp3 (1763), sheep.mp3 (1741), duck.mp3 (1882), dog.mp3 (1)
+
+Gate opening (gate.wav): Oiboo, Door Open SFX — CC0, trimmed, filtered and faded.
+  https://opengameart.org/content/door-open-sfx
 
 Walking (assets/audio/steps/, CC0, trimmed and level-matched):
   Ground and bridges: Fantozzi's Footsteps (Sand and Stone L1/R1/L2/R2)
@@ -25,5 +28,7 @@ Farmer chatter (assets/audio/voices/):
   cast.json lists the voice model preset for each farmer and [start, length]
   in 24 kHz frames in their named WAV. No game audio sampled.
   Each bank has pairs of warm, bright and quiet greetings, followed by
-  questions, soft replies, amused reactions and longer conversational lines.
+  questions, soft replies, amused reactions and longer conversational lines,
+  then one personal disgust reaction. squish.wav is an original synthesized
+  footfall made from filtered noise, a soft thump and short bubble pops.
   The original four generic voices and porch-preview.m4a are unused prototypes.

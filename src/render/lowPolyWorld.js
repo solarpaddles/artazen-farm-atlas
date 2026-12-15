@@ -6639,6 +6639,80 @@ export function drawLowPolyKiteStake(ctx, sx, sy, scale, pal, lighting = 'day') 
 }
 
 /**
+ * Faceted low-poly diamond kite — thick paper sail, cedar cross-spars,
+ * angular ribbon tail & cube bow ties (matches Artazen Edged props).
+ */
+export function drawLowPolyKite(ctx, sx, sy, scale, opts = {}) {
+  const {
+    colA = [255, 107, 107],
+    colB = [255, 209, 102],
+    lighting = 'day',
+    tilt = -0.24,
+    yaw = 0.38,
+    timeSec = 0,
+    phase = 0,
+  } = opts;
+  const a = hexToRgb(colA);
+  const b = hexToRgb(colB);
+  const wood = [158, 104, 58];
+  const woodDark = [118, 74, 40];
+  const u = Math.max(0.5, scale / 13.5);
+  const flutter = Math.sin(timeSec * 3.6 + phase) * 0.1;
+  const faces = [];
+  const root = matMul(matMul(matRZ(tilt + flutter * 0.35), matRY(yaw)), matRX(flutter));
+
+  // Thick diamond sail (flattened octahedron) with alternating 2-tone panels.
+  const top = xfPt(root, [0, 11.5, 0]);
+  const bot = xfPt(root, [0, -11.5, 0]);
+  const left = xfPt(root, [-8.4, 0, 0]);
+  const right = xfPt(root, [8.4, 0, 0]);
+  const front = xfPt(root, [0, 0, 1.35]);
+  const back = xfPt(root, [0, 0, -1.35]);
+  pushFace(faces, [top, right, front], a);
+  pushFace(faces, [right, bot, front], b);
+  pushFace(faces, [bot, left, front], a);
+  pushFace(faces, [left, top, front], b);
+  pushFace(faces, [top, back, right], a);
+  pushFace(faces, [right, back, bot], b);
+  pushFace(faces, [bot, back, left], a);
+  pushFace(faces, [left, back, top], b);
+
+  // Cedar cross-spars (vertical spine + horizontal spar).
+  pushBox(faces, root, 0.85, 23.2, 0.85, woodDark, { depthBias: 0.4 });
+  pushBox(faces, root, 16.6, 0.85, 0.85, wood, { depthBias: 0.45 });
+  // Tiny hub block where spars meet.
+  pushBox(faces, root, 1.7, 1.7, 1.7, wood, { depthBias: 0.55 });
+
+  // Angular ribbon tail — short box links + cube bow ties (no smooth curves).
+  let tx = 0;
+  let ty = -11.8;
+  let tz = 0;
+  for (let i = 0; i < 5; i++) {
+    const sway = Math.sin(timeSec * 4.2 + phase + i * 0.9) * (1.6 + i * 0.35);
+    const nx = tx + sway * 0.55 - 1.1;
+    const ny = ty - 3.4;
+    const nz = tz + Math.cos(timeSec * 3.1 + phase + i) * 0.55;
+    const midX = (tx + nx) * 0.5;
+    const midY = (ty + ny) * 0.5;
+    const midZ = (tz + nz) * 0.5;
+    const ang = Math.atan2(nx - tx, ty - ny);
+    const linkM = matMul(root, matMul(matT(midX, midY, midZ), matRZ(ang)));
+    pushBox(faces, linkM, 0.7, 3.6, 0.55, i % 2 ? a : b, { depthBias: 0.2 });
+    if (i === 1 || i === 3) {
+      const bowM = matMul(root, matT(nx, ny, nz));
+      pushBox(faces, bowM, 2.4, 2.4, 2.4, i === 1 ? b : a, { depthBias: 0.35 });
+    }
+    tx = nx;
+    ty = ny;
+    tz = nz;
+  }
+
+  ctx.save();
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.56 });
+  ctx.restore();
+}
+
+/**
  * Low-Poly 3D Traveling Peddler — burgundy cloak, emerald beret + gold plume, pack & staff!
  */
 export function drawLowPolyTravelingPeddler(ctx, sx, sy, scale, pal, st = {}, opts = {}) {

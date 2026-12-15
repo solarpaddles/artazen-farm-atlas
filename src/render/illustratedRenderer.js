@@ -1018,7 +1018,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           })();
     let gState = gateOpenCache.get(parcel);
     if (!gState || Math.abs(renderTimeSec - gState.lastTime) > 1.5) {
-      gState = { openAmt: rawTarget, lastTime: renderTimeSec };
+      gState = { openAmt: rawTarget, lastTime: renderTimeSec, latched: rawTarget < 0.1 };
       gateOpenCache.set(parcel, gState);
     } else {
       const gDt = Math.max(0, Math.min(0.12, renderTimeSec - gState.lastTime));
@@ -1026,6 +1026,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       const rate = rawTarget > gState.openAmt ? 4.2 : 2.4;
       gState.openAmt += (rawTarget - gState.openAmt) * Math.min(1, rate * gDt);
       if (Math.abs(gState.openAmt - rawTarget) < 0.005) gState.openAmt = rawTarget;
+      // Only a fresh swing counts, not a second walker or a lighting redraw.
+      if (gState.openAmt < 0.08) gState.latched = true;
+      if (gState.latched && gState.openAmt >= 0.25) {
+        gState.latched = false;
+        options.onGateOpen?.(gateObj.position);
+      }
     }
     if (gState.openAmt > 0.005) {
       const primaryArea = (parcel.farmAreas || []).find((fa) => fa.role === 'primary');

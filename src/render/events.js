@@ -15,6 +15,7 @@ import {
   drawLowPolyHolidayTree,
   drawLowPolyHotAirBalloon,
   drawLowPolyJackOLantern,
+  drawLowPolyKite,
   drawLowPolyKiteMaker,
   drawLowPolyKiteStake,
   drawLowPolyLuteBard,
@@ -4521,6 +4522,7 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
     // Staying in one true 3D spot so zooming in (2x / 3.5x) magnifies the kites, taut twine & bow tails cleanly!
     const { makerPos, stakes } = getKiteFieldAnchors(parcel);
     const kScaleUnit = vp.scale / 19;
+    const kLight = lighting === 'moonlit' || lighting === 'night' ? 'moonlit' : 'day';
     const kites = [
       {
         anchor: [makerPos[0] + 0.32, makerPos[1], 0.92],
@@ -4573,12 +4575,25 @@ export function renderEventAtmosphere(ctx, parcel, activeEvent, vp, pal, options
       // Real world-space taut curved kite twine connecting anchor straight up to the kite!
       const midX = (ax + kx) * 0.5 + 8 * kScaleUnit;
       const midY = (ay + ky) * 0.5 + 16 * kScaleUnit;
-      ctx.strokeStyle = 'rgba(255, 250, 232, 0.76)';
+      ctx.strokeStyle = lowPoly3D ? 'rgba(236, 220, 186, 0.72)' : 'rgba(255, 250, 232, 0.76)';
       ctx.lineWidth = Math.max(0.95, 1.1 * kScaleUnit);
       ctx.beginPath();
       ctx.moveTo(ax, ay);
       ctx.quadraticCurveTo(midX, midY, kx, ky + s * 0.22);
       ctx.stroke();
+
+      if (lowPoly3D) {
+        drawLowPolyKite(ctx, kx, ky, s, {
+          colA: k.colA,
+          colB: k.colB,
+          lighting: kLight,
+          tilt,
+          yaw: 0.32 + Math.sin(timeSec * 0.7 + k.phase) * 0.12,
+          timeSec,
+          phase: k.phase,
+        });
+        continue;
+      }
 
       // Fluttering tail ribbon with colorful bow ties (scales cleanly with zoom!)
       const t1x = kx - s * 0.95 + Math.sin(timeSec * 4.5 + k.phase) * s * 0.32;

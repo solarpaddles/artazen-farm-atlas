@@ -4106,7 +4106,9 @@ function drawIllustratedFrame() {
   const { lightingFrom, lightingBlend } = getLightingFadeState();
   // Mark hangout chatters before paint so speech bubbles + audio share the same rules.
   annotateFarmerHangoutChat(liveFrame?.farmerStates || []);
+  let openingGate = null;
   renderIllustratedView(canvasIllustrated, currentParcel, {
+    onGateOpen: pos => { openingGate = pos; },
     lighting,
     lightingFrom,
     lightingBlend,
@@ -4145,7 +4147,6 @@ function drawIllustratedFrame() {
   let barnN = 0;
   let cardsN = 0;
   let cocoaN = 0;
-  let poopN = 0;
   let campfireN = 0;
   for (const st of farmerStates) {
     if (!st || st.visible === false) continue;
@@ -4156,7 +4157,6 @@ function drawIllustratedFrame() {
     if (st.state === 'campfire_smores' || st.state === 'campfire_warm' || st.state === 'campfire_chat' || st.state === 'campfire_romance') {
       campfireN += 1;
     }
-    if (st.steppedInPoop) poopN += 1;
   }
   for (const v of villagerStates) {
     if (!v || v.visible === false) continue;
@@ -4167,10 +4167,12 @@ function drawIllustratedFrame() {
   let chickenN = 0;
   let cowN = 0;
   let goatN = 0;
+  let sheepN = 0;
   for (const a of livestock) {
     if (a?.assetId === 'hen_barnyard') chickenN += 1;
     else if (a?.assetId === 'cow_dairy') cowN += 1;
     else if (a?.assetId === 'goat_meadow') goatN += 1;
+    else if (a?.assetId === 'sheep_meadow') sheepN += 1;
   }
   const duckN = (currentParcel?.fauna?.ducks || currentParcel?.fauna?.waterfowl || []).length;
   tickFarmAudio({
@@ -4184,11 +4186,10 @@ function drawIllustratedFrame() {
     barnCheck: barnN,
     cards: cardsN,
     cocoa: cocoaN,
-    poop: poopN,
     campfire: campfireN,
-    animals: { chicken: chickenN, cow: cowN, goat: goatN, duck: duckN },
+    animals: { chicken: chickenN, cow: cowN, goat: goatN, sheep: sheepN, duck: duckN },
     voices: collectFarmerVoices(farmerStates, liveFrame?.voiceCrew),
-    near: collectProximityCues(farmerStates),
+    near: collectProximityCues(farmerStates, openingGate),
   });
 }
 
@@ -4235,7 +4236,7 @@ function footstepBridge(st, parcel) {
   return along >= 0 && along <= length && across <= bridge.width / 2 ? material : null;
 }
 
-function collectProximityCues(states) {
+function collectProximityCues(states, openingGate) {
   const { ear, watchingFarmer } = listeningEar(states);
   // A selected farmer still hears the party from their own position at wide zoom.
   const listener = states[watchingFarmer]?.pos;
@@ -4290,7 +4291,8 @@ function collectProximityCues(states) {
     if (!v?.pos || v.visible === false || !v.dancing) continue;
     dance = Math.max(dance, danceDistance(v.pos) * (v.partyDance ? 1 : 0.7));
   }
-  return { skate, dance, farmerListener: Boolean(listener), pet, walkers };
+  const gate = proximityAmount(stepEar, openingGate, 3, 13) ** 2;
+  return { skate, dance, farmerListener: Boolean(listener), pet, walkers, gate };
 }
 
 function isPorchPairState(st) {
@@ -4432,6 +4434,7 @@ function collectFarmerVoices(states, crew) {
       greeting: Boolean(st.greetingVisitor || st.waving),
       talking: Boolean(talking(st, i)),
       mood: soft ? 'soft' : bright ? 'bright' : 'warm',
+      misstep: st.state === 'stepped_in_poop' ? `${currentParcel.seed}:${st.steppedPoopId}` : null,
       hangout: hangoutKeys.has(i),
     });
   }

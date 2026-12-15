@@ -22,6 +22,7 @@ const ANIMAL_FILES = {
   chicken: 'chicken.mp3',
   cow: 'cow.mp3',
   goat: 'goat.mp3',
+  sheep: 'sheep.mp3',
   duck: 'duck.mp3',
 };
 
@@ -38,7 +39,7 @@ let loadPromise = null;
 let loaded = false;
 let started = false;
 let muted = readMuted();
-let nextAnimalAt = { chicken: 0, cow: 0, goat: 0, duck: 0 };
+let nextAnimalAt = { chicken: 0, cow: 0, goat: 0, sheep: 0, duck: 0 };
 let nextVoiceAt = 0;
 let nextSkateAt = 0;
 let danceParty = null;
@@ -47,6 +48,8 @@ const strides = new Map();
 let nextFootfallAt = 0;
 let lastPetKey = '';
 let dogBuffer = null;
+let gateBuffer = null;
+let squishBuffer = null;
 let scrapeBuffer = null;
 const dialogue = createDialogue();
 let activeVoice = null;
@@ -58,7 +61,6 @@ let smooth = {
   barn: 0,
   cards: 0,
   cocoa: 0,
-  poop: 0,
   fire: 0,
 };
 
@@ -234,6 +236,12 @@ async function ensureLoaded(ac) {
       dogBuffer = null;
     }
     scrapeBuffer = makeIceGlide(ac, 0.42);
+    decodeUrl(ac, new URL('squish.wav', AUDIO_BASE).href)
+      .then(buffer => { squishBuffer = buffer; })
+      .catch(err => console.warn('[farmAudio] Missing squish', err));
+    decodeUrl(ac, new URL('gate.wav', AUDIO_BASE).href)
+      .then(buffer => { gateBuffer = buffer; })
+      .catch(err => console.warn('[farmAudio] Missing gate sound', err));
     // Optional one-shots load without holding up the ambient mix.
     for (const [surface, takes] of Object.entries(footfalls)) {
       for (let i = 0; i < 4; i++) {
@@ -255,7 +263,7 @@ async function ensureLoaded(ac) {
     );
 
     try {
-      const res = await fetch(new URL('voices/cast.json', AUDIO_BASE));
+      const res = await fetch(new URL('voices/cast.json?v=2', AUDIO_BASE));
       if (res.ok) voiceCast = await res.json();
     } catch (err) {
       console.warn('[farmAudio] Voice cast unavailable', err);
@@ -267,6 +275,7 @@ async function ensureLoaded(ac) {
       chicken: t0 + Math.random() * 20,
       cow: t0 + 10 + Math.random() * 30,
       goat: t0 + 6 + Math.random() * 25,
+      sheep: t0 + 5 + Math.random() * 18,
       duck: t0 + 4 + Math.random() * 18,
     };
     loaded = true;
@@ -307,7 +316,6 @@ function buildSoftEventBed(ac, dest) {
       return g;
     })(),
     cocoaGain: makeSoftOsc(120),
-    poopGain: makeSoftOsc(70),
   };
 }
 
@@ -659,7 +667,7 @@ function playSimVowel(ac, dest, noise, vKey, when, f0, endF0, dur, amp, formantB
 function prepareVoice(ac, cast) {
   if (!voiceCast[cast] || banks.has(cast)) return;
   banks.set(cast, null);
-  decodeUrl(ac, new URL(`voices/${cast}.wav`, AUDIO_BASE).href)
+  decodeUrl(ac, new URL(`voices/${cast}.wav?v=2`, AUDIO_BASE).href)
     .then(buffer => banks.set(cast, buffer))
     .catch(err => {
       banks.set(cast, false);
@@ -1005,7 +1013,7 @@ function playAnimalPeep(ac, kind, amp = 0.08) {
 }
 
 /**
- * @param {{ weather?: string, lighting?: string, season?: string, zoom?: number, dt?: number, active?: boolean, dance?: number, barnCheck?: number, cards?: number, cocoa?: number, poop?: number, campfire?: number, animals?: { chicken?: number, cow?: number, goat?: number, duck?: number } }} opts
+ * @param {{ weather?: string, lighting?: string, season?: string, zoom?: number, dt?: number, active?: boolean, dance?: number, barnCheck?: number, cards?: number, cocoa?: number, campfire?: number, animals?: { chicken?: number, cow?: number, goat?: number, sheep?: number, duck?: number } }} opts
  */
 export function tickFarmAudio(opts = {}) {
   const ac = ensureCtx();
@@ -1031,7 +1039,6 @@ export function tickFarmAudio(opts = {}) {
   smooth.barn = easeToward(smooth.barn, Math.min(1, Math.max(0, opts.barnCheck || 0) / 2), dt, 1.6);
   smooth.cards = easeToward(smooth.cards, Math.min(1, Math.max(0, opts.cards || 0) / 2), dt, 1.6);
   smooth.cocoa = easeToward(smooth.cocoa, Math.min(1, Math.max(0, opts.cocoa || 0) / 2.5), dt, 1.6);
-  smooth.poop = easeToward(smooth.poop, Math.min(1, Math.max(0, opts.poop || 0)), dt, 3.0);
   smooth.fire = easeToward(
     smooth.fire,
     Math.min(1, Math.max(0, opts.campfire || 0) / 2 + Math.max(0, opts.cocoa || 0) * 0.12),
@@ -1068,6 +1075,32 @@ export function tickFarmAudio(opts = {}) {
   const danceFocus = near.farmerListener ? 1 : 0.65 + zoomLift * 0.35;
   danceParty?.(dancing, Math.min(1, (near.dance || 0) * danceFocus), near.farmerListener);
   if (started && !muted && active && bed > 0.3) {
+    for (const who of voices) {
+      if (who.presence <= 0.05 || !dialogue.noteMisstep(who, now) || !squishBuffer) continue;
+      const squish = ac.createBufferSource();
+      squish.buffer = squishBuffer;
+      squish.playbackRate.value = 0.94 + Math.random() * 0.12;
+      const gain = ac.createGain();
+      gain.gain.value = 0.105 * who.presence;
+      squish.connect(gain);
+      const pan = ac.createStereoPanner?.();
+      if (pan) {
+        pan.pan.value = who.pan;
+        gain.connect(pan);
+        pan.connect(eventGain);
+      } else gain.connect(eventGain);
+      squish.start(now);
+    }
+    if (near.gate > 0 && gateBuffer) {
+      const swing = ac.createBufferSource();
+      swing.buffer = gateBuffer;
+      swing.playbackRate.value = 0.97 + Math.random() * 0.06;
+      const gain = ac.createGain();
+      gain.gain.value = 0.045 * near.gate;
+      swing.connect(gain);
+      gain.connect(eventGain);
+      swing.start(now);
+    }
     if (skateAmt > 0.08 && now >= nextSkateAt) {
       playSkateScrape(ac, 0.068 * skateAmt);
       // Slower carve cadence — one blade stroke at a time.
@@ -1126,6 +1159,13 @@ export function tickFarmAudio(opts = {}) {
         ok: !stormy,
       },
       {
+        id: 'sheep',
+        count: animals.sheep || 0,
+        gap: (night ? 85 : 55) + Math.random() * 55,
+        amp: night ? 0.055 : 0.09,
+        ok: !stormy,
+      },
+      {
         id: 'duck',
         count: animals.duck || 0,
         // Soft river ducks — quieter in winter, still rare.
@@ -1147,6 +1187,5 @@ export function tickFarmAudio(opts = {}) {
     ramp(eventNodes.barnGain.gain, Math.max(0.0001, smooth.barn * 0.03 * eventZoom), now, 0.6);
     ramp(eventNodes.cardsGain.gain, Math.max(0.0001, smooth.cards * 0.016 * eventZoom), now, 0.55);
     ramp(eventNodes.cocoaGain.gain, Math.max(0.0001, smooth.cocoa * 0.024 * eventZoom), now, 0.6);
-    ramp(eventNodes.poopGain.gain, Math.max(0.0001, smooth.poop * 0.028 * eventZoom), now, 0.35);
   }
 }

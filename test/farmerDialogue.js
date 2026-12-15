@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createDialogue } from '../src/audio/farmerDialogue.js';
+import { createDialogue, yuck } from '../src/audio/farmerDialogue.js';
 import { ARTAZEN_FARMERS } from '../src/render/farmers.js';
 
 const base = new URL('../assets/audio/voices/', import.meta.url);
@@ -14,7 +14,7 @@ for (const farmer of ARTAZEN_FARMERS) {
   assert.equal(voice[1], ['milo', 'corro', 'rowan'].includes(name) ? 'm' : 'f');
   const wav = readFileSync(new URL(`${name}.wav`, base));
   assert.equal(wav.readUInt32LE(24), 24000);
-  assert.equal(takes.length, 14);
+  assert.equal(takes.length, yuck + 1);
   let frame = 0;
   for (const [start, length] of takes) {
     assert.equal(start, frame);
@@ -45,4 +45,12 @@ for (const [mood, first] of [['warm', 0], ['bright', 2], ['soft', 4]]) {
   dialogue.next([], 8, 0);
 }
 assert.equal(dialogue.next([{ ...a, presence: 0 }], 9, 0), null);
+const unlucky = { ...a, talking: false, misstep: 'farm:poop1' };
+assert.ok(dialogue.noteMisstep(unlucky, 10));
+assert.equal(dialogue.next([unlucky], 10.15, 0), null);
+assert.equal(dialogue.noteMisstep(unlucky, 10.4), false);
+assert.equal(dialogue.next([unlucky], 10.4, 11), null);
+assert.equal(dialogue.next([unlucky], 11, 11).index, yuck);
+assert.equal(dialogue.next([unlucky], 11.5, 11), null);
+assert.ok(dialogue.noteMisstep({ ...unlucky, misstep: 'farm:poop2' }, 15));
 console.log('Farmer cast, phrase boundaries, greetings and turn-taking passed.');

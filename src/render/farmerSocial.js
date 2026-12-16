@@ -15,6 +15,8 @@ const BEATS = {
 };
 
 export const HELLO_RADIUS = 1.72;
+export const PASS_HELLO_RANGE = 2.85;
+const PASS_HELLO_EXIT = 3.45;
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const midpoint = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0];
 const feet = (sim, cur, i) => {
@@ -163,6 +165,113 @@ export function finishSocialPair(sim, timeSec, festive) {
   sim.nextSocialAt = timeSec + (festive ? 5 : 8);
   sim.socialPair = null;
   return { ...sp, midpoint: midpoint(sp.posA, sp.posB) };
+}
+
+const canPassHello = (st) => Boolean(
+  st?.visible && !st.indoors && (st.opacity ?? 1) > 0.18 &&
+  !st.handingOff &&
+  (st.state === 'walking' || st.state === 'tending' || st.state === 'harvesting' ||
+    st.state === 'barn_chores' || st.state === 'feeding_chickens' || st.state === 'yielding')
+);
+
+const stillPresent = (st) => Boolean(st?.visible && !st.indoors && (st.opacity ?? 1) > 0.18);
+
+const pairKey = (i, j) => (i < j ? `${i}:${j}` : `${j}:${i}`);
+
+/** Close pass-bys: a short wave/hello, often enough to notice, never every crossing. */
+export function stepPassingHello({ sim, farmers, cur, options, dt, timeSec, festive, blocked, clearLine }) {
+  if (!sim.passingNearPairs) sim.passingNearPairs = {};
+  if (!Array.isArray(sim.passingHelloCooldownUntil) || sim.passingHelloCooldownUntil.length !== farmers.length) {
+    sim.passingHelloCooldownUntil = farmers.map(() => 0);
+  }
+  const active = sim.passingHello;
+  if (active) {
+    active.timer += dt;
+    const a = feet(sim, cur, active.idxA);
+    const b = feet(sim, cur, active.idxB);
+    if (
+      active.timer >= active.dur ||
+      distance(a, b) > PASS_HELLO_EXIT ||
+      blocked(active.idxA) ||
+      blocked(active.idxB) ||
+      !stillPresent(cur[active.idxA]) ||
+      !stillPresent(cur[active.idxB])
+    ) {
+      sim.passingHello = null;
+    }
+  }
+
+  const graph = options.relationshipGraph;
+  for (let i = 0; i < farmers.length; i++) {
+    for (let j = i + 1; j < farmers.length; j++) {
+      const key = pairKey(i, j);
+      const a = feet(sim, cur, i);
+      const b = feet(sim, cur, j);
+      const d = distance(a, b);
+      if (d > PASS_HELLO_EXIT) {
+        delete sim.passingNearPairs[key];
+        continue;
+      }
+      if (d > PASS_HELLO_RANGE || !clearLine(a, b)) continue;
+      if (sim.passingNearPairs[key] === 'done') continue;
+      sim.passingNearPairs[key] = 'near';
+      if (options.isFollower || sim.passingHello || timeSec < (sim.nextPassingHelloAt || 0)) continue;
+      if (blocked(i) || blocked(j) || !canPassHello(cur[i]) || !canPassHello(cur[j])) continue;
+      if (timeSec < sim.passingHelloCooldownUntil[i] || timeSec < sim.passingHelloCooldownUntil[j]) continue;
+
+      // One roll per close pass. Waiting several seconds to retry misses most crossings.
+      sim.passingHelloAttempt = (sim.passingHelloAttempt || 0) + 1;
+      const rng = createRng(`${farmers[i].id}:${farmers[j].id}:pass-hello:${sim.passingHelloAttempt}`);
+      const friends = Boolean(graph?.getFriendRoutine?.(farmers[i].id, farmers[j].id));
+      const shy = ((options.crewProfiles?.[i]?.temperament?.shy ?? 50) + (options.crewProfiles?.[j]?.temperament?.shy ?? 50)) / 200;
+      const hour = options.hour ?? (Number.isFinite(options.worldHours) ? options.worldHours % 24 : 12);
+      const hourBias = hour >= 20 || hour < 6 ? -0.1 : 0.04;
+      const chance = 0.66 + (friends ? 0.12 : 0) + (festive ? 0.08 : 0) + hourBias - shy * 0.16;
+      sim.passingNearPairs[key] = 'done';
+      if (rng() > Math.max(0.38, Math.min(0.84, chance))) continue;
+
+      const walkerI = cur[i].state === 'walking';
+      const walkerJ = cur[j].state === 'walking';
+      const waveI = walkerI || !walkerJ || rng() < 0.62;
+      const waveJ = walkerJ ? rng() < 0.58 : rng() < 0.42;
+      sim.passingHelloSeq = (sim.passingHelloSeq || 0) + 1;
+      const cool = rng.range(11, 16);
+      sim.nextPassingHelloAt = timeSec + rng.range(1.8, 3.1);
+      sim.passingHelloCooldownUntil[i] = timeSec + cool;
+      sim.passingHelloCooldownUntil[j] = timeSec + cool * 0.92;
+      sim.passingHello = {
+        seq: sim.passingHelloSeq,
+        idxA: i,
+        idxB: j,
+        waveA: waveI || !waveJ,
+        waveB: waveJ || !waveI,
+        posA: a,
+        posB: b,
+        timer: 0,
+        dur: 1.25 + rng() * 0.45,
+      };
+    }
+  }
+  return sim.passingHello;
+}
+
+export function applyPassingHello(st, hello, i, otherPos) {
+  if (!hello || (hello.idxA !== i && hello.idxB !== i) || !st) return st;
+  const waving = (hello.idxA === i ? hello.waveA : hello.waveB) && !st.carryingGood;
+  if (!otherPos) return waving ? { ...st, waving: true, passingHello: true } : { ...st, passingHello: true };
+  const from = st.pos;
+  const dx = otherPos[0] - from[0];
+  const dy = otherPos[1] - from[1];
+  const turn = Math.atan2(0.5 * dx + 0.866 * dy, 0.866 * dx - 0.5 * dy);
+  const heading = st.screenHeading ?? turn;
+  const diff = Math.atan2(Math.sin(turn - heading), Math.cos(turn - heading));
+  const glance = Math.sin(Math.max(0, Math.min(1, hello.timer / hello.dur)) * Math.PI) * 0.42;
+  return {
+    ...st,
+    waving: Boolean(waving),
+    passingHello: true,
+    screenHeading: heading + glance * diff,
+  };
 }
 
 export function socialPose(sp, i, walkingState) {

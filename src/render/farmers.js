@@ -27,9 +27,11 @@ import { farmerSnapshot, newFarmerSim, rebaseFarmerClocks, resumeFarmerSim } fro
 import {
   HELLO_RADIUS,
   advanceSocialPair,
+  applyPassingHello,
   finishSocialPair,
   socialPose,
   startSocialPair,
+  stepPassingHello,
   stepVisitorGreeting,
 } from './farmerSocial.js';
 
@@ -2682,7 +2684,7 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
   // projected route time. A stopped route or a new cottage schedule is already exact.
   const tick = Math.max(0, Math.min(0.12, currentTimeSec - previous.lastTime));
   sim.lastTime = currentTimeSec - tick;
-  for (const beat of [sim.socialPair, sim.visitorGreeting]) {
+  for (const beat of [sim.socialPair, sim.visitorGreeting, sim.passingHello]) {
     if (beat) beat.timer = Math.max(0, beat.timer + age - tick);
   }
   for (let i = 0; i < farmers.length; i++) {
@@ -2881,6 +2883,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (sim.iceHole) sim.iceHole.activeFisher = false;
     sim.socialPair = null;
     sim.visitorGreeting = null;
+    sim.passingHello = null;
+    sim.passingNearPairs = {};
     sim.craftShareDetour = null;
     for (let i = 0; i < farmers.length; i++) {
       sim.petCuddles[i] = null;
@@ -6132,6 +6136,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     return !getPrimaryEnclosureInfo(parcel)?.segmentHitsWall(a, b, 0.05) &&
       !(parcel.creek && isPointInWater(parcel.creek, mid)) && !isPointInPond(parcel, mid);
   };
+  // A short hello can happen on the bridge or creek path; only a wall should hide it.
+  const helloClearLine = (a, b) => !getPrimaryEnclosureInfo(parcel)?.segmentHitsWall(a, b, 0.05);
 
   for (let i = 0; i < farmers.length; i++) {
     if (isBusy(i) || !cur[i].visible || cur[i].state !== 'walking') continue;
@@ -6337,7 +6343,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     sim.socialPair = startSocialPair({
       sim, parcel, cur, ahead, options, timeSec, festive: festivityBoost, available: canTakeBreak, clearLine,
     });
-    if (sim.socialPair) noteLeisureStart();
+    if (sim.socialPair) {
+      noteLeisureStart();
+      sim.passingHello = null;
+    }
   }
 
   // Cap polite yield / reciprocal wave so a sticky villager hello can't freeze a farmer mid-wave.
@@ -7125,6 +7134,21 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     })());
   });
   if (completedSocial && !isFollower) rawStates[completedSocial.idxA].socialCompleted = completedSocial;
+
+  stepPassingHello({
+    sim, farmers, cur: rawStates, options, dt, timeSec, festive: festivityBoost, clearLine: helloClearLine,
+    blocked: (i) =>
+      inConversation(i) ||
+      sim.visitorGreeting?.farmerIdx === i ||
+      Boolean(sim.bedStates[i] || sim.heartbreakShock[i] || sim.poopMad[i]),
+  });
+  if (sim.passingHello) {
+    const hello = sim.passingHello;
+    const posA = rawStates[hello.idxA]?.pos || hello.posA;
+    const posB = rawStates[hello.idxB]?.pos || hello.posB;
+    rawStates[hello.idxA] = applyPassingHello(rawStates[hello.idxA], hello, hello.idxA, posB);
+    rawStates[hello.idxB] = applyPassingHello(rawStates[hello.idxB], hello, hello.idxB, posA);
+  }
 
   // Keep harvest / hive / barn workers from stacking on the exact same cell.
   {
@@ -8787,7 +8811,10 @@ function drawGardenerGirl(ctx, sx, sy, scale, palette, opts) {
   const u = scale * 0.056 * (0.90 + 0.10 * opacity); // exact same 1.48m scale as Homestead Farmer & Beekeeper!
   const walking = state === 'walking' || state === 'entering' || state === 'exiting';
   const yielding = state === 'yielding';
-  const wavingHello = yielding && opts.waving === true;
+  const wavingHello = opts.waving === true && (
+    yielding || walking || state === 'harvesting' || state === 'tending' ||
+    state === 'barn_chores' || state === 'feeding_chickens'
+  );
   const stride = walking ? Math.sin(walkCycle) : 0;
   const bob = walking
     ? Math.abs(Math.cos(walkCycle)) * u * 1.15
@@ -9412,7 +9439,10 @@ function drawFarmHand(ctx, sx, sy, scale, palette, opts) {
   const u = scale * 0.056 * (0.90 + 0.10 * opacity);
   const walking = state === 'walking' || state === 'entering' || state === 'exiting';
   const yielding = state === 'yielding';
-  const wavingHello = yielding && opts.waving === true;
+  const wavingHello = opts.waving === true && (
+    yielding || walking || state === 'harvesting' || state === 'tending' ||
+    state === 'barn_chores' || state === 'feeding_chickens'
+  );
   const stride = walking ? Math.sin(walkCycle) : 0;
   const bob = walking ? Math.abs(Math.cos(walkCycle)) * u * 1.15 : Math.sin(timeSec * 2.1 + phase * 7) * u * 0.32;
   const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.2 + phase * 5) * 0.06 + 0.05 : 0;
@@ -9697,7 +9727,10 @@ function drawMeadowShepherd(ctx, sx, sy, scale, palette, opts) {
   const u = scale * 0.056 * (0.90 + 0.10 * opacity);
   const walking = state === 'walking' || state === 'entering' || state === 'exiting';
   const yielding = state === 'yielding';
-  const wavingHello = yielding && opts.waving === true;
+  const wavingHello = opts.waving === true && (
+    yielding || walking || state === 'harvesting' || state === 'tending' ||
+    state === 'barn_chores' || state === 'feeding_chickens'
+  );
   const stride = walking ? Math.sin(walkCycle) : 0;
   const bob = walking ? Math.abs(Math.cos(walkCycle)) * u * 1.1 : Math.sin(timeSec * 2.0 + phase * 7) * u * 0.3;
   const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.0 + phase * 5) * 0.05 + 0.04 : 0;
@@ -10511,7 +10544,10 @@ function drawArtazenFarmer(ctx, sx, sy, scale, palette, spec, opts) {
   const u = scale * 0.056 * (0.9 + 0.1 * opacity);
   const walking = state === 'walking' || state === 'entering' || state === 'exiting';
   const yielding = state === 'yielding';
-  const wavingHello = yielding && opts.waving === true;
+  const wavingHello = opts.waving === true && (
+    yielding || walking || state === 'harvesting' || state === 'tending' ||
+    state === 'barn_chores' || state === 'feeding_chickens'
+  );
   const amp = walking ? Math.max(0, Math.min(1, strideAmp)) : 0;
   const prof = Math.max(0, Math.min(1, profileAmt));
   const stride = walking ? Math.sin(walkCycle) * amp : 0;
@@ -14078,7 +14114,10 @@ export function drawFarmer(ctx, sx, sy, scale, palette, opts = {}) {
   const u = scale * 0.056 * (0.90 + 0.10 * opacity); // ~1.48m tall figure; eases gently as they step through doorway
   const walking = state === 'walking' || state === 'entering' || state === 'exiting';
   const yielding = state === 'yielding';
-  const wavingHello = yielding && opts.waving === true;
+  const wavingHello = opts.waving === true && (
+    yielding || walking || state === 'harvesting' || state === 'tending' ||
+    state === 'barn_chores' || state === 'feeding_chickens'
+  );
   const stride = walking ? Math.sin(walkCycle) : 0;
   const bob = walking ? Math.abs(Math.cos(walkCycle)) * u * 1.15 : Math.sin(timeSec * 2.2 + phase * 7) * u * 0.35;
   const tendLean = !walking && !yielding ? Math.sin(timeSec * 2.4 + phase * 5) * 0.07 + 0.06 : 0;

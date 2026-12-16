@@ -3566,7 +3566,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const dancing = st.state === 'dancing' || Boolean(st.dancing);
   const fleeingSprint = st.state === 'fleeing_burglar' && (st.speed || 0) > 0.1;
   const yieldingPose = st.state === 'yielding';
-  const wavingHello = yieldingPose && Boolean(st.waving);
+  const wavingHello = Boolean(st.waving);
   const walkChat = Boolean(st.walkChat) && ((st.strideAmp || 0) >= 0.18 || (st.speed || 0) > 0.2);
   const walking = !friend && (
     st.state === 'walking' ||
@@ -3875,7 +3875,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         ? 2.48 + Math.sin(timeSec * 14.0) * 0.32
         : fleeingBurglar
         ? 2.25 + Math.sin(timeSec * 16.0 + (side < 0 ? 0 : Math.PI)) * 0.35
-        : wavingHello && side === -1
+        : wavingHello && side === -1 && !holdsBasket
         ? 2.35 + Math.sin(timeSec * 6.5) * 0.28
         : campfireWarm
         ? 1.12 + Math.sin(timeSec * 4.2 + side * 1.4) * 0.10

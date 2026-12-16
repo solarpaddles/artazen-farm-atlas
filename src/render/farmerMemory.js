@@ -7,9 +7,11 @@ const DELAYS = {
   nextCampfireAt: 28, nextBirthdayAt: 4, nextLoversAt: 24, nextStargazeAt: 40,
   nextIceFishAt: 9, nextSkateAt: 2, nextFishingAt: 0,
   nextBarnCheckAt: 95, nextCardGameAt: 78, nextSquareCocoaAt: 88,
-  nextAnyLeisureAt: 0, nextGreetingAt: 0, nextSocialAt: 0,
+  nextAnyLeisureAt: 0, nextGreetingAt: 0, nextSocialAt: 0, nextPassingHelloAt: 3,
 };
-const PERSONAL_CLOCKS = ['lastLeisureAt', 'petCooldownUntil', 'socialCooldownUntil', 'visitorGreetCooldown'];
+const PERSONAL_CLOCKS = [
+  'lastLeisureAt', 'petCooldownUntil', 'socialCooldownUntil', 'visitorGreetCooldown', 'passingHelloCooldownUntil',
+];
 const DETOURS = [
   'benchDetour', 'squareDetour', 'craftShareDetour', 'campfireDetour', 'birthdayDetour',
   'loversDetour', 'nightcapDetour', 'smokeDetour', 'iceFishDetour',
@@ -25,6 +27,8 @@ export function newFarmerSim(farmers, time, asleep = false) {
     benchRelaxCount: each(0), friendBreakDays: {}, lastLeisureAt: each(time - 999),
     socialPair: null, socialSeq: 0, socialAttempt: 0, socialCooldownUntil: each(time + (asleep ? 5 : 8)),
     visitorGreeting: null, visitorGreetSeq: 0, visitorGreetCooldown: each(time),
+    passingHello: null, passingHelloSeq: 0, passingHelloAttempt: 0,
+    passingHelloCooldownUntil: each(time), passingNearPairs: {},
     yielding: each(false), yieldHoldSec: each(0), heartbreakShock: each(null),
     petCuddles: each(null), petCooldownUntil: each(time + 2.5), petTargetCooldown: new Map(), cuddleSeq: 0,
     poopMad: each(null), poopDodgeToast: each(null),
@@ -129,7 +133,8 @@ export function resumeFarmerSim(farmers, snap, bench, now, age, live = false) {
     sim.fishingTrips = [];
     sim.yielding.fill(false);
     sim.yieldHoldSec.fill(0);
-    sim.socialPair = sim.visitorGreeting = null;
+    sim.socialPair = sim.visitorGreeting = sim.passingHello = null;
+    sim.passingNearPairs = {};
     if (sim.iceHole) sim.iceHole.activeFisher = false;
   }
   if (age > 0.5) {
@@ -171,6 +176,11 @@ export function resumeFarmerSim(farmers, snap, bench, now, age, live = false) {
   if (valid(pair?.idxA) && valid(pair.idxB) && pair.posA && pair.posB) pair.witnessIdxs ??= [];
   else sim.socialPair = null;
   if (!valid(sim.visitorGreeting?.farmerIdx) || !sim.visitorGreeting.pos) sim.visitorGreeting = null;
+  const hello = sim.passingHello;
+  if (!valid(hello?.idxA) || !valid(hello.idxB) || hello.idxA === hello.idxB) sim.passingHello = null;
+  if (!sim.passingNearPairs || typeof sim.passingNearPairs !== 'object' || Array.isArray(sim.passingNearPairs)) {
+    sim.passingNearPairs = {};
+  }
   const paused = pausedRoutes(sim);
   for (let i = 0; i < farmers.length; i++) {
     if (!paused.has(i)) sim.localTimes[i] += age;
@@ -186,6 +196,10 @@ export function resumeFarmerSim(farmers, snap, bench, now, age, live = false) {
       const hello = sim.visitorGreeting;
       hello.timer += age;
       if (hello.timer >= hello.dur) sim.visitorGreeting = null;
+    }
+    if (sim.passingHello) {
+      sim.passingHello.timer += age;
+      if (sim.passingHello.timer >= sim.passingHello.dur) sim.passingHello = null;
     }
     for (let left = age; sim.benchDetour && left > 0; left -= 0.12) {
       if (advanceBench(visit, Math.min(left, 0.12), { counts: sim.benchRelaxCount }).done) {

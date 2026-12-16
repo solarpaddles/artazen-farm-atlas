@@ -4431,7 +4431,7 @@ function collectFarmerVoices(states, crew) {
       pos: st.pos,
       pan: Math.max(-0.8, Math.min(0.8, pan * 0.75)),
       presence: inFrame * (0.24 + 0.76 * close) * (st.opacity ?? 1),
-      greeting: Boolean(st.greetingVisitor || st.waving),
+      greeting: Boolean(st.greetingVisitor || st.waving || st.passingHello),
       talking: Boolean(talking(st, i)),
       mood: soft ? 'soft' : bright ? 'bright' : 'warm',
       misstep: st.state === 'stepped_in_poop' ? `${currentParcel.seed}:${st.steppedPoopId}` : null,

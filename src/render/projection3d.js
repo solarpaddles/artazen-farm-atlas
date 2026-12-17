@@ -1023,6 +1023,7 @@ export function buildCottageMesh(obj, part = 'all') {
   const mesh = createMesh(obj.position, obj.heading, obj.id, { roofStyle });
   const includeBase = part === 'all' || part === 'base';
   const includePorchRoof = part === 'all' || part === 'front';
+  const frontPostIndex = part === 'post0' ? 0 : part === 'post1' ? 1 : -1;
   // A whole wall or deck can have a nearer centroid than a bench leg resting on it.
   // Order the visible porch by support, but leave a far porch in natural depth order.
   const porchFacing = headingTowardCamera(obj.heading);
@@ -1111,10 +1112,22 @@ export function buildCottageMesh(obj, part = 'all') {
     }
   }
 
+  // Front posts sort on their own so a farmer walking past covers the post.
+  // The awning stays a separate, later layer and still covers sitters.
+  const addFrontPost = (px) => {
+    addBox(mesh, px, postFrontY, porchH, postW, postW, postUnder(postFrontY), 'beam', { top: false });
+    mesh.porchPostLocal = [px + postW * 0.5, postFrontY + postW * 0.5];
+    mesh.porchPostAnchor = mesh.put(px + postW * 0.5, postFrontY + postW * 0.5, 0);
+  };
+  if (frontPostIndex >= 0) {
+    addFrontPost(postXs[frontPostIndex]);
+    return mesh;
+  }
+
   if (includePorchRoof) {
-    nextPorchLayer();
-    for (const px of postXs) {
-      addBox(mesh, px, postFrontY, porchH, postW, postW, postUnder(postFrontY), 'beam', { top: false });
+    if (part === 'all') {
+      nextPorchLayer();
+      for (const px of postXs) addFrontPost(px);
     }
     nextPorchLayer();
     addFace(

@@ -78,7 +78,7 @@ import {
   buildWellMesh,
   buildWineBarrelMesh,
 } from '../src/render/projection3d.js';
-import { createIllustratedViewport, headingTowardCamera, PORCH_CAMERA_NEAR, PORCH_CAMERA_SIDE } from '../src/core/camera.js';
+import { cameraDepth, createIllustratedViewport, headingTowardCamera, PORCH_CAMERA_NEAR, PORCH_CAMERA_SIDE } from '../src/core/camera.js';
 import {
   computeFarmStartingFunds,
   evaluateLightingAtHour,
@@ -389,6 +389,34 @@ function runChecks() {
       'Cottage body must not include the porch roof so walkers can tuck under it'
     );
     assert.ok(porchRoof.porchRoofAnchor, 'Porch roof mesh needs a sort anchor');
+    assert.ok(
+      !porchRoof.faces.some((f) => f.material === 'beam'),
+      'Porch awning must not include the front posts'
+    );
+    for (const postPart of ['post0', 'post1']) {
+      const postMesh = buildCottageMesh(cot, postPart);
+      assert.ok(postMesh.faces.length >= 4 && postMesh.porchPostAnchor, `${postPart} needs its own depth anchor`);
+      const ahead = [
+        postMesh.porchPostAnchor[0] - Math.sin(h) * 0.45,
+        postMesh.porchPostAnchor[1] + Math.cos(h) * 0.45,
+        0,
+      ];
+      const behind = [
+        postMesh.porchPostAnchor[0] + Math.sin(h) * 0.45,
+        postMesh.porchPostAnchor[1] - Math.cos(h) * 0.45,
+        0,
+      ];
+      if (porchToward > 0.2) {
+        assert.ok(
+          cameraDepth(ahead) > cameraDepth(postMesh.porchPostAnchor),
+          `${postPart} at heading ${h}: a farmer in front of the post must sort closer than the post`
+        );
+        assert.ok(
+          cameraDepth(behind) < cameraDepth(postMesh.porchPostAnchor),
+          `${postPart} at heading ${h}: a farmer behind the post must sort farther than the post`
+        );
+      }
+    }
 
     const hive = { id: `hive_${h}`, assetId: 'hive_cedar', position: [8, 6], heading: h, scale: 1 };
     assert.equal(objectFootprint(hive).length, 4);

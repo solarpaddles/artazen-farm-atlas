@@ -318,6 +318,8 @@ function getRawStructures(parcel) {
       // Always split the porch cloth so it can depth-sort above sitters from every heading.
       raw = buildCottageMesh(obj, 'base');
       cached.set(`${obj.id}__front`, buildCottageMesh(obj, 'front'));
+      cached.set(`${obj.id}__post0`, buildCottageMesh(obj, 'post0'));
+      cached.set(`${obj.id}__post1`, buildCottageMesh(obj, 'post1'));
     }
     else if (obj.assetId === 'watermill_stone') raw = buildWatermillMesh(obj);
     else if (obj.assetId === 'greenhouse_glass' || obj.assetId === 'greenhouse_large') raw = buildGreenhouseMesh(obj);
@@ -367,9 +369,11 @@ function buildFinalizedStructures(parcel, vp, isObjVisible, market) {
       ? getStockedStandMesh(raw, obj, market.goods, market.stock)
       : raw;
     meshes.set(obj.id, finalizeMesh(live, vp));
-    const frontKey = `${obj.id}__front`;
-    const rawFront = rawMeshes.get(frontKey);
-    if (rawFront) meshes.set(frontKey, finalizeMesh(rawFront, vp));
+    for (const suffix of ['__front', '__post0', '__post1']) {
+      const partKey = `${obj.id}${suffix}`;
+      const rawPart = rawMeshes.get(partKey);
+      if (rawPart) meshes.set(partKey, finalizeMesh(rawPart, vp));
+    }
   }
   return meshes;
 }
@@ -875,21 +879,42 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
         const deckDepth = cameraDepth([deckX, deckY, 0.35]);
         // When the porch faces us, keep cloth after sitters so hats don't paint through it.
         const roofDepth = porchFacing > 0.08 ? deckDepth + 1.15 : deckDepth + 0.35;
-        return { cx, cy, cosH, sinH, deckDepth, roofDepth, porchNear, porchFacing };
+        const posts = [0, 1].flatMap((i) => {
+          const postMesh = meshes.get(`${cottageObj.id}__post${i}`);
+          if (!postMesh?.porchPostAnchor || !postMesh.porchPostLocal) return [];
+          return [{
+            lx: postMesh.porchPostLocal[0],
+            ly: postMesh.porchPostLocal[1],
+            depth: cameraDepth(postMesh.porchPostAnchor),
+          }];
+        });
+        return { cx, cy, cosH, sinH, deckDepth, roofDepth, porchNear, porchFacing, posts };
       })()
     : null;
   const resolvePorchPersonDepth = (pos, rawDepth) => {
     if (!porchSortInfo || !pos) return rawDepth;
-    const { cx, cy, cosH, sinH, deckDepth, porchFacing } = porchSortInfo;
-    // Still slot people under the cloth when the porch is camera-side or camera-near.
-    if (porchFacing <= 0.08) return rawDepth;
+    const { cx, cy, cosH, sinH, deckDepth, porchFacing, posts, roofDepth } = porchSortInfo;
     const dx = pos[0] - cx;
     const dy = pos[1] - cy;
     const lx = dx * cosH + dy * sinH;
     const ly = -dx * sinH + dy * cosH;
-    if (Math.abs(lx) > 2.72 || ly < 2.02 || ly > 3.92) return rawDepth;
-    const rel = cameraDepth([pos[0], pos[1], (pos[2] || 0) + 0.4]) - deckDepth;
-    return deckDepth + 0.22 + Math.max(-0.18, Math.min(0.18, rel * 0.14));
+    // Still slot people under the cloth when the porch is camera-side or camera-near.
+    let depth = rawDepth;
+    const onPorch = porchFacing > 0.08 && Math.abs(lx) <= 2.72 && ly >= 2.02 && ly <= 3.92;
+    if (onPorch) {
+      const rel = cameraDepth([pos[0], pos[1], (pos[2] || 0) + 0.4]) - deckDepth;
+      depth = deckDepth + 0.22 + Math.max(-0.18, Math.min(0.18, rel * 0.14));
+    }
+    // A front post is its own sprite. Anyone on its camera side covers it;
+    // anyone tucked behind it stays behind, even if the porch slot would say otherwise.
+    const bodyDepth = cameraDepth([pos[0], pos[1], 0]);
+    for (const post of posts || []) {
+      if (Math.abs(lx - post.lx) > 0.78 || Math.abs(ly - post.ly) > 0.72) continue;
+      if (bodyDepth >= post.depth - 0.02) depth = Math.max(depth, post.depth + 0.06);
+      else depth = Math.min(depth, post.depth - 0.06);
+    }
+    if (onPorch && ly <= 3.55) depth = Math.min(depth, roofDepth - 0.08);
+    return depth;
   };
 
   const drawables = [];
@@ -912,6 +937,17 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           obj,
           meshKey: frontKey,
           depth: porchSortInfo?.roofDepth ?? cameraDepth(porchMesh.porchRoofAnchor || [obj.position[0], obj.position[1], 2.2]),
+        });
+      }
+      for (let postIdx = 0; postIdx < 2; postIdx++) {
+        const postKey = `${obj.id}__post${postIdx}`;
+        const postMesh = meshes.get(postKey);
+        if (!postMesh?.porchPostAnchor) continue;
+        drawables.push({
+          kind: 'porchPost',
+          obj,
+          meshKey: postKey,
+          depth: cameraDepth(postMesh.porchPostAnchor),
         });
       }
       continue;
@@ -1783,7 +1819,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
       continue;
     }
 
-    if (item.kind === 'bridgeFront' || item.kind === 'benchFront' || item.kind === 'porchRoof') {
+    if (item.kind === 'bridgeFront' || item.kind === 'benchFront' || item.kind === 'porchRoof' || item.kind === 'porchPost') {
       const frontMesh = meshes.get(item.meshKey);
       if (frontMesh) {
         drawProjectedMesh(ctx, frontMesh, vp, pal, night, renderTimeSec, false, lowPoly3D);

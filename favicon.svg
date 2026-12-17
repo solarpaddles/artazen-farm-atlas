@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Low-poly cow">
+  <circle cx="32" cy="32" r="32" fill="#6eb568"/>
+  <!-- chunky horns -->
+  <polygon points="18,26 11,9 22,7 29,24" fill="#e0cea8"/>
+  <polygon points="18,12 29,24 24,23 15,11" fill="#c4ae86"/>
+  <polygon points="46,26 53,9 42,7 35,24" fill="#e0cea8"/>
+  <polygon points="46,12 35,24 40,23 49,11" fill="#c4ae86"/>
+  <!-- ears -->
+  <polygon points="4,31 15,24 18,40 5,43" fill="#322a26"/>
+  <polygon points="8,33 15,28 16,38" fill="#4a403c"/>
+  <polygon points="60,31 49,24 46,40 59,43" fill="#322a26"/>
+  <polygon points="56,33 49,28 48,38" fill="#4a403c"/>
+  <!-- head -->
+  <polygon points="13,20 51,20 58,34 51,54 13,54 6,34" fill="#f6f0e4"/>
+  <polygon points="13,20 6,34 13,54 17,49 17,25" fill="#e4d6c2"/>
+  <polygon points="51,20 58,34 51,54 47,49 47,25" fill="#efe4d2"/>
+  <!-- forehead spot -->
+  <polygon points="33,20 50,23 46,37 31,33" fill="#322a26"/>
+  <!-- eyes -->
+  <rect x="15" y="28" width="13" height="12" fill="#fcf8f0"/>
+  <rect x="22" y="32" width="5" height="5" fill="#180f0b"/>
+  <rect x="36" y="28" width="13" height="12" fill="#fcf8f0"/>
+  <rect x="43" y="32" width="5" height="5" fill="#180f0b"/>
+  <!-- muzzle -->
+  <polygon points="17,41 47,41 49,53 15,53" fill="#ee9292"/>
+  <polygon points="17,41 22,41 20,53 15,53" fill="#e07e84"/>
+  <rect x="23" y="45" width="5" height="4.5" fill="#c4515c"/>
+  <rect x="36" y="45" width="5" height="4.5" fill="#c4515c"/>
+</svg>

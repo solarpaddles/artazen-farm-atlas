@@ -43,10 +43,12 @@ export function createDialogue() {
     }
     const hello = audible.find(v => v.greeting && !greeted.has(v.key));
     if (hello) {
+      const reply = Boolean(hello.passingHello && audible.some(v => v.passingHello && greeted.has(v.key)));
       greeted.add(hello.key);
       replyDue = false;
       previous = hello.key;
-      return { who: hello, index: take(hello, greetings[hello.mood]), pause: 0.7 };
+      const pair = reply ? greetings.soft : greetings[hello.mood];
+      return { who: hello, index: take(hello, pair), pause: reply ? 0.5 : 0.7, reply };
     }
     if (now < pauseUntil) return null;
     const nearby = (a, b) => a !== b && Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]) < 4;

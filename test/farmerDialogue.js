@@ -45,6 +45,17 @@ for (const [mood, first] of [['warm', 0], ['bright', 2], ['soft', 4]]) {
   dialogue.next([], 8, 0);
 }
 assert.equal(dialogue.next([{ ...a, presence: 0 }], 9, 0), null);
+const passA = { ...a, greeting: true, passingHello: true, mood: 'warm' };
+const passB = { ...b, greeting: true, passingHello: true, mood: 'bright' };
+const passLead = dialogue.next([passA, passB], 20, 0);
+assert.equal(passLead.who, passA);
+assert.equal(passLead.reply, false);
+assert.ok([0, 1].includes(passLead.index));
+const passReply = dialogue.next([passA, passB], 21, 0);
+assert.equal(passReply.who, passB);
+assert.equal(passReply.reply, true);
+assert.ok([4, 5].includes(passReply.index));
+assert.equal(dialogue.next([passA, passB], 22, 0), null);
 const unlucky = { ...a, talking: false, misstep: 'farm:poop1' };
 assert.ok(dialogue.noteMisstep(unlucky, 10));
 assert.equal(dialogue.next([unlucky], 10.15, 0), null);

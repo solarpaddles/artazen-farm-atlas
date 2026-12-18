@@ -386,18 +386,89 @@ const FARMER_THOUGHTS = {
     'Could eat a whole pie', 'My boots are muddy', 'Wonder what’s in the woods',
     'Almost break time', 'Fresh air feels good', 'What a sky…', 'Need to check the stand',
     'Heard a songbird', 'Warm cup of cider later', 'Smells like pine',
+    'Did I latch the gate?', 'Bread’s probably cooling', 'Creek sounds loud today',
+    'Good dirt this year', 'Might read a chapter later', 'That cloud looks like a sheep',
+    'Forgot my other hat', 'Hope the neighbors stop by', 'Nice to stretch my legs',
   ],
-  rain: ['Smells like rain…', 'Puddles everywhere', 'Good day for tea', 'Hope the crops love this'],
-  snow: ['Snow’s coming down', 'Cold nose today', 'Cozy fire later', 'Crunch, crunch…'],
-  night: ['So many stars', 'Heard an owl', 'Quiet out here', 'Almost bedtime'],
-  spring: ['Flowers are blooming', 'Bees are busy', 'Spring air!', 'Everything’s waking up'],
-  summer: ['Warm sun on my back', 'Frogs are loud today', 'Good swimming weather', 'Long sweet afternoon'],
-  autumn: ['Crisp air today', 'Leaves are turning', 'Smells like apples', 'Sweater weather'],
-  outing: ['Glad I came out here', 'Peaceful spot', 'Could stay all afternoon', 'Smells like moss'],
-  carrying: ['Heavy basket!', 'Fresh for the stand', 'Almost there', 'Good haul today'],
+  rain: [
+    'Smells like rain…', 'Puddles everywhere', 'Good day for tea', 'Hope the crops love this',
+    'My socks are damp', 'Love the sound of rain', 'Glad I brought a coat', 'Mud up to my ankles',
+  ],
+  storm: [
+    'Big clouds rolling in', 'Better finish up quick', 'Hear that thunder?', 'Wind’s picking up',
+  ],
+  snow: [
+    'Snow’s coming down', 'Cold nose today', 'Cozy fire later', 'Crunch, crunch…',
+    'Need thicker mittens', 'Everything’s so quiet', 'Hot cocoa sounds right', 'Breath’s like steam',
+  ],
+  blossoms: [
+    'Petals everywhere', 'Like snow, only warm', 'Smells so sweet out here', 'Caught one on my hat',
+  ],
+  golden: [
+    'Love this light', 'Long shadows already', 'Golden hour…', 'Sky’s turning peach',
+    'Best part of the day', 'Supper won’t be long',
+  ],
+  night: [
+    'So many stars', 'Heard an owl', 'Quiet out here', 'Almost bedtime',
+    'Cool night air', 'Lantern’s nice and warm', 'Crickets are singing',
+  ],
+  spring: [
+    'Flowers are blooming', 'Bees are busy', 'Spring air!', 'Everything’s waking up',
+    'Green shoots everywhere', 'Mud season again',
+  ],
+  summer: [
+    'Warm sun on my back', 'Frogs are loud today', 'Good swimming weather', 'Long sweet afternoon',
+    'Lemonade later', 'Shade feels good',
+  ],
+  autumn: [
+    'Crisp air today', 'Leaves are turning', 'Smells like apples', 'Sweater weather',
+    'Harvest’s coming along', 'Cider season!',
+  ],
+  winter: [
+    'Short days now', 'Frost on the fence', 'Stove’s gonna feel good', 'Quiet winter woods',
+  ],
+  tired: [
+    'My feet could use a rest', 'Need a sit-down soon', 'Long day already', 'Yawn…',
+    'Bench is calling my name', 'One more chore, then tea', 'Heavy boots today',
+  ],
+  energetic: [
+    'Feeling spry today!', 'Could walk for miles', 'Good sleep last night', 'Ready for anything',
+  ],
+  joyful: [
+    'What a good day', 'Feeling lucky out here', 'Hard to beat this', 'Everything’s clicking today',
+  ],
+  lowMood: [
+    'One little job at a time', 'Bit of a slow day', 'Could use a quiet minute', 'Deep breath…',
+  ],
+  hardWorking: [
+    'Plenty to get done', 'Keep up the pace', 'Stand won’t stock itself', 'Let’s make it count',
+  ],
+  laidBack: [
+    'No rush today', 'Take it easy…', 'Plenty of time', 'Nice and slow',
+  ],
+  shy: [
+    'Nice having a quiet corner', 'Peace and quiet', 'Just me and the trees',
+  ],
+  outgoing: [
+    'Wonder who’s at the square', 'Hope someone stops to chat', 'Love a busy farm',
+  ],
+  funny: [
+    'Got a new joke for lunch', 'Wait till they hear this one', 'That chicken’s eyeing me',
+  ],
+  outing: [
+    'Glad I came out here', 'Peaceful spot', 'Could stay all afternoon', 'Smells like moss',
+    'Best hideaway on the farm', 'Listen to those leaves',
+  ],
+  carrying: [
+    'Heavy basket!', 'Fresh for the stand', 'Almost there', 'Good haul today',
+    'Someone’s gonna love these', 'Don’t trip now…',
+  ],
+  chores: [
+    'Good yield this round', 'Animals look happy', 'Hands in the soil', 'Almost filled the crate',
+  ],
 };
 
-function drawFarmerThoughtBubble(ctx, sx, sy, scale, farmer, idx, st, { timeSec, season, weather, night }) {
+function drawFarmerThoughtBubble(ctx, sx, sy, scale, farmer, idx, st, { timeSec, season, weather, night, lighting, member }) {
   const period = 26;
   const duration = 4.8;
   const offset = ((farmer?.phase || 0) * 11.3 + idx * 8.7) % period;
@@ -405,13 +476,36 @@ function drawFarmerThoughtBubble(ctx, sx, sy, scale, farmer, idx, st, { timeSec,
   const phase = ((shifted % period) + period) % period;
   if (phase > duration) return;
   const cycle = Math.floor(shifted / period);
-  const pool = [...FARMER_THOUGHTS.any, ...(FARMER_THOUGHTS[season] || [])];
-  if (weather === 'rain' || weather === 'storm') pool.push(...FARMER_THOUGHTS.rain);
-  else if (weather === 'snow') pool.push(...FARMER_THOUGHTS.snow);
-  if (night) pool.push(...FARMER_THOUGHTS.night);
-  if (st.outing) pool.push(...FARMER_THOUGHTS.outing);
-  if (st.carryingGood) pool.push(...FARMER_THOUGHTS.carrying);
-  const text = pool[Math.abs((cycle * 7 + idx * 13 + Math.round((farmer?.phase || 0) * 31))) % pool.length];
+
+  const contextual = [];
+  const add = (key) => { if (FARMER_THOUGHTS[key]) contextual.push(...FARMER_THOUGHTS[key]); };
+  add(season);
+  if (weather === 'storm') add('storm');
+  else if (weather === 'rain') add('rain');
+  else if (weather === 'snow') add('snow');
+  else if (weather === 'blossoms') add('blossoms');
+  if (night) add('night');
+  else if (lighting === 'golden') add('golden');
+  if (st.outing) add('outing');
+  if (st.carryingGood) add('carrying');
+  if (['harvesting', 'barn_chores', 'feeding_chickens', 'tending_animals'].includes(st.state)) add('chores');
+  if (member) {
+    if (member.energy < 42) add('tired');
+    else if (member.energy > 78) add('energetic');
+    if (member.happiness >= 76) add('joyful');
+    else if (member.happiness <= 40) add('lowMood');
+    const t = member.temperament;
+    if (t) {
+      if (t.work >= 68) add('hardWorking');
+      else if (t.work <= 38) add('laidBack');
+      if (t.shy >= 65) add('shy');
+      else if (t.shy <= 32) add('outgoing');
+      if (t.funny >= 65) add('funny');
+    }
+  }
+  const pool = [...contextual, ...contextual, ...FARMER_THOUGHTS.any];
+  const hash = Math.abs(cycle * 37 + idx * 17 + Math.round((farmer?.phase || 0) * 53));
+  const text = pool[hash % pool.length];
 
   const fade = phase < 0.55 ? phase / 0.55 : phase > duration - 0.7 ? (duration - phase) / 0.7 : 1;
   const alpha = Math.max(0, Math.min(1, fade)) * (st.opacity ?? 1) * 0.94;
@@ -1708,7 +1802,8 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           ctx.restore();
         } else if (showLabels && (st.opacity ?? 1) > 0.55 && !st.burglarPopup) {
           drawFarmerThoughtBubble(ctx, sx, sy, vp.scale, f, item.idx, st, {
-            timeSec: renderTimeSec, season, weather, night,
+            timeSec: renderTimeSec, season, weather, night, lighting,
+            member: frame?.voiceCrew?.[item.idx] || null,
           });
         }
         if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {

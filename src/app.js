@@ -415,7 +415,6 @@ let liveFrame = null;
 let watchMode = false;
 let journals = new Map();
 const recap = document.getElementById('visit-recap');
-const thoughtPuff = document.getElementById('thought-puff');
 const visitKey = seed => `artazen_last_visit:${seed}`;
 let visitReady = false;
 recap?.querySelector('button')?.addEventListener('click', () => { recap.hidden = true; });
@@ -4228,22 +4227,6 @@ function drawIllustratedFrame() {
     hoveredCharacter,
     isFollower: isWorldSyncFollower(),
   });
-
-  if (thoughtPuff) {
-    const show = !watchMode && !almanacState.open && selectedCharacter?.kind === 'farmer' && currentParcel && economyRuntime && liveFrame;
-    const f = show ? currentParcel.farmers[selectedCharacter.idx] : null;
-    const st = f ? liveFrame.farmerStates[selectedCharacter.idx] : null;
-    const m = f ? liveFrame.voiceCrew?.[selectedCharacter.idx] : null;
-    if (st?.visible && m) {
-      const vp = createIllustratedViewport(currentParcel.bounds, canvasIllustrated.clientWidth || 1200, canvasIllustrated.clientHeight || 675, camState.zoom, camState.panU, camState.panV);
-      const [sx, sy] = vp.project(st.pos);
-      const { icon } = farmerIntent(currentParcel, f, m, st, economyRuntime, liveFrame.weekendPlan, currentWorldHours());
-      thoughtPuff.textContent = icon;
-      thoughtPuff.style.left = `${Math.round(sx)}px`;
-      thoughtPuff.style.top = `${Math.round(sy - Math.max(46, vp.scale * 2.5))}px`;
-      thoughtPuff.hidden = false;
-    } else thoughtPuff.hidden = true;
-  }
 
   // Soft weather bed + zoom-aware event peeps (dance gets a little louder when you lean in).
   const nowAudio = performance.now();

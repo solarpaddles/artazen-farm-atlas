@@ -5210,20 +5210,6 @@ button.farm-gossip-row:hover {
   margin-top: 2px;
 }
 
-#thought-puff {
-  position: absolute;
-  transform: translate(-50%, -100%);
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: rgba(252, 249, 242, 0.9);
-  border: 1px solid rgba(48, 92, 62, 0.2);
-  box-shadow: 0 3px 10px rgba(16, 40, 24, 0.14);
-  font-size: 13px;
-  line-height: 1.2;
-  pointer-events: none;
-  z-index: 18;
-}
-
 #visit-recap {
   position: absolute;
   right: max(16px, env(safe-area-inset-right));

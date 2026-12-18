@@ -8,6 +8,11 @@ export function escapeText(text) {
   })[c]);
 }
 
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const meetings = (r) => r.sharedMomentCount
+  ? `${count(r.greetCount, 'greeting')} · ${count(r.sharedMomentCount, 'shared break')}`
+  : count(r.greetCount, 'greeting');
+
 const siteButton = (siteId, name) =>
   `<button type="button" class="story-place" data-site="${escapeText(siteId)}">${escapeText(name)}</button>`;
 
@@ -42,7 +47,7 @@ export function intentHtml(parcel, farmer, member, state, economy, plan, hours) 
     <div><b>Energy</b> · about ${member.energy}%${member.energy < 38 ? ' · longer tea breaks' : ''}</div>`;
 }
 
-export function memoriesHtml(parcel, farmerId, journal, bonds) {
+export function memoriesHtml(parcel, farmerId, journal, bonds, { showHeading = true } = {}) {
   const pages = journalPages(journal);
   const favorite = journal?.favoriteSiteId;
   const journalHtml = pages.length ? `<details class="story-fold" data-page="${escapeText(farmerId)}:journal">
@@ -50,7 +55,7 @@ export function memoriesHtml(parcel, farmerId, journal, bonds) {
     ${favorite ? `<p>Favorite spot ${siteButton(favorite, placeName(parcel, favorite))}</p>` : ''}
     ${pages.map(p => `<p><b>${memoryDate(p.dayIndex)}</b> · ${escapeText(p.text)}</p>`).join('')}
     </details>` : '';
-  const bondsHtml = bonds.map(r => {
+  const bondHtml = r => {
     const memories = r.memories || [];
     const hint = r.myCrushUnrequited ? `${r.myName} has a crush`
       : r.theirCrushUnrequited ? `${r.otherName} has a crush`
@@ -61,10 +66,22 @@ export function memoriesHtml(parcel, farmerId, journal, bonds) {
       ${r.favoriteSiteId ? `<p>Favorite place ${siteButton(r.favoriteSiteId, placeName(parcel, r.favoriteSiteId))}</p>` : ''}
       ${r.privateLanguage ? `<p>Just between them: ${escapeText(r.privateLanguage.phrase)}</p>` : ''}
       ${memories.map(m => `<p>${escapeText(m.text)}</p>`).join('')}
-      ${!memories.length && r.isVisitorBond ? `<p>${r.greetCount} greetings · ${r.sharedMomentCount} shared breaks</p>` : ''}
+      ${!memories.length && r.isVisitorBond ? `<p>${meetings(r)}</p>` : ''}
     </details>`;
-  }).join('');
-  return `<div class="story-book">${journalHtml}${bondsHtml ? `<div class="fc-kicker">Relationships</div>${bondsHtml}` : ''}</div>`;
+  };
+  const casual = r => /^Acquaintance/.test(r.badge.label) && !r.foundFamily && !r.myCrushUnrequited &&
+    !r.theirCrushUnrequited && !(r.memories || []).length;
+  const close = bonds.filter(r => !casual(r));
+  const known = bonds.filter(casual);
+  const knownHtml = known.length ? `<details class="story-fold" data-page="${escapeText(farmerId)}:acquaintances">
+      <summary>👋 Acquaintances · ${escapeText(known.map(r => r.otherName).join(', '))}</summary>
+      ${known.map(r => `<p><b>${escapeText(r.otherName)}</b> · ${r.isVisitorBond
+        ? `${meetings(r)}`
+        : `${escapeText(r.myTag.label)} · ${escapeText(r.theirTag.label)} back`}</p>`).join('')}
+    </details>` : '';
+  const bondsHtml = close.map(bondHtml).join('') + knownHtml;
+  if (!journalHtml && !bondsHtml) return '';
+  return `<div class="story-book">${journalHtml}${bondsHtml ? `${showHeading ? '<div class="fc-kicker">Relationships</div>' : ''}${bondsHtml}` : ''}</div>`;
 }
 
 export function standHtml(report) {

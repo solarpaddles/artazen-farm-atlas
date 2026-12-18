@@ -2832,11 +2832,11 @@ body.is-home #btn-view-gallery {
 .farm-gossip-box {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: rgba(196, 48, 68, 0.08);
-  border: 1px solid rgba(188, 48, 68, 0.22);
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: rgba(252, 249, 242, 0.78);
+  border: 1px solid rgba(48, 92, 62, 0.14);
   flex-shrink: 0;
   min-width: 0;
   max-width: 100%;
@@ -2859,21 +2859,13 @@ body.is-home #btn-view-gallery {
   min-width: 0;
 }
 
-.farm-gossip-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-shrink: 1;
-}
-
 .farm-gossip-pin-btn {
   flex-shrink: 0;
-  padding: 3px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(188, 48, 68, 0.28);
-  background: rgba(255, 252, 248, 0.86);
-  color: #7a2434;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(48, 92, 62, 0.24);
+  background: #fffdf7;
+  color: #2f5a3c;
   font-size: 10px;
   font-weight: 700;
   cursor: pointer;
@@ -2881,52 +2873,17 @@ body.is-home #btn-view-gallery {
 }
 
 .farm-gossip-pin-btn:hover {
-  background: rgba(255, 240, 242, 0.95);
-  border-color: rgba(168, 38, 52, 0.4);
+  background: #f1f7ee;
+  border-color: rgba(48, 92, 62, 0.4);
 }
 
 .farm-gossip-title {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink);
-  letter-spacing: 0.01em;
-  flex-shrink: 0;
-}
-
-.farm-gossip-pills {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.farm-gossip-box.is-hub .farm-gossip-pills {
-  flex-wrap: nowrap;
-  overflow: hidden;
-}
-
-.gossip-pill {
   font-size: 10px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(45, 78, 56, 0.08);
-  color: var(--ink);
-  border: 1px solid rgba(45, 78, 56, 0.14);
-}
-
-.gossip-pill.is-love {
-  background: rgba(217, 72, 114, 0.1);
-  color: #b52b57;
-  border-color: rgba(217, 72, 114, 0.24);
-}
-
-.gossip-pill.is-drama {
-  background: rgba(168, 38, 52, 0.1);
-  color: #9e1e2c;
-  border-color: rgba(168, 38, 52, 0.26);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  flex-shrink: 0;
 }
 
 .farm-gossip-list {
@@ -2941,7 +2898,7 @@ body.is-home #btn-view-gallery {
 }
 
 .farm-gossip-box.is-hub .farm-gossip-list {
-  max-height: 64px;
+  max-height: 132px;
   width: 100%;
 }
 
@@ -3088,7 +3045,7 @@ body.is-home #btn-view-gallery {
 
 .farmers-crew-col {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 10px;
   min-width: 0;
   align-items: start;
@@ -3491,43 +3448,43 @@ body.is-home #btn-view-gallery {
 
 .fc-temp-row {
   display: grid;
-  grid-template-columns: 52px 1fr auto;
+  grid-template-columns: 62px 1fr 62px;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
-.fc-temp-label {
+.fc-temp-pole {
   font-size: 9.5px;
-  font-weight: 700;
-  color: var(--muted);
-}
-
-.fc-temp-pips {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 3px;
-  height: 7px;
-}
-
-.fc-temp-pips i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: rgba(48, 92, 62, 0.12);
-}
-
-.fc-temp-pips.is-work i.is-on { background: #2f7a44; }
-.fc-temp-pips.is-shy i.is-on { background: #5a6fa8; }
-.fc-temp-pips.is-funny i.is-on { background: #c47e28; }
-
-.fc-temp-tip {
-  font-size: 9px;
   font-weight: 600;
-  color: #5a6b5e;
+  color: var(--muted);
   white-space: nowrap;
-  text-align: right;
-  min-width: 62px;
 }
+
+.fc-temp-pole.is-high {
+  text-align: right;
+}
+
+.fc-temp-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(48, 92, 62, 0.14);
+}
+
+.fc-temp-track i {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #fffdf7;
+  box-shadow: 0 1px 3px rgba(24, 40, 28, 0.3);
+  transform: translate(-50%, -50%);
+}
+
+.fc-temp-track.is-work i { background: #2f7a44; }
+.fc-temp-track.is-shy i { background: #5a6fa8; }
+.fc-temp-track.is-funny i { background: #c47e28; }
 
 .fc-bonds .fc-bond-legend {
   font-size: 9px;
@@ -4172,18 +4129,8 @@ body.is-home #btn-view-gallery {
   flex-shrink: 0;
 }
 
-.live-gossip-pills {
-  flex: 1;
-  min-width: 0;
-  justify-content: flex-end;
-}
-
-.live-gossip-pills .gossip-pill {
-  font-size: 9px;
-  padding: 0 5px;
-}
-
 .live-gossip-close {
+  margin-left: auto;
   width: 20px;
   height: 20px;
   border: none;
@@ -5071,7 +5018,7 @@ button.live-gossip-title {
   border: none;
   padding: 0;
   background: none;
-  font: inherit;
+  font-family: inherit;
   cursor: pointer;
 }
 
@@ -5079,7 +5026,7 @@ button.farm-gossip-row {
   width: 100%;
   border: none;
   text-align: left;
-  font: inherit;
+  font-family: inherit;
   cursor: pointer;
 }
 
@@ -5135,6 +5082,56 @@ button.farm-gossip-row:hover {
   color: var(--muted);
 }
 
+.fc-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(48, 92, 62, 0.08);
+  border: 1px solid rgba(48, 92, 62, 0.12);
+}
+
+.fc-tab {
+  border: none;
+  border-radius: 7px;
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.fc-tab:hover {
+  color: var(--ink);
+}
+
+.fc-tab.is-active {
+  background: #fffdf7;
+  color: #214e2e;
+  box-shadow: 0 1px 3px rgba(24, 40, 28, 0.12);
+}
+
+.fc-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fc-pane[hidden] {
+  display: none;
+}
+
+.fc-personality {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .farmer-thought {
   font-style: italic;
   color: var(--ink);
@@ -5143,25 +5140,66 @@ button.farm-gossip-row:hover {
 .story-book {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
+}
+
+.story-book > .fc-kicker {
+  margin: 4px 0 1px;
 }
 
 .story-fold {
-  border: 1px solid rgba(48, 92, 62, 0.16);
   border-radius: 8px;
-  padding: 4px 8px;
-  background: rgba(255, 255, 255, 0.72);
-  font-size: 11px;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.6);
+  font-size: 10.5px;
+}
+
+.story-fold[open] {
+  background: rgba(255, 255, 255, 0.9);
+  padding-bottom: 6px;
 }
 
 .story-fold summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
   cursor: pointer;
   font-weight: 600;
   color: var(--ink);
+  list-style: none;
+}
+
+.story-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.story-fold summary::after {
+  content: '›';
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.story-fold[open] summary::after {
+  transform: rotate(90deg);
+}
+
+.story-fold summary:hover {
+  color: #2f5a3c;
+}
+
+.story-fold:not([open]) summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .story-fold p {
-  margin: 4px 0 0;
+  margin: 3px 8px 0;
   color: var(--muted);
   line-height: 1.35;
 }

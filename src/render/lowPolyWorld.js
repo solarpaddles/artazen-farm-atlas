@@ -4356,8 +4356,8 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ctx.fillText(st.burglarPopup, sx, py + 0.5);
     ctx.restore();
   }
-  // Joyful floating music notes (Farm Square dancing), hearts (Square/Campfire romance), wine/Sunleaf sharing, or warm fire icons!
-  if (squareRomance || dancing || campfireSmores || campfireWarm || campfireChat || sharingWine || sharingSunleaf || makingWine) {
+  // Joyful floating music notes (Farm Square dancing) or hearts (Square/Campfire romance).
+  if (squareRomance || dancing || sharingSunleaf) {
     const p = (timeSec * 0.78 + (farmerObj.phase || 0) * 1.7) % 1;
     const ny = sy - u * (24 + p * 8.5);
     const nx = sx + Math.sin(p * Math.PI * 2 + (farmerObj.phase || 0)) * u * 2.4;
@@ -4377,26 +4377,14 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
         }
       }
     }
-    if (!opts.quiet && a > 0.06) {
+    if (!opts.quiet && (squareRomance || dancing) && a > 0.06) {
       ctx.globalAlpha = a;
       ctx.font = `${Math.max(10, Math.round(scale * 0.46))}px ui-sans-serif, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = squareRomance ? '#f06292' : sharingWine || makingWine ? '#b83260' : sharingSunleaf ? '#46b868' : '#ffcf5c';
+      ctx.fillStyle = squareRomance ? '#f06292' : '#ffcf5c';
       const glyph = squareRomance
         ? '💕'
-        : sharingWine
-        ? '🍷'
-        : makingWine
-        ? '🍇'
-        : sharingSunleaf
-        ? '🌿'
-        : campfireSmores
-        ? '🔥'
-        : campfireChat
-        ? '💬'
-        : campfireWarm
-        ? '✨'
         : Math.floor(timeSec * 1.2 + (farmerObj.phase || 0) * 5) % 2 === 0
         ? '♪'
         : '♫';

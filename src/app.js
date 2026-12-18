@@ -202,7 +202,6 @@ const elFarmersCrewTitle = document.getElementById('farmers-crew-title');
 const elFarmersCrewSub = document.getElementById('farmers-crew-sub');
 const elFarmersSplitGrid = document.getElementById('farmers-split-grid');
 const elLiveGossipDock = document.getElementById('live-gossip-dock');
-const elLiveGossipPills = document.getElementById('live-gossip-pills');
 const elLiveGossipList = document.getElementById('live-gossip-list');
 const elBtnLiveGossipClose = document.getElementById('btn-live-gossip-close');
 const elBtnPinGossipFarm = document.getElementById('btn-pin-gossip-farm');
@@ -232,7 +231,6 @@ const elWalletProjSub = document.getElementById('wallet-proj-sub');
 const elWalletGoodsList = document.getElementById('wallet-goods-list');
 const elWalletLogList = document.getElementById('wallet-log-list');
 const elWalletCrewList = document.getElementById('wallet-crew-list');
-const elFarmGossipPills = document.getElementById('farm-gossip-pills');
 const elFarmGossipList = document.getElementById('farm-gossip-list');
 const elBtnWalletShuffleMoods = document.getElementById('btn-wallet-shuffle-moods');
 const elBtnTestPayday = document.getElementById('btn-test-payday');
@@ -1956,10 +1954,6 @@ function buildFarmerAvatarSvg(assetId) {
   </svg>`;
 }
 
-function temperPips(val) {
-  return Math.max(1, Math.min(5, Math.round((Number(val) || 50) / 20)));
-}
-
 function temperDriveLabel(val) {
   if (val >= 78) return 'Hard-working';
   if (val >= 58) return 'Steady';
@@ -1984,16 +1978,18 @@ function temperFunnyLabel(val) {
 }
 
 function temperSummaryLine(t) {
-  const drive = temperDriveLabel(t.work).toLowerCase();
-  const social = temperShyLabel(t.shy).toLowerCase();
-  const humor = temperFunnyLabel(t.funny).toLowerCase();
-  return `${drive.replace(/^\w/, (c) => c.toUpperCase())}, ${social}, and ${humor}.`;
+  const drive = temperDriveLabel(t.work);
+  const social = { 'Very shy': 'very shy', Shy: 'a little shy', Balanced: 'easy in company', Outgoing: 'outgoing', 'Very outgoing': 'the life of the party' }[temperShyLabel(t.shy)];
+  const humor = { Hilarious: 'and always joking', Funny: 'with a quick wit', Balanced: 'with a dry sense of humor', Serious: 'with a serious streak', 'Very serious': 'and very serious' }[temperFunnyLabel(t.funny)];
+  return `${drive}, ${social}, ${humor}.`;
 }
 
-function renderMoodBlockHtml(member) {
+const farmerCardTabs = new Map();
+
+function renderMoodBlockHtml(member, { includeDrivers = true } = {}) {
   const hap = Number.isFinite(member?.happiness) ? member.happiness : 50;
   const hapClass = hap >= 72 ? 'is-high' : hap <= 35 ? 'is-low' : '';
-  const drivers = (member?.happinessDrivers || []).slice(0, 2);
+  const drivers = includeDrivers ? (member?.happinessDrivers || []).slice(0, 2) : [];
   return `
     <div class="fc-sec fc-mood">
       <div class="fc-sec-head">
@@ -2015,28 +2011,38 @@ function renderMoodBlockHtml(member) {
   `;
 }
 
+function renderMoodDriversHtml(member) {
+  const drivers = (member?.happinessDrivers || []).slice(0, 2);
+  if (!drivers.length) return '';
+  return `<div class="fc-mood-drivers">${drivers
+    .map(
+      (d) =>
+        `<span class="fc-chip ${d.delta >= 0 ? 'is-pos' : 'is-neg'}">${d.icon} ${d.label.split(' ')[0]} ${d.delta >= 0 ? '+' : ''}${d.delta}</span>`
+    )
+    .join('')}</div>`;
+}
+
 function renderTemperamentBarsHtml(member) {
   const t = member?.temperament || { work: 50, shy: 50, funny: 50 };
   const rows = [
-    { key: 'work', label: 'Drive', val: t.work, cls: 'is-work', tip: 'Laid-back' },
-    { key: 'shy', label: 'Shy', val: t.shy, cls: 'is-shy', tip: 'Outgoing' },
-    { key: 'funny', label: 'Funny', val: t.funny, cls: 'is-funny', tip: 'Serious' },
+    { label: 'Drive', val: t.work, cls: 'is-work', low: 'Laid-back', high: 'Hard-working' },
+    { label: 'Social', val: 100 - t.shy, cls: 'is-shy', low: 'Shy', high: 'Outgoing' },
+    { label: 'Humor', val: t.funny, cls: 'is-funny', low: 'Serious', high: 'Funny' },
   ];
   return `
-    <div class="fc-sec fc-personality">
-      <div class="fc-sec-head"><span class="fc-kicker">Personality</span></div>
+    <div class="fc-personality">
       <p class="fc-pers-blurb">${temperSummaryLine(t)}</p>
       <div class="fc-temp">
         ${rows
           .map((r) => {
-            const pips = temperPips(r.val);
+            const pct = Math.max(4, Math.min(96, r.val));
             return `
-              <div class="fc-temp-row">
-                <span class="fc-temp-label">${r.label}</span>
-                <div class="fc-temp-pips ${r.cls}" aria-label="${r.label} ${pips} of 5">
-                  ${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= pips ? 'is-on' : ''}"></i>`).join('')}
+              <div class="fc-temp-row" title="${r.label}: ${Math.round(r.val)}/100">
+                <span class="fc-temp-pole">${r.low}</span>
+                <div class="fc-temp-track ${r.cls}" aria-label="${r.label} ${Math.round(r.val)} of 100">
+                  <i style="left:${pct}%"></i>
                 </div>
-                <span class="fc-temp-tip">${r.tip}</span>
+                <span class="fc-temp-pole is-high">${r.high}</span>
               </div>`;
           })
           .join('')}
@@ -2366,8 +2372,13 @@ function buildFarmerSummaryCardHtml(idx, { member = null, liveState = null, focu
     m.effectiveHarvestMult >= 1.12 ? '↑ strong' : m.effectiveHarvestMult <= 0.88 ? '↓ below avg' : 'on pace';
   const breakHint = breakPct >= 70 ? 'rested' : breakPct <= 40 ? 'busy' : 'balanced';
   const titleTip = `${m.personality?.summary || ''} · ${m.mood?.label} (${m.happiness}/100, ${m.effectiveHarvestMult.toFixed(2)}×)`;
+  const activeTab = farmerCardTabs.get(m.farmerId) || 'now';
+  const bonds = relationshipGraph?.getSummariesForFarmer(m.farmerId) || [];
+  const memories = memoriesHtml(currentParcel, m.farmerId, journals.get(m.farmerId), bonds, { showHeading: false });
+  const hasBonds = Boolean(memories);
+  const tab = activeTab === 'bonds' && !hasBonds ? 'now' : activeTab;
   return `
-    <div class="wcrew-card fc-card ${focused ? 'is-focused' : ''}" data-farmer-card-idx="${idx}" title="${titleTip}">
+    <div class="wcrew-card fc-card ${focused ? 'is-focused' : ''}" data-farmer-card-idx="${idx}" data-fc-farmer-id="${escapeText(m.farmerId)}" title="${titleTip}">
       <div class="fc-head">
         <span class="fc-avatar wcrew-avatar">
           ${buildFarmerAvatarSvg(fObj?.assetId)}
@@ -2384,26 +2395,22 @@ function buildFarmerSummaryCardHtml(idx, { member = null, liveState = null, focu
           <div class="fc-sub">${actShort} · $${m.biweeklyWage} / 2 wk${m.cozyBadge ? ` · ${m.cozyBadge}` : ''}${m.paydayBadge ? ` · ${m.paydayBadge}` : ''}</div>
         </div>
       </div>
-      ${renderMoodBlockHtml(m)}
-      <div class="fc-sec fc-intent">${intentHtml(currentParcel, fObj, m, st, economyRuntime, liveFrame?.weekendPlan, currentWorldHours())}</div>
-      ${renderTemperamentBarsHtml(m)}
-      ${memoriesHtml(currentParcel, m.farmerId, journals.get(m.farmerId), relationshipGraph?.getSummariesForFarmer(m.farmerId) || [])}
+      ${renderMoodBlockHtml(m, { includeDrivers: false })}
+      <div class="fc-tabs" role="tablist" aria-label="${escapeText(m.name)} details">
+        <button type="button" class="fc-tab ${tab === 'now' ? 'is-active' : ''}" role="tab" aria-selected="${tab === 'now'}" data-fc-tab="now">Now</button>
+        <button type="button" class="fc-tab ${tab === 'traits' ? 'is-active' : ''}" role="tab" aria-selected="${tab === 'traits'}" data-fc-tab="traits">Traits</button>
+        ${hasBonds ? `<button type="button" class="fc-tab ${tab === 'bonds' ? 'is-active' : ''}" role="tab" aria-selected="${tab === 'bonds'}" data-fc-tab="bonds">Bonds</button>` : ''}
+      </div>
+      <div class="fc-pane" data-fc-pane="now" ${tab === 'now' ? '' : 'hidden'}>
+        ${renderMoodDriversHtml(m)}
+        <div class="fc-intent">${intentHtml(currentParcel, fObj, m, st, economyRuntime, liveFrame?.weekendPlan, currentWorldHours())}</div>
+      </div>
+      <div class="fc-pane" data-fc-pane="traits" ${tab === 'traits' ? '' : 'hidden'}>
+        ${renderTemperamentBarsHtml(m)}
+      </div>
+      ${hasBonds ? `<div class="fc-pane" data-fc-pane="bonds" ${tab === 'bonds' ? '' : 'hidden'}>${memories}</div>` : ''}
     </div>
   `;
-}
-
-function buildGossipPillsHtml() {
-  if (!relationshipGraph) return '';
-  const sum = relationshipGraph.getRelationshipSummary();
-  const pills = [];
-  if (sum.couples > 0) pills.push(`<span class="gossip-pill is-love">💞 ${sum.couples}</span>`);
-  if (sum.crushes > 0) pills.push(`<span class="gossip-pill is-love">💘 ${sum.crushes}</span>`);
-  if (sum.friends > 0) pills.push(`<span class="gossip-pill">🤝 ${sum.friends}</span>`);
-  if (sum.visitorBonds > 0) pills.push(`<span class="gossip-pill">👋 ${sum.visitorBonds}</span>`);
-  if (sum.rivals > 0) pills.push(`<span class="gossip-pill is-drama">⚡ ${sum.rivals}</span>`);
-  if (sum.heartbroken > 0) pills.push(`<span class="gossip-pill is-drama">💔 ${sum.heartbroken}</span>`);
-  if (!pills.length) pills.push('<span class="gossip-pill">👋</span>');
-  return pills.join('');
 }
 
 function noteFarmDiary(partial) {
@@ -2469,16 +2476,13 @@ function buildGossipListHtml({ maxRows = 12, emptyHub = false } = {}) {
 const renderedGossip = new WeakMap();
 function renderFarmGossipFeeds() {
   if (watchMode) return;
-  const pillsHtml = buildGossipPillsHtml();
   const setHtml = (el, html) => {
     if (el && renderedGossip.get(el) !== html) {
       el.innerHTML = html;
       renderedGossip.set(el, html);
     }
   };
-  setHtml(elFarmGossipPills, pillsHtml);
   setHtml(elFarmGossipList, buildGossipListHtml({ maxRows: 16, emptyHub: true }));
-  setHtml(elLiveGossipPills, pillsHtml);
   setHtml(elLiveGossipList, buildGossipListHtml({ maxRows: 8, emptyHub: false }));
   requestAnimationFrame(() => updateLiveCornerStack());
 }
@@ -6652,6 +6656,24 @@ if (window.visualViewport) {
 }
 
 function openStoryLink(e) {
+  const cardTab = e.target.closest('[data-fc-tab]');
+  if (cardTab) {
+    const card = cardTab.closest('.fc-card');
+    const fid = card?.dataset.fcFarmerId;
+    const next = cardTab.dataset.fcTab;
+    if (card && fid && next) {
+      farmerCardTabs.set(fid, next);
+      for (const b of card.querySelectorAll('[data-fc-tab]')) {
+        const on = b.dataset.fcTab === next;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      }
+      for (const p of card.querySelectorAll('[data-fc-pane]')) {
+        p.hidden = p.dataset.fcPane !== next;
+      }
+    }
+    return;
+  }
   const trigger = e.target.closest('[data-farmer-id], [data-site], [data-counter], [data-show-crew]');
   if (!trigger || !currentParcel) return;
   if (trigger.hasAttribute('data-show-crew')) {

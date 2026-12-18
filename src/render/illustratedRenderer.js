@@ -380,6 +380,81 @@ function buildFinalizedStructures(parcel, vp, isObjVisible, market) {
   return meshes;
 }
 
+const FARMER_THOUGHTS = {
+  any: [
+    'Tea soon?', 'Nice breeze today', 'Good day for a walk', 'Love this quiet',
+    'Could eat a whole pie', 'My boots are muddy', 'Wonder what’s in the woods',
+    'Almost break time', 'Fresh air feels good', 'What a sky…', 'Need to check the stand',
+    'Heard a songbird', 'Warm cup of cider later', 'Smells like pine',
+  ],
+  rain: ['Smells like rain…', 'Puddles everywhere', 'Good day for tea', 'Hope the crops love this'],
+  snow: ['Snow’s coming down', 'Cold nose today', 'Cozy fire later', 'Crunch, crunch…'],
+  night: ['So many stars', 'Heard an owl', 'Quiet out here', 'Almost bedtime'],
+  spring: ['Flowers are blooming', 'Bees are busy', 'Spring air!', 'Everything’s waking up'],
+  summer: ['Warm sun on my back', 'Frogs are loud today', 'Good swimming weather', 'Long sweet afternoon'],
+  autumn: ['Crisp air today', 'Leaves are turning', 'Smells like apples', 'Sweater weather'],
+  outing: ['Glad I came out here', 'Peaceful spot', 'Could stay all afternoon', 'Smells like moss'],
+  carrying: ['Heavy basket!', 'Fresh for the stand', 'Almost there', 'Good haul today'],
+};
+
+function drawFarmerThoughtBubble(ctx, sx, sy, scale, farmer, idx, st, { timeSec, season, weather, night }) {
+  const period = 26;
+  const duration = 4.8;
+  const offset = ((farmer?.phase || 0) * 11.3 + idx * 8.7) % period;
+  const shifted = timeSec + offset;
+  const phase = ((shifted % period) + period) % period;
+  if (phase > duration) return;
+  const cycle = Math.floor(shifted / period);
+  const pool = [...FARMER_THOUGHTS.any, ...(FARMER_THOUGHTS[season] || [])];
+  if (weather === 'rain' || weather === 'storm') pool.push(...FARMER_THOUGHTS.rain);
+  else if (weather === 'snow') pool.push(...FARMER_THOUGHTS.snow);
+  if (night) pool.push(...FARMER_THOUGHTS.night);
+  if (st.outing) pool.push(...FARMER_THOUGHTS.outing);
+  if (st.carryingGood) pool.push(...FARMER_THOUGHTS.carrying);
+  const text = pool[Math.abs((cycle * 7 + idx * 13 + Math.round((farmer?.phase || 0) * 31))) % pool.length];
+
+  const fade = phase < 0.55 ? phase / 0.55 : phase > duration - 0.7 ? (duration - phase) / 0.7 : 1;
+  const alpha = Math.max(0, Math.min(1, fade)) * (st.opacity ?? 1) * 0.94;
+  if (alpha < 0.04) return;
+
+  const fontSize = Math.max(9.2, Math.min(11.2, scale * 0.28));
+  const bob = Math.sin(timeSec * 2.4 + idx * 1.9) * scale * 0.03;
+  const bx = sx;
+  const by = sy - scale * 1.62 + bob;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `italic 600 ${fontSize.toFixed(1)}px ui-sans-serif, system-ui, sans-serif`;
+  const bw = ctx.measureText(text).width + 14;
+  const bh = fontSize + 8;
+
+  // Two tiny trailing thought-bubble circles leading down toward the farmer
+  ctx.fillStyle = night ? 'rgba(246, 242, 232, 0.92)' : 'rgba(255, 253, 247, 0.94)';
+  ctx.strokeStyle = night ? 'rgba(48, 72, 58, 0.45)' : 'rgba(48, 92, 62, 0.30)';
+  ctx.lineWidth = 1.1;
+  for (const [dx, dy, r] of [[-2.5, bh * 0.5 + 3.5, 2.3], [-5.2, bh * 0.5 + 7.2, 1.4]]) {
+    ctx.beginPath();
+    ctx.arc(bx + dx, by + dy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.shadowColor = 'rgba(18, 34, 24, 0.14)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(bx - bw * 0.5, by - bh * 0.5, bw, bh, bh * 0.5);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.stroke();
+
+  ctx.fillStyle = '#263e2c';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx, by + 0.5);
+  ctx.restore();
+}
+
 export function renderIllustratedView(canvas, parcel, options = {}) {
   // Live frames are already simulated. A gallery/export may need its own sample.
   // Both halves of a light transition always paint the *same* actors.
@@ -1631,6 +1706,10 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
           ctx.globalAlpha = 0.88 * (st.opacity ?? 1);
           ctx.fillText('🌙', sx, sy - vp.scale * 1.52 + bob);
           ctx.restore();
+        } else if (showLabels && (st.opacity ?? 1) > 0.55 && !st.burglarPopup) {
+          drawFarmerThoughtBubble(ctx, sx, sy, vp.scale, f, item.idx, st, {
+            timeSec: renderTimeSec, season, weather, night,
+          });
         }
         if (night && pal.emissiveStrength > 0 && st.opacity > 0.35 && res?.flame) {
           emissiveLights.push(res.flame);

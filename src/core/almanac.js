@@ -761,7 +761,7 @@ export function formatDurationHM(hours) {
 export const FARM_MINUTES_PER_HOUR = 6; // 6 real-world minutes = 1 farm hour
 export const FARM_TIME_SCALE = 60 / FARM_MINUTES_PER_HOUR; // 10× real-time (1 farm day = 2.4 real hours, 1 year = 36.5 real days)
 const FARM_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
-export const SHOWCASE_FOUNDED_REAL_MS = Date.UTC(2026, 11, 7, 15, 0, 0); // Shared canonical founding timestamp for all 11 curated showcase farms (Dec 7, 2026)
+export const SHOWCASE_FOUNDED_REAL_MS = Date.UTC(2026, 11, 7, 15, 0, 0); // Shared canonical founding timestamp for all 12 curated showcase farms (Dec 7, 2026)
 const FARM_BIRTH_STORAGE_KEY = 'artazen_farm_births_v3';
 const memoryBirthStore = new Map();
 
@@ -777,6 +777,7 @@ const SHOWCASE_FARM_SEED_SET = new Set([
   'MOREL-52',
   'DAISY-88',
   'HARVEST-95',
+  'FERN-12',
 ]);
 
 export function isShowcaseFarmSeed(seed) {

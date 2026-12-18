@@ -1,5 +1,6 @@
 import { createRng } from './prng.js';
 import { advanceFarmHours, deposit, sellStock } from './farmHours.js';
+import { copyStandDay, recordStandEvent } from './standStories.js';
 import {
   ODD_CROP_EVENTS,
   ODD_CROP_EVENT_IDS,
@@ -950,6 +951,7 @@ export function evaluateEconomicModifiers(parcel, { season, weather, tempC = 16,
 
   const combinedMult = Math.max(0.35, Math.min(3.2, yieldMult * priceMult * demandMult));
   return {
+    weather, eventName: activeEvent?.shortName || activeEvent?.name || '',
     yieldMult: Number(yieldMult.toFixed(2)),
     priceMult: Number(priceMult.toFixed(2)),
     demandMult: Number(demandMult.toFixed(2)),
@@ -1218,6 +1220,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
     year,
     goods,
     stock,
+    standDay: null,
+    crewWage: computeCrewPayroll(parcel).totalWage,
+    getNextPaydayInfo,
     cuts: {},
     startingFunds,
     liveEarned: initialBalance,
@@ -1258,13 +1263,13 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       if (!catchingUp) this.persist();
     },
 
-    recordDelivery({ farmerName, moodEmoji = '', good, qty = 2, timeSec, hour = 13.5, standPos, modifiers = null }) {
+    recordDelivery({ farmerId, farmerName = 'A farmer', moodEmoji = '', good, qty = 2, timeSec, worldHours, hour = 13.5, standPos, modifiers = null }) {
       const g = good || this.goods[0];
 
       // Farmers strictly deposit fresh produce onto the Farm Stand shelves;
       // NO cash is earned until a visiting townsfolk actually buys from the Stand!
       if (!Number.isInteger(qty) || qty <= 0 || !this.goods.some((item) => item.id === g.id)) return null;
-      deposit(this, g, qty);
+      deposit(this, g, qty, { farmerId, farmerName, hour, worldHours, modifiers });
       this.popups.push({
         text: `+${qty} ${g.icon}`,
         color: '#20522e',
@@ -1317,12 +1322,12 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
      * Step 2 of fishing economy: farmer walks up to the Roadside Farm Stand and brings in their fresh catch!
      * A fish becomes stock, not income. No catch means no delivery.
      */
-    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', timeSec, hour = 13.5, standPos }) {
+    recordFishDelivery({ farmerId = 'angler', farmerName, moodEmoji = '', timeSec, worldHours, hour = 13.5, standPos, modifiers }) {
       const fish = this.pendingFishByFarmer.get(farmerId)?.fish;
       const fishGood = this.goods.find((g) => g.role === 'fish');
       if (!fish || !fishGood) return null;
       this.pendingFishByFarmer.delete(farmerId);
-      deposit(this, fishGood, 1);
+      deposit(this, fishGood, 1, { farmerId, farmerName, hour, worldHours, modifiers, catchName: fish.name });
       this.fishCount += 1;
       this.popups.push({
         text: `+1 ${fish.icon}`,
@@ -1343,7 +1348,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       return { good: fishGood, fish, qty: 1, revenue: 0 };
     },
 
-    recordBurglarRobbery({ eventKey, amount = 18, timeSec, hour = 23.0, standPos }) {
+    recordBurglarRobbery({ eventKey, amount = 18, timeSec, worldHours, hour = 23.0, standPos }) {
       if (eventKey && (this.burglarEventsSeen.has(eventKey) || this.burglarEventsSeen.has(`${eventKey}:foiled`))) return null;
       if (eventKey) this.burglarEventsSeen.add(eventKey);
       // Steal up to 2 stocked items from the stand shelves + modest cash from the stand till (never below $0)
@@ -1378,6 +1383,10 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
           : stolenItems > 0
           ? `Masked Burglar swiped ${stolenItems}× goods from Stand`
           : `Masked Burglar raided the empty Farm Stand`;
+      recordStandEvent(this, {
+        hour, worldHours, kind: 'robbery', icon: '🦝', amount: -stolenCash,
+        goodId: stocked[0]?.id, qty: stolenItems, text: desc,
+      });
       this.addLog({
         time: formatHour12(hour),
         kind: 'robbery',
@@ -1388,7 +1397,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       return { stolenCash, stolenItems };
     },
 
-    recordBurglarFoiled({ eventKey, farmerName = 'Farmer', timeSec, hour = 23.0, standPos }) {
+    recordBurglarFoiled({ eventKey, farmerId, farmerName = 'Farmer', timeSec, worldHours, hour = 23.0, standPos }) {
       const k = eventKey ? `${eventKey}:foiled` : null;
       if (k && (this.burglarEventsSeen.has(k) || this.burglarEventsSeen.has(eventKey))) return null;
       if (k) this.burglarEventsSeen.add(k);
@@ -1401,18 +1410,14 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
         bornAt: timeSec,
         worldPos: standPos ? [standPos[0], standPos[1], 3.55] : [0, 0, 3.55],
       });
-      this.addLog({
-        time: formatHour12(hour),
-        kind: 'hero',
-        icon: '🚨',
-        text: `${farmerName} called out & scared off a Night Burglar!`,
-        amount: 0,
-      });
+      const text = `${farmerName} called out & scared off a Night Burglar!`;
+      recordStandEvent(this, { hour, worldHours, kind: 'hero', icon: '🚨', text, farmerId, farmerName });
+      this.addLog({ time: formatHour12(hour), kind: 'hero', icon: '🚨', text, amount: 0 });
       return { foiled: true };
     },
 
-    recordSale({ timeSec, hour = 13.5, standPos, modifiers, preferGoodId = null }) {
-      const result = sellStock(this, modifiers, preferGoodId, 0);
+    recordSale({ timeSec, worldHours, hour = 13.5, standPos, modifiers, preferGoodId = null }) {
+      const result = sellStock(this, modifiers, preferGoodId, 0, { hour, worldHours });
       if (!result) return null;
       const { good: picked, qty, revenue, unitPrice } = result;
       this.lastSaleSec = timeSec;
@@ -1439,9 +1444,9 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
      * Strictly requires real farm production (`deliveredCount > 0`), buys stocked shelf goods
      * when available (with a friendly neighborhood tip!) and adds directly to the Farm Wallet!
      */
-    recordVillagerPurchase({ visitKey, villagerName = 'Townsfolk', timeSec, hour = 13.5, standPos, modifiers }) {
+    recordVillagerPurchase({ visitKey, villagerName = 'Townsfolk', timeSec, worldHours, hour = 13.5, standPos, modifiers }) {
       if (visitKey && this.villagerVisitsSeen.has(visitKey)) return null;
-      const result = sellStock(this, modifiers);
+      const result = sellStock(this, modifiers, null, 2, { hour, worldHours, visitKey, villagerName });
       if (!result) return null;
       const { good: picked, qty, revenue, unitPrice } = result;
       if (visitKey) {
@@ -1554,6 +1559,11 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
 
       const n = payroll.items.length;
       const crewWord = n === 1 ? payroll.items[0].name : `${n} farmers`;
+      recordStandEvent(this, {
+        hour, worldHours: this.year * 8760 + (dayOfYear - 1) * 24 + hour,
+        kind: 'payroll', amount: -paid, icon: '🪙',
+        text: status === 'paid' ? `Paid ${crewWord} $${paid}` : `Payday · $${paid} paid, $${payroll.totalWage - paid} short`,
+      });
       if (status === 'paid') {
         this.addLog({
           time: formatHour12(hour),
@@ -1632,6 +1642,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
         lastSimulatedRealMs: this.lastSimulatedRealMs,
         awayHoursSimulated: this.awayHoursSimulated,
         stock: { ...this.stock },
+        standDay: copyStandDay(this.standDay),
         cuts: { ...this.cuts },
         trips: Object.fromEntries(tripMaps.map((key) => [key, Object.fromEntries(this[key])])),
         log: this.log.slice(0, 12),
@@ -1660,6 +1671,7 @@ export function createFarmEconomyRuntime(parcel, year, options = {}) {
       if (Number.isFinite(remote.fishCount)) this.fishCount = Number(remote.fishCount);
       if (Number.isFinite(remote.lastSimulatedRealMs)) this.lastSimulatedRealMs = Number(remote.lastSimulatedRealMs);
       if (Number.isFinite(remote.awayHoursSimulated)) this.awayHoursSimulated = Number(remote.awayHoursSimulated);
+      this.standDay = copyStandDay(remote.standDay);
       if (remote.stock && typeof remote.stock === 'object') {
         for (const g of this.goods) {
           this.stock[g.id] = Math.max(0, Number(remote.stock[g.id] || 0));

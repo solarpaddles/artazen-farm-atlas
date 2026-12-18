@@ -24,6 +24,7 @@ import {
 import { advanceBench, benchPose, planBenchVisit } from './farmerBench.js';
 import { advanceFishingTrip, fishingPose, iceCatchDelivery, startFishingTrips } from './farmerFishing.js';
 import { farmerSnapshot, newFarmerSim, rebaseFarmerClocks, resumeFarmerSim } from './farmerMemory.js';
+import { outingPose, resumeOuting, stepOuting } from '../simulation/outings.js';
 import {
   HELLO_RADIUS,
   advanceSocialPair,
@@ -806,6 +807,10 @@ export function evaluateFarmerState(farmer, timeSec = 0, options = {}) {
 
 // Per-parcel live polite-yielding simulation cache (keeps farmers from clipping on bridges & narrow lanes!)
 const farmerSimCache = new WeakMap();
+
+export function getWeekendOuting(parcel) {
+  return farmerSimCache.get(parcel)?.outingDetour;
+}
 
 /** In-world duration an ice fishing hole remains open on a frozen pond before refreezing (30 minutes = 0.50 farm hours!). */
 export const ICE_HOLE_WORLD_HOURS = 0.50;
@@ -2118,6 +2123,35 @@ function getPrimaryEnclosureInfo(parcel) {
   return info;
 }
 
+// Share the farm's collision geometry with long off-lane walks. Check trunks
+// and buildings at planning time so a walker can retrace the very same steps.
+const outingObstacles = new WeakMap();
+function outingBlocked(parcel, [x, y]) {
+  const enc = getPrimaryEnclosureInfo(parcel);
+  if (enc?.isInside?.([x, y]) || enc?.pointHitsWall(x, y) || pointHitsCottage(parcel, [x, y])) return true;
+  let obstacles = outingObstacles.get(parcel);
+  if (!obstacles) {
+    obstacles = [];
+    for (const obj of parcel.objects || []) {
+      if (!obj.position || obj.id === 'cottage_main') continue;
+      const id = obj.assetId;
+      const r = SOLID_BUILDING_RADII[id] * 0.72 || SOLID_PROP_RADII[id] * 0.77;
+      if (!r && id !== 'dock_creek') continue;
+      const [cx, cy] = obj.position;
+      if (id === 'dock_creek' || id.startsWith('farmstand_')) {
+        const c = Math.cos(obj.heading || 0), s = Math.sin(obj.heading || 0);
+        const bench = id === 'dock_creek';
+        obstacles.push((dx, dy) => Math.abs((dx - cx) * c + (dy - cy) * s) < (bench ? 1.23 : 1.7) &&
+          Math.abs((dy - cy) * c - (dx - cx) * s) < (bench ? 0.5 : 0.87));
+      } else {
+        obstacles.push((px, py) => (px - cx) ** 2 + (py - cy) ** 2 < r * r);
+      }
+    }
+    outingObstacles.set(parcel, obstacles);
+  }
+  return obstacles.some((hit) => hit(x, y));
+}
+
 /**
  * Builds a clean dry-ground waypoint polyline between two world positions,
  * routing strictly through the blue gate when entering/exiting a stone-walled or
@@ -2656,8 +2690,9 @@ export function restoreFarmerSimSnapshot(parcel, snap, currentTimeSec) {
     return false;
   }
   const elapsedWall = Math.max(0, (Date.now() - (snap.savedAtMs || Date.now())) * 0.001);
-  const { sim } = resumeFarmerSim(farmers, snap, findRiversideBench(parcel), currentTimeSec, elapsedWall);
-  farmerSimCache.set(parcel, sim);
+  const resumed = resumeFarmerSim(farmers, snap, findRiversideBench(parcel), currentTimeSec, elapsedWall);
+  resumeOuting(resumed, snap, elapsedWall);
+  farmerSimCache.set(parcel, resumed.sim);
   return true;
 }
 
@@ -2676,7 +2711,9 @@ export function applyLiveFarmerSync(parcel, snap, currentTimeSec, serverNowMs = 
   const previous = farmerSimCache.get(parcel);
   const live = Boolean(previous && !isWelcome && rawAgeSec <= 12);
   const age = live ? Math.min(4, rawAgeSec) : rawAgeSec;
-  const { sim, paused } = resumeFarmerSim(farmers, snap, findRiversideBench(parcel), currentTimeSec, age, live);
+  const resumed = resumeFarmerSim(farmers, snap, findRiversideBench(parcel), currentTimeSec, age, live);
+  resumeOuting(resumed, snap, age);
+  const { sim, paused } = resumed;
   farmerSimCache.set(parcel, sim);
   if (!live) return true;
 
@@ -2865,6 +2902,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     const keepCardGame = Boolean(sim.cardGameDetour?.night);
     const keepSquareCocoa = Boolean(sim.squareCocoaDetour?.night);
     // Cancel active daytime detours cleanly as dusk arrives (preserve in-progress night stay-ups!)
+    sim.outingDetour = null;
     sim.benchDetour = null;
     sim.squareDetour = null;
     sim.campfireDetour = null;
@@ -4190,9 +4228,10 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   };
   const isOnUnstuckRoute = (idx) => Boolean(sim.unstuckRoute && sim.unstuckRoute[idx]);
   const fishingTrip = (i) => sim.fishingTrips.find((a) => a.farmerIdx === i);
+  const outingActor = (i) => sim.outingDetour?.actors.find((a) => a.farmerIdx === i);
   const inConversation = (i) => sim.socialPair?.idxA === i || sim.socialPair?.idxB === i;
   const onDetour = (i) => Boolean(
-    isOnSkateDetour(i) || fishingTrip(i) || isOnBenchDetour(i) || isOnSquareDetour(i) ||
+    outingActor(i) || isOnSkateDetour(i) || fishingTrip(i) || isOnBenchDetour(i) || isOnSquareDetour(i) ||
     isOnCraftShareDetour(i) || isOnCampfireDetour(i) || isOnIceFishDetour(i) ||
     isOnBirthdayDetour(i) || isOnLoversDetour(i) || isOnBarnCheckDetour(i) ||
     isOnCardGameDetour(i) || isOnSquareCocoaDetour(i) || isOnUnstuckRoute(i) ||
@@ -4222,6 +4261,19 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   }
 
   const routeTo = (start, target) => buildDryRouteBetween(parcel, start, target);
+  if (options.weekendPlan || sim.outingDetour) {
+    stepOuting({
+      sim, parcel, options, cur, dt, markLeisure,
+      available: (i) => canTakeBreak(i) && !cur[i].indoors && sim.passingHello?.idxA !== i &&
+        sim.passingHello?.idxB !== i && !isInsideEnclosedFarm(sim.actualPos[i] || cur[i].pos),
+      terrain: {
+        routeTo, claims: getNotedBenchSeatClaims(parcel),
+        bench: () => !sim.benchDetour && findRiversideBench(parcel),
+        porch: () => findCottagePorchSeats(parcel),
+        blocked: (pt) => outingBlocked(parcel, pt),
+      },
+    });
+  }
   if (sim.fishingTrips.length) {
     sim.fishingTrips = sim.fishingTrips.filter((trip) => {
       // Even a coarsely sampled preview must not outrun the physical walking limit.
@@ -4268,7 +4320,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   const benchDue = existing
     ? !existing.partner && existing.phase !== 'from_bench' && farmers.length > 1
     : forceSit || (canStartNewLeisure() && (!friendsOnly || (relGraph?.getFriendRoutine && timeSec >= sim.nextBenchAt - 9)));
-  if (bench && benchDue && !isFollower) {
+  if (bench && benchDue && !isFollower && sim.outingDetour?.plan.siteId !== 'bench') {
     const choices = [];
     for (let i = 0; i < farmers.length; i++) {
       const st = cur[i];
@@ -6067,7 +6119,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
       for (let pi = 0; pi < petStates.length; pi++) {
         const pst = petStates[pi];
         const pDef = petDefs[pi];
-        if (!pst || !pDef || pst.isBridge || pst.visible === false || pst.indoors) continue;
+        if (!pst || !pDef || pst.outing || pst.isBridge || pst.visible === false || pst.indoors) continue;
         const pid = pst.petId || pDef.id;
         if (claimedPetIds.has(pid)) continue;
         if (!options.forcePetCuddle && timeSec < (sim.petTargetCooldown.get(pid) || 0)) continue;
@@ -6411,6 +6463,8 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
     if (bDirAwake && bDirAwake.farmerIdx === i) {
       return { ...bDirAwake };
     }
+    const hiker = outingActor(i);
+    if (hiker) return outingPose(sim.outingDetour, hiker);
     if (isOnSkateDetour(i)) {
       const actor = (sim.skateDetours || []).find((a) => a && a.farmerIdx === i);
       if (actor) {
@@ -7138,7 +7192,7 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
   stepPassingHello({
     sim, farmers, cur: rawStates, options, dt, timeSec, festive: festivityBoost, clearLine: helloClearLine,
     blocked: (i) =>
-      inConversation(i) ||
+      outingActor(i) || inConversation(i) ||
       sim.visitorGreeting?.farmerIdx === i ||
       Boolean(sim.bedStates[i] || sim.heartbreakShock[i] || sim.poopMad[i]),
   });
@@ -7424,6 +7478,14 @@ export function evaluateParcelFarmers(parcel, timeSec = 0, options = {}) {
 
   const maxWorldStep = 4.4 * dt;
   return rawStates.map((st, i) => {
+    // The entire out-and-back path is collision checked at departure. Don't
+    // steer an expedition away from its narrow bridge, campsite or return point.
+    if (st?.outing) {
+      sim.actualPos[i] = st.pos.slice(0, 2);
+      sim.cowLag[i] = 0;
+      sim.stuckWatch[i] = sim.lastVisualPatch[i] = null;
+      return stampMood(st, i);
+    }
     const skipAvoid =
       !st ||
       !st.visible ||

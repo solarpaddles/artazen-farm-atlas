@@ -5,6 +5,7 @@ import {
 } from './almanac.js';
 import { pickCrop } from './crops.js';
 import { banditKey, getYearlyBanditNights } from './banditNights.js';
+import { recordStandEvent, shelfPlan, shelfPrice, updateStandMarket } from './standStories.js';
 
 const HOUR_MS = 3600000 / FARM_TIME_SCALE;
 const HISTORY_HOURS = 30 * 24;
@@ -13,27 +14,55 @@ export function farmHours(moment) {
   return moment.year * 8760 + (moment.dayOfYear - 1) * 24 + (moment.exactHour ?? moment.hour);
 }
 
-export function deposit(economy, good, qty) {
+export function deposit(economy, good, qty, {
+  worldHours, hour, modifiers, farmerName = 'A farmer', farmerId, catchName,
+} = {}) {
   economy.stock[good.id] = (economy.stock[good.id] || 0) + qty;
   economy.stockedCount += qty;
   economy.deliveredCount += qty;
+  recordStandEvent(economy, {
+    hour, worldHours, modifiers, kind: 'stock', goodId: good.id, qty, farmerName, farmerId,
+    icon: good.icon, text: `${farmerName} delivered ${catchName || `${qty}× ${good.shortName}`}`,
+  });
 }
 
-export function sellStock(economy, modifiers, preferGoodId = null, tip = 2) {
+function weightedPick(goods, rng, weight) {
+  const weights = goods.map(weight);
+  let roll = rng() * weights.reduce((sum, w) => sum + w, 0);
+  for (let i = 0; i < goods.length; i++) {
+    roll -= weights[i];
+    if (roll < 0) return goods[i];
+  }
+  return null;
+}
+
+export function sellStock(economy, modifiers, preferGoodId = null, tip = 2, {
+  worldHours, hour, visitKey, villagerName = 'A shopper',
+} = {}) {
   if (economy.deliveredCount <= 0) return null;
   const available = economy.goods.filter((g) => economy.stock[g.id] > 0);
   if (!available.length) return null;
+  const ledger = updateStandMarket(economy, worldHours, modifiers);
+  const rng = createRng(`${economy.seed}:basket:${visitKey ?? economy.soldCount}`);
+  // An abundant display attracts buyers, but a smaller shelf can still sell.
   const good = available.find((g) => g.id === preferGoodId) ||
-    available.reduce((a, b) => economy.stock[b.id] > economy.stock[a.id] ? b : a);
-  const qty = economy.stock[good.id] >= 3 ? 2 : 1;
-  const honey = good.role === 'honey' ? modifiers?.honeyMult ?? 1 : 1;
-  const unitPrice = Math.max(2, Math.round(good.basePrice * (modifiers?.priceMult ?? 1) * honey));
+    weightedPick(available, rng, (g) => {
+      const { stock, favorite } = shelfPlan(economy, g);
+      return Math.sqrt(stock) * (favorite ? 2 : 1);
+    });
+  const { stock, demand } = shelfPlan(economy, good);
+  const qty = stock >= (demand >= 1.4 ? 2 : demand < 0.8 ? 5 : 3) ? 2 : 1;
+  const unitPrice = shelfPrice(good, ledger.market);
   const revenue = unitPrice * qty + tip;
   economy.stock[good.id] -= qty;
   economy.liveEarned += revenue;
   economy.totalEarned += revenue;
   economy.soldCount += qty;
   if (tip) economy.villagerSalesCount++;
+  recordStandEvent(economy, {
+    hour, worldHours, kind: 'sale', goodId: good.id, qty, unitPrice, amount: revenue, icon: '🛍️',
+    text: `${villagerName} bought ${qty}× ${good.shortName} for $${revenue}${stock === qty ? ' · sold out' : ''}`,
+  });
   return { good, qty, unitPrice, revenue };
 }
 
@@ -64,7 +93,8 @@ export function advanceFarmHours(economy, parcel, { almanac, birth, nowMs = Date
     revenue: economy.totalEarned, payroll: economy.totalPayroll, paydays: economy.paydayCount,
   };
   const farmers = parcel.farmers || [];
-  const workers = Math.max(1, farmers.filter((f) => f.worksStand).length);
+  const workers = farmers.filter((f) => f.worksStand);
+  if (!workers.length && farmers.length) workers.push(farmers[0]);
   const goods = economy.goods.filter((g) => g.role !== 'fish');
   let calendar = almanac;
   for (let slot = Math.floor(start * 4) + 1; slot <= Math.floor(end * 4); slot++) {
@@ -74,6 +104,7 @@ export function advanceFarmHours(economy, parcel, { almanac, birth, nowMs = Date
     const hour = h % 24;
     economy.year = year;
     if (hour < 6 || hour >= 20) {
+      updateStandMarket(economy, h);
       const night = Math.floor((h + 4) / 24);
       const scheduled = getYearlyBanditNights(parcel.seed, Math.floor(night / 365)).some((n) =>
         n.daySlot === night % 365 && Math.ceil((night * 24 - 4 + n.startOffsetHr) * 4) === slot);
@@ -81,7 +112,8 @@ export function advanceFarmHours(economy, parcel, { almanac, birth, nowMs = Date
         const eventKey = banditKey(parcel.seed, night);
         const roll = createRng(eventKey);
         if (farmers.length && roll.chance(0.32)) {
-          economy.recordBurglarFoiled({ eventKey, farmerName: roll.pick(farmers).shortName, hour, timeSec: 0 });
+          const farmer = roll.pick(farmers);
+          economy.recordBurglarFoiled({ eventKey, farmerId: farmer.id, farmerName: farmer.shortName, hour, timeSec: 0 });
         } else {
           economy.recordBurglarRobbery({ eventKey, amount: roll.int(14, 22), hour, timeSec: 0 });
         }
@@ -95,6 +127,7 @@ export function advanceFarmHours(economy, parcel, { almanac, birth, nowMs = Date
       season: day.season, weather, tempC: evaluateTemperatureAtHour(day, hour).tempC,
       activeEvent: day.cropEvent || day.event,
     });
+    updateStandMarket(economy, h, mods);
     const rng = createRng(`${parcel.seed}:market:${slot}`);
     if (hour === 12) {
       economy.processBiweeklyPayday({ parcel, dayOfYear, hour, silentPopups: true });
@@ -103,14 +136,23 @@ export function advanceFarmHours(economy, parcel, { almanac, birth, nowMs = Date
       afternoonBreak(relationships, farmers, rng.fork('break'), year, dayOfYear, nowMs - Math.round((end - h) * HOUR_MS));
     }
     if (weather === 'blizzard' || weather === 'storm') continue;
-    for (let i = 0; i < workers; i++) {
+    for (const farmer of workers) {
       if (!rng.chance(0.16 * mods.yieldMult)) continue;
-      const good = rng.pick(goods);
-      if (!good || economy.stock[good.id] >= 28) continue;
+      // Compact shared profiles have no paths. Allocate the available labor
+      // by unfilled demand without inventing a catch or skipping regrowth.
+      const good = weightedPick(goods, rng, (g) => {
+        const { target, stock } = shelfPlan(economy, g);
+        return Math.max(0, target - stock);
+      });
+      if (!good) continue;
       if (good.role === 'primary' && !pickCrop(parcel, economy.cuts, h, mods.yieldMult)) continue;
-      deposit(economy, good, rng.chance(0.35) ? 2 : 1);
+      deposit(economy, good, rng.chance(0.35) ? 2 : 1, {
+        hour, worldHours: h, farmerId: farmer.id, farmerName: farmer.shortName || farmer.name,
+      });
     }
-    if (hour >= 8 && rng.chance(0.24 * mods.demandMult)) sellStock(economy, mods);
+    if (hour >= 8 && rng.chance(0.24 * mods.demandMult)) {
+      sellStock(economy, mods, null, 2, { hour, worldHours: h, visitKey: slot });
+    }
   }
   economy.year = endMoment.year;
   economy.lastSimulatedRealMs = Math.round(nowMs);
@@ -138,7 +180,7 @@ export function advanceFarmHours(economy, parcel, { almanac, birth, nowMs = Date
     payrollWhileAway, paydaysProcessed, netDelta: economy.liveEarned - before.balance,
     diary: summary && {
       icon: '🕰️', kind: 'away', text: summary, time: formatHour12(endMoment.hour),
-      atMs: nowMs, dedupeKey: `away:${nowMs}`,
+      atMs: nowMs, dedupeKey: `away:${nowMs}`, target: 'stand',
     },
   };
 }

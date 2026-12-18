@@ -657,6 +657,189 @@ export function drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, timeSec
 /**
  * Crisp Low-Poly 3D Faceted Paths & Raised Beveled Flagstone Slabs!
  */
+/**
+ * Faceted stepping stones along the painted woodland trails.
+ */
+export function drawLowPolyWoodlandTrails(ctx, parcel, vp, pal, lighting) {
+  const sites = parcel.woodland?.sites;
+  if (!sites?.length) return;
+  const pathStyle = parcel.style?.pathStyle || 'warm-sand';
+  const pathPal = pal.pathStyles?.[pathStyle] || { base: pal.pathBase, light: pal.pathLight, stone: pal.pathBase };
+  const night = lighting === 'moonlit';
+  const lightRgb = hexToRgb(pathPal.light || pal.pathLight);
+  const stoneRgb = hexToRgb(pathPal.stone || pathPal.base || pal.pathBase).map((c, k) => c * 0.55 + [150, 152, 146][k] * 0.45);
+  const rng = createRng(`${parcel.seed}::lp-woodland-trail`);
+  const stoneStroke = edgedInk(0.12, night);
+  const lip = edgedInk(0.24, night);
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(0.45, Math.min(0.9, vp.scale * 0.022));
+  for (const { trail, marked } of sites) {
+    if (marked === false) continue;
+    // Occasional stones, spaced by distance walked and set to either side.
+    let walked = 0;
+    let next = rng.range(2.2, 3.4);
+    for (let i = 1; i < trail.length - 1; i++) {
+      const [ax, ay] = trail[i - 1];
+      const [x, y] = trail[i];
+      walked += Math.hypot(x - ax, y - ay);
+      if (walked < next) continue;
+      next = walked + rng.range(1.8, 3.6);
+      const [bx, by] = trail[i + 1];
+      const ang = Math.atan2(by - ay, bx - ax);
+      const side = (rng.chance(0.5) ? 1 : -1) * rng.range(0.04, 0.16);
+      const cx = x - Math.sin(ang) * side, cy = y + Math.cos(ang) * side;
+      const r = rng.range(0.19, 0.27);
+      const sides = rng.chance(0.5) ? 5 : 6;
+      const spin = rng.range(0, TAU);
+      const ring = [];
+      for (let k = 0; k < sides; k++) {
+        const a = spin + (k / sides) * TAU;
+        const rr = r * rng.range(0.78, 1.08);
+        ring.push(vp.projectGround([cx + Math.cos(a) * rr * 1.25, cy + Math.sin(a) * rr]));
+      }
+      const [px, py] = vp.projectGround([cx, cy]);
+      const lift = Math.max(0.6, vp.scale * 0.035);
+      ctx.fillStyle = lip;
+      ctx.beginPath();
+      ring.forEach(([u, v], k) => (k ? ctx.lineTo(u, v + lift) : ctx.moveTo(u, v + lift)));
+      ctx.closePath();
+      ctx.fill();
+      for (let k = 0; k < sides; k++) {
+        const p0 = ring[k], p1 = ring[(k + 1) % sides];
+        const tone = 0.28 + ((k + i) % 3) * 0.2;
+        ctx.fillStyle = mixCol(stoneRgb, lightRgb, night ? tone * 0.5 : tone);
+        ctx.strokeStyle = stoneStroke;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Faceted woodland stops: stones, ferns, blooms, morels, a fallen log, a tent,
+ * a fire ring, lookout boulders and fishing reeds, at ~20 units per metre.
+ */
+export function drawLowPolyWoodlandSite(ctx, sx, sy, scale, pal, id, opts = {}) {
+  const { lighting = 'day', timeSec = 0, glow = false } = opts;
+  const u = (scale * 1.48) / 30.0;
+  const faces = [];
+  const rgb = (c) => hexToRgb(c);
+  const snow = pal.snowy ? rgb(pal.meadowSun) : null;
+  const moss = snow || rgb(pal.stoneMoss || pal.shrub[2]);
+  const leaf = rgb(pal.shrub[2]), leafDark = rgb(pal.shrub[1]);
+  const bark = rgb(pal.trunk[1]), barkLight = rgb(pal.trunk[2]), heart = rgb(pal.trunk[3]);
+
+  const stone = (x, z, w, h, d, mossy = true, turn = 0) => {
+    const m = matMul(matT(x, h * 0.5, z), matRY(turn));
+    pushBox(faces, m, w, h, d, rgb(pal.stone[2]), { topX: 0.72, topZ: 0.7 });
+    if (mossy) pushBox(faces, matMul(m, matT(0, h * 0.52, 0)), w * 0.66, h * 0.16, d * 0.6, moss, { topX: 0.7, topZ: 0.7 });
+  };
+  const fern = (x, z, size = 1) => {
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * TAU + 0.4;
+      const m = matMul(matT(x, 0, z), matMul(matRY(a), matMul(matRZ(-0.62), matT(0, 3.4 * size, 0))));
+      pushBox(faces, m, 0.8 * size, 7 * size, 2.6 * size, k % 2 ? leaf : leafDark, { topX: 0.3, topZ: 0.2 });
+    }
+  };
+  const bloom = (x, z, h, color) => {
+    if (pal.snowy) return;
+    pushBox(faces, matT(x, h * 0.5, z), 0.6, h, 0.6, leaf);
+    pushBox(faces, matT(x, h + 0.9, z), 2, 1.8, 2, color, { topX: 0.7, topZ: 0.7 });
+  };
+  const morel = (x, z, s) => {
+    pushBox(faces, matT(x, 1.6 * s, z), 1.6 * s, 3.2 * s, 1.6 * s, rgb(pal.pathLight));
+    const gold = pal.crops?.mushroomGold || ['#8a5a2a', '#c98a44', '#e2b56a'];
+    pushBox(faces, matT(x, 4.6 * s, z), 3.2 * s, 3.6 * s, 3.2 * s, rgb(gold[1]), { topX: 0.35, topZ: 0.35 });
+  };
+
+  ctx.save();
+  ctx.fillStyle = pal.ao || 'rgba(18, 32, 20, 0.22)';
+  ctx.beginPath();
+  const wide = id === 'log' || id === 'camp' || id === 'lookout';
+  ctx.ellipse(sx, sy + u, u * (wide ? 24 : 15), u * (wide ? 24 : 15) * SIN_P * 0.7, 0, 0, TAU);
+  ctx.fill();
+
+  if (id === 'log') {
+    // Octagonal trunk lying screen-aligned, sat on along its top.
+    const ring = (x, r) => Array.from({ length: 8 }, (_, k) => {
+      const a = (k + 0.5) * (TAU / 8);
+      return [x, 2.9 + Math.sin(a) * r, Math.cos(a) * r];
+    });
+    const left = ring(-19, 2.75), right = ring(19, 2.6);
+    for (let k = 0; k < 8; k++) {
+      const n = (k + 1) % 8;
+      pushFace(faces, [right[k], right[n], left[n], left[k]], k % 2 ? barkLight : bark);
+    }
+    pushFace(faces, left, heart);
+    pushFace(faces, [...right].reverse(), heart);
+    pushBox(faces, matT(-3, 5.75, -0.4), 12, 0.6, 3.2, moss, { topX: 0.8 });
+    fern(-21.5, 2.5, 0.8);
+    fern(21, -1.5, 0.9);
+  } else if (id === 'camp') {
+    // Canvas A-frame, opening toward the camera.
+    const canvas = snow || rgb(pal.pathLight);
+    const lean = 0.69;
+    pushBox(faces, matMul(matT(-6.3, 7.6, 0), matRZ(-lean)), 1, 20, 26, canvas);
+    pushBox(faces, matMul(matT(6.3, 7.6, 0), matRZ(lean)), 1, 20, 26, canvas.map((c) => c * 0.86));
+    pushBox(faces, matT(0, 15.2, 0), 1.3, 1.3, 28, bark);
+    pushBox(faces, matT(0, 5.5, 13.2), 7, 11, 0.5, glow ? [255, 210, 120] : [44, 40, 36], { topX: 0.06, emissive: glow ? 0.7 : 0 });
+    for (const x of [-13, 13]) pushBox(faces, matT(x, 1, 13.5), 0.8, 2, 0.8, bark);
+  } else if (id === 'fire-ring') {
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * TAU;
+      pushBox(faces, matMul(matT(Math.cos(a) * 6.2, 1.1, Math.sin(a) * 6.2), matRY(a)), 2.8, 2.2, 2.4, rgb(pal.stone[2]));
+    }
+    pushBox(faces, matT(0, 0.4, 0), 8, 0.8, 8, [52, 44, 40]);
+    for (const a of [0.3, 1.9]) pushBox(faces, matMul(matT(0, 1.2, 0), matRY(a)), 8, 1.4, 1.4, bark);
+  } else if (id === 'clearing' || id === 'fireflies') {
+    const blooms = id === 'fireflies' ? [pal.crops?.lavender?.[2] || '#9b8fd6'] : pal.flowers;
+    for (let k = 0; k < 9; k++) {
+      const a = k * 2.4, r = 3 + (k % 3) * 3.2;
+      bloom(Math.cos(a) * r, Math.sin(a) * r * 0.8, 3 + (k % 4) * 0.9, rgb(blooms[k % blooms.length]));
+    }
+    fern(-9, 4, 0.8);
+    stone(id === 'fireflies' ? -10 : 10, -2, 7, 3.6, 5.5);
+  } else if (id === 'oak') {
+    stone(-6, 5, 6, 3.2, 5);
+    stone(6, 6, 4.6, 2.6, 4, true, 0.6);
+    fern(-10, 6, 0.8);
+    fern(10, 3, 0.7);
+  } else if (id === 'morels') {
+    stone(-6, -2, 10, 4.8, 8);
+    fern(8, 0, 0.9);
+    if (!pal.snowy) {
+      morel(-2, 4, 0.9);
+      morel(4, 5, 0.72);
+      morel(1, 1, 0.62);
+    }
+  } else if (id === 'lookout') {
+    stone(-4, 0, 18, 9, 14);
+    stone(-2, -1, 10, 5, 8, true, 0.5);
+    stone(10, 4, 8, 4.4, 6, false, 0.3);
+    fern(-14, 4, 0.85);
+  } else if (id === 'bend') {
+    stone(-6, 2, 8, 3.8, 6);
+    stone(5, 4, 5, 2.8, 4.4, false, 0.4);
+    for (let i = -3; i <= 3; i++) {
+      const sway = Math.sin(timeSec * 1.8 + i) * 0.08;
+      const m = matMul(matT(i * 2.6, 0, -3 + (i % 2) * 1.5), matRZ(sway));
+      pushBox(faces, matMul(m, matT(0, 6, 0)), 0.7, 12 - Math.abs(i), 0.7, rgb(pal.willow[2]));
+      if (i % 2 === 0 && !pal.snowy) pushBox(faces, matMul(m, matT(0, 11.5 - Math.abs(i), 0)), 1.3, 2.6, 1.3, bark);
+    }
+  }
+  flushFaces(ctx, faces, sx, sy, u, lighting, { edged: true, edgeAlpha: 0.5 });
+  ctx.restore();
+}
+
 export function drawLowPolyPaths(ctx, parcel, vp, pal, lighting) {
   const pathStyle = parcel.style?.pathStyle || 'warm-sand';
   const pathPal = pal.pathStyles?.[pathStyle] || {
@@ -3335,15 +3518,23 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       180;
 
   const isFlora = farmerObj.assetId === 'farmer_flora_green';
+  const outing = st.outing;
+  const visit = outing?.phase === 'visiting' ? outing : null;
+  const activity = visit?.activity || '';
+  const trail = outing && !['porch', 'square', 'bench'].includes(outing.siteId);
+  const forage = /picking|gathering|hunting|forag/i.test(activity);
+  const birding = /birdwatch|hiking|lookout|tracking/i.test(activity);
+  const picnic = /picnic|pastries/i.test(activity);
+  const angling = visit && st.state === 'fishing';
   const picking = st.state === 'harvesting';
-  const harvesting = picking || st.state === 'barn_chores' || st.state === 'feeding_chickens' ||
+  const harvesting = picking || forage || st.state === 'barn_chores' || st.state === 'feeding_chickens' ||
     st.state === 'tending_animals' || st.state === 'making_wine' || st.state === 'ice_drilling' ||
     st.state === 'checking_wheel';
   const stocking = st.workPhase === 'stocking' || st.workPhase === 'stocking_fish' || st.state === 'stocking';
   const handingOff = !friend && stocking && (st.handingOff ?? st.state === 'stocking');
   const handoffReach = handingOff ? unit(st.handoffReach ?? 0.85) : 0;
   const carrying = !friend && !!st.carryingGood && !st.handoffComplete;
-  const handsBusy = friend || harvesting || stocking || carrying;
+  const handsBusy = friend || harvesting || stocking || carrying || outing;
   const role = st.carryingGood || st.harvestKind || st.standGoodRole;
   const roleKind = role === 'livestock' ? 'milk' : role === 'craft' ? 'sweater'
     : role !== 'primary' && role !== 'bonus' ? role : null;
@@ -3541,14 +3732,18 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const scarfRed = [206, 66, 58];
   const scarfCream = [248, 238, 218];
 
-  const porchNightcap = st.state === 'porch_nightcap';
+  const porchNightcap = st.state === 'porch_nightcap' || visit?.siteId === 'porch';
   const greenhouseSmoke = st.state === 'greenhouse_smoke';
-  const cardGameSit = st.state === 'moonlit_cards' || st.state === 'day_cards' || Boolean(st.holdingCards);
+  const cardGameSit = st.state === 'moonlit_cards' || st.state === 'day_cards' || Boolean(st.holdingCards) || /cards/i.test(activity);
   const cocoaSit = st.state === 'square_cocoa' || st.state === 'day_square_cocoa';
+  const logSit = visit?.siteId === 'log';
   // Square cocoa uses the same folding lawn chairs as stargaze.
-  const lawnChairSitPose = (st.state === 'lovers_stargaze' && !stargazeRecline) || cocoaSit;
-  const readingOnBench = st.state === 'bench_reading' || st.benchActivity === 'reading';
+  const lawnChairSitPose = !logSit &&
+    ((st.state === 'lovers_stargaze' && !stargazeRecline) || cocoaSit || picnic || /sketch|cocoa/i.test(activity));
+  const readingOnBench = st.state === 'bench_reading' || st.benchActivity === 'reading' || /reading|sketch/i.test(activity);
   const benchSitting =
+    visit?.siteId === 'bench' ||
+    logSit ||
     st.state === 'bench_relaxing' ||
     st.state === 'bench_reading' ||
     st.state === 'bench_date' ||
@@ -3563,7 +3758,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const pettingPet = st.state === 'petting_pet';
   const kissing = st.state === 'kissing';
   const flirting = st.state === 'flirting';
-  const dancing = st.state === 'dancing' || Boolean(st.dancing);
+  const dancing = st.state === 'dancing' || Boolean(st.dancing) || /dancing/i.test(activity);
   const fleeingSprint = st.state === 'fleeing_burglar' && (st.speed || 0) > 0.1;
   const yieldingPose = st.state === 'yielding';
   const wavingHello = Boolean(st.waving);
@@ -3590,7 +3785,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   const carriesLantern = (forceLantern || night) && !reclining && !handsBusy;
   const lightStrength = carriesLantern ? (night ? 1.0 : lighting === 'golden' ? 0.65 : 0.48) : 0;
   const flamePower = 0.92 + 0.08 * Math.cos(timeSec * 3.9);
-  const campfireSmores = st.state === 'campfire_smores';
+  const campfireSmores = st.state === 'campfire_smores' || /marshmallow|cooking/i.test(activity);
   const campfireWarm = st.state === 'campfire_warm';
   const campfireChat = st.state === 'campfire_chat';
   const campfireRomance = st.state === 'campfire_romance';
@@ -3690,20 +3885,36 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
   // ONTO the wooden bench; shift the seated pelvis back (-5.4 = -0.28m) & to seat height (8.4) so the farmer's
   // butt rests squarely ON the wooden seat plank while knees bend over the front lip & boots hang in front!
   // Stargaze recline: tip nearly flat on the blanket, gaze soft toward the sky.
-  const benchBackFacing = Boolean(opts.benchBackFacing);
+  const benchBackFacing = Boolean(opts.benchBackFacing) && (!visit || visit.siteId === 'bench');
   const reclinePitch = reclining ? 1.28 + Math.sin(timeSec * 0.7) * 0.025 : 0;
-  const pelvisY = reclining ? 2.35 : lawnChairSitPose ? 5.5 : porchNightcap ? 6.35 : benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
-  const seatBackX = reclining ? 1.2 : lawnChairSitPose ? -1.15 : porchNightcap ? -1.65 : benchSitting ? -2.0 : 0;
+  const pelvisY = reclining ? 2.35 : lawnChairSitPose ? 5.5 : logSit ? 5.8 : porchNightcap ? 6.35 : benchSitting ? 6.4 : pettingPet ? 8.0 : 9.5;
+  const seatBackX = reclining ? 1.2 : lawnChairSitPose ? -1.15 : logSit ? -0.9 : porchNightcap ? -1.65 : benchSitting ? -2.0 : 0;
   const root = matMul(
     matT(0, bob, 0),
     matMul(matRY(-headingRad), matMul(matRX(skateRoll), matRZ(reclinePitch)))
   );
   // Cocoa sippers bring their own lawn chair so they never float on the square.
-  if (cocoaSit) {
+  if (cocoaSit || (visit && lawnChairSitPose)) {
     const chairWood = [118, 78, 42];
-    const chairCanvas = lighting === 'moonlit' ? [64, 78, 148] : [92, 118, 156];
-    const chairTrim = [214, 196, 148];
-    pushLowPolyLawnChair(faces, root, 0, 0.4, chairWood, chairCanvas, chairTrim);
+    if (visit && !cocoaSit && !['porch', 'bench', 'square'].includes(visit.siteId)) {
+      for (const roll of [0, Math.PI / 4]) {
+        pushBox(faces, matMul(root, matMul(matT(-1.1, 2.5, 0), matRY(roll))), 7.2, 5, 7.2, roll ? [132, 88, 50] : chairWood, { botX: 1.12, botZ: 1.12 });
+      }
+      pushBox(faces, matMul(root, matMul(matT(-1.1, 5.05, 0), matRY(Math.PI / 8))), 6.4, 0.3, 6.4, [214, 172, 116]);
+    } else {
+      const chairCanvas = lighting === 'moonlit' ? [64, 78, 148] : [92, 118, 156];
+      const chairTrim = [214, 196, 148];
+      pushLowPolyLawnChair(faces, root, 0, 0.4, chairWood, chairCanvas, chairTrim);
+    }
+  }
+  if (forage || picnic) {
+    const basket = matMul(root, matT(6, 1.8, nearHand * 6.8));
+    pushBox(faces, basket, 5.2, 3.5, 5.8, [165, 93, 44], { botX: 0.75, botZ: 0.75 });
+    pushBox(faces, matMul(basket, matT(0, 1.6, 0)), 5.6, 0.8, 6.2, [238, 176, 89]);
+    const crop = /berr/i.test(activity) ? [188, 46, 79] : /herbs/i.test(activity) ? [108, 166, 72] : [221, 158, 81];
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(basket, matT(side, 2.5, -side)), 2.4, 2.2, 2.5, crop, { topX: 0.6, topZ: 0.6 });
+    }
   }
 
   const pelvis = matMul(root, matMul(matT(seatBackX, pelvisY, 0), matRY(hipTwist)));
@@ -3769,6 +3980,17 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       pushBox(faces, matMul(daisy, matT(0.22, 0, 0)), 0.45, 0.75, 0.75, brass, { depthBias: frontBibBias + 0.3 });
     }
   }
+  if (trail && !benchSitting) {
+    // Spruce canvas pack, rolled blanket and leather lash straps, all moving with the shoulders.
+    const pack = matMul(torso, matT(-4.8, 1.3, 0));
+    pushBox(faces, pack, 4.3, 7.4, 8.1, [52, 100, 82], { topX: 0.85 });
+    pushBox(faces, matMul(pack, matT(-2.2, -0.5, 0)), 1.4, 4.3, 6.2, [93, 139, 93]);
+    pushBox(faces, matMul(pack, matT(0, 4.1, 0)), 3.7, 2.9, 10.8, [214, 111, 50]);
+    for (const side of [-1, 1]) {
+      pushBox(faces, matMul(pack, matT(0, 4.1, side * 3.2)), 3.95, 3.1, 1.0, [102, 60, 37]);
+      pushBox(faces, matMul(torso, matT(3.02, 2.95, side * 2.9)), 0.9, 5.4, 0.85, [118, 75, 45]);
+    }
+  }
   // Cozy fluttering 3D winter scarf in winter or when ice skating!
   if (wearsScarf) {
     const fl = Math.sin(timeSec * 6.4 + (farmerObj.phase || 0) * 6) * 0.24;
@@ -3790,8 +4012,15 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     ? -0.18 * friend.nod - 0.16 * friend.bite + 0.08 * friend.reach
     : 0.18 * handoffReach + (overhead ? 0.15 : -0.09) * pluck;
   const eyeOpen = friend ? 1 - 0.55 * friend.nod - 0.16 * friend.bite : 1;
-  const turn = matRY(-shTwist * 0.85 + look);
+  const turn = matRY(-shTwist * 0.85 + look + (birding ? Math.sin(timeSec * 0.7) * 0.36 : 0));
   const head = matMul(torso, matMul(matT(0.15, 6.2 + headBob, 0), nod ? matMul(turn, matRZ(nod)) : turn));
+  if (birding) {
+    for (const side of [-1, 1]) {
+      const scope = matMul(head, matT(7, 4.75, side * 2.1));
+      pushBox(faces, scope, 5, 3.3, 3.35, [46, 66, 63]);
+      pushBox(faces, matMul(scope, matT(2.6, 0, 0)), 0.6, 2.5, 2.5, [126, 195, 204]);
+    }
+  }
   pushBox(faces, matMul(head, matT(0, 4.6, 0)), 8.4, 8.8, 9.2, skin, { topX: 0.92, topZ: 0.92 });
   pushBox(faces, matMul(head, matT(4.45, 3.8, 0)), 0.75, 1.05, 1.2, skin, { depthBias: 1.8 });
   for (const side of [-1, 1]) {
@@ -3832,7 +4061,7 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const holdsWineCup = sharingWine && side === 1;
     const holdsSunleaf = sharingSunleaf && side === 1;
     const holdsMug =
-      Boolean(st.holdingMug || porchNightcap || cocoaSit) &&
+      Boolean(st.holdingMug || (porchNightcap && !readingOnBench) || cocoaSit || /cocoa/i.test(activity)) &&
       side === 1 &&
       !holdsWineCup &&
       !holdsSunleaf &&
@@ -3853,6 +4082,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     const offeringBouquet = Boolean(st.bouquetOffering) && holdsBouquet;
     const swing = friend
         ? mainHand ? friend.hand : friend.support
+        : birding
+        ? 2.4
+        : angling
+        ? (mainHand ? 1.12 : 0.7) + Math.sin(timeSec * 1.7) * 0.07
         : handingOff
         ? (holdsBasket ? 0.78 : 0.06) * (1 - handoffReach) + (mainHand ? 2.5 : 2.25) * handoffReach
         : holdsSmores
@@ -3936,6 +4169,10 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
     pushBox(faces, matMul(armM, matT(0, -5.0, 0)), 1.9, 3.5, 1.9, skin);
     if (friend) {
       if (mainHand) pushFriendProp(faces, armM, friend, st, pal, scale / u);
+    } else if (forage && mainHand && lift > 0.1) {
+      const sprig = matMul(armM, matT(0, -7, 0));
+      pushBox(faces, sprig, 2.2, 2.5, 2.2, /berr/i.test(activity) ? [206, 57, 95] : [232, 178, 95]);
+      pushBox(faces, matMul(sprig, matT(0, -1.4, 0)), 1.8, 0.7, 1, [92, 153, 59]);
     } else if (picking && mainHand && workCycle > 0.21 && workCycle < 0.84) {
       const size = phaseWindow(workCycle, 0.21, 0.84, 0.1) * 2.45;
       const sample = matMul(armM, matMul(matT(0, -7, 0), matRZ(-swing - torsoLean)));
@@ -4073,12 +4310,13 @@ export function drawLowPolyFarmer(ctx, sx, sy, scale, pal, farmerObj, st, opts =
       );
     }
   }
-  // Open paperback resting in the lap while reading on the cedar bench
+  // Open book held up in both hands, tilted toward the reader's face.
   if (readingOnBench && benchSitting) {
-    const bookM = matMul(torso, matMul(matT(1.1, -1.2, 0.35), matRX(0.85)));
-    pushBox(faces, bookM, 3.6, 0.55, 4.4, [92, 58, 42]);
-    pushBox(faces, matMul(bookM, matT(-0.95, 0.35, 0)), 1.55, 0.28, 4.0, [248, 242, 228]);
-    pushBox(faces, matMul(bookM, matT(0.95, 0.35, 0)), 1.55, 0.28, 4.0, [248, 242, 228]);
+    const bookM = matMul(torso, matMul(matT(4.3, 2.0, 0), matRZ(1.05)));
+    const cover = /sketch/i.test(activity) ? [72, 104, 132] : [168, 64, 52];
+    pushBox(faces, bookM, 3.4, 0.55, 5.4, cover);
+    pushBox(faces, matMul(bookM, matT(0, 0.42, -1.3)), 3.0, 0.35, 2.4, [250, 244, 230]);
+    pushBox(faces, matMul(bookM, matT(0, 0.42, 1.3)), 3.0, 0.35, 2.4, [240, 232, 214]);
   }
 
   if (!benchSitting && !reclining) {

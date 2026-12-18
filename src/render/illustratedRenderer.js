@@ -11,6 +11,7 @@ import {
   renderEventGroundScatter,
   renderNewYearsRolloverFireworks,
 } from './events.js';
+import { collectWoodlandDrawables } from './woodland.js';
 import { renderStardewPixelBuffer } from './pixelArt.js';
 import {
   drawAppleTree,
@@ -84,6 +85,7 @@ import { drawFloraLowPoly3D } from './floraLowPoly3D.js';
 import {
   drawLowPolyTerrainFacets,
   drawLowPolyPaths,
+  drawLowPolyWoodlandTrails,
   drawLowPolyRiver,
   drawLowPolyPond,
   drawLowPolyBedCrops,
@@ -603,6 +605,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   const frozenBasin = parcel.pond?.kind === 'creek-basin' && (season === 'winter' || !!pal.snowy);
   if (lowPoly3D) {
     drawLowPolyTerrainFacets(ctx, parcel, vp, pal, lighting, renderTimeSec);
+    drawLowPolyWoodlandTrails(ctx, parcel, vp, pal, lighting);
     drawLowPolyPaths(ctx, parcel, vp, pal, lighting);
     drawLowPolyRiver(ctx, parcel, vp, pal, renderTimeSec, lighting);
     drawLowPolyPond(ctx, parcel, vp, pal, renderTimeSec, lighting, {
@@ -770,7 +773,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   }
 
   // 5. Unified directional ground shadows (parcel structures/trees + outer horizon forest!)
-  const outerTrees = getOuterHorizonTrees(parcel);
+  const outerTrees = [...getOuterHorizonTrees(parcel), ...(parcel.woodland?.grove || [])];
   ctx.save();
   ctx.fillStyle = pal.shadow;
   for (const obj of outerTrees) {
@@ -1329,6 +1332,12 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
   for (const evItem of eventBundle.drawables) {
     drawables.push(evItem);
   }
+  const woodlandBundle = collectWoodlandDrawables(parcel, vp, pal, {
+    lighting, season, timeSec: renderTimeSec, farmerStates, lowPoly3D,
+  });
+  for (const wlItem of woodlandBundle.drawables) {
+    drawables.push(wlItem);
+  }
 
   // Persistent world-anchored winter snow footprints & pet pawprints (gently fading over 7.5s!)
   if (pal.snowy) {
@@ -1391,7 +1400,7 @@ export function renderIllustratedView(canvas, parcel, options = {}) {
     ctx.restore();
   };
 
-  const emissiveLights = [...eventBundle.lights];
+  const emissiveLights = [...eventBundle.lights, ...woodlandBundle.lights];
   for (const item of drawables) {
     if (item.kind === 'event') {
       item.draw(ctx);

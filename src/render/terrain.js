@@ -34,6 +34,75 @@ function hexToRgba(hex, alpha) {
   return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
 }
 
+// Worn earth, not another paved farm lane. Bake this underneath both path
+// renderers so the main roads always own their junctions. Widths are in metres.
+function drawWoodlandFloor(ctx, parcel, vp, pal) {
+  if (!parcel.woodland?.sites.length) return;
+  const rng = createRng(`${parcel.seed}::forest-floor`);
+  const sc = vp.scale;
+  const fleck = (x, y, r, color, alpha) => {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x - r, y);
+    ctx.lineTo(x - r * 0.25, y - r * 0.48);
+    ctx.lineTo(x + r, y - r * 0.15);
+    ctx.lineTo(x + r * 0.45, y + r * 0.38);
+    ctx.lineTo(x - r * 0.55, y + r * 0.46);
+    ctx.fill();
+  };
+  ctx.save();
+  const trails = [];
+  for (const { id, pos, trail, marked } of parcel.woodland.sites) {
+    const [sx, sy] = vp.projectGround(pos);
+    const sunlit = id === 'clearing' || id === 'lookout';
+    for (let i = 0; i < 16; i++) {
+      const r = rng.range(0.15, sunlit ? 2.0 : 1.5) * sc;
+      const a = rng.range(0, Math.PI * 2);
+      fleck(sx + Math.cos(a) * r, sy + Math.sin(a) * r * 0.64, rng.range(0.35, 1.05) * sc,
+        sunlit ? pal.meadowSun : pal.meadowShade, 0.13);
+    }
+    if (marked === false) continue;
+    trails.push(trail.map(([x, y], i) => {
+      const prev = trail[Math.max(0, i - 1)], next = trail[Math.min(i + 1, trail.length - 1)];
+      const dx = next[0] - prev[0], dy = next[1] - prev[1];
+      const width = (0.4 + 0.08 * Math.sin(x * 2 + y) + rng.range(-0.07, 0.05)) *
+        Math.min(1, (trail.length - i) / 6);
+      const f = width / (Math.hypot(dx, dy) || 1);
+      return { x, y, nx: -dy * f, ny: dx * f };
+    }));
+  }
+  // One fill per material, so shared trailheads don't accumulate dark seams.
+  for (const [size, color, alpha] of [[1.3, pal.pathSpeck, 0.26], [1, pal.pathEdge, 0.52], [0.72, pal.pathBase, 0.46]]) {
+    ctx.beginPath();
+    for (const trail of trails) {
+      for (const side of [1, -1]) {
+        for (let k = 0; k < trail.length; k++) {
+          const { x, y, nx, ny } = trail[side === 1 ? k : trail.length - 1 - k];
+          const [u, v] = vp.projectGround([x + nx * size * side, y + ny * size * side]);
+          if (side === 1 && k === 0) ctx.moveTo(u, v);
+          else ctx.lineTo(u, v);
+        }
+      }
+      ctx.closePath();
+    }
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  const litter = pal.season === 'autumn' ? pal.oak[3] : pal.meadowDeep;
+  for (const trail of trails) {
+    for (const { x, y, nx, ny } of trail) {
+      const side = rng.chance(0.5) ? -1 : 1;
+      const [u, v] = vp.projectGround([x + nx * side, y + ny * side]);
+      fleck(u, v, sc * rng.range(0.07, 0.2), rng.chance(0.7) ? litter : pal.meadowSun, 0.5);
+      const [cx, cy] = vp.projectGround([x - nx * side * 0.5, y - ny * side * 0.5]);
+      fleck(cx, cy, sc * rng.range(0.04, 0.11), rng.chance(0.5) ? pal.pathSpeck : pal.pathLight, 0.38);
+    }
+  }
+  ctx.restore();
+}
+
 export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = false, season = 'summer', lowPoly3D = false) {
   const pathStyle = parcel.style?.pathStyle || 'warm-sand';
   const key = `${parcel.seed}:${parcel.attempt}:${cssW}x${cssH}:${dpr}:${lighting}:${season}:${pathStyle}:${pixelArt ? 'px6' : 't9'}:${lowPoly3D ? 'lp' : ''}`;
@@ -262,6 +331,8 @@ export function getTerrainLayer(parcel, cssW, cssH, dpr, lighting, pixelArt = fa
     }
     ctx.restore();
   }
+
+  drawWoodlandFloor(ctx, parcel, vp, pal);
 
   // In Low-Poly 3D mode, crisp faceted meadow triangles, 3D grass blades & beveled polygonal paths
   // are drawn natively at full viewport resolution on top of the clean meadow/orchard base!

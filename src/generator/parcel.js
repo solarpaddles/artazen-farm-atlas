@@ -19,6 +19,7 @@ import {
 } from '../catalog/assets.js';
 import { FARM_RECIPES, PRIMARY_FARM_IDS } from '../catalog/recipes.js';
 import { createFarmerRoutes, pastureRoute } from './farmerRoutes.js';
+import { buildWoodland } from './woodland.js';
 import { creekAtX, creekAtY, isPointInPond, isPointInWater, isPolyDry, validateParcel } from './validate.js';
 
 export const GENERATOR_VERSION = '1.6.6';
@@ -4167,6 +4168,9 @@ function buildArchetypeAttempt(seed, archetype, primaryFarmId, style, attempt, w
     mirrorParcelAcrossX(parcel);
   }
 
+  parcel.woodland = buildWoodland(parcel, {
+    nodes: navNodes, edges: navAdj, dryCount: dryNodeCount, groundClear: isGroundClearForPet,
+  });
   return parcel;
 }
 

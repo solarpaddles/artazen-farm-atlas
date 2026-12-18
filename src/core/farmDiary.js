@@ -79,7 +79,10 @@ function saveFarmDiary(seed, entries) {
 /**
  * Push a life moment onto the farm diary (newest first). Returns the entry or null if deduped.
  */
-export function pushFarmDiaryEntry(seed, { icon = '🌾', text, kind = 'life', time = '', dedupeKey = null, atMs = Date.now() } = {}) {
+export function pushFarmDiaryEntry(seed, {
+  icon = '🌾', text, kind = 'life', time = '', dedupeKey = null, atMs = Date.now(),
+  farmerId, otherId, siteId, target, dayIndex,
+} = {}) {
   const norm = normalizeSeed(seed);
   if (!norm || !text || !String(text).trim()) return null;
   const entries = loadFarmDiary(norm);
@@ -94,6 +97,7 @@ export function pushFarmDiaryEntry(seed, { icon = '🌾', text, kind = 'life', t
     time: time || '',
     atMs,
     dedupeKey: key,
+    farmerId, otherId, siteId, target, dayIndex,
   };
   entries.unshift(entry);
   if (entries.length > MAX_ENTRIES) entries.length = MAX_ENTRIES;
@@ -130,6 +134,7 @@ export function clearFarmDiary(seed) {
  */
 export function mergeFarmFeedEntries(seed, relationshipLog = [], maxRows = 12) {
   const life = loadFarmDiary(seed).map((e, i) => ({
+    ...e,
     icon: e.icon || '🌾',
     text: e.text,
     kind: e.kind || 'life',
@@ -138,6 +143,7 @@ export function mergeFarmFeedEntries(seed, relationshipLog = [], maxRows = 12) {
     _src: 'life',
   }));
   const rel = (Array.isArray(relationshipLog) ? relationshipLog : []).map((e, i) => ({
+    ...e,
     icon: e.icon || '💬',
     text: e.text,
     kind: e.kind || 'chat',

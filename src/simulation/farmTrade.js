@@ -1,10 +1,12 @@
 import { pickCrop } from '../core/crops.js';
+import { shelfPlan, updateStandMarket } from '../core/standStories.js';
 
 // A basket is picked once, carried for many frames, then released once.
 // The active errand, not the farmer's usual job, decides what's inside.
 export function settleFarmerWork(parcel, economy, frame, crew, hour, modifiers, note = () => {}) {
   const { timeSec, worldHours, farmerStates } = frame;
   const standPos = parcel.farmstand.position;
+  updateStandMarket(economy, worldHours, modifiers);
   for (const [idx, st] of farmerStates.entries()) {
     if (!st?.visible || !st.pos) continue;
     const { id, shortName, name } = parcel.farmers[idx];
@@ -13,7 +15,7 @@ export function settleFarmerWork(parcel, economy, frame, crew, hour, modifiers, 
     const atCounter = st.handoffComplete && Math.hypot(st.pos[0] - standPos[0], st.pos[1] - standPos[1]) <= 4;
     const transaction = {
       farmerId: id, farmerName, moodEmoji: member?.mood?.emoji || '',
-      timeSec, hour, standPos, fishingMult: member?.effectiveFishingMult || 1,
+      timeSec, worldHours, hour, modifiers, standPos, fishingMult: member?.effectiveFishingMult || 1,
     };
     if (st.catchingFish && st.fishCatchCycle != null && economy.lastFishCatchSeen.get(id) !== st.fishCatchCycle) {
       economy.lastFishCatchSeen.set(id, st.fishCatchCycle);
@@ -29,7 +31,7 @@ export function settleFarmerWork(parcel, economy, frame, crew, hour, modifiers, 
       const receipt = economy.recordFishDelivery(transaction);
       if (receipt) note({
         icon: '🎣', kind: 'fish', text: `${farmerName} brought ${receipt.fish.name} to the stand`,
-        dedupeKey: `fish:${id}:${st.fishDeliveryCycle}`,
+        farmerId: id, target: 'stand', dedupeKey: `fish:${id}:${st.fishDeliveryCycle}`,
       });
     }
     const cycle = st.cycleIdx;
@@ -39,7 +41,10 @@ export function settleFarmerWork(parcel, economy, frame, crew, hour, modifiers, 
       : economy.goods.find((g) => g.role === st.standGoodRole);
     if (!good || good.role === 'fish' || economy.lastFarmerCycleSeen.get(id) === cycle) continue;
     if (st.workPhase === 'carrying' && economy.lastCarryingCycleSeen.get(id) !== cycle) {
-      if (good.role === 'primary' && !pickCrop(parcel, economy.cuts, worldHours, modifiers.yieldMult, st.pos)) {
+      // Decide before cutting a bed. Never reroute a farmer or discard a
+      // basket already on the road just because another farmer got there first.
+      const { stock, target } = shelfPlan(economy, good);
+      if (stock >= target || (good.role === 'primary' && !pickCrop(parcel, economy.cuts, worldHours, modifiers.yieldMult, st.pos))) {
         // An empty round stays empty, even if a bed ripens on the way.
         economy.lastFarmerCycleSeen.set(id, cycle);
         st.carryingGood = null;
@@ -53,9 +58,12 @@ export function settleFarmerWork(parcel, economy, frame, crew, hour, modifiers, 
     economy.lastFarmerCycleSeen.set(id, cycle);
     const yieldFactor = good.role === 'honey' ? modifiers.honeyMult : modifiers.yieldMult;
     const qty = Math.max(1, Math.round(2 * yieldFactor * (member?.effectiveHarvestMult ?? 1)));
-    economy.recordDelivery({ ...transaction, good, qty });
+    const restock = !economy.stock[good.id] && economy.standDay.items[good.id]?.sold;
+    const receipt = economy.recordDelivery({ ...transaction, good, qty });
+    if (!receipt) continue;
     note({
-      icon: '🧺', kind: 'stock', text: `${farmerName} stocked the stand with ${qty}× ${good.shortName}`,
+      icon: '🧺', kind: 'stock', farmerId: id, target: 'stand',
+      text: `${farmerName} ${restock ? 'refilled an empty shelf' : 'stocked the stand'} with ${qty}× ${good.shortName}`,
       dedupeKey: `stock:${id}:${good.id}:${Math.floor(worldHours / 24)}`,
     });
   }
@@ -66,14 +74,14 @@ export function settleVisitors(parcel, economy, frame, hour, modifiers, note = (
     if (!v.purchaseReady || v.phase !== 'browsing') continue;
     const receipt = economy.recordVillagerPurchase({
       visitKey: v.visitKey, villagerName: v.villager.name, timeSec: frame.timeSec,
-      hour, standPos: v.standPos || parcel.farmstand.position, modifiers,
+      hour, worldHours: frame.worldHours, standPos: v.standPos || parcel.farmstand.position, modifiers,
     });
     if (!receipt) continue;
     v.carryingBag = true;
     v.purchaseReady = false;
     note({
-      icon: '🛍️', kind: 'visit', dedupeKey: `buy:${v.visitKey}`,
-      text: `${receipt.villagerName} bought ${receipt.qty}× ${receipt.good.shortName} for $${receipt.revenue}`,
+      icon: '🛍️', kind: 'visit', target: 'stand', dedupeKey: `buy:${v.visitKey}`,
+      text: economy.standDay.recent[0].text,
     });
   }
 }

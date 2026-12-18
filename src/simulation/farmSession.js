@@ -11,7 +11,7 @@ export const worldSeconds = (ms) => (ms - Date.UTC(2026, 0, 1)) / 1000;
 
 // Each visit owns its connection. Suspended tabs and art previews have none.
 export function startFarmSession({
-  parcel, economy, relationships, birth, moods, onStatus, onBirth, onChange, baseUrl,
+  parcel, economy, relationships, birth, moods, journals = new Map(), onStatus, onBirth, onChange, baseUrl,
 }) {
   const key = FARM_MEM_PREFIX + parcel.seed;
   let waitingSince = Date.now();
@@ -20,6 +20,16 @@ export function startFarmSession({
   let lastSharedFrame = 0;
   let local = false;
   let economyVersion, relationshipVersion, diaryKey;
+  let lastJournal;
+
+  function restoreJournal(entries) {
+    if (!entries) return;
+    journals.clear();
+    for (const { id } of parcel.farmers) {
+      const book = entries[id];
+      if (Array.isArray(book?.pages) && book.pages.length <= 8) journals.set(id, book);
+    }
+  }
 
   function actors() {
     const effects = {};
@@ -34,6 +44,7 @@ export function startFarmSession({
   }
 
   function restoreActors(data, now, welcome) {
+    restoreJournal(data.journals);
     const t = worldSeconds(now);
     if (data.farmerSim) applyLiveFarmerSync(parcel, data.farmerSim, t, now, welcome);
     if (data.petSim) applyLivePetSync(parcel, data.petSim, t, now, welcome);
@@ -51,7 +62,7 @@ export function startFarmSession({
   function saveLocal() {
     economy.persist();
     try {
-      localStorage.setItem(key, JSON.stringify({ ...actors(), savedAtMs: Date.now() }));
+      localStorage.setItem(key, JSON.stringify({ ...actors(), journals: Object.fromEntries(journals), savedAtMs: Date.now() }));
     } catch { /* Private browsing can still follow the room. */ }
   }
 
@@ -63,14 +74,19 @@ export function startFarmSession({
     // than this browser's last saved copy, particularly for a follower.
     if (memory?.savedAtMs > lastSharedFrame && Date.now() - memory.savedAtMs < 7200000) {
       restoreActors(memory, now, true);
-    }
-    const result = economy.simulateElapsedAway({ birth, relationships, nowMs: now });
+    } else if (!lastSharedFrame) restoreJournal(memory?.journals);
+    const result = economy.simulateElapsedAway({ birth, relationships, journals, nowMs: now });
+    for (const entry of result?.trips || []) pushFarmDiaryEntry(parcel.seed, entry);
     if (result?.diary) pushFarmDiaryEntry(parcel.seed, result.diary);
     onChange();
   }
 
   function checkpoint(full) {
     const patch = actors();
+    // Books are immutable between entries, unlike the live actor poses.
+    if (full || !lastJournal || parcel.farmers.some(f => lastJournal[f.id] !== journals.get(f.id))) {
+      lastJournal = patch.journals = Object.fromEntries(journals);
+    }
     const entries = loadFarmDiary(parcel.seed);
     if (full || entries[0]?.dedupeKey !== diaryKey) patch.diary = entries.slice(0, 16);
     if (full || economy.version !== economyVersion) patch.economy = economy.exportState();

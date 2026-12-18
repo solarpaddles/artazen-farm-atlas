@@ -13,6 +13,7 @@ export function farmProfile(parcel) {
   const { seed, primaryFarmId, archetype, hasWineBarrels } = parcel;
   return {
     seed, primaryFarmId, archetype, hasWineBarrels, style: { heroBuilding: parcel.style?.heroBuilding },
+    woodland: { sites: (parcel.woodland?.sites || []).map(({ id, name }) => ({ id, name })) },
     pond: Boolean(parcel.pond), creek: Boolean(parcel.creek),
     farmers: parcel.farmers.map(({ id, name, shortName, assetId, worksStand }) => ({ id, name, shortName, assetId, worksStand })),
     fauna: { livestock: parcel.fauna.livestock.map(({ assetId }) => ({ assetId })) },
@@ -29,8 +30,8 @@ export class FarmRoom {
     this.writer = null;
     this.lastSave = now;
     this.lastSignal = now;
-    this.dirty = !stored?.profile;
-    this.profile = stored?.profile || farmProfile(generateParcel(seed));
+    this.dirty = !stored?.profile?.woodland;
+    this.profile = this.dirty ? farmProfile(generateParcel(seed)) : stored.profile;
     // Accept both the previous unwrapped v1 save and the compact-profile format.
     const saved = stored?.state ?? stored;
     const birth = saved?.farmBirth || getOrCreateFarmBirth(
@@ -56,8 +57,11 @@ export class FarmRoom {
     economy.lastSimulatedRealMs = state.lastSimulatedRealMs;
     const relationships = createFarmRelationshipGraph(this.profile, { ignoreStorage: true });
     relationships.applyRemoteState(state.relationships);
-    const result = economy.simulateElapsedAway({ birth: state.farmBirth, relationships, nowMs: now });
+    const journals = new Map(Object.entries(state.journals || {}));
+    const result = economy.simulateElapsedAway({ birth: state.farmBirth, relationships, journals, nowMs: now });
     if (!result) return;
+    state.journals = Object.fromEntries(journals);
+    for (const entry of result.trips || []) state.diary = [entry, ...state.diary].slice(0, 16);
     if (result.diary) state.diary = [result.diary, ...state.diary].slice(0, 16);
     state.economy = economy.exportState();
     state.relationships = relationships.exportState();
@@ -167,7 +171,7 @@ export class FarmRoom {
     this.sequence = msg.seq;
     this.lastSignal = now;
     const patch = {};
-    for (const key of ['farmerSim', 'petSim', 'villagerSim', 'burglarSim', 'moods', 'weatherMicro', 'relationships', 'economy']) {
+    for (const key of ['farmerSim', 'petSim', 'villagerSim', 'burglarSim', 'moods', 'journals', 'weatherMicro', 'relationships', 'economy']) {
       if (incoming[key] && typeof incoming[key] === 'object') patch[key] = incoming[key];
     }
     for (const key of ['farmerSim', 'petSim', 'villagerSim']) {

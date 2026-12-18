@@ -1,6 +1,10 @@
 import { normalizeSeed, randomSeedString } from './core/prng.js';
 import { cropAppearance } from './core/crops.js';
 import { farmHours } from './core/farmHours.js';
+import { farmWeekday, getWeekendPlan } from './core/farmWeek.js';
+import { applyDailyRhythm, farmerIntent, placeName, recordFarmLife, remember, visitRecap, visitSnapshot } from './core/farmLife.js';
+import { getStandReport } from './core/standStories.js';
+import { escapeText, intentHtml, memoriesHtml, standHtml, updateStories, weekHtml } from './studio/farmStories.js';
 import { evaluateFarmFrame, recordSharedLeisure } from './simulation/farmFrame.js';
 import { settleFarmerWork, settleVisitors } from './simulation/farmTrade.js';
 import { cameraGroundPoint, createIllustratedViewport, worldToCameraSpace } from './core/camera.js';
@@ -411,6 +415,40 @@ let activeEvent = null;
 let economyRuntime = null;
 let liveFrame = null;
 let watchMode = false;
+let journals = new Map();
+const recap = document.getElementById('visit-recap');
+const thoughtPuff = document.getElementById('thought-puff');
+const visitKey = seed => `artazen_last_visit:${seed}`;
+let visitReady = false;
+recap?.querySelector('button')?.addEventListener('click', () => { recap.hidden = true; });
+
+function currentWorldHours() {
+  return isLiveScene() && Number.isFinite(liveClockHours) ? liveClockHours : farmHours(almanacState);
+}
+
+function showRecap() {
+  if (!recap || !currentParcel || !economyRuntime || !isLiveScene() || visitReady) return;
+  visitReady = true;
+  let prev;
+  try { prev = JSON.parse(localStorage.getItem(visitKey(currentParcel.seed))); } catch {}
+  const now = visitSnapshot(economyRuntime, serverNow());
+  try { localStorage.setItem(visitKey(currentParcel.seed), JSON.stringify(now)); } catch {}
+  const items = visitRecap(prev, now, mergeFarmFeedEntries(currentParcel.seed, relationshipGraph?.log, 16));
+  recap.hidden = !items.length;
+  if (items.length) recap.querySelector('ul').innerHTML = items.map(t => `<li>${escapeText(t)}</li>`).join('');
+}
+
+function focusPlace(target) {
+  if (!currentParcel) return;
+  const point = target === 'stand' ? currentParcel.farmstand?.position
+    : target === 'porch' ? currentParcel.objects.find(o => o.assetId === 'cottage_timber')?.position
+    : target === 'bench' ? findRiversideBench(currentParcel)?.origin
+    : target === 'square' ? currentParcel.farmSquare?.center
+    : currentParcel.woodland?.sites.find(s => s.id === target)?.pos;
+  if (!point) return;
+  if (almanacState.open) toggleAlmanac(false);
+  focusCameraOnWorldPoint(point, 2.35);
+}
 
 function liveMarket() {
   if (!economyRuntime || !liveFrame) return null;
@@ -630,6 +668,9 @@ function refreshLiveCalendar(now, immediate = false) {
 }
 
 function leaveFarm() {
+  if (currentParcel && economyRuntime && isLiveScene() && visitReady) {
+    try { localStorage.setItem(visitKey(currentParcel.seed), JSON.stringify(visitSnapshot(economyRuntime, serverNow()))); } catch {}
+  }
   activeWorldSync?.disconnect();
   activeWorldSync = null;
   updateWorldSyncPill(null);
@@ -643,6 +684,7 @@ function beginPreview() {
   almanacState.liveNow = false;
   liveSource = {
     currentParcel, economyRuntime, relationshipGraph, moodNonce,
+    journals: new Map(journals),
     moods: Object.values(moodMemory).map((map) => new Map(map)),
     lastSocialSeqSeen, lastVisitorGreetSeqSeen, lastBenchDateSeqSeen,
     dancePartyActive, lastDancePartyAtSec,
@@ -659,6 +701,7 @@ function endPreview() {
   if (!liveSource) return;
   ({
     currentParcel, economyRuntime, relationshipGraph, moodNonce,
+    journals,
     lastSocialSeqSeen, lastVisitorGreetSeqSeen, lastBenchDateSeqSeen,
     dancePartyActive, lastDancePartyAtSec,
   } = liveSource);
@@ -688,13 +731,14 @@ function syncWorldSyncActiveFlag() {
   lastCalendarSlot = null;
   activeWorldSync = startFarmSession({
     parcel: currentParcel, birth: currentFarmBirth, economy: economyRuntime, relationships: relationshipGraph,
-    moods: moodMemory, onStatus: updateWorldSyncPill,
+    moods: moodMemory, journals, onStatus: updateWorldSyncPill,
     onBirth(birth, now) {
       currentFarmBirth = birth;
       saveFarmBirth(birth);
       refreshLiveCalendar(now, true);
     },
     onChange() {
+      showRecap();
       lastRenderedWalletVersion = -1;
       renderAlmanacRolloverAndWallet();
       renderFarmGossipFeeds();
@@ -1034,6 +1078,7 @@ function purgeLocalFarmData(seed) {
   if (!norm) return;
   try {
     localStorage.removeItem(`${FARM_MEM_PREFIX}${norm}`);
+    localStorage.removeItem(visitKey(norm));
     localStorage.removeItem(`artazen_farm_rel_v1:${norm}`);
     localStorage.removeItem(`artazen_pet_poops_v1:${norm}`);
   } catch {
@@ -1628,7 +1673,7 @@ function getCurrentCrewProfile() {
     poopPenaltyIds,
   } = getActiveBoostSets();
   const nearbyMoodById = computeNearbyMoodContagion();
-  return evaluateParcelCrewProfile(currentParcel, {
+  return applyDailyRhythm(evaluateParcelCrewProfile(currentParcel, {
     year: almanacState.year,
     dayOfYear: almanacState.dayOfYear,
     weather,
@@ -1649,7 +1694,7 @@ function getCurrentCrewProfile() {
     heartbreakPenaltyIds,
     poopPenaltyIds,
     relationshipGraph,
-  });
+  }), currentWorldHours(), journals);
 }
 
 function getHeroFarmerTarget(timeSec) {
@@ -2152,6 +2197,18 @@ function renderAlmanacRolloverAndWallet() {
     almanacState.hour,
     activeEvent?.kind === 'crop' ? activeEvent : null
   );
+  const hours = currentWorldHours();
+  const report = getStandReport(economyRuntime, hours);
+  const standBox = document.getElementById('stand-report');
+  if (standBox) standBox.innerHTML = standHtml(report);
+  const weekBox = document.getElementById('farm-week');
+  if (weekBox) {
+    const plan = liveFrame?.weekendPlan ?? getWeekendPlan(currentParcel, {
+      worldHours: hours, season, weather, crew: crewProfile.crew, relationships: relationshipGraph,
+    });
+    const out = getLiveFarmerStatesNow().some(st => st?.outing);
+    weekBox.innerHTML = weekHtml(currentParcel, hours, plan, out);
+  }
   const totalBalance = economyRuntime.liveEarned;
   const fmtMoney = (n) => `$${Math.round(n).toLocaleString()}`;
   const payroll = computeCrewPayroll(currentParcel);
@@ -2175,9 +2232,9 @@ function renderAlmanacRolloverAndWallet() {
     const nCrew = payroll.items.length;
     elWalletPaydaySub.textContent = `Every 14d · ${fmtMoney(payroll.totalWage)} for ${nCrew} ${nCrew === 1 ? 'farmer' : 'farmers'}`;
   }
-  if (elWalletToday) elWalletToday.textContent = `${economyRuntime.deliveredCount}`;
+  if (elWalletToday) elWalletToday.textContent = `${report.deliveries}`;
   if (elWalletAvgSub) {
-    elWalletAvgSub.textContent = `${economyRuntime.fishCount} fish · ${mods.combinedMult.toFixed(2)}× market`;
+    elWalletAvgSub.textContent = `${report.customers} sales · $${report.sales} today`;
   }
   if (elWalletMult) {
     elWalletMult.textContent = `${mods.combinedMult.toFixed(2)}×`;
@@ -2206,23 +2263,22 @@ function renderAlmanacRolloverAndWallet() {
   }
 
   if (elWalletGoodsList) {
-    elWalletGoodsList.innerHTML = economyRuntime.goods
+    elWalletGoodsList.innerHTML = report.goods
       .map((g) => {
-        const qty = economyRuntime.stock[g.id] || 0;
-        const pct = Math.min(100, Math.round((qty / 12) * 100));
-        const honeyBonus = g.role === 'honey' ? mods.honeyMult : 1;
-        const livePrice = Math.max(2, Math.round(g.basePrice * mods.priceMult * honeyBonus));
+        const pct = Math.min(100, Math.round((g.stock / Math.max(1, g.target)) * 100));
+        const spec = economyRuntime.goods.find(x => x.id === g.id);
         return `
           <div class="wg-row">
             <span class="wg-icon">${g.icon}</span>
             <div class="wg-info">
               <div class="wg-name-row">
-                <span>${g.name}</span>
-                <span class="wg-price">$${livePrice}/${g.unit}</span>
+                <span>${escapeText(g.name)}</span>
+                <span class="wg-price">$${g.price}/${g.unit}</span>
               </div>
-              <div class="wg-bar-track"><div class="wg-bar-fill" style="width:${pct}%;background:${g.color}"></div></div>
+              <div class="wg-bar-track"><div class="wg-bar-fill" style="width:${pct}%;background:${spec?.color || '#4a8e58'}"></div></div>
+              <div class="wg-reason">${escapeText(g.reason)}</div>
             </div>
-            <span class="wg-qty">${qty}</span>
+            <span class="wg-qty">${g.stock}/${g.target}</span>
           </div>
         `;
       })
@@ -2267,7 +2323,7 @@ function renderAlmanacRolloverAndWallet() {
     if (elFarmersCrewSub) {
       elFarmersCrewSub.textContent = `Avg ${crewProfile.avgHarvestMult.toFixed(2)}× harvest · mood, personality & bonds`;
     }
-    elWalletCrewList.innerHTML = crewProfile.crew
+    updateStories(elWalletCrewList, crewProfile.crew
       .map((member, idx) =>
         buildFarmerSummaryCardHtml(idx, {
           member,
@@ -2275,7 +2331,7 @@ function renderAlmanacRolloverAndWallet() {
           focused: focusedFarmerIdx === idx,
         })
       )
-      .join('');
+      .join(''));
     if (focusedFarmerIdx >= 0 && almanacState.open && almanacState.tab === 'farmers') {
       requestAnimationFrame(() => {
         const card = elWalletCrewList?.querySelector(`[data-farmer-card-idx="${focusedFarmerIdx}"]`);
@@ -2329,20 +2385,9 @@ function buildFarmerSummaryCardHtml(idx, { member = null, liveState = null, focu
         </div>
       </div>
       ${renderMoodBlockHtml(m)}
-      <div class="fc-stat-grid">
-        <div class="fc-stat ${effClass}">
-          <span class="fc-stat-label">Harvest</span>
-          <strong class="fc-stat-val">${m.effectiveHarvestMult.toFixed(2)}×</strong>
-          <span class="fc-stat-hint ${effClass}">${harvestHint}</span>
-        </div>
-        <div class="fc-stat">
-          <span class="fc-stat-label">Breaks</span>
-          <strong class="fc-stat-val">${breakPct}%</strong>
-          <span class="fc-stat-hint is-breaks">${breakHint}</span>
-        </div>
-      </div>
+      <div class="fc-sec fc-intent">${intentHtml(currentParcel, fObj, m, st, economyRuntime, liveFrame?.weekendPlan, currentWorldHours())}</div>
       ${renderTemperamentBarsHtml(m)}
-      ${renderFarmerBondBarsHtml(m.farmerId)}
+      ${memoriesHtml(currentParcel, m.farmerId, journals.get(m.farmerId), relationshipGraph?.getSummariesForFarmer(m.farmerId) || [])}
     </div>
   `;
 }
@@ -2361,12 +2406,6 @@ function buildGossipPillsHtml() {
   return pills.join('');
 }
 
-function escapeText(text) {
-  return String(text ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-}
-
 function noteFarmDiary(partial) {
   if (!currentParcel?.seed || !partial?.text || liveSource) return null;
   const entry = pushFarmDiaryEntry(currentParcel.seed, {
@@ -2374,6 +2413,11 @@ function noteFarmDiary(partial) {
     ...partial,
     time: partial.time || formatHour12(almanacState.hour),
   });
+  if (entry?.farmerId && ['stock', 'fish', 'pet', 'reading', 'birthday', 'bandit'].includes(entry.kind)) {
+    remember(journals, entry.farmerId, {
+      key: entry.dedupeKey, dayIndex: Math.floor(currentWorldHours() / 24), kind: entry.kind, text: entry.text,
+    });
+  }
   if (entry) renderFarmGossipFeeds();
   return entry;
 }
@@ -2386,27 +2430,56 @@ function buildGossipListHtml({ maxRows = 12, emptyHub = false } = {}) {
   );
   if (!entries.length) {
     return emptyHub
-      ? '<div class="farm-gossip-empty">Farm Feed logs bench sits, dances, greets, bandits, mishaps &amp; shared moments as they happen.</div>'
+      ? '<div class="farm-gossip-empty">Farm Feed logs outings, market sales, bench sits, dances, greets &amp; shared moments as they happen.</div>'
       : '<div class="farm-gossip-empty">Waiting for today’s farm stories…</div>';
   }
+  const farmers = currentParcel?.farmers || [];
+  // Older saved or synced entries predate farmer links; recover them from the text.
+  const namedFarmer = (text = '') => {
+    let best = null;
+    let at = Infinity;
+    for (const f of farmers) {
+      const m = new RegExp(`\\b${f.shortName}\\b`).exec(text);
+      if (m && m.index < at) {
+        at = m.index;
+        best = f.id;
+      }
+    }
+    return best;
+  };
   return entries
-    .map(
-      (ev) => `
-      <div class="farm-gossip-row is-${escapeText(ev.kind || 'life')}">
+    .map((ev) => {
+      const farmerId = farmers.some((f) => f.id === ev.farmerId) ? ev.farmerId : namedFarmer(ev.text);
+      const attrs = [
+        farmerId ? `data-farmer-id="${escapeText(farmerId)}"` : '',
+        ev.siteId ? `data-site="${escapeText(ev.siteId)}"` : '',
+        ev.target === 'stand' ? 'data-counter' : '',
+      ].filter(Boolean).join(' ');
+      const tag = attrs ? 'button type="button"' : 'div';
+      const close = attrs ? 'button' : 'div';
+      return `
+      <${tag} class="farm-gossip-row is-${escapeText(ev.kind || 'life')}" ${attrs}>
         <span>${escapeText(ev.icon || '🌾')} ${escapeText(ev.text)}</span>
         ${ev.time ? `<span class="farm-gossip-time">${escapeText(ev.time)}</span>` : ''}
-      </div>`
-    )
+      </${close}>`;
+    })
     .join('');
 }
 
+const renderedGossip = new WeakMap();
 function renderFarmGossipFeeds() {
   if (watchMode) return;
   const pillsHtml = buildGossipPillsHtml();
-  if (elFarmGossipPills) elFarmGossipPills.innerHTML = pillsHtml;
-  if (elFarmGossipList) elFarmGossipList.innerHTML = buildGossipListHtml({ maxRows: 16, emptyHub: true });
-  if (elLiveGossipPills) elLiveGossipPills.innerHTML = pillsHtml;
-  if (elLiveGossipList) elLiveGossipList.innerHTML = buildGossipListHtml({ maxRows: 8, emptyHub: false });
+  const setHtml = (el, html) => {
+    if (el && renderedGossip.get(el) !== html) {
+      el.innerHTML = html;
+      renderedGossip.set(el, html);
+    }
+  };
+  setHtml(elFarmGossipPills, pillsHtml);
+  setHtml(elFarmGossipList, buildGossipListHtml({ maxRows: 16, emptyHub: true }));
+  setHtml(elLiveGossipPills, pillsHtml);
+  setHtml(elLiveGossipList, buildGossipListHtml({ maxRows: 8, emptyHub: false }));
   requestAnimationFrame(() => updateLiveCornerStack());
 }
 
@@ -2468,6 +2541,11 @@ function dismissLiveGossip() {
 }
 
 function getFarmerActivityLabel(st) {
+  if (st?.outing) {
+    const place = placeName(currentParcel, st.outing.siteId);
+    return st.outing.phase === 'visiting' ? `🌲 ${st.outing.activity} at ${place}`
+      : st.outing.phase === 'returning' ? `🌲 Heading back from ${place}` : `🌲 Walking to ${place}`;
+  }
   if (st?.benchActivity === 'friends') return '🪑 Taking a break with a friend';
   if (st?.socialKind === 'chore_help') return '🤝 Helping with chores';
   if (st?.socialKind === 'snack_share') return '🍎 Sharing a snack';
@@ -2842,7 +2920,7 @@ function renderFarmerSummaryFloat({ statusOnly = false } = {}) {
   }
   elFarmerSummaryFloat.hidden = false;
   elFarmerSummaryFloat.dataset.renderedKey = key;
-  elFarmerSummaryFloat.innerHTML = html;
+  updateStories(elFarmerSummaryFloat, html);
   if (typeof document !== 'undefined') document.body.classList.add('has-farmer-summary');
   requestAnimationFrame(() => updateLiveCornerStack());
 }
@@ -3081,7 +3159,7 @@ function updateDatePill() {
     }
   }
   if (elDatePillMain) {
-    elDatePillMain.textContent = `${formatDayOfYear(shownDay)} · ${formatHour12(shownHour)}`;
+    elDatePillMain.textContent = `${farmWeekday(pillWorldHours).slice(0, 3)}, ${formatDayOfYear(shownDay)} · ${formatHour12(shownHour)}`;
   }
   if (elDatePillSub) {
     elDatePillSub.textContent = `🧭 ${currentAlmanac.latitudeLabel} · ${currentAlmanac.climateShort} · Hub ▴`;
@@ -3316,6 +3394,9 @@ function loadSeed(seedStr, { snapToFarmNow = false, targetMoment = null } = {}) 
   forceDrama = null;
   forcePetCuddle = false;
   for (const map of Object.values(moodMemory)) map.clear();
+  journals = new Map();
+  visitReady = false;
+  if (recap) recap.hidden = true;
   liveFrame = null;
   dancePartyActive = false;
   lastDancePartyAtSec = -9999;
@@ -3560,6 +3641,7 @@ function stepFarmEconomy(timeSec) {
   });
   economyRuntime.touchActive(serverNow());
   settleFarmerWork(currentParcel, economyRuntime, liveFrame, crewProfile.crew, hour, mods, noteFarmDiary);
+  recordFarmLife(currentParcel, liveFrame, journals, relationshipGraph, noteFarmDiary);
   recordSharedLeisure(currentParcel, liveFrame, relationshipGraph, `${year}:${dayOfYear}`, formatHour12(hour));
   (currentParcel.farmers || []).forEach((f, idx) => {
     const st = states[idx];
@@ -3586,6 +3668,7 @@ function stepFarmEconomy(timeSec) {
         const petIcon = st.pettingKind === 'cat' ? '🐱' : st.pettingKind === 'dog' ? '🐶' : '🐾';
         noteFarmDiary({
           icon: petIcon,
+          farmerId: f.id,
           text: `${f.shortName || f.name} sat down to pet ${petLabel}`,
           kind: 'pet',
           dedupeKey: `pet:${f.id}:${st.petCuddleCycle}`,
@@ -3615,6 +3698,8 @@ function stepFarmEconomy(timeSec) {
         economyRuntime.version += 1;
         noteFarmDiary({
           icon: reading ? '📖' : '🪑',
+          farmerId: f.id,
+          siteId: 'bench',
           text: reading
             ? `${f.shortName || f.name} settled in with a book on the riverside bench`
             : `${f.shortName || f.name} settled onto the riverside bench`,
@@ -3632,6 +3717,7 @@ function stepFarmEconomy(timeSec) {
         lastBirthdayDiaryDay.set(f.id, bdayKey);
         noteFarmDiary({
           icon: '🎂',
+          farmerId: f.id,
           text: `${f.shortName || f.name} is the birthday star today`,
           kind: 'birthday',
           dedupeKey: `bday:${f.id}:${bdayKey}`,
@@ -3996,6 +4082,8 @@ function stepFarmEconomy(timeSec) {
       });
       if (foiled) noteFarmDiary({
         icon: '🛡️',
+        farmerId: heroFarmer?.id,
+        target: 'stand',
         text: `${heroFarmer?.shortName || heroFarmer?.name || 'A farmer'} foiled a nighttime bandit`,
         kind: 'bandit',
         dedupeKey: `bandit-foil:${burglarState.eventKey}`,
@@ -4136,6 +4224,22 @@ function drawIllustratedFrame() {
     hoveredCharacter,
     isFollower: isWorldSyncFollower(),
   });
+
+  if (thoughtPuff) {
+    const show = !watchMode && !almanacState.open && selectedCharacter?.kind === 'farmer' && currentParcel && economyRuntime && liveFrame;
+    const f = show ? currentParcel.farmers[selectedCharacter.idx] : null;
+    const st = f ? liveFrame.farmerStates[selectedCharacter.idx] : null;
+    const m = f ? liveFrame.voiceCrew?.[selectedCharacter.idx] : null;
+    if (st?.visible && m) {
+      const vp = createIllustratedViewport(currentParcel.bounds, canvasIllustrated.clientWidth || 1200, canvasIllustrated.clientHeight || 675, camState.zoom, camState.panU, camState.panV);
+      const [sx, sy] = vp.project(st.pos);
+      const { icon } = farmerIntent(currentParcel, f, m, st, economyRuntime, liveFrame.weekendPlan, currentWorldHours());
+      thoughtPuff.textContent = icon;
+      thoughtPuff.style.left = `${Math.round(sx)}px`;
+      thoughtPuff.style.top = `${Math.round(sy - Math.max(46, vp.scale * 2.5))}px`;
+      thoughtPuff.hidden = false;
+    } else thoughtPuff.hidden = true;
+  }
 
   // Soft weather bed + zoom-aware event peeps (dance gets a little louder when you lean in).
   const nowAudio = performance.now();
@@ -4432,6 +4536,7 @@ function collectFarmerVoices(states, crew) {
       pan: Math.max(-0.8, Math.min(0.8, pan * 0.75)),
       presence: inFrame * (0.24 + 0.76 * close) * (st.opacity ?? 1),
       greeting: Boolean(st.greetingVisitor || st.waving || st.passingHello),
+      passingHello: Boolean(st.passingHello),
       talking: Boolean(talking(st, i)),
       mood: soft ? 'soft' : bright ? 'bright' : 'warm',
       misstep: st.state === 'stepped_in_poop' ? `${currentParcel.seed}:${st.steppedPoopId}` : null,
@@ -6206,7 +6311,10 @@ if (elBtnPinGossipFarm) {
   });
 }
 if (elLiveGossipDock) {
-  elLiveGossipDock.addEventListener('click', (e) => e.stopPropagation());
+  elLiveGossipDock.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openStoryLink(e);
+  });
 }
 
 document.addEventListener('keydown', (e) => {
@@ -6480,7 +6588,20 @@ const endPan = (e) => {
         renderSelectedFarmerCard();
         renderAlmanacRolloverAndWallet();
       }
-    } else if (selectedCharacter) {
+      return;
+    }
+    const stand = currentParcel.farmstand?.position;
+    if (stand) {
+      const rect = canvasIllustrated.getBoundingClientRect();
+      const vp = createIllustratedViewport(currentParcel.bounds, rect.width || 1200, rect.height || 675, camState.zoom, camState.panU, camState.panV);
+      const [sx, sy] = vp.project([stand[0], stand[1], 1]);
+      if (Math.hypot(e.clientX - rect.left - sx, e.clientY - rect.top - sy) <= Math.max(36, vp.scale * 1.4)) {
+        setAlmanacTab('wallet');
+        if (!almanacState.open) toggleAlmanac(true);
+        return;
+      }
+    }
+    if (selectedCharacter) {
       lastTouchTap = null;
       setSelectedCharacter(null);
       if (camState.followFarmer) {
@@ -6529,6 +6650,35 @@ window.addEventListener('orientationchange', () => setTimeout(handleViewportResi
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', handleViewportResize);
 }
+
+function openStoryLink(e) {
+  const trigger = e.target.closest('[data-farmer-id], [data-site], [data-counter], [data-show-crew]');
+  if (!trigger || !currentParcel) return;
+  if (trigger.hasAttribute('data-show-crew')) {
+    setAlmanacTab('farmers');
+    if (!almanacState.open) toggleAlmanac(true);
+    return;
+  }
+  if (trigger.hasAttribute('data-counter')) {
+    focusPlace('stand');
+    setAlmanacTab('wallet');
+    if (!almanacState.open) toggleAlmanac(true);
+    return;
+  }
+  if (trigger.dataset.farmerId) {
+    const idx = currentParcel.farmers.findIndex(f => f.id === trigger.dataset.farmerId);
+    if (idx >= 0) {
+      if (almanacState.open) toggleAlmanac(false);
+      const target = { kind: 'farmer', idx, key: trigger.dataset.farmerId };
+      setSelectedCharacter(target);
+      startFollowForCharacter(target);
+      renderSelectedFarmerCard();
+      return;
+    }
+  }
+  if (trigger.dataset.site) focusPlace(trigger.dataset.site);
+}
+document.addEventListener('click', openStoryLink);
 
 // Expose helper for debugging / inspection
 window.__ATLAS__ = {

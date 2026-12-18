@@ -1,10 +1,11 @@
+import { getWeekendPlan } from '../core/farmWeek.js';
 import { getActiveCampfirePos, getActiveCiderStandPos, getActivePieBakerPos } from '../render/events.js';
 import {
   evaluateParcelBarnAnimals, evaluateParcelPets, getParcelPetPoops,
 } from '../render/fauna.js';
 import {
   evaluateParcelFarmers, getActiveIceFishingHole, getActivePartyDanceBoost, getActivePetCuddles,
-  isFishingBreakActive, isIceSkatingActive, isNightSleepHour,
+  getWeekendOuting, isFishingBreakActive, isIceSkatingActive, isNightSleepHour,
 } from '../render/farmers.js';
 import {
   evaluateParcelVillagers, getActiveVillagerPetCuddles, getLastWavingVillagerHints, picnicZones, squareDancers,
@@ -31,10 +32,17 @@ export function evaluateFarmFrame(parcel, timeSec, options = {}) {
   const last = previousVisits.get(parcel);
   const continuous = last && timeSec >= last.timeSec && timeSec - last.timeSec < 2;
   const guests = continuous ? last.villagers : [];
+  const weekendPlan = getWeekendPlan(parcel, {
+    worldHours, season, weather, crew: options.crewProfiles, relationships: options.relationshipGraph,
+  });
+  // Use the same reservation as a cuddle to pause a companion's roaming
+  // clock. The outing supplies its actual pose and walks back to that clock.
+  const companion = getWeekendOuting(parcel)?.pet;
   const petStates = evaluateParcelPets(parcel, timeSec, {
     activePetCuddles: [
       ...(getActivePetCuddles(parcel)?.values() || []),
       ...(continuous ? getActiveVillagerPetCuddles(parcel) : []),
+      ...(companion ? [{ petId: companion.petId }] : []),
     ],
     nightSleep, worldHours, isFollower, ignoreStorage: options.ignoreStorage,
   });
@@ -44,7 +52,7 @@ export function evaluateFarmFrame(parcel, timeSec, options = {}) {
   const burglarState = evaluateNightBurglar(parcel, timeSec, { ...options, nightSleep, worldHours });
   const square = squareDancers(guests);
   const farmerStates = evaluateParcelFarmers(parcel, timeSec, {
-    ...options, worldHours, nightSleep, skatingActive, fishingActive, burglarState,
+    ...options, worldHours, nightSleep, skatingActive, fishingActive, burglarState, weekendPlan,
     barnContext: barnAnimals, petStates, petPoops,
     campfirePos: getActiveCampfirePos(parcel, activeEvent),
     activePicnics: picnicZones(guests),
@@ -56,7 +64,8 @@ export function evaluateFarmFrame(parcel, timeSec, options = {}) {
     (st) => st?.visible && (st.state === 'dancing' || st.state === 'square_romance')
   ).length;
   const villagers = evaluateParcelVillagers(parcel, timeSec, {
-    nightSleep, weather, season, farmerStates, petStates, petPoops, activeEvent, ciderStandPos,
+    nightSleep, weather, season, farmerStates, petPoops, activeEvent, ciderStandPos,
+    petStates: petStates.filter((p) => !p.outing),
     bakerPos: pieBakerPos, forceActivity: options.forceVisitorActivity,
     squareDanceBoost: getActivePartyDanceBoost(parcel, timeSec).active,
     ciderDanceBoost: square.ciderDanceBoost,
@@ -74,6 +83,7 @@ export function evaluateFarmFrame(parcel, timeSec, options = {}) {
   previousVisits.set(parcel, { timeSec, villagers });
   return {
     timeSec, worldHours, nightSleep, barnAnimals, farmerStates, petStates, petPoops, villagers,
+    weekendPlan: getWeekendOuting(parcel)?.plan ?? weekendPlan,
     pieBakerPos, ciderStandPos, burglarState, farmerSquareDancers, skatingActive, fishingActive,
     activeIceHole: getActiveIceFishingHole(parcel, timeSec, { season, worldHours }),
   };

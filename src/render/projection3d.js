@@ -2715,69 +2715,44 @@ export function buildBarnMesh(obj) {
     );
   }
 
-  // 4-slope iconic Gambrel barn roof — split front/back bays for crisp Painter's sort at all 4 headings
-  // Upper slopes use 'roof-upper' detail so no stray white eave trim cuts across the mid-roof bend!
+  // Hay-hoist beam over the loft window, tucked under the roof overhang.
+  addBox(mesh, -0.11, hd, peak - 0.50, 0.22, 0.68, 0.18, 'beam');
+
+  // 4-slope gambrel roof. Like the cottage, it draws after the walls so it
+  // always covers the inset gables, and the rake boards are the last strip of
+  // each slope. Front and back bays stay split for a clean sort at all headings.
+  mesh.layer++;
   const ovX = 0.28;
   const ovY = 0.24;
   const lip = eave - 0.14;
-  for (const [ya, yb] of [[-hd - ovY, 0], [0, hd + ovY]]) {
-    // Left steep lower + gentle upper slopes
-    addFace(
-      mesh,
-      [
-        [-hw - ovX, ya, lip],
-        [-hw - ovX, yb, lip],
-        [-midX - 0.05, yb, midZ + 0.06],
-        [-midX - 0.05, ya, midZ + 0.06],
-      ],
-      'roof',
-      true
-    );
-    addFace(
-      mesh,
-      [
-        [-midX - 0.05, ya, midZ + 0.06],
-        [-midX - 0.05, yb, midZ + 0.06],
-        [0, yb, peak + 0.10],
-        [0, ya, peak + 0.10],
-      ],
-      'roof',
-      true,
-      'roof-upper'
-    );
-    // Right steep lower + gentle upper slopes
-    addFace(
-      mesh,
-      [
-        [hw + ovX, yb, lip],
-        [hw + ovX, ya, lip],
-        [midX + 0.05, ya, midZ + 0.06],
-        [midX + 0.05, yb, midZ + 0.06],
-      ],
-      'roof',
-      true
-    );
-    addFace(
-      mesh,
-      [
-        [midX + 0.05, yb, midZ + 0.06],
-        [midX + 0.05, ya, midZ + 0.06],
-        [0, ya, peak + 0.10],
-        [0, yb, peak + 0.10],
-      ],
-      'roof',
-      true,
-      'roof-upper'
-    );
+  const roofY = hd + ovY;
+  const slateY = roofY - 0.12;
+  const L0 = [-hw - ovX, lip], L1 = [-midX - 0.05, midZ + 0.06];
+  const R0 = [hw + ovX, lip], R1 = [midX + 0.05, midZ + 0.06];
+  const P = [0, peak + 0.1];
+  const segments = [[L0, L1, -1, 'roof-lower'], [L1, P, -1, 'roof-upper'], [R0, R1, 1, 'roof-lower'], [R1, P, 1, 'roof-upper']];
+  const slope = ([ax, az], [bx, bz], side, ya, yb, material, detail) => {
+    const [y0, y1] = side < 0 ? [ya, yb] : [yb, ya];
+    addFace(mesh, [[ax, y0, az], [ax, y1, az], [bx, y1, bz], [bx, y0, bz]], material, true, detail);
+  };
+  for (const [a, b, side, detail] of segments) {
+    const slate = detail === 'roof-upper' ? 'roof-upper' : undefined;
+    slope(a, b, side, -slateY, 0, 'roof', slate);
+    slope(a, b, side, 0, slateY, 'roof', slate);
+    slope(a, b, side, -roofY, -slateY, 'beam', 'roof-ridge');
+    slope(a, b, side, slateY, roofY, 'beam', 'roof-ridge');
+    for (const y of [-roofY, roofY]) {
+      addFace(mesh, [
+        [b[0], y, b[1]], [a[0], y, a[1]], [a[0], y, a[1] - 0.12], [b[0], y, b[1] - 0.12],
+      ], 'beam', side * y < 0, 'roof-ridge');
+    }
   }
 
-  // Split cedar ridge cap cleanly into back & front halves so it never hides behind the front roof bay
-  addBox(mesh, -0.14, -hd - ovY, peak + 0.06, 0.28, hd + ovY, 0.20, 'beam');
-  addBox(mesh, -0.14, 0, peak + 0.06, 0.28, hd + ovY, 0.20, 'beam');
+  mesh.layer++;
+  addBox(mesh, -0.14, -roofY, peak + 0.06, 0.28, roofY, 0.20, 'beam');
+  addBox(mesh, -0.14, 0, peak + 0.06, 0.28, roofY, 0.20, 'beam');
 
-  // Protruding timber hay-hoist beam above front hayloft window
-  addBox(mesh, -0.11, hd, peak - 0.50, 0.22, 0.68, 0.18, 'beam');
-
+  mesh.layer++;
   // Charming barn cupola with louvered vents & rooftop weathervane spire centered right on the ridge peak
   addBox(mesh, -0.46, -0.50, peak + 0.14, 0.92, 1.00, 0.68, 'barn-wall', {
     front: 'barn-cupola',

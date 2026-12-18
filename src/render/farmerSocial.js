@@ -100,6 +100,7 @@ export function startSocialPair({ sim, parcel, cur, ahead, options, timeSec, fes
   const forced = forceSocial || forceDrama;
   if (options.isFollower || farmers.length < 2 || (!forced && timeSec < sim.nextSocialAt)) return null;
   const eligible = (i) => available(i) && (forced || timeSec >= sim.socialCooldownUntil[i]);
+  const hour = options.hour ?? (Number.isFinite(options.worldHours) ? options.worldHours % 24 : 12);
   let pair = null;
   for (let i = 0; i < farmers.length; i++) {
     if (!eligible(i)) continue;
@@ -110,22 +111,34 @@ export function startSocialPair({ sim, parcel, cur, ahead, options, timeSec, fes
       const d = distance(a, b);
       if (d < 0.78 || d > (forceDrama ? 14 : forceSocial ? 4.8 : 2.7)) continue;
       if (!forceDrama && !clearLine(a, b)) continue;
-      const friends = Boolean(graph?.getFriendRoutine?.(farmers[i].id, farmers[j].id));
-      const score = d - (friends ? 0.7 : 0);
-      if (!pair || score < pair.score) pair = { i, j, a, b, d, friends, score };
+      const routine = graph?.getFriendRoutine?.(farmers[i].id, farmers[j].id);
+      const rel = graph?.getPair?.(farmers[i].id, farmers[j].id);
+      const teaTime = routine && Math.abs(routine.hour - hour) <= 0.85;
+      const crush = rel?.stage === 'one_sided_crush';
+      const tense = rel?.betrayed || Math.min(rel?.aToB, rel?.bToA) < 0;
+      const score = d + (tense ? 0.6 : teaTime ? -1.2 : routine ? -0.7 : crush ? -0.45 : 0);
+      if (!pair || score < pair.score) pair = { i, j, a, b, d, routine, teaTime, crush, rel, score };
     }
   }
   if (!pair) return null;
-  const { i, j, a, b, friends } = pair;
+  let { i, j, a, b } = pair;
+  // Let the smitten farmer speak first, and the happier friend offer help.
+  const { rel, routine, crush, teaTime } = pair;
+  const isSmitten = crush && (rel.aRomance > rel.bRomance ? rel.aId : rel.bId) === farmers[j].id;
+  const needsHelp = routine && (crewProfiles?.[i]?.happiness ?? 55) <= 42 &&
+    (crewProfiles?.[j]?.happiness ?? 55) > 42;
+  if (!forced && (isSmitten || needsHelp)) {
+    [i, j] = [j, i];
+    [a, b] = [b, a];
+  }
   sim.socialAttempt++;
   const rng = createRng(`${seed}:${farmers[i].id}:${farmers[j].id}:hello:${sim.socialAttempt}`);
   const traits = temperament(crewProfiles?.[i], crewProfiles?.[j]);
-  const hour = options.hour ?? (Number.isFinite(options.worldHours) ? options.worldHours % 24 : 12);
   const lingering = (hour >= 11 && hour < 14) || (hour >= 16 && hour < 20);
   const hourBias = lingering ? 0.16 : hour >= 20 || hour < 6 ? -0.12 : hour < 9 ? -0.06 : 0;
   const chance = 0.55 + traits.tellerMoodNudge + traits.listenerMoodNudge * 0.5
     - traits.tellerShy * 0.28 - traits.listenerShy * 0.16 + hourBias
-    + (friends ? 0.18 : 0) + (festive ? 0.22 : 0);
+    + (teaTime ? 0.32 : routine ? 0.18 : crush ? 0.12 : 0) + (festive ? 0.22 : 0);
   sim.nextSocialAt = timeSec + rng.range(6, 10);
   if (!forced && rng() > Math.max(0.18, Math.min(0.96, chance))) return null;
   const preview = forceDrama === 'heartbreak' ? 'kiss' : forceDrama;
@@ -175,6 +188,7 @@ const canPassHello = (st) => Boolean(
 );
 
 const stillPresent = (st) => Boolean(st?.visible && !st.indoors && (st.opacity ?? 1) > 0.18);
+const canWalkChat = (st) => canPauseForBreak(st) && st.state === 'walking' && !st.socialCompleted;
 
 const pairKey = (i, j) => (i < j ? `${i}:${j}` : `${j}:${i}`);
 
@@ -189,14 +203,25 @@ export function stepPassingHello({ sim, farmers, cur, options, dt, timeSec, fest
     active.timer += dt;
     const a = feet(sim, cur, active.idxA);
     const b = feet(sim, cur, active.idxB);
+    const uninterrupted = [active.idxA, active.idxB].every(k => !blocked(k) && stillPresent(cur[k])) && clearLine(a, b);
+    if (active.kind === 'passing_chat') {
+      active.posA = a;
+      active.posB = b;
+      if (!canWalkChat(cur[active.idxA]) || !canWalkChat(cur[active.idxB])) active.kind = null;
+    }
     if (
       active.timer >= active.dur ||
       distance(a, b) > PASS_HELLO_EXIT ||
-      blocked(active.idxA) ||
-      blocked(active.idxB) ||
-      !stillPresent(cur[active.idxA]) ||
-      !stillPresent(cur[active.idxB])
+      !uninterrupted
     ) {
+      // A fleeting wave is not a remembered conversation. Only the leader
+      // emits the completed beat, using the same sequence as stopped chats.
+      if (uninterrupted && active.kind === 'passing_chat' && active.timer >= 1.2 && !options.isFollower) {
+        cur[active.idxA].socialCompleted = {
+          ...active, seq: ++sim.socialSeq, midpoint: midpoint(a, b), ambulatory: true,
+        };
+        for (const k of [active.idxA, active.idxB]) sim.socialCooldownUntil[k] = timeSec + 24;
+      }
       sim.passingHello = null;
     }
   }
@@ -223,17 +248,23 @@ export function stepPassingHello({ sim, farmers, cur, options, dt, timeSec, fest
       sim.passingHelloAttempt = (sim.passingHelloAttempt || 0) + 1;
       const rng = createRng(`${farmers[i].id}:${farmers[j].id}:pass-hello:${sim.passingHelloAttempt}`);
       const friends = Boolean(graph?.getFriendRoutine?.(farmers[i].id, farmers[j].id));
+      const rel = graph?.getPair?.(farmers[i].id, farmers[j].id);
+      const tense = rel?.betrayed || rel?.uneasy || Math.min(rel?.aToB, rel?.bToA) < 0;
       const shy = ((options.crewProfiles?.[i]?.temperament?.shy ?? 50) + (options.crewProfiles?.[j]?.temperament?.shy ?? 50)) / 200;
       const hour = options.hour ?? (Number.isFinite(options.worldHours) ? options.worldHours % 24 : 12);
       const hourBias = hour >= 20 || hour < 6 ? -0.1 : 0.04;
       const chance = 0.66 + (friends ? 0.12 : 0) + (festive ? 0.08 : 0) + hourBias - shy * 0.16;
       sim.passingNearPairs[key] = 'done';
-      if (rng() > Math.max(0.38, Math.min(0.84, chance))) continue;
+      if (rng() > (tense ? 0.15 : Math.max(0.38, Math.min(0.84, chance)))) continue;
 
       const walkerI = cur[i].state === 'walking';
       const walkerJ = cur[j].state === 'walking';
       const waveI = walkerI || !walkerJ || rng() < 0.62;
       const waveJ = walkerJ ? rng() < 0.58 : rng() < 0.42;
+      // Even two walkers headed to other appointments can speak without
+      // stopping or abandoning their routes. Never interrupt a delivery.
+      const chat = rel && !tense && !sim.socialPair && timeSec >= sim.nextSocialAt &&
+        [i, j].every(k => canWalkChat(cur[k]) && timeSec >= sim.socialCooldownUntil[k]);
       sim.passingHelloSeq = (sim.passingHelloSeq || 0) + 1;
       const cool = rng.range(11, 16);
       sim.nextPassingHelloAt = timeSec + rng.range(1.8, 3.1);
@@ -241,6 +272,7 @@ export function stepPassingHello({ sim, farmers, cur, options, dt, timeSec, fest
       sim.passingHelloCooldownUntil[j] = timeSec + cool * 0.92;
       sim.passingHello = {
         seq: sim.passingHelloSeq,
+        kind: chat ? 'passing_chat' : null,
         idxA: i,
         idxB: j,
         waveA: waveI || !waveJ,
@@ -248,7 +280,7 @@ export function stepPassingHello({ sim, farmers, cur, options, dt, timeSec, fest
         posA: a,
         posB: b,
         timer: 0,
-        dur: 1.25 + rng() * 0.45,
+        dur: 2.45 + rng() * 0.4,
       };
     }
   }
@@ -258,6 +290,9 @@ export function stepPassingHello({ sim, farmers, cur, options, dt, timeSec, fest
 export function applyPassingHello(st, hello, i, otherPos) {
   if (!hello || (hello.idxA !== i && hello.idxB !== i) || !st) return st;
   const waving = (hello.idxA === i ? hello.waveA : hello.waveB) && !st.carryingGood;
+  if (hello.kind === 'passing_chat') {
+    return socialPose(hello, i, { ...st, waving, passingHello: true });
+  }
   if (!otherPos) return waving ? { ...st, waving: true, passingHello: true } : { ...st, passingHello: true };
   const from = st.pos;
   const dx = otherPos[0] - from[0];

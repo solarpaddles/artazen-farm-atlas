@@ -682,55 +682,66 @@ function positionVoice(line, who, now, initial = false) {
     : param.setTargetAtTime(value, now, 0.09);
   // Keep a little distance even when the camera is following the speaker.
   set(line.distance.gain, presence * (1 - 0.16 * presence));
-  set(line.lp.frequency, 1250 + 1850 * presence);
+  const brightness = VOICE_TUNING[who?.cast || line.cast]?.brightness || 1;
+  set(line.lp.frequency, (1250 + 1850 * presence) * brightness);
   if (line.pan) set(line.pan.pan, who?.pan ?? 0);
 }
+
+/**
+ * Per-cast playback tuning. Milo's bank uses Kokoro's am_fenrir preset, which
+ * reads noticeably older and deeper than the other men; lift his pitch (and
+ * tempo/formants a touch) so he sounds like a younger farmer.
+ */
+const VOICE_TUNING = {
+  milo: { cents: 270, rate: 1.05, brightness: 1.22 },
+};
 
 /** Pitch the phrase without speeding it up: questions rise, hellos lilt, petting sings. */
 function applyPhraseInflection(src, when, dur, index, mood, opts = {}) {
   const r = src.playbackRate;
   const d = src.detune;
   const end = when + Math.max(0.08, dur);
-  r.setValueAtTime(1, when);
-  d.setValueAtTime(0, when);
+  const lift = opts.pitchCents || 0;
+  r.setValueAtTime(opts.rate || 1, when);
+  d.setValueAtTime(lift, when);
   if (opts.joyful) {
-    d.setValueAtTime(140, when);
-    d.linearRampToValueAtTime(280, when + dur * 0.26);
-    d.linearRampToValueAtTime(190, when + dur * 0.55);
-    d.linearRampToValueAtTime(340, end);
+    d.setValueAtTime(lift + 140, when);
+    d.linearRampToValueAtTime(lift + 280, when + dur * 0.26);
+    d.linearRampToValueAtTime(lift + 190, when + dur * 0.55);
+    d.linearRampToValueAtTime(lift + 340, end);
     return;
   }
   if (index === 14) {
-    d.setValueAtTime(30, when);
-    d.linearRampToValueAtTime(-70, when + dur * 0.42);
-    d.linearRampToValueAtTime(-20, end);
+    d.setValueAtTime(lift + 30, when);
+    d.linearRampToValueAtTime(lift - 70, when + dur * 0.42);
+    d.linearRampToValueAtTime(lift - 20, end);
   } else if (index >= 6 && index <= 7) {
     // Hold the line, then lift the last syllable so the question actually asks.
-    d.setValueAtTime(-24, when);
-    d.linearRampToValueAtTime(-8, when + dur * 0.36);
-    d.linearRampToValueAtTime(1040, when + dur * 0.70);
-    d.linearRampToValueAtTime(1100, end);
+    d.setValueAtTime(lift - 24, when);
+    d.linearRampToValueAtTime(lift - 8, when + dur * 0.36);
+    d.linearRampToValueAtTime(lift + 1040, when + dur * 0.70);
+    d.linearRampToValueAtTime(lift + 1100, end);
   } else if (index <= 3) {
     const bounce = mood === 'bright' ? 180 : 150;
-    d.setValueAtTime(20, when);
-    d.linearRampToValueAtTime(bounce, when + dur * 0.32);
-    d.linearRampToValueAtTime(mood === 'bright' ? 280 : 240, end);
+    d.setValueAtTime(lift + 20, when);
+    d.linearRampToValueAtTime(lift + bounce, when + dur * 0.32);
+    d.linearRampToValueAtTime(lift + (mood === 'bright' ? 280 : 240), end);
   } else if (index <= 5) {
-    d.setValueAtTime(0, when);
-    d.linearRampToValueAtTime(90, when + dur * 0.36);
-    d.linearRampToValueAtTime(160, end);
+    d.setValueAtTime(lift, when);
+    d.linearRampToValueAtTime(lift + 90, when + dur * 0.36);
+    d.linearRampToValueAtTime(lift + 160, end);
   } else if (index >= 10 && index <= 11) {
-    d.setValueAtTime(10, when);
-    d.linearRampToValueAtTime(80, when + dur * 0.36);
-    d.linearRampToValueAtTime(36, end);
+    d.setValueAtTime(lift + 10, when);
+    d.linearRampToValueAtTime(lift + 80, when + dur * 0.36);
+    d.linearRampToValueAtTime(lift + 36, end);
   } else if (mood === 'soft') {
-    d.setValueAtTime(0, when);
-    d.linearRampToValueAtTime(-36, end);
+    d.setValueAtTime(lift, when);
+    d.linearRampToValueAtTime(lift - 36, end);
   } else {
-    const lift = mood === 'bright' ? 48 : 28;
-    d.setValueAtTime(-8, when);
-    d.linearRampToValueAtTime(lift, when + dur * 0.4);
-    d.linearRampToValueAtTime(-12, end);
+    const liftAmt = mood === 'bright' ? 48 : 28;
+    d.setValueAtTime(lift - 8, when);
+    d.linearRampToValueAtTime(lift + liftAmt, when + dur * 0.4);
+    d.linearRampToValueAtTime(lift - 12, end);
   }
 }
 
@@ -744,7 +755,10 @@ function playGibberishFromSamples(ac, voice, amp, index, opts = {}) {
   const dur = frames / 24000;
   const src = ac.createBufferSource();
   src.buffer = buffer;
-  applyPhraseInflection(src, when, dur, index, voice.mood, opts);
+  const tuning = VOICE_TUNING[voice.cast] || {};
+  applyPhraseInflection(src, when, dur, index, voice.mood, {
+    ...opts, pitchCents: tuning.cents || 0, rate: tuning.rate || 1,
+  });
   const lp = ac.createBiquadFilter();
   lp.type = 'lowpass';
   lp.Q.value = 0.55;
@@ -762,7 +776,7 @@ function playGibberishFromSamples(ac, voice, amp, index, opts = {}) {
     distance.connect(pan);
     pan.connect(voiceGain);
   } else distance.connect(voiceGain);
-  const line = { key: voice.key, distance, lp, pan };
+  const line = { key: voice.key, cast: voice.cast, distance, lp, pan };
   positionVoice(line, voice, ac.currentTime, true);
   if (opts.joyful) lp.frequency.value = Math.min(3600, lp.frequency.value * 1.16);
   activeVoice = line;
@@ -871,8 +885,12 @@ function playSynthGibberish(ac, pitchOrVoice = 220, amp = 0.05, syllableCount = 
 }
 
 function playGibberish(ac, voice, amp, index, opts = {}) {
+  const tuning = VOICE_TUNING[voice.cast];
+  const lifted = tuning
+    ? { ...voice, pitch: (voice.pitch || 135) * Math.pow(2, tuning.cents / 1200) * tuning.rate }
+    : voice;
   return playGibberishFromSamples(ac, voice, amp, index, opts)
-    ?? playSynthGibberish(ac, voice, amp * voice.presence, 4);
+    ?? playSynthGibberish(ac, lifted, amp * voice.presence, 4);
 }
 
 function playSkateScrape(ac, amp) {
